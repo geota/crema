@@ -41,6 +41,12 @@ describe('privacy policy page', () => {
 		expect(text()).toContain(host);
 	});
 
+	it('says what a site sees when a browser reads the screensaver’s feeds', () => {
+		const t = text();
+		expect(t).not.toMatch(/Headlines \(Android\)/);
+		expect(t).toMatch(/each of these sites also sees Crema's web address/);
+	});
+
 	it('says the Decent upload is automatic once linked and what it contains', () => {
 		const t = text();
 		expect(t).toMatch(/Linking turns on\s+"upload each shot"/);

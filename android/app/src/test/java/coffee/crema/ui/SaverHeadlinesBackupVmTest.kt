@@ -105,13 +105,23 @@ class SaverHeadlinesBackupVmTest {
     }
 
     @Test
-    fun `web's settings, none, and a merge over ones set up here change nothing`() {
+    fun `none, and a merge over ones set up here change nothing`() {
         val vm = started(mine)
         val other = """{"on":false,"wikipedia":true,"feeds":[]}"""
-        VmHarness.restore(vm, bundle(other, shell = "web"), MainViewModel.RestoreMode.WIPE)
         VmHarness.restore(vm, bundle("null"), MainViewModel.RestoreMode.WIPE)
         VmHarness.restore(vm, bundle(other), MainViewModel.RestoreMode.MERGE)
         assertEquals(mine, vm.saverPrefs())
+    }
+
+    @Test
+    fun `a web backup's headlines come back here, and its MQTT settings don't`() {
+        val vm = started()
+        val mqtt = vm.mqtt.settings.value
+        val web = bundle(mine.headlinesForBackup().toString(), shell = "web").decodeToString()
+            .replace("\"headlines\":", "\"mqtt\":{\"url\":\"ws://broker.local:1884\"},\"headlines\":")
+        VmHarness.restore(vm, web.toByteArray(), MainViewModel.RestoreMode.WIPE)
+        assertEquals(mine.headlinesForBackup(), vm.saverPrefs().headlinesForBackup())
+        assertEquals(mqtt, vm.mqtt.settings.value)
     }
 
     @Test

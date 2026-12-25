@@ -1367,6 +1367,20 @@ pub fn saver_feed_refusal_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_feed_refusal_json(input_json)
 }
 
+/// The largest feed reply a shell reads, in bytes after decompression (#830).
+#[wasm_bindgen(js_name = saverFeedReplyMax)]
+#[must_use]
+pub fn saver_feed_reply_max() -> u32 {
+    u32::try_from(de1_domain::SAVER_FEED_REPLY_MAX).unwrap_or(u32::MAX)
+}
+
+/// The feeds a person can add to the screensaver (#830).
+#[wasm_bindgen(js_name = saverFeedsMax)]
+#[must_use]
+pub fn saver_feeds_max() -> u32 {
+    u32::try_from(de1_domain::SAVER_FEEDS_MAX).unwrap_or(u32::MAX)
+}
+
 /// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
 /// in, a JSON boolean out. See `de1_domain::saver_busy`.
 ///

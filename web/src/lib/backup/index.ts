@@ -53,6 +53,7 @@ import {
 } from '#lib/visualizer/sync-config.js';
 import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
 import { getMqttSettings, mqttForBackup, type MqttBackup } from '#lib/mqtt/settings.svelte.js';
+import { getSaverFeeds, type SaverHeadlinesBackup } from '#lib/saver/feeds.svelte.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import { strToU8, strFromU8 } from 'fflate';
 import { writeZip } from '#lib/utils/zip.js';
@@ -432,6 +433,8 @@ export interface HeldForBackup {
 	settings: () => Settings;
 	/** The MQTT settings a backup carries (#1296), or `null` when never set up. */
 	mqtt: () => MqttBackup | null;
+	/** The saver's headlines a backup carries (#1368), or `null` when never set up. */
+	headlines: () => SaverHeadlinesBackup | null;
 	maintenance: () => MaintenanceState;
 	visualizerPrefs: () => VisualizerSyncPrefs;
 	/** The flow-calibration ledger's rows, across machines. */
@@ -468,7 +471,7 @@ export function backupHolds(section: BackupSection, held: HeldForBackup): boolea
 		case 'recipeMeta':
 			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
 		case 'settings':
-			return held.mqtt() !== null || !settingsAreDefault(held.settings());
+			return held.mqtt() !== null || held.headlines() !== null || !settingsAreDefault(held.settings());
 		case 'maintenance':
 			return !maintenanceIsFresh(held.maintenance());
 		case 'visualizerPrefs':
@@ -533,6 +536,7 @@ async function backupPartsAround(
 		recipeMeta,
 		settings: () => settings.current,
 		mqtt: mqttForBackup,
+		headlines: () => getSaverFeeds().forBackup(),
 		maintenance: () => getMaintenanceStore().current,
 		visualizerPrefs: visualizerSyncPrefs,
 		flowCalibrationRows: flowCalibrationRowCount,
@@ -544,6 +548,7 @@ async function backupPartsAround(
 	}
 
 	const mqtt = mqttForBackup();
+	const headlines = getSaverFeeds().forBackup();
 	const envelope = {
 		...(runs?.length ? { runs } : {}),
 		profiles: rowStrings(customProfiles),
@@ -567,7 +572,9 @@ async function backupPartsAround(
 			_shell: 'web',
 			...settingsPlatformExtras(settings.current),
 			// The MQTT settings (#1296), never the password; re-applied only on web.
-			...(mqtt && { mqtt })
+			...(mqtt && { mqtt }),
+			// The saver's headlines and feeds (#1368), one shape on both shells.
+			...(headlines && { headlines })
 		},
 		// Profile organisation — pinned + hidden built-in ids (cross-shell) plus
 		// the web-native overrides superset. Custom-profile pins ride in the
@@ -921,7 +928,9 @@ export function webSingletons(): { sink: SingletonSink; held: () => HeldRestoreC
 					}
 				}
 				const saved = store.replaceAll(keepWebhook(next, before) as unknown as typeof store.current);
-				return (!extras || restoreMqtt(settings.mqtt, replace)) && saved;
+				// From either shell's backup (#1368).
+				const headlines = getSaverFeeds().restore(settings.headlines, replace);
+				return (!extras || restoreMqtt(settings.mqtt, replace)) && headlines && saved;
 			}
 			if (!extras) return true;
 			// A line from before `common`: the recognised keys, over this device's.

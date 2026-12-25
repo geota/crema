@@ -309,6 +309,11 @@
 				your device and in the backups you make.
 			</li>
 		</ul>
+		<p>
+			In a browser, each of these sites also sees Crema's web address and
+			your browser's name and version, as with any request a page makes. No
+			cookies are sent.
+		</p>
 	</section>
 
 	<section>
