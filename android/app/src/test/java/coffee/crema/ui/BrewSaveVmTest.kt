@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.CupField
 import coffee.crema.core.NotificationSource
@@ -216,6 +217,7 @@ class BrewSaveVmTest {
 
     private fun offersBoth(phone: Boolean) {
         val vm = armed()
+        assertEquals("s_steam000", own(vm).cupSteam()?.step?.stepId, "the Steam step is there before the DE1 says anything more")
         setYield(vm, 40.0)
         compose.setContent {
             coffee.crema.ui.theme.CremaTheme {
@@ -225,7 +227,7 @@ class BrewSaveVmTest {
             }
         }
         if (!phone) compose.onNodeWithContentDescription("Quick Controls").performClick()
-        compose.onNodeWithText("Save to profile instead…").assertIsDisplayed()
+        compose.onNodeWithText("Save to profile instead…").run { if (phone) performScrollTo(); assertIsDisplayed() }
         compose.onAllNodesWithText("Save to Example latte").onFirst().assertIsDisplayed().performClick()
         settle(vm)
         assertEquals(40f, storedYield(vm))
