@@ -136,10 +136,11 @@ class WidgetPowerSessionTest {
         val type = coffee.crema.ble.De1BleManager::class.java
         val ble = MainViewModel::class.java.declaredFields.single { it.type == type }.apply { isAccessible = true }.get(vm)
         fun field(name: String) = type.getDeclaredField(name).apply { isAccessible = true }
-        field("device").set(ble, object : coffee.crema.ble.BleTransport.DeviceHandle {
-            override val address = address
-            override val name = "DE1"
-        })
+        // The transport's own handle, with no peripheral behind it: what the
+        // connect sets off in the background finds nothing to talk to.
+        val handle = Class.forName("coffee.crema.ble.NordicBleTransport\$NordicDeviceHandle")
+            .getDeclaredConstructor(String::class.java, String::class.java).apply { isAccessible = true }
+        field("device").set(ble, handle.newInstance("DE1", address))
         @Suppress("UNCHECKED_CAST")
         (field("_state").get(ble) as kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ble.De1BleManager.State>).value =
             coffee.crema.ble.De1BleManager.State.READY
