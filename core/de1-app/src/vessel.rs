@@ -52,6 +52,8 @@ const AT_ZERO_G: f32 = 0.3;
 /// Two readings this near each other are the same load, grams: what a tare
 /// zeroed, or what an unseen re-zero started from.
 const SAME_LOAD_G: f32 = 0.5;
+/// A load read for more readings than this wasn't a knock.
+const KNOCK_READINGS: usize = 2;
 /// A measure under this many grams is nothing to commit.
 const COMMIT_MIN_G: f32 = 0.5;
 
@@ -168,9 +170,18 @@ struct Active {
     attributed_g: f32,
     /// Lifted at, if it's off the scale now.
     lifted_at: Option<Duration>,
-    /// An unexplained zero read once, and the reading before it: a second
-    /// in a row makes it a re-zero (#925).
-    zero_from: Option<f32>,
+    /// An unexplained zero read once, and what it zeroed: a second in a row
+    /// makes it a re-zero (#925).
+    zero_from: Option<Rezeroed>,
+}
+
+/// What a re-zero nobody saw took off the reading.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rezeroed {
+    /// The settled load it started from, raw grams.
+    Settled(f32),
+    /// A load that hadn't settled: nobody knows.
+    Unknown,
 }
 
 /// A vessel lifted off when another one went on: it keeps its ledger until
@@ -231,17 +242,12 @@ pub(crate) struct VesselSlot {
     last_raw: Option<f32>,
     /// What the scale's zero stands at, grams of gross: a reading plus this is
     /// what is on the pan. Tares seen landing move it, and it outlives the
-    /// vessel (#925). A new link starts at 0, as does anything that puts it in
-    /// doubt with no vessel on ([`fresh_zero`](Self::fresh_zero)).
+    /// vessel (#925). With none active it is trusted only while no re-zero the
+    /// core didn't see could explain the readings; in any doubt it goes back to
+    /// 0 ([`fresh_zero`](Self::fresh_zero)), and the scale reads as it stands.
     zero_g: f32,
-    /// Every tare behind `zero_g` was seen zeroing a settled load. If not, it
-    /// goes with the vessel.
-    zero_sure: bool,
     /// With no vessel: the last tare zeroed something that is still on.
     zeroed_load_on: bool,
-    /// With no vessel: one reading at zero straight from the steady one before
-    /// it. A second makes it a re-zero nobody saw.
-    rezero_pending: bool,
     /// The last steady reading since the last tare, raw grams.
     last_steady_raw: Option<f32>,
     /// The scale link the zero belongs to (`ScaleSlot::link`).
@@ -271,9 +277,7 @@ impl VesselSlot {
             last_view: None,
             last_raw: None,
             zero_g: 0.0,
-            zero_sure: true,
             zeroed_load_on: false,
-            rezero_pending: false,
             last_steady_raw: None,
             link: 0,
             step_set_net: None,
@@ -331,21 +335,27 @@ impl VesselSlot {
     }
 
     /// Nothing is known of the scale's zero: what it reads is what's on it, as
-    /// on a new link. Only with no vessel active.
+    /// on a new link.
     fn fresh_zero(&mut self) {
         self.zero_g = 0.0;
-        self.zero_sure = true;
         self.zeroed_load_on = false;
-        self.rezero_pending = false;
     }
 
-    /// The scale's tares may have gone unseen: the zero no longer outlives the
-    /// vessel, and with none active it goes now.
+    /// The scale's tares may have gone unseen: with no vessel, the zero goes.
     pub(crate) fn zero_unwatched(&mut self) {
         if self.active.is_none() {
             self.fresh_zero();
-        } else {
-            self.zero_sure = false;
+        }
+    }
+
+    /// With no vessel, and what the tare zeroed off the scale: a scale back at
+    /// 0 was zeroed by its own button, or the tared thing is back. Nothing
+    /// tells them apart, so the zero is given up (review-1360).
+    fn doubt_zero(&mut self, raw: f32) {
+        if self.zero_g != 0.0 && !self.zeroed_load_on && raw.abs() <= ZERO_BAND_G {
+            self.fresh_zero();
+            self.zero_ready = false;
+            self.placing = false;
         }
     }
 
@@ -411,8 +421,14 @@ impl VesselSlot {
                 a.last_steady_gross = mean + zero;
                 a.steady_gross_at = now;
             }
-        } else if !self.unseen_rezero(raw, prev_raw) && !session {
-            self.track_empty(raw, now, library, last_used, out);
+        } else {
+            if raw + self.zero_g < ZERO_BAND_G {
+                self.zeroed_load_on = false;
+            }
+            self.doubt_zero(raw);
+            if !session {
+                self.track_empty(raw, now, library, last_used, out);
+            }
         }
         self.update_measure(raw, now, ctx, out);
     }
@@ -422,7 +438,6 @@ impl VesselSlot {
     /// so a container picked or put on later reads right (#925).
     fn on_tare_landed(&mut self, now: Duration) {
         let (zeroed, sure) = self.zeroed_by_tare(now);
-        self.zero_sure &= sure;
         if let Some(a) = self.active.as_mut() {
             a.zero_from = None;
             if a.lifted_at.is_none() {
@@ -438,17 +453,17 @@ impl VesselSlot {
             self.zero_ready = true;
         } else if let Some(zero) = zeroed
             .map(|g| self.zero_g + g)
-            // Under an empty pan's: the zero before it was wrong.
-            .filter(|zero| sure && *zero >= -ZERO_BAND_G)
+            // A lighter one can't be a container; under an empty pan's, the
+            // zero before it was wrong.
+            .filter(|zero| sure && *zero >= PLACEMENT_JUMP_G)
         {
             self.zero_g = zero;
-            self.zeroed_load_on = self.zero_g >= ZERO_BAND_G;
-            self.zero_ready = self.zero_g.abs() <= ZERO_BAND_G;
+            self.zeroed_load_on = true;
+            self.zero_ready = false;
         } else {
             self.fresh_zero();
             self.zero_ready = true;
         }
-        self.rezero_pending = false;
         self.last_steady_raw = None;
         self.reset_window(now);
         self.placing = false;
@@ -474,28 +489,6 @@ impl VesselSlot {
         }
     }
 
-    /// With no vessel, a scale that goes to zero for two readings in a row
-    /// straight from its steady reading was zeroed by something the core
-    /// didn't see, its own button on the empty pan say. A tared vessel put
-    /// back in one step looks the same, so the zero is given up either way.
-    /// True while this reading is part of one.
-    fn unseen_rezero(&mut self, raw: f32, prev_raw: Option<f32>) -> bool {
-        let at_zero = raw.abs() <= AT_ZERO_G;
-        if std::mem::take(&mut self.rezero_pending) && at_zero {
-            self.fresh_zero();
-            self.last_steady_raw = None;
-            self.zero_ready = false;
-            self.placing = false;
-            return true;
-        }
-        self.rezero_pending = at_zero
-            && self.zero_g.abs() > ZERO_BAND_G
-            && prev_raw
-                .zip(self.last_steady_raw)
-                .is_some_and(|(p, g)| p.abs() > ZERO_BAND_G && (p - g).abs() <= SAME_LOAD_G);
-        self.rezero_pending
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn track_active(
         &mut self,
@@ -510,6 +503,10 @@ impl VesselSlot {
         let steady = self.steady(now);
         let peak = self.filtered_peak_before(now);
         let zero = self.zero_g;
+        let at_zero = raw.abs() <= AT_ZERO_G;
+        let rezeroed = prev_raw
+            .filter(|p| zero > 0.0 && at_zero && p.abs() > AT_ZERO_G)
+            .and_then(|_| self.unseen_rezero(now));
         let Some(a) = self.active.as_mut() else {
             return;
         };
@@ -566,16 +563,58 @@ impl VesselSlot {
         // the total is unknown from now. From below zero too: a vessel
         // lighter than the one tared reads under it. One reading at zero is
         // a knock or a dropped value: it takes two in a row (#925).
-        let at_zero = raw.abs() <= AT_ZERO_G;
-        if let Some(from) = a.zero_from.take().filter(|_| at_zero) {
-            a.tared = true;
-            a.total_known = false;
-            self.zero_g += from;
-            self.zero_sure = false;
-            self.floor = now;
-        } else if zero > 0.0 && at_zero {
-            a.zero_from = prev_raw.filter(|p| p.abs() > ZERO_BAND_G);
+        match a.zero_from.take().filter(|_| at_zero) {
+            Some(Rezeroed::Settled(from)) => {
+                a.tared = true;
+                a.total_known = false;
+                self.zero_g += from;
+                self.last_steady_raw = None;
+                self.floor = now;
+            }
+            // No number is better than a plausible wrong one: the net goes,
+            // and the vessel is picked again (review-1360).
+            Some(Rezeroed::Unknown) => self.clear(now, out),
+            None => a.zero_from = rezeroed,
         }
+    }
+
+    /// The reading at `now` is at zero, the one before it wasn't, and no tare
+    /// was seen: what was zeroed, or `None` for a knock on a load already at
+    /// zero. A button's zero may pass through values on its way, so what it
+    /// started from is the last steady reading, and only if nothing but a
+    /// straight way down from it came since (review-1360).
+    fn unseen_rezero(&self, now: Duration) -> Option<Rezeroed> {
+        let mut between = self
+            .recent
+            .iter()
+            .rev()
+            .filter(|(at, _)| *at < now)
+            .map(|(_, g)| *g)
+            .take_while(|g| g.abs() > ZERO_BAND_G);
+        let Some(from) = self.last_steady_raw.filter(|g| g.abs() > ZERO_BAND_G) else {
+            return (between.count() > KNOCK_READINGS).then_some(Rezeroed::Unknown);
+        };
+        // Back in time from zero: each value further from it, up to `from`.
+        let mut last = 0.0_f32;
+        let settled = from + self.zero_g >= ZERO_BAND_G
+            && loop {
+                match between.next() {
+                    Some(g) if (g - from).abs() <= SAME_LOAD_G => break true,
+                    Some(g)
+                        if g.signum() == from.signum()
+                            && g.abs() < from.abs()
+                            && g.abs() > last.abs() + SAME_LOAD_G =>
+                    {
+                        last = g;
+                    }
+                    _ => break false,
+                }
+            };
+        Some(if settled {
+            Rezeroed::Settled(from)
+        } else {
+            Rezeroed::Unknown
+        })
     }
 
     /// In a session nothing is recognised, but a vessel marked off the
@@ -617,9 +656,6 @@ impl VesselSlot {
         out: &mut Vec<crate::Event>,
     ) {
         let steady = self.steady(now);
-        if raw + self.zero_g < ZERO_BAND_G {
-            self.zeroed_load_on = false;
-        }
         if let Some((_, _, mean)) = steady
             && mean + self.zero_g < -ZERO_BAND_G
         {
@@ -824,8 +860,9 @@ impl VesselSlot {
         vessel
     }
 
-    /// No vessel any more. The scale's zero stays, if it's sure: the next
-    /// thing on the pan reads right without a tare (#925).
+    /// No vessel any more. The scale's zero stays only if the pan reads empty
+    /// on it now, which proves it: the next thing on the pan then reads right
+    /// without a tare (#925).
     pub(crate) fn clear(&mut self, now: Duration, out: &mut Vec<crate::Event>) {
         self.parked.clear();
         self.recent.clear();
@@ -840,7 +877,10 @@ impl VesselSlot {
         self.zero_ready = false;
         self.last_steady_raw = None;
         self.zeroed_load_on = false;
-        if !self.zero_sure {
+        let empty_pan = self
+            .last_raw
+            .is_some_and(|raw| (raw + self.zero_g).abs() <= ZERO_BAND_G);
+        if !empty_pan || self.zero_g < PLACEMENT_JUMP_G {
             self.fresh_zero();
         }
         out.push(crate::Event::VesselChanged {

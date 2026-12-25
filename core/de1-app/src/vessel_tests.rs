@@ -1847,21 +1847,26 @@ fn a_glass_picked_after_its_shot_reads_what_is_in_it() {
     near(On::Cup.net(&out), 96.0, "the glass");
 }
 
-/// R2: once its vessel is cleared, the scale still knows its zero, so the next
-/// container is recognised without a tare.
+/// R2: once its vessel is cleared, the scale still knows its zero, so a
+/// different container is recognised without a tare. The same one back empty
+/// rests at 0, as the scale's button leaves the empty pan: neither is guessed.
 #[test]
 fn a_container_is_recognised_after_a_cleared_vessels_tare() {
     for on in On::BOTH {
-        for (raw, id) in [(0.2, "container:glass"), (46.0, "container:jug")] {
+        for via in [false, true] {
             let mut core = on.glass_gone();
-            on.hold(&mut core, raw - 90.0, 130_100, 130_200);
-            let out = on.hold(&mut core, raw, 130_300, 132_000);
+            reach(on, &mut core, -180.0, 46.0, via, 130_100);
             assert_eq!(
-                vessel_changes(&out),
-                [(Some(id.into()), VesselSource::Recognised)],
-                "{on:?}"
+                core.active_vessel(on.role()).as_deref(),
+                Some("container:jug"),
+                "{on:?} via {via}"
             );
-            near(on.net(&out), 0.0, id);
+            let out = on.hold(&mut core, 46.0, 132_100, 133_000);
+            near(on.net(&out), 0.0, "the jug");
+
+            let mut core = on.glass_gone();
+            reach(on, &mut core, -180.0, 0.2, via, 130_100);
+            assert_eq!(core.active_vessel(on.role()), None, "{on:?} via {via}");
         }
     }
 }
@@ -1899,28 +1904,15 @@ fn a_step_straight_to_zero_is_never_taken_for_the_glass() {
     }
 }
 
-/// The glass set down through values in between is the glass. A button zero
-/// that swings the same way is taken for it too: "No container" drops the
-/// guess and the zero behind it.
+/// "No container" drops the zero with the vessel, so what goes on after it
+/// reads as it stands.
 #[test]
-fn no_container_drops_a_wrong_zero() {
+fn no_container_drops_the_zero() {
     for on in On::BOTH {
         let mut core = on.glass_gone();
-        on.hold(&mut core, -90.0, 130_100, 130_200);
-        let out = on.hold(&mut core, 0.0, 130_300, 132_000);
-        assert_eq!(
-            vessel_changes(&out),
-            [(Some("container:glass".into()), VesselSource::Recognised)],
-            "{on:?}"
-        );
         core.pick_container(on.role(), None);
-        on.hold(&mut core, 0.0, 132_100, 134_000);
-        let out = on.hold(&mut core, 226.0, 134_100, 136_000);
-        assert_eq!(
-            vessel_changes(&out),
-            [(Some("container:jug".into()), VesselSource::Recognised)]
-        );
-        near(on.net(&out), 0.0, "the jug");
+        on.hold(&mut core, 46.0, 130_100, 132_000);
+        assert_eq!(core.active_vessel(on.role()), None, "{on:?}");
     }
 }
 
@@ -1955,19 +1947,11 @@ fn the_zero_never_outlives_its_link() {
                 core.connect_scale("BOOKOO_SC", &[]);
                 core.connect_dose_scale("BOOKOO_SC", &[]);
             }
+            // 46 g on this scale is 46 g, not the jug on the last one's zero.
+            // It never rests at 0, which would drop the zero on its own.
             for on in On::BOTH {
-                // Not straight to zero, which would drop it on its own.
-                on.hold(&mut core, 15.0, 130_100, 130_200);
-                let mut readings = on.hold(&mut core, 0.0, 130_300, 131_600);
-                readings
-                    .events
-                    .extend(on.hold(&mut core, 226.0, 131_700, 133_200).events);
-                assert_eq!(
-                    vessel_changes(&readings),
-                    [(Some("container:jug".into()), VesselSource::Recognised)],
-                    "{on:?} after {end:?}"
-                );
-                near(on.net(&readings), 0.0, "the jug");
+                on.hold(&mut core, 46.0, 130_100, 132_000);
+                assert_eq!(core.active_vessel(on.role()), None, "{on:?} after {end:?}");
             }
         }
     }
@@ -2007,17 +1991,12 @@ fn an_unsure_zero_goes_with_its_vessel() {
         core.set_read_only(true);
         core.set_read_only(false);
         // Zeroed meanwhile, and something else stands there.
-        let gone = on.hold(&mut core, 50.0, 6_100, 130_000);
+        let gone = on.hold(&mut core, 146.0, 6_100, 130_000);
         assert!(vessel_changes(&gone).contains(&(None, VesselSource::Cleared)));
-        on.hold(&mut core, 15.0, 130_100, 130_200);
-        on.hold(&mut core, 0.0, 130_300, 132_000);
-        let out = on.hold(&mut core, 226.0, 132_100, 134_000);
-        assert_eq!(
-            vessel_changes(&out),
-            [(Some("container:jug".into()), VesselSource::Recognised)],
-            "{on:?}"
-        );
-        near(on.net(&out), 0.0, "the jug");
+        // On the glass's zero, it would be the jug with 100 g in it.
+        core.pick_container(on.role(), Some("container:jug"));
+        let out = on.hold(&mut core, 146.0, 130_100, 132_000);
+        near(on.net(&out), -80.0, &format!("{on:?}"));
     }
 }
 
@@ -2046,7 +2025,7 @@ fn a_tare_of_an_unsettled_load_keeps_no_zero() {
 }
 
 /// A pan that reads lighter than empty says the zero is wrong: it starts over,
-/// so the button's zero is right however it lands.
+/// as before.
 #[test]
 fn a_pan_lighter_than_empty_drops_the_zero() {
     for on in On::BOTH {
@@ -2057,15 +2036,11 @@ fn a_pan_lighter_than_empty_drops_the_zero() {
         on.tare(&mut core);
         on.hold(&mut core, 0.0, 134_100, 136_000);
         on.hold(&mut core, -280.0, 136_100, 138_000);
-        on.hold(&mut core, -100.0, 138_100, 138_200);
-        on.hold(&mut core, 0.0, 138_300, 140_000);
-        let out = on.hold(&mut core, 226.0, 140_100, 142_000);
-        assert_eq!(
-            vessel_changes(&out),
-            [(Some("container:jug".into()), VesselSource::Recognised)],
-            "{on:?}"
-        );
-        near(on.net(&out), 0.0, "the jug");
+        // 406 g, which 100 g of zero would make the 226 g jug.
+        on.hold(&mut core, 126.0, 138_100, 140_000);
+        core.pick_container(on.role(), Some("container:jug"));
+        let out = on.hold(&mut core, 126.0, 140_100, 142_000);
+        near(on.net(&out), -100.0, &format!("{on:?}"));
     }
 }
 
@@ -2197,5 +2172,212 @@ fn an_uncertain_zero_gives_an_open_none() {
             !matches!(stop, Some((StopReason::Weight, _))),
             "{what}: {stop:?}"
         );
+    }
+}
+
+// ── The review of #1360 ─────────────────────────────────────────────────────
+
+/// `raw` reached straight from `from`, or through a value in between.
+fn reach(on: On, core: &mut CremaCore, from: f32, raw: f32, via: bool, at: u64) {
+    let first = if via { f32::midpoint(from, raw) } else { raw };
+    on.hold(core, first, at, at);
+    on.hold(core, raw, at + 100, at + 1_900);
+}
+
+/// Finding 1: a tared 50 g tin comes off, a 42 g cup goes on, and the scale's
+/// own button is pressed half a second later. The cup is picked, 18 g go in:
+/// they weigh 18 g, not 26 g, whether the pick waits for the scale to rest or
+/// not.
+#[test]
+fn a_button_press_just_after_a_cup_goes_on_drops_the_zero() {
+    for on in On::BOTH {
+        for via in [false, true] {
+            for quick in [false, true] {
+                let mut core = on.core();
+                let cup = Container {
+                    usual_scale: UsualScale::Any,
+                    ..container("container:small", 42.0, ContainerShape::DoseCup, None)
+                };
+                core.set_containers(vec![cup]);
+                on.hold(&mut core, 0.0, 0, 1_200);
+                on.hold(&mut core, 50.0, 1_300, 3_000);
+                on.tare(&mut core);
+                on.hold(&mut core, 0.0, 3_100, 4_500);
+                on.hold(&mut core, -50.0, 4_600, 6_000);
+                on.hold(&mut core, -8.0, 6_100, 6_500);
+                if quick {
+                    let first = if via { -4.0 } else { 0.0 };
+                    on.hold(&mut core, first, 6_600, 6_600);
+                    on.hold(&mut core, 0.0, 6_700, 6_700);
+                } else {
+                    reach(on, &mut core, -8.0, 0.0, via, 6_600);
+                }
+                core.pick_container(on.role(), Some("container:small"));
+                on.hold(&mut core, 0.0, 8_600, 10_000);
+                let out = on.hold(&mut core, 18.0, 10_100, 12_000);
+                let shown = on.net(&out).unwrap_or(18.0);
+                assert!(
+                    (shown - 18.0).abs() < 0.3 || shown < 0.0,
+                    "{on:?} via {via} quick {quick}: {shown} g"
+                );
+                if on == On::Dose {
+                    assert_ne!(follow_dose(&out), Some(26.0), "via {via} quick {quick}");
+                }
+            }
+        }
+    }
+}
+
+/// Finding 2: the button on the empty pan at -180 g, then the 226 g jug with
+/// 100 g of milk, picked by hand. It holds 100 g, not 280 g.
+#[test]
+fn a_button_press_on_the_empty_pan_leaves_no_phantom_in_the_next_pick() {
+    for on in On::BOTH {
+        for via in [false, true] {
+            let mut core = on.glass_gone();
+            reach(on, &mut core, -180.0, 0.0, via, 130_100);
+            on.hold(&mut core, 326.0, 132_100, 134_000);
+            core.pick_container(on.role(), Some("container:jug"));
+            let out = on.hold(&mut core, 326.0, 134_100, 136_000);
+            near(on.net(&out), 100.0, &format!("{on:?} via {via}"));
+        }
+    }
+}
+
+/// Finding 3: a tare of an 8 g tray that the scale ignored, the tray lifted
+/// meanwhile: no offset is kept, so 18 g in a 42 g cup are 18 g.
+#[test]
+fn a_load_too_light_for_a_container_keeps_no_zero() {
+    for on in On::BOTH {
+        for via in [false, true] {
+            let mut core = on.core();
+            let cup = Container {
+                usual_scale: UsualScale::Any,
+                ..container("container:small", 42.0, ContainerShape::DoseCup, None)
+            };
+            core.set_containers(vec![cup]);
+            on.hold(&mut core, 0.0, 0, 1_200);
+            on.hold(&mut core, 8.0, 1_300, 3_000);
+            on.tare(&mut core);
+            reach(on, &mut core, 8.0, 0.0, via, 3_100);
+            on.hold(&mut core, 42.0, 5_100, 5_500);
+            core.pick_container(on.role(), Some("container:small"));
+            on.hold(&mut core, 42.0, 5_600, 7_000);
+            let out = on.hold(&mut core, 60.0, 7_100, 9_000);
+            near(on.net(&out), 18.0, &format!("{on:?} via {via}"));
+        }
+    }
+}
+
+/// The 226 g jug on the scale, reading 46 g after the 180 g glass's tare:
+/// recognised on the zero that outlived the glass, or within its two minutes.
+fn jug_at_46(on: On, kept: bool) -> (CremaCore, u64) {
+    if kept {
+        let mut core = on.glass_gone();
+        on.hold(&mut core, 46.0, 130_100, 132_000);
+        return (core, 132_100);
+    }
+    let mut core = on.core();
+    on.hold(&mut core, 0.0, 0, 1_200);
+    on.hold(&mut core, 180.0, 1_300, 2_800);
+    on.tare(&mut core);
+    on.hold(&mut core, 0.0, 2_900, 4_300);
+    on.hold(&mut core, -180.0, 4_400, 6_000);
+    on.hold(&mut core, 46.0, 6_100, 8_000);
+    (core, 8_100)
+}
+
+/// The scale's own button with the settled jug on: 100 g of milk after it is
+/// 100 g, straight to zero or through 23 g.
+#[test]
+fn a_button_press_under_a_settled_vessel_zeroes_what_it_settled_at() {
+    for on in On::BOTH {
+        for kept in [false, true] {
+            for via in [false, true] {
+                let (mut core, at) = jug_at_46(on, kept);
+                reach(on, &mut core, 46.0, 0.0, via, at);
+                let out = on.hold(&mut core, 100.0, at + 2_000, at + 4_000);
+                near(on.net(&out), 100.0, &format!("{on:?} {kept} {via}"));
+            }
+        }
+    }
+}
+
+/// Pressed before the load settled, nobody knows what was zeroed: the net
+/// goes, and nothing is on the scale until it's picked again.
+#[test]
+fn a_button_press_under_an_unsettled_vessel_ends_its_net() {
+    for on in On::BOTH {
+        for kept in [false, true] {
+            for via in [false, true] {
+                let (mut core, at) = jug_at_46(on, kept);
+                // Milk going in, still moving.
+                for (i, g) in [80.0, 120.0, 146.0].into_iter().enumerate() {
+                    let t = at + i as u64 * 100;
+                    on.hold(&mut core, g, t, t);
+                }
+                reach(on, &mut core, 146.0, 0.0, via, at + 300);
+                let what = format!("{on:?} {kept} {via}");
+                assert_eq!(core.active_vessel(on.role()), None, "{what}");
+                let out = on.hold(&mut core, 20.0, at + 2_300, at + 4_000);
+                assert_eq!(on.net(&out), None, "{what}");
+            }
+        }
+    }
+}
+
+/// A knock on a tared vessel isn't a re-zero: it keeps its net and its total.
+#[test]
+fn a_knock_on_a_tared_vessel_changes_nothing() {
+    for on in On::BOTH {
+        let mut core = on.core();
+        on.hold(&mut core, 0.0, 0, 1_200);
+        on.hold(&mut core, 180.0, 1_300, 2_800);
+        on.hold(&mut core, 280.0, 2_900, 4_400);
+        on.tare(&mut core);
+        on.hold(&mut core, 0.0, 4_500, 6_000);
+        on.hold(&mut core, 7.0, 6_100, 6_200);
+        on.hold(&mut core, 0.0, 6_300, 8_000);
+        let out = on.hold(&mut core, 20.0, 8_100, 10_000);
+        near(on.net(&out), 120.0, &format!("{on:?}"));
+        near(last_measure(&out).unwrap().vessel_total_g, 120.0, "total");
+    }
+}
+
+/// The re-zero rule never runs in a shot or hot water: the same readings that
+/// end the net at rest leave the vessel and its net as they were.
+#[test]
+fn an_unseen_zero_in_a_session_moves_no_net() {
+    for state in [4, 6] {
+        for settled in [true, false] {
+            let (mut core, at) = jug_at_46(On::Cup, true);
+            core.set_auto_tare(false);
+            core.on_notification(Source::De1State, &[2, 0], at);
+            core.on_notification(Source::De1State, &[state, 5], at + 50);
+            assert!(core.session.is_some(), "state {state}");
+            if !settled {
+                hold(&mut core, 146.0, at + 100, at + 400);
+            }
+            let out = hold(&mut core, 0.0, at + 500, at + 2_500);
+            assert!(vessel_changes(&out).is_empty(), "{state} {settled}");
+            near(On::Cup.net(&out), -46.0, "the jug's net, unmoved");
+        }
+    }
+}
+
+/// A tare Crema sent and saw land carries what the vessel holds, through 23 g
+/// or not, and its total stays known.
+#[test]
+fn a_tare_seen_landing_is_never_an_unseen_zero() {
+    for on in On::BOTH {
+        for via in [false, true] {
+            let (mut core, at) = jug_at_46(on, true);
+            on.hold(&mut core, 146.0, at, at + 1_900);
+            on.tare(&mut core);
+            reach(on, &mut core, 146.0, 0.0, via, at + 2_000);
+            let out = on.hold(&mut core, 20.0, at + 4_000, at + 6_000);
+            near(on.net(&out), 120.0, &format!("{on:?} via {via}"));
+            near(last_measure(&out).unwrap().vessel_total_g, 120.0, "total");
+        }
     }
 }
