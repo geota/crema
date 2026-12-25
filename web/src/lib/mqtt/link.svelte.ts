@@ -33,7 +33,7 @@ import {
 	mqttWill,
 	parseMqttCommand
 } from '#lib/wasm/de1_wasm.js';
-import { afterDropS, mqttLink, retryDelayS } from './link-constants.ts';
+import { afterDropS, mqttLink } from './link-constants.ts';
 import type {
 	MqttCompletedShot,
 	MqttCommand,
@@ -150,8 +150,6 @@ const realClock: MqttLinkClock = {
 const TICK_MS = 1000;
 /** CONNACK codes for a bad username or password, or not authorised (3.1.1: 4, 5; 5: 0x86, 0x87). */
 const AUTH_CODES = new Set([4, 5, 0x86, 0x87]);
-
-export { retryDelayS };
 
 function call<T>(fn: (json: string) => string, request: unknown): T {
 	return JSON.parse(fn(JSON.stringify(request))) as T;

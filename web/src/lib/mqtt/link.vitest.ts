@@ -7,7 +7,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs, type MqttPinnedProfile } from '#lib/core/crema-core.js';
-import { MqttLink, retryDelayS, type MqttClientLike, type MqttConnectOptions, type MqttLinkClock, type MqttLinkHost } from './link.svelte.ts';
+import { MqttLink, type MqttClientLike, type MqttConnectOptions, type MqttLinkClock, type MqttLinkHost } from './link.svelte.ts';
+import { afterDropS } from './link-constants.ts';
 import { DEFAULT_PUBLISH } from './settings.svelte.ts';
 
 const ID = 'de1_test';
@@ -243,7 +244,7 @@ describe('MqttLink', () => {
 	});
 
 	it('retries from 2 s, doubling to 60 s', async () => {
-		expect([0, 1, 2, 3, 4, 5, 6, 20].map(retryDelayS)).toEqual([2, 4, 8, 16, 32, 60, 60, 60]);
+		expect([0, 1, 2, 3, 4, 5, 6, 20].map((n) => afterDropS(null, false, n))).toEqual([2, 4, 8, 16, 32, 60, 60, 60]);
 		await connected(r);
 		r.clients[0].emit('close');
 		expect(r.link.status).toMatchObject({ kind: 'retrying', reason: 'unreachable', inS: 2 });

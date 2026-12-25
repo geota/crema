@@ -3,7 +3,7 @@
  * MQTT links keep to, from the core (#652: one copy, in `de1_mqtt`).
  */
 import type { MqttLinkConstants } from '#lib/core/crema-core.js';
-import { mqttAfterDrop, mqttLinkConstants, mqttRetryDelayS } from '#lib/wasm/de1_wasm.js';
+import { mqttAfterDrop, mqttLinkConstants } from '#lib/wasm/de1_wasm.js';
 
 let cached: MqttLinkConstants | null = null;
 
@@ -11,11 +11,6 @@ let cached: MqttLinkConstants | null = null;
 export function mqttLink(): MqttLinkConstants {
 	cached ??= JSON.parse(mqttLinkConstants()) as MqttLinkConstants;
 	return cached;
-}
-
-/** Seconds before the next connect after `attempt` failed tries in a row (0: the first retry). */
-export function retryDelayS(attempt: number): number {
-	return mqttRetryDelayS(Math.max(0, Math.min(attempt, 0xffff_ffff)));
 }
 
 /**
