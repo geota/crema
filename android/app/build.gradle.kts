@@ -359,7 +359,7 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
 
-    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
@@ -449,7 +449,7 @@ dependencies {
     // Server + client sessions are both `WebSocketSession`, so ONE
     // `KtorWsFrameLink` backs both. The same framed protocol later serves the
     // PWA (M4) and a cloud relay (M5); the JSON frames ride as WS text.
-    val ktor = "3.6.2"
+    val ktor = "3.6.3"
     implementation("io.ktor:ktor-server-core:$ktor")
     implementation("io.ktor:ktor-server-cio:$ktor")
     implementation("io.ktor:ktor-server-websockets:$ktor")
@@ -489,9 +489,9 @@ dependencies {
     // Netty's MQTT codec (#827), on the Netty version HiveMQ's client pulls:
     // a small broker in the test JVM reads exactly what the adapter sends
     // (MQTT 5 CONNECT, the will, Retain Handling 2, the DISCONNECT reason).
-    testImplementation("io.netty:netty-codec-mqtt:4.1.140.Final")
+    testImplementation("io.netty:netty-codec-mqtt:4.2.22.Final")
     // TLS for that broker (#827); the client already ships it.
-    testImplementation("io.netty:netty-handler:4.1.140.Final")
+    testImplementation("io.netty:netty-handler:4.2.22.Final")
     // The desktop JNA jar (same version as the @aar above) carries the host
     // libjnidispatch, so JVM tests can load the HOST build of the Rust core
     // (cargoBuildHostCore below) — MainUiState's defaults and MainViewModel
