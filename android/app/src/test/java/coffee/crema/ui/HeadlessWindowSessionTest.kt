@@ -474,6 +474,8 @@ class HeadlessWindowSessionTest {
         VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
         val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
         assertEquals("a", shot.bean?.beanId)
+        VmHarness.idleUntil("the shot to land") { !VmHarness.library(vm).historyStoreForTest.bagsWait() }
+        VmHarness.idle()
         assertTrue(VmHarness.ownState(vm).beans.single().remaining!! < 200f, "the bag is debited")
         assertEquals(listOf(shot.id), offered, "offered for upload")
         assertEquals(HeadlessWindow.Phase.Awake, vm.windowForTest.phase)

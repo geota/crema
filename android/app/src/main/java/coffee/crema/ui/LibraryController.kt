@@ -3982,7 +3982,8 @@ class LibraryController(
 
     /** Someone typed a weight: only what they changed is set, on what the bag holds by then. */
     private fun setTypedWeight(edit: BagWeightEdit) {
-        scope.launch {
+        // Asked for before returning, so a shot recorded next comes off it.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             when (historyStore.setBags(listOf(edit))) {
                 BagsSet.DONE -> Unit
                 BagsSet.SAVING -> notify("Still saving a shot. Try again in a moment.")

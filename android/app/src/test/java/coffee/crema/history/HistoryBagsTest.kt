@@ -77,6 +77,7 @@ class HistoryBagsTest {
         HistoryStore.faults.clear()
         HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
         HistoryRowUpgrade.duringForTest = null
+        HistoryAuthority.afterUpsert = { _, _ -> }
         journal.delete()
         runBlocking { stores.forEach { it.closeForTest() } }
         SafeFile.resetForTest()
@@ -294,6 +295,25 @@ class HistoryBagsTest {
 
         library.loaded = false
         assertEquals(BagsSet.UNAVAILABLE, boot(library).setBags(listOf(BagWeightEdit(A, remaining = 1f))))
+    }
+
+    /** One made after the weight was typed is measured with it, however soon the store gets to either. */
+    @Test fun `a shot made right after a typed weight comes off it`() = runBlocking<Unit> {
+        val library = library()
+        val s = boot(library)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        coroutineScope {
+            // The store is in the middle of another write.
+            HistoryAuthority.afterUpsert = { _, _ -> gate.await() }
+            val busy = async(start = CoroutineStart.UNDISPATCHED) { s.save(listOf(shot("shot:busy", B))) }
+            val typed = async(start = CoroutineStart.UNDISPATCHED) { s.setBags(listOf(BagWeightEdit(A, remaining = 50f))) }
+            val made = async(start = CoroutineStart.UNDISPATCHED) { s.save(listOf(shot(NEW))) }
+            gate.countDown()
+            assertTrue(busy.await())
+            assertEquals(BagsSet.DONE, typed.await())
+            assertTrue(made.await())
+        }
+        assertEquals(32f, library.weights[A])
     }
 
     @Test fun `a bag new to the library is there for its first shot, and one deleted goes`() = runBlocking<Unit> {

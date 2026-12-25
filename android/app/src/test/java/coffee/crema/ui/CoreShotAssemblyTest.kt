@@ -132,9 +132,12 @@ class CoreShotAssemblyTest {
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.library(vm).assembling = { vm.library().updateBean(bag.id, "") { it.copy(remaining = 150f) } }
         pour(vm, 48)
-        recorded(vm, 0)
-        val left = vm.ui.value.beans.single().remaining!!
-        assertTrue(left <= 150f, "left $left: the shot debited the 200 g it read")
+        val shot = recorded(vm, 0)
+        VmHarness.idleUntil("the shot to land") { !vm.library().historyStoreForTest.bagsWait() }
+        VmHarness.idle()
+        val took = VmHarness.rows(vm).single { it.id == shot.id }.bagDebitG!!
+        assertTrue(took > 0f)
+        assertEquals(150f - took, vm.ui.value.beans.single().remaining, "the shot comes off the weight typed before it")
     }
 
     private fun MainViewModel.library() = VmHarness.library(this)

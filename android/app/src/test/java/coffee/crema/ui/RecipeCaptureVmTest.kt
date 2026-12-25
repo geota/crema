@@ -311,6 +311,7 @@ class RecipeCaptureVmTest {
             throw IOException("synthetic library flush failure")
         } }
         controller.updateBean(bagId, "") { it.copy(name = "Admitted bag", remaining = 33f) }
+        VmHarness.idleUntil("the store to set the weight") { remaining(vm) == 33f }
         VmHarness.onMain("checkpoint") { controller.recipeCheckpoint(1, 100_001) }
         waitWork(controller)
         assertTrue(controller.recipeLibraryBlockedForTest)

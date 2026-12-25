@@ -1514,9 +1514,9 @@ class HistoryStore(
         bagLibrary?.changesLanded(changes)
     }
 
-    /** Memory's rows that wait to take from a bag, written now. */
-    private fun landTakers(): Boolean {
-        val rows = latest.values.filter { it.debitNow != null && it.id !in deleting }
+    /** Memory's rows that wait to take from a bag, written now; [only] these. */
+    private fun landTakers(only: Set<String>? = null): Boolean {
+        val rows = latest.values.filter { it.debitNow != null && it.id !in deleting && (only == null || it.id in only) }
         return rows.isEmpty() || upsertLocked(rows)
     }
 
@@ -1545,15 +1545,24 @@ class HistoryStore(
         }
     }
 
-    /** Weights someone set. A shot still to be written would come off them later, so it goes first or they aren't set. */
-    internal suspend fun setBags(edits: List<BagWeightEdit>): BagsSet = lockedOnIo {
+    /**
+     * Weights someone set. A shot that waits already would come off them
+     * later, so it goes first or they aren't set. One made since comes off
+     * them, as it should.
+     */
+    internal suspend fun setBags(edits: List<BagWeightEdit>): BagsSet {
+        val ahead = latest.values.filter { it.debitNow != null }.mapTo(HashSet()) { it.id }
+        return lockedOnIo { setBagsLocked(edits, ahead) }
+    }
+
+    private suspend fun setBagsLocked(edits: List<BagWeightEdit>, ahead: Set<String>): BagsSet {
         ensureOpenLocked()
-        val a = auth?.takeIf { mode == Mode.AUTH && !tooNew } ?: return@lockedOnIo BagsSet.UNAVAILABLE
-        if (recipeBacklog()) return@lockedOnIo BagsSet.SAVING
-        if (!bagsReady(a)) return@lockedOnIo BagsSet.UNAVAILABLE
+        val a = auth?.takeIf { mode == Mode.AUTH && !tooNew } ?: return BagsSet.UNAVAILABLE
+        if (recipeBacklog()) return BagsSet.SAVING
+        if (!bagsReady(a)) return BagsSet.UNAVAILABLE
         landWaitingLines(a)
-        if (waitForBags.isNotEmpty() || !landTakers()) return@lockedOnIo BagsSet.SAVING
-        try {
+        if (waitForBags.isNotEmpty() || !landTakers(ahead)) return BagsSet.SAVING
+        return try {
             landBagChanges(a, left = false)
             a.source.lock.withThreadLock { a.bags.set(edits) }
             bagsMoved(a, emptyList())
