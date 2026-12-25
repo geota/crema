@@ -11,8 +11,6 @@
 	 *   the pending journal; Try again opens it again.
 	 * - **unsaved**: a shot's curve couldn't be written (storage full). It's
 	 *   in memory and goes with each later save; Download keeps a copy now.
-	 * - **moved**: this tab ran on the old copy and another tab moved the
-	 *   history; it no longer writes, and must reload.
 	 * - **nearly full** (95% of the browser's quota): stays while it lasts,
 	 *   with Back up and Free up space (#310 P6w).
 	 * - **getting full** (80%): one notice with the same, until dismissed;
@@ -79,8 +77,7 @@
 		busy = true;
 		try {
 			const result = await what();
-			if (result === 'reopened') toast.info('Another tab had already brought your shot history back. Nothing was changed.');
-			else if (history.health === 'ok') {
+			if (result && history.health === 'ok') {
 				toast.success(done);
 				// Curves the archive held damaged: said, never used (#420 FC-N5).
 				const lost = history.lastRecovery?.notRestored ?? 0;
@@ -114,8 +111,7 @@
 		});
 		if (!ok) return;
 		const result = await run(() => history.startEmpty(), 'Choose a backup to restore.');
-		// Another tab's recovery is the history now: nothing to restore into.
-		if (result !== 'reopened' && history.health === 'ok') void goto('/settings#sharing');
+		if (result && history.health === 'ok') void goto('/settings#sharing');
 	}
 
 	/** What the curve archive holds, as far as this browser allows one (#420 FC-N3). */
@@ -187,14 +183,6 @@
 		<button type="button" class="hs-btn" disabled={busy} onclick={() => void run(() => history.retryOpen(), 'Shot history is back.')}>
 			Try again
 		</button>
-	</div>
-{:else if history.movedElsewhere}
-	<div class="hs-strip" role="alert">
-		<Icon cls="ph ph-warning-circle" aria-hidden="true" />
-		<span class="hs-label">
-			Your shot history moved to its new storage in another tab. Reload this tab to keep saving here.
-		</span>
-		<button type="button" class="hs-btn" onclick={() => location.reload()}>Reload</button>
 	</div>
 {:else if history.unsavedShots.length > 0}
 	<div class="hs-strip" role="alert">

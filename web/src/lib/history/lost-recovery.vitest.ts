@@ -236,9 +236,8 @@ describe('a pulled curve not yet written survives the loss (S2)', () => {
 		a.backfillTelemetry(stub.id, realSamples(6, 3), 30_000);
 		await a.flushed();
 		expect(a.unsavedShots).toContain(stub.id);
-		// Every kept shot is pushed out, and the rows read again.
+		// Every kept shot is pushed out.
 		for (const s of others) await a.loadShot(s.id);
-		await a.reloadRows();
 		expect((await a.loadShot(stub.id))!.record.samples).toHaveLength(6);
 		// Space comes back; the next save takes it.
 		full = false;

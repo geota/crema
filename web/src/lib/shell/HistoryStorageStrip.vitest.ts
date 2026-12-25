@@ -80,7 +80,7 @@ const button = (target: HTMLElement, text: string) =>
 	[...target.querySelectorAll('button')].find((b) => b.textContent?.includes(text));
 
 describe('the lost banner', () => {
-	it('Restore a backup doesn’t open Settings when another tab had already recovered (N3)', async () => {
+	it('Restore a backup doesn’t open Settings, or clear anything, when the history is there again (N3)', async () => {
 		await writeOldCopy([realShot(0, realSamples(4)), realShot(1, realSamples(4))]);
 		await boot();
 		await deleteHistoryDb();
@@ -88,14 +88,14 @@ describe('the lost banner', () => {
 		const b = await boot();
 		const target = show(b);
 		expect(button(target, 'Restore a backup')).toBeDefined();
-		// A recovers; B never hears of it.
+		// The store holds a history again; this page doesn't know.
 		expect(await a.recoverOldCopy()).toBe(true);
 		button(target, 'Restore a backup')!.click();
-		await until(() => b.health === 'ok');
+		await until(() => b.storageError?.includes('Reload') === true);
 		await tick();
 		await new Promise((r) => setTimeout(r, 10));
 		expect(goto).not.toHaveBeenCalled();
-		expect(p3RowsOf(b).raw).toHaveLength(2);
+		expect(p3RowsOf(await boot()).raw).toHaveLength(2);
 	});
 
 	it('Restore a backup opens Settings once the history starts empty', async () => {
