@@ -252,6 +252,14 @@ fn runs(core: &CremaCore) -> Vec<String> {
     ]
 }
 
+/// The shell sends the saved profile again: what the cup runs is worked out
+/// anew, and nothing is uploaded.
+fn re_sent(core: &mut CremaCore, profile: &CremaProfile, what: &str) {
+    let at = core.clock + ms(10);
+    let out = core.set_desired_profile_settling(Some(profile), &CupChanges::default(), at, false);
+    assert_eq!(uploads(&out), 0, "{what}");
+}
+
 /// The rule: neither Save nor its Undo changes what this cup runs, in any
 /// phase, and neither sends anything.
 #[test]
@@ -369,11 +377,14 @@ fn a_save_and_its_undo_change_nothing_this_cup_runs() {
             uploads(&core.on_tick(t))
         };
         assert_eq!(tick(&mut core), 0, "{at}: saved");
+        re_sent(&mut core, &a, at);
+        assert_eq!(runs(&core), before, "{at}: saved, worked out anew");
         let out = tell(&mut core, &stored, &plan, true);
         assert_eq!(runs(&core), before, "{at}: undone");
         assert!(out.commands.is_empty(), "{at}: {:?}", out.commands);
         assert_eq!(tick(&mut core), 0, "{at}: undone");
-        assert_eq!(runs(&core), before, "{at}: undone, and a tick");
+        re_sent(&mut core, &a, at);
+        assert_eq!(runs(&core), before, "{at}: undone, worked out anew");
     }
 }
 
@@ -405,7 +416,20 @@ fn a_late_undo_leaves_this_cup_as_it_is() {
         let before = runs(&core);
         let out = tell(&mut core, &stored, &plan, true);
         assert_eq!(runs(&core), before, "{shot_began}");
+        let resent = core.set_desired_profile_settling(
+            Some(&profile("profile:a")),
+            &CupChanges::default(),
+            core.clock + ms(10),
+            true,
+        );
+        assert!(resent.commands.is_empty());
+        assert_eq!(runs(&core), before, "{shot_began}: worked out anew");
         assert_eq!(stop_g(&core), 40.0);
+        let set_here = CupChanges {
+            brew_temp: (!shot_began).then_some(94.3),
+            ..CupChanges::default()
+        };
+        assert_eq!(core.user_session.cup.changes, set_here);
         assert!(out.commands.is_empty());
         let end = if shot_began { 17_000 } else { 30_000 };
         if !shot_began {
@@ -550,6 +574,11 @@ fn a_weighed_dose_is_not_saved_and_a_typed_one_stays() {
     set(&mut core, CupField::Dose, 19.0);
     let _ = save(&mut core, &stored);
     assert_eq!(dose(&core), 19.0);
+    let shows = |core: &CremaCore| core.resolved_cup(&BrewDefaults::default()).dose.value;
+    assert_eq!(shows(&core), 19.0);
+    // Beans weighed since are newer.
+    weigh(&mut core, 18.7, 9_000);
+    assert_eq!((dose(&core), shows(&core)), (18.7, 18.7));
 }
 
 /// A built-in recipe can't be edited: Save does what it does without one.
@@ -573,6 +602,31 @@ fn a_built_in_recipe_takes_no_save() {
     set(&mut core, CupField::Yield, 40.0);
     assert_eq!(stop_g(&core), 40.0);
     assert_eq!(core.recipe_quick_save(&stored), None);
+}
+
+/// Parked and armed again it is the same cup, and it runs on as saved.
+#[test]
+fn a_parked_cup_armed_again_keeps_the_values() {
+    let (mut core, stored) = one_shot();
+    set(&mut core, CupField::Yield, 40.0);
+    let edited = doc(json!([shot(STEP, "profile:a", 45.0), water()]));
+    let (recipe, ..) = save(&mut core, &edited);
+    let again = |core: &mut CremaCore| {
+        let at = now(crate::duration_to_ms(core.clock) + 500);
+        core.change_recipe_run(|run| run.arm_again(at));
+        let _ = core.on_tick(at.mono_ms);
+        core.user_session.recipe_run.as_ref().unwrap().doc().clone()
+    };
+    let _ = core.on_notification(Source::De1State, &[0, 0], 3_000);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
+    assert_eq!(phase(&core), RunPhase::Parked);
+    assert_eq!(again(&mut core), stored);
+    re_sent(&mut core, &profile("profile:a"), "armed again");
+    assert_eq!(stop_g(&core), 40.0);
+    // The next cup is the saved recipe all the same.
+    let _ = pull(&mut core, 5_000);
+    let run = core.user_session.recipe_run.as_ref().unwrap();
+    assert_eq!(run.doc(), &recipe);
 }
 
 /// A restart after the Save, mid-cup: this cup and the next as saved.

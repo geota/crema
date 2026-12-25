@@ -1156,3 +1156,39 @@ fn undo_makes_the_milk_this_cups_again() {
     let _ = try_set(&mut core, STEP, None).unwrap();
     assert_eq!(wanted(&core).0, 29.0);
 }
+
+/// Save changes neither the time nor which of a weigh and a value is newer.
+#[test]
+fn a_saved_value_keeps_its_order_against_a_weigh() {
+    let steps = json!([by_milk(), pour()]);
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &steps);
+    let _ = weigh(&mut core, 200.0, 1_000);
+    let _ = set(&mut core, SteamSetTo::MilkG(150.0));
+    let _ = save(&mut core, &steps);
+    assert_eq!(wanted(&core).0, 34.0);
+    let _ = hold(&mut core, JUG_G + 200.3, 6_000, 8_000);
+    assert_eq!(wanted(&core).0, 34.0, "the jug still standing there");
+    let _ = hold(&mut core, JUG_G + 160.3, 8_100, 10_000);
+    assert_eq!(wanted(&core).0, 36.0, "weighed since");
+}
+
+/// The Undo makes the value this cup's own again, unless its steam runs.
+#[test]
+fn an_undone_save_during_steam_leaves_the_step() {
+    let steps = json!([for_a_time(STEP, 12.0), pour()]);
+    for steaming in [false, true] {
+        let mut core = ready();
+        arm(&mut core, "recipe:example", &steps);
+        let _ = set(&mut core, SteamSetTo::SteamS(20.0));
+        let (_, plan) = save(&mut core, &steps);
+        assert_eq!((wanted(&core).0, step_view(&core).set_s), (20.0, None));
+        if steaming {
+            let _ = state(&mut core, 5, 7, 5_000);
+        }
+        tell(&mut core, &recipe(&steps), &plan, true);
+        assert_eq!(wanted(&core).0, 20.0);
+        let own = (!steaming).then_some(20.0);
+        assert_eq!(step_view(&core).set_s, own, "{steaming}");
+    }
+}
