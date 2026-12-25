@@ -22,6 +22,9 @@
 	 *   again (`#lib/backup/reminder.svelte.js`).
 	 *
 	 * While anything is unsaved, closing the tab asks first.
+	 *
+	 * `restart` is the failed start's (#1343): nothing runs there, so once the
+	 * history is back Crema starts again, on `to` when given.
 	 */
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
@@ -38,6 +41,8 @@
 	import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 	import { recipeChangesHeld } from '#lib/history-db/recipe-capture.js';
 	import { getBackupReminder } from '#lib/backup/reminder.svelte.js';
+
+	let { restart }: { restart?: (to?: string) => void } = $props();
 
 	const history = getHistoryStore();
 	const watch = getStorageWatch();
@@ -76,7 +81,7 @@
 
 	const dateOf = (ms: number) => (ms > 0 ? new Date(ms).toLocaleDateString() : 'an earlier day');
 
-	async function run(what: () => Promise<unknown>, done: string): Promise<unknown> {
+	async function run(what: () => Promise<unknown>, done: string, to?: string): Promise<unknown> {
 		if (busy) return false;
 		busy = true;
 		try {
@@ -86,11 +91,12 @@
 				// Curves the archive held damaged: said, never used (#420 FC-N5).
 				const lost = history.lastRecovery?.notRestored ?? 0;
 				if (lost > 0) {
-					toast.error(
-						`${lost === 1 ? 'One shot’s curve' : `${lost} shots’ curves`} couldn’t be restored: ${lost === 1 ? 'its archive file was' : 'their archive files were'} damaged. Those shots keep their rows without a curve.`,
-						10000
-					);
+					const message = `${lost === 1 ? 'One shot’s curve' : `${lost} shots’ curves`} couldn’t be restored: ${lost === 1 ? 'its archive file was' : 'their archive files were'} damaged. Those shots keep their rows without a curve.`;
+					// A restart takes a toast down before anyone reads it.
+					if (restart) await confirmDialog({ title: 'Some curves are missing', message, confirmLabel: 'Continue' });
+					else toast.error(message, 10000);
 				}
+				restart?.(to);
 			}
 			else toast.error(history.storageError ?? 'That didn’t work. Try another way.');
 			return result;
@@ -114,8 +120,8 @@
 			confirmLabel: 'Continue'
 		});
 		if (!ok) return;
-		const result = await run(() => history.startEmpty(), 'Choose a backup to restore.');
-		if (result && history.health === 'ok') void goto('/settings#sharing');
+		const result = await run(() => history.startEmpty(), 'Choose a backup to restore.', '/settings#sharing');
+		if (result && history.health === 'ok' && !restart) void goto('/settings#sharing');
 	}
 
 	/** What the curve archive holds, as far as this browser allows one (#420 FC-N3). */
