@@ -32,7 +32,7 @@
     "@types/web-bluetooth": "^0.0.22",
     "@vite-pwa/sveltekit": "2.0.6",
     "fake-indexeddb": "6.2.9",
-    "jsdom": "^31.3.0",
+    "jsdom": "31.2.0",
     "magicast": "^0.5.5",
     "openapi-typescript": "^7.13.0",
     "subset-font": "^2.10.0",

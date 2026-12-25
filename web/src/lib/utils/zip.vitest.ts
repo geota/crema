@@ -27,14 +27,18 @@ describe('writeZip', () => {
 		const text = strToU8('x'.repeat(4096));
 		const zip = await writeZip({ 'crema.jsonl': text, 'images/bean:a': photo }, new Set(['images/bean:a']));
 		const headers = localHeaders(zip);
-		expect(headers.map((h) => [h.name, h.method])).toEqual([
-			['crema.jsonl', 8],
-			['images/bean:a', 0]
-		]);
+		// fflate writes an entry when it is ready, so their order in the file is
+		// not ours; the directory's order is, and readers go by the names.
+		expect(Object.fromEntries(headers.map((h) => [h.name, h.method]))).toEqual({
+			'crema.jsonl': 8,
+			'images/bean:a': 0
+		});
+		expect(headers).toHaveLength(2);
 		// Sizes in the header, no data descriptor: Android's ZipInputStream
 		// refuses a stored entry with one.
 		expect(headers.every((h) => (h.flags & 0x08) === 0)).toBe(true);
 		const back = unzipSync(zip);
+		expect(Object.keys(back)).toEqual(['crema.jsonl', 'images/bean:a']);
 		// Compared as plain arrays: jsdom's Uint8Array isn't fflate's.
 		expect(Array.from(back['images/bean:a'])).toEqual(Array.from(photo));
 		expect(Array.from(back['crema.jsonl'])).toEqual(Array.from(text));

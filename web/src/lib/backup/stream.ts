@@ -19,7 +19,7 @@
  * and stops on an abort, leaving nothing behind.
  */
 
-import { Zip, ZipDeflate } from 'fflate';
+import { Zip, ZipDeflate, type ZipInputFile } from 'fflate';
 import type { LockManagerLike } from '#lib/restore/tab-safety.js';
 import { backupPrelude, backupShotLine, backupTail } from '#lib/wasm/de1_wasm.js';
 import { BACKUP_TEMP_PREFIX, backupTempLock } from './temp-names';
@@ -342,6 +342,20 @@ function shotId(row: unknown): string | null {
 	return typeof id === 'string' ? id : null;
 }
 
+/**
+ * A streamed, deflated entry whose directory record says, as its header does,
+ * that a data descriptor follows it (general-purpose flag bit 3). fflate 0.8.4
+ * leaves that bit out of the directory (101arrowz/fflate#325), and then the
+ * restore's search for an earlier directory (#413) refuses the zip. `flag` is
+ * written to both, a bit higher.
+ */
+export function streamedEntry(name: string, level: 0 | 1 | 6): ZipDeflate {
+	const entry = new ZipDeflate(name, { level });
+	const file: ZipInputFile = entry;
+	file.flag = entry.flag | 4;
+	return entry;
+}
+
 /** Build the zip. Throws {@link BackupCancelled} or {@link BackupTooLarge}, keeping nothing. */
 export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptions = {}): Promise<StreamedBackup> {
 	const limits = opts.limits ?? BACKUP_LIMITS;
@@ -411,7 +425,7 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 		) as { jsonl: string; omitted: { kind: string; index: number; id: string | null }[] };
 
 		const jsonlMember = archiveLayout().backupJsonlMember;
-		const jsonl = new ZipDeflate(jsonlMember, { level: 6 });
+		const jsonl = streamedEntry(jsonlMember, 6);
 		zip.add(jsonl);
 		// The reader's rules for the entries, so nothing written here is refused there.
 		const budget = new EntryBudget(limits);
@@ -474,7 +488,7 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 			if (over) throw tooLarge(over);
 			// Deflated, not stored: a stored entry with a data descriptor, which a
 			// streamed entry always has, is refused by Android's ZipInputStream.
-			const photo = new ZipDeflate(photoMember(beanId), { level: 1 });
+			const photo = streamedEntry(photoMember(beanId), 1);
 			zip.add(photo);
 			photo.push(bytes, true);
 			await flush();

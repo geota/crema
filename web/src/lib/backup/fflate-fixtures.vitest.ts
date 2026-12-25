@@ -1,7 +1,7 @@
 /**
  * The two fflate-written zips the Android reader is tested on (#395,
  * REVIEW-395): `zipSync`, with sizes in the local header, and `Zip` with
- * `ZipDeflate`, the streamed export's shape (data descriptors). The photo comes
+ * `streamedEntry`, the streamed export's shape (data descriptors). The photo comes
  * first and holds all three zip signatures, stored, so they show in its
  * compressed bytes; it's the Android fixture's photo.
  *
@@ -14,7 +14,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { Zip, ZipDeflate, unzipSync, zipSync } from 'fflate';
+import { Zip, unzipSync, zipSync } from 'fflate';
+import { streamedEntry } from './stream';
 
 const DIR = resolve(process.cwd(), '../core/de1-domain/tests/fixtures/backup');
 const PHOTO = 'images/bean:android-1';
@@ -56,7 +57,7 @@ function buildZipDeflate(): Uint8Array {
 		[PHOTO, photo(), 0],
 		['backup.jsonl', jsonl(), 6]
 	] as const) {
-		const entry = new ZipDeflate(name, { level });
+		const entry = streamedEntry(name, level);
 		entry.mtime = mtime;
 		zip.add(entry);
 		entry.push(bytes, true);
