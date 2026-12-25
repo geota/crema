@@ -197,7 +197,8 @@ class HistoryStore(
     /** `history.db` while the rows are in it this session ([Mode.AUTH]). */
     @Volatile private var auth: HistoryAuthority? = null
 
-    /** The marker says `done`: the rows are `history.db`'s, and `shots.db` is the old copy, never written. */
+    /** The marker says `done`: the rows are `history.db`'s, and `shots.db` is the old copy, never written.
+     *  Also while that can't be told ([mayBeOnHistoryDb]), with nothing open. */
     @Volatile private var onStage2 = false
 
     /** The open found `history.db` written by a newer build (`min_reader_v` or `min_writer_v` above ours): "update the app". */
@@ -473,7 +474,21 @@ class HistoryStore(
         Mode.SQL -> sqlLoad()
         Mode.AUTH -> authLoad()
         Mode.LEGACY -> HistoryLoad(legacyLoad(), 0, health)
-        else -> HistoryLoad(emptyList(), 0, health)
+        else -> {
+            // Not while the row upgrade holds the file: it opens in a moment.
+            if (health == HistoryHealth.UNAVAILABLE || health == HistoryHealth.LOST) showJournal()
+            HistoryLoad(emptyList(), 0, health)
+        }
+    }
+
+    /** Shots an earlier session journaled while the store was out of reach: in memory, so History shows them until it opens. */
+    private fun showJournal() {
+        for (id in adoptJournal(emptySet())) {
+            // On disk already: a save here journals only what changes from now.
+            latest[id]?.let { seen[id] = it }
+            staged[id]?.let { journaledStage[id] = it }
+        }
+        bumpVersion()
     }
 
     /** [block], and if anything unforeseen goes wrong, an unavailable store rather than a crash at every launch. */
@@ -537,11 +552,15 @@ class HistoryStore(
                 // Which file is the truth can't be told now: neither store is opened, so neither is
                 // written, and nothing is persisted (REVIEW-475 N3).
                 is Stage2State.Unreadable -> {
+                    onStage2 = mayBeOnHistoryDb(s)
                     tooNew = s.tooNew
                     unavailable(s.error)
                     return
                 }
-                is Stage2State.NotDone -> stage2Marker = s.marker
+                is Stage2State.NotDone -> {
+                    onStage2 = false
+                    stage2Marker = s.marker
+                }
             }
         }
         when (val read = readMarkerOutcome()) {
@@ -1469,7 +1488,16 @@ class HistoryStore(
      * Else the library holds them, as before stage 2.
      */
     val holdsBags: Boolean
-        get() = bagLibrary != null && (onStage2 || mode == Mode.UNOPENED && stage2Enabled && !legacyOnlyForTest && stage2.state() is Stage2State.Done)
+        get() = bagLibrary != null && (onStage2 || mode == Mode.UNOPENED && stage2Enabled && !legacyOnlyForTest && mayBeOnHistoryDb(stage2.state()))
+
+    /**
+     * Whether the truth is `history.db`, or can't be told while a file of its
+     * is there: then what a shot takes waits with the shot in stage 2's
+     * journal. Taken from the library's copy, it would be lost once
+     * `history.db` opens and its own weights replace that copy.
+     */
+    private fun mayBeOnHistoryDb(s: Stage2State): Boolean =
+        s is Stage2State.Done || s is Stage2State.Unreadable && stage2.generationsNamed().isNotEmpty()
 
     /** The library and [a] agree on the bags, once each time the file is opened, before anything takes. False: not now, and what takes waits. */
     private fun reconcileBags(a: HistoryAuthority): Boolean {
@@ -2447,6 +2475,18 @@ class HistoryStore(
     }
 
     /**
+     * Rows memory held before a load ([session]) that it brought back as
+     * another version: memory's goes in again, and those are returned. Not one
+     * with an edit still waiting: that one is newer than [session], and stays.
+     * The summary isn't compared, and the write keeps the stored one.
+     */
+    fun keepNewer(session: List<ShotRow>): List<ShotRow> = synchronized(edits) {
+        session.filter { m ->
+            !latest.containsKey(m.id) && m.id !in deleting && stored[m.id]?.let { it != m.copy(summary = it.summary) } == true
+        }.also(::accept)
+    }
+
+    /**
      * An edit of the whole list, for what works on it as a list (the legacy
      * backend's cap, a merge of many rows): [edit] gets the rows as they
      * stand ([rows]) and returns the list they become. Rows it adds or
@@ -2514,7 +2554,8 @@ class HistoryStore(
      * edit of keeps that one, which is newer. A row whose last line deletes
      * it has no edit waiting. [profiled]: the rows stored with a profile.
      */
-    private fun adoptJournal(profiled: Set<String>) {
+    private fun adoptJournal(profiled: Set<String>): Set<String> {
+        val adopted = HashSet<String>()
         for (c in JournalChange.of(journalEntries())) {
             c.debit?.let { d ->
                 owed.putIfAbsent(d.shotId, d)
@@ -2536,8 +2577,10 @@ class HistoryStore(
             if (samples.isNotEmpty() || shot.profile != null || shot.brewSeries != null) staged.putIfAbsent(id, shot)
             val row = shot.toRow(summaryFor(shot))
             latest.putIfAbsent(id, row)
+            adopted += id
             if (rowsRefusal(listOf(id)) != null) behindRecipe[id] = java.util.Optional.of(row)
         }
+        return adopted
     }
 
     /** [latest]'s entries a load found as the store now holds them: nothing more to land. */

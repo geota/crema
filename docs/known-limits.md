@@ -115,6 +115,9 @@ that issue and in #965, #1015 and #1017.
   unattended sleep enforcement (#1015).
 - **A sleep Crema sends by itself** isn't checked again just before it goes, so
   one still queued could reach the DE1 after a flow has started (#1029).
+- **Android, a Stop behind an unanswered read:** a Stop goes ahead of waiting
+  writes, but not of a read already sent to the DE1. If the DE1 doesn't answer
+  that read, the Stop waits for it, up to 3 seconds (#1438).
 - **Android, a wake sent just as the connection drops:** with no app open, the
   background service and its notification can stay up to ten minutes longer than
   needed. Nothing is sent to the DE1 in that time (#1352).
