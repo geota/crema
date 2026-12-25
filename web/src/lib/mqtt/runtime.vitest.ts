@@ -343,6 +343,26 @@ describe('MqttRuntime', () => {
 		expect(clients.at(-1)!.lastState('1234')).toMatchObject({ last_shot: { ended_at: new Date(first).toISOString() } });
 	});
 
+	it('takes its entities out of Home Assistant on erase, and stays off the broker', async () => {
+		const c = await linked(1);
+		const configs = () => c.published.filter((p) => p.topic.startsWith('homeassistant/'));
+		expect(configs().at(-1)?.payload).not.toBe('');
+		await runtime.erase();
+		expect(configs().at(-1)?.payload).toBe('');
+		expect(c.ended).toBe(true);
+		settings.set({ topicPrefix: 'other' } as never);
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(clients).toHaveLength(1);
+	});
+
+	it('erases at once while the broker is away', async () => {
+		const c = await linked(1);
+		c.emit('close');
+		await runtime.erase();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(clients).toHaveLength(1);
+	});
+
 	it('keeps the last id for availability while no DE1 is connected', async () => {
 		const c = await linked(1);
 		snap = { ...INITIAL_SNAPSHOT, de1State: 'idle' };

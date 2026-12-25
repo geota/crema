@@ -12,6 +12,7 @@ const FACTS: MqttShellFacts = {
 	nowMs: 5_000,
 	firmwareUpdate: false,
 	bean: 'House blend',
+	recipe: null,
 	descaleDue: false,
 	filterDue: true,
 	lastShot: null,

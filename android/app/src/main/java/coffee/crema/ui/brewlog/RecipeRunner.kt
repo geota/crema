@@ -55,6 +55,7 @@ import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ClockCounts
 import coffee.crema.core.DeviceRole
+import coffee.crema.core.HeadlessSource
 import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
@@ -248,13 +249,13 @@ internal fun readySteps(run: RecipeRunUi, recipeId: String, preview: () -> List<
 
 /**
  * The ready card's line: how an armed run starts, else nothing. On the dose
- * scale only a tap starts it, armed or not.
+ * scale only a tap starts it, armed or not, as when a hub armed it (#865).
  */
 internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = false): String? {
     if (onDose) return "Tap Start when you pour"
     val view = run.view ?: return null
     if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
-    return view.startNote ?: "Pour to start, or tap Start"
+    return view.startNote ?: "Pour to start, or tap Start".takeIf { view.armedBy == null }
 }
 
 /** The runner's page: the steps beside the current step on a wide screen, stacked on a phone. */
@@ -618,6 +619,7 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                 Eyebrow(recipe.methodName ?: "Recipe", color = MaterialTheme.colorScheme.primary)
                 Text(recipe.name.ifBlank { "Untitled recipe" }, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 readyNote(run, recipe.id, onDose)?.let { Note(it) }
+                armedOver(run, recipe.id)?.let { ArmedOver(it, onUndo = vm::undoHubRecipe.takeIf { run.headlessUndo == run.view?.runId }) }
                 if (onDose) ReadyDoseScale(vm, ui)
                 brewNote?.let { BrewDoseNote(it) }
             }
@@ -626,6 +628,33 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
                     steps.forEach { s -> RunStepRow(s, current = false) }
                 }
             }
+        }
+    }
+}
+
+/** "Armed over MQTT" on the ready card of [recipeId], when nobody at the app armed it (#865); null otherwise. */
+internal fun armedOver(run: RecipeRunUi, recipeId: String): String? {
+    val view = run.view?.takeIf { it.runId != null && it.recipeId == recipeId && it.phase == RunPhase.Armed } ?: return null
+    return when (view.armedBy) {
+        HeadlessSource.Mqtt -> "Armed over MQTT"
+        HeadlessSource.HomeAssistant -> "Armed by Home Assistant"
+        HeadlessSource.Widget -> "Armed from the widget"
+        null -> null
+    }
+}
+
+/** Where the arm came from, with its Undo while this session has one. */
+@Composable
+private fun ArmedOver(text: String, onUndo: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 6.dp).testTag("recipe-armed-over"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PhIcon("house", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant, contentDescription = null)
+        Note(text)
+        if (onUndo != null) {
+            CremaButton(onClick = onUndo, variant = CremaButtonVariant.Text, label = "Undo", modifier = Modifier.testTag("recipe-armed-undo"))
         }
     }
 }

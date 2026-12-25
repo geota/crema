@@ -6,7 +6,7 @@
  * client and nowhere else.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs, type MqttPinnedProfile } from '#lib/core/crema-core.js';
+import { MachineState, MqttReadiness, type MqttCommand, type MqttInputs, type MqttPinned } from '#lib/core/crema-core.js';
 import { MqttLink, type MqttClientLike, type MqttConnectOptions, type MqttLinkClock, type MqttLinkHost } from './link.svelte.ts';
 import { afterDropS } from './link-constants.ts';
 import { DEFAULT_PUBLISH } from './settings.svelte.ts';
@@ -91,7 +91,7 @@ interface Rig {
 	clock: ReturnType<typeof fakeClock>;
 	ran: MqttCommand[];
 	logs: string[];
-	host: MqttLinkHost & { de1: boolean; yielded: number; state: MachineState; readiness: MqttReadiness; refusal: string | null; pins: MqttPinnedProfile[] };
+	host: MqttLinkHost & { de1: boolean; yielded: number; state: MachineState; readiness: MqttReadiness; refusal: string | null; pins: MqttPinned[]; recipes: MqttPinned[] };
 }
 
 function rig(): Rig {
@@ -107,7 +107,8 @@ function rig(): Rig {
 		inputs: (now: number) => inputs(host.state, host.readiness, now),
 		machine: () => ({ variant: 'PRO', firmware: '1352', cremaVersion: '0.0.5' }),
 		pins: [{ id: 'p-1', name: 'Example Profile', custom: false }],
-		pinned: () => host.pins,
+		recipes: [] as MqttPinned[],
+		menus: () => ({ profiles: host.pins, recipes: host.recipes }),
 		run: async (c: MqttCommand) => {
 			ran.push(c);
 			return host.refusal;
@@ -177,7 +178,7 @@ describe('MqttLink', () => {
 		expect(c.topics()).toContain(`crema/${ID}/state`);
 		expect(c.subscribed).toHaveLength(1);
 		const subs = c.subscribed[0];
-		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, `crema/${ID}/profile/set`, 'homeassistant/status'].sort());
+		expect(Object.keys(subs).sort()).toEqual([`crema/${ID}/power/set`, `crema/${ID}/profile/set`, `crema/${ID}/recipe/set`, 'homeassistant/status'].sort());
 		for (const opt of Object.values(subs)) expect(opt.rh).toBe(2);
 		expect(r.link.status).toMatchObject({ kind: 'connected' });
 	});
@@ -219,6 +220,26 @@ describe('MqttLink', () => {
 		await message(c, `crema/${ID}/profile/set`, 'Unpinned', false);
 		expect(r.ran).toHaveLength(1);
 		expect(c.published.map((p) => JSON.parse(p.payload))).toMatchObject([{ type: 'command_refused', command: 'profile/set' }]);
+	});
+
+	it('offers the pinned recipes, arms one by its name, and says a refusal on both event topics', async () => {
+		const c = await connected(r);
+		c.published = [];
+		r.host.recipes = [{ id: 'recipe:white', name: 'Placeholder White', custom: true }];
+		r.clock.advance(1000);
+		expect(c.published.some((p) => p.topic.includes('/select/') && p.payload.includes('Placeholder White'))).toBe(true);
+		await message(c, `crema/${ID}/recipe/set`, 'Placeholder White', false);
+		expect(r.ran).toEqual([{ type: 'ArmRecipe', content: { id: 'recipe:white' } }]);
+		expect(r.link.lastCommand).toMatchObject({ text: 'recipe pick', refused: false });
+		r.host.refusal = 'Finish steaming first';
+		c.published = [];
+		await message(c, `crema/${ID}/recipe/set`, 'Placeholder White', false);
+		expect(c.published.filter((p) => p.topic.includes('/event')).map((p) => [p.topic, JSON.parse(p.payload).type])).toEqual(
+			expect.arrayContaining([
+				[`crema/${ID}/event`, 'command_refused'],
+				[`crema/${ID}/event/recipe`, 'recipe_refused']
+			])
+		);
 	});
 
 	it("publishes the core's refusal without running anything", async () => {
