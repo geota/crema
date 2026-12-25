@@ -28,6 +28,7 @@
 	import YieldRatioStepper from './YieldRatioStepper.svelte';
 	import BrewTempStepper from './BrewTempStepper.svelte';
 	import SteamStepper from './SteamStepper.svelte';
+	import type { CupSteam } from '#lib/steam/cup-steam.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
@@ -62,7 +63,8 @@
 		doseInfo = null,
 		onDoseAction,
 		onSaveAsNew,
-		onToggleSteamEco
+		onToggleSteamEco,
+		steamCup = null
 	}: {
 		/** The shared Quick Sheet parameter store. */
 		params: BrewParamState;
@@ -132,6 +134,8 @@
 		 * action site.
 		 */
 		onToggleSteamEco: (enabled: boolean) => void;
+		/** The recipe's Steam step the Steam card sets for this cup (#1207). */
+		steamCup?: CupSteam | null;
 	} = $props();
 
 	const p = $derived(params.current);
@@ -246,7 +250,7 @@
 		<DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} />
 		<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
 		<BrewTempStepper {params} />
-		<SteamStepper {params} onCalibrate={calibrateSteam} />
+		<SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} />
 		<WaterStepper {params} />
 		<PreinfFlushStepper {params} />
 	</div>

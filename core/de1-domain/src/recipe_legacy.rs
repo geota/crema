@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::brew::BrewRecipe;
 use crate::recipe::{RecipeDoc, RecipeEntry};
 use crate::recipe_store::{MigrateCtx, legacy_brew_recipe, migrate_recipe};
+use crate::recipe_view::icon_name;
 
 /// `recipe_legacy_views`' input: the library's rows.
 #[derive(Debug, Deserialize)]
@@ -34,6 +35,9 @@ struct LegacyRow {
     name: Option<String>,
     /// The hand brew's method, when it has one.
     method: Option<String>,
+    /// The icon it was given, as [`crate::RecipeSummary::icon`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    icon: Option<String>,
     /// The row as a `BrewRecipe`, or `None` when it can't be shown whole.
     recipe: Option<BrewRecipe>,
     pin_rank: Option<u32>,
@@ -64,6 +68,7 @@ pub fn recipe_legacy_views_json(input_json: &str) -> Result<String, String> {
                 id: Some(doc.id.clone()),
                 name: Some(doc.name.clone()),
                 method: doc.brew.as_ref().map(|b| b.method.clone()),
+                icon: icon_name(&doc),
                 recipe: legacy_brew_recipe(&doc),
                 pin_rank: doc.pin_rank,
                 last_used_at: doc.last_used_at,
@@ -79,6 +84,7 @@ pub fn recipe_legacy_views_json(input_json: &str) -> Result<String, String> {
                     id: s("id"),
                     name: s("name"),
                     method: None,
+                    icon: None,
                     recipe: None,
                     pin_rank: None,
                     last_used_at: None,
@@ -226,7 +232,7 @@ mod tests {
     fn views_show_only_what_brew_recipe_holds_whole() {
         let plain = row(&old(), None, None);
         let mut rich = plain.clone();
-        rich["icon"] = json!("cup");
+        rich["icon"] = json!({"type": "glyph", "name": "flatwhite"});
         let opaque = json!({"id": "recipe:z", "v": 99});
         let out = call(
             recipe_legacy_views_json,
@@ -239,6 +245,8 @@ mod tests {
         assert_eq!(out[0]["opaque"], false);
         assert!(out[1]["recipe"].is_null());
         assert_eq!(out[1]["id"], "recipe:a");
+        assert_eq!(out[1]["icon"], "flatwhite");
+        assert!(out[0].get("icon").is_none());
         assert!(out[2]["recipe"].is_null());
         assert_eq!(out[2]["opaque"], true);
         assert_eq!(out[2]["id"], "recipe:z");

@@ -89,7 +89,7 @@ import {
 import { getBeanImageStore } from './image-storage';
 import { planRoasterDelete } from './roaster-delete';
 import type { BagOf, HistoryBags } from '#lib/history-db/protocol.js';
-import { assertOrdinaryLibraryWriter, type CaptureMarker, type LibraryFacts, type BagUpdate, type UnownedDebit } from '#lib/history-db/recipe-capture.js';
+import { assertOrdinaryLibraryWriter, type LibraryFacts } from '#lib/history-db/recipe-capture.js';
 
 // ── localStorage keys (versioned envelope) ─────────────────────────────
 
@@ -166,12 +166,11 @@ function dedupById<T extends { id: string }>(rows: T[]): T[] {
 const NO_CONTAINERS: Container[] = [];
 
 interface LibraryEnvelope {
-	/** Local-only receipt marker: never copied into a portable backup. */
-	recipeEffect?: CaptureMarker;
 	/**
 	 * Which history.db the bags' weights were copied from (X70): with that
 	 * file, it is right about them; with another, or no id, this library is.
-	 * Local-only, like the marker. An older build drops it with its first save.
+	 * Local-only: never copied into a portable backup. An older build drops it
+	 * with its first save.
 	 */
 	bagsId?: string;
 	schemaVersion: number;
@@ -250,7 +249,7 @@ function libraryOf(env: LibraryEnvelope): LibraryEnvelope {
 	const grinders = dedupById(coerced(Array.isArray(env.grinders) ? env.grinders : [], coerceGrinder));
 	const containers = dedupById(coerced(Array.isArray(env.containers) ? env.containers : [], coerceContainer));
 	keepSkippedRows(LIBRARY_KEY, skipped, LIBRARY_WHAT);
-	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, containers, recipeEffect: env.recipeEffect, bagsId: typeof env.bagsId === 'string' ? env.bagsId : undefined };
+	return { schemaVersion: LIBRARY_SCHEMA, beans, roasters, grinders, containers, bagsId: typeof env.bagsId === 'string' ? env.bagsId : undefined };
 }
 
 // ── BeanLibraryStore ───────────────────────────────────────────────────
@@ -456,8 +455,8 @@ export class BeanLibraryStore {
 
 	// ── Persistence ──────────────────────────────────────────────────
 
-	/** Reload the envelope under exclusive capture or checked shared admission,
-	 * unless memory has what couldn't be stored: only this tab saves (X71). */
+	/** The bags for a recipe entry, with the envelope read again unless memory
+	 * has what couldn't be stored: only this tab saves (X71). */
 	recipeCaptureFacts(): LibraryFacts {
 		const { env, read } = readLibrary();
 		if ((read !== 'loaded' && read !== 'absent') || storeHealth(LIBRARY_KEY) === 'damaged') {
@@ -466,7 +465,7 @@ export class BeanLibraryStore {
 		if (!this.unsaved) this.envelope = this.withHeld(env);
 		return {
 			// A take has no marker: its bags change in its own transaction.
-			marker: this.holder === 'history' ? null : (this.envelope.recipeEffect ?? null),
+			marker: null,
 			bags: this.beans.map((b) => ({ beanId: b.id, weight: bagWeight(b) }))
 		};
 	}
@@ -590,70 +589,6 @@ export class BeanLibraryStore {
 		if (moved) this.onBagsMoved();
 	}
 
-	/** One checked storage replacement, not per-bag updates or a separate marker key. */
-	saveRecipeCaptureEffects(expected: LibraryFacts, marker: CaptureMarker, updates: BagUpdate[]): void {
-		const facts = this.recipeCaptureFacts();
-		if (JSON.stringify(facts) !== JSON.stringify(expected)) throw new Error('Local recipe library changed');
-		const next = new Map<string, BagWeightSet>();
-		for (const update of updates) {
-			const bean = this.getBean(update.beanId);
-			if (!bean || next.has(bean.id) || Math.fround(bean.remaining) !== Math.fround(update.before.remaining) ||
-				Math.fround(bean.bagSize) !== Math.fround(update.before.bagSize) || !Number.isFinite(update.remaining)) {
-				throw new Error('Local recipe bag changed');
-			}
-			next.set(bean.id, { beanId: bean.id, remaining: update.remaining, bagSize: bean.bagSize });
-		}
-		this.saveSettledWeights([...next.values()], marker);
-	}
-
-	/**
-	 * Recipe settling's save: the bags' new weights, and `marker` in the same
-	 * write. Throws, with the library in memory as it was, when it isn't stored.
-	 */
-	private saveSettledWeights(sets: readonly BagWeightSet[], marker = this.envelope.recipeEffect): void {
-		const next = { ...this.envelope, recipeEffect: marker, beans: this.stamped(sets) };
-		if (!this.saveLibrary(next, sets, 'storedOnly')) throw new Error('Local recipe library save failed');
-	}
-
-	/**
-	 * An unowned shot's bag change by the core's rule (`shot_debit`), from
-	 * the library as stored now, without writing it: the local recipe
-	 * journal freezes it, then delivers it ({@link applyUnownedDebit}).
-	 */
-	unownedDebitPlan(beanId: string, doseG: number | null, debit: boolean): { plan: ShotDebit; debit: UnownedDebit | null } {
-		this.recipeCaptureFacts();
-		const bean = this.getBean(beanId);
-		const plan = JSON.parse(wasmShotDebitJson(JSON.stringify({
-			hasBag: true,
-			bag: bean ? bagWeight(bean) : undefined,
-			doseG: doseG ?? undefined,
-			debit
-		} satisfies ShotDebitInput))) as ShotDebit;
-		return { plan, debit: bean && plan.remaining != null ? { beanId: bean.id, before: bean.remaining, remaining: plan.remaining } : null };
-	}
-
-	/** Whether the bag still stands where `debit` found it. */
-	takesUnownedDebit(debit: UnownedDebit): boolean {
-		const bean = this.getBean(debit.beanId);
-		return bean !== null && Math.fround(bean.remaining) === Math.fround(debit.before);
-	}
-
-	/**
-	 * Deliver an unowned shot's frozen bag update, idempotently: while its
-	 * journal is pending no other writer moves the bag, so it is still at
-	 * `before` (apply) or already at `remaining` (landed before a lost reply
-	 * or a reload). Anything else fails closed. The recipe marker is
-	 * unchanged: this is not a native recipe effect.
-	 */
-	applyUnownedDebit(debit: UnownedDebit): void {
-		this.recipeCaptureFacts();
-		const bean = this.getBean(debit.beanId);
-		if (!bean || !Number.isFinite(debit.remaining) || debit.remaining < 0) throw new Error('Unowned debit names a missing bag');
-		if (Math.fround(bean.remaining) === Math.fround(debit.remaining)) return;
-		if (Math.fround(bean.remaining) !== Math.fround(debit.before)) throw new Error('Unowned debit bag weight changed');
-		this.saveSettledWeights([{ beanId: bean.id, remaining: debit.remaining, bagSize: bean.bagSize }]);
-	}
-
 	/**
 	 * The one way the library is saved, and so the one way a bag's weight
 	 * changes (X70). A bag already here keeps the weight it has, whatever its
@@ -724,7 +659,7 @@ export class BeanLibraryStore {
 	 *  "replace from backup" restore, which writes the bundle fresh after. */
 	clearAll(): void {
 		assertOrdinaryLibraryWriter();
-		this.saveLibrary({ ...emptyLibrary(), recipeEffect: this.envelope.recipeEffect });
+		this.saveLibrary(emptyLibrary());
 		this.activeId = null;
 		this.activeGrinderPtr = null;
 		this.persistActive();
@@ -948,53 +883,11 @@ export class BeanLibraryStore {
 	}
 
 	/**
-	 * A logged shot moved to bag `toBagId` (`null` = none) in History, by the
-	 * core's plan (`de1_domain::shot_bag_move`, REVIEW-FINAL-2 MF1): the old
-	 * bag gets back only what the row took; the new bag is debited only where
-	 * a recorded shot would be (never for a replay), and the plan's `bagDebit`
-	 * is what the row records. The bags' new weights are written here.
-	 */
-	moveShotDebit(input: {
-		fromBagId: string | null;
-		toBagId: string | null;
-		bagDebit: number | null;
-		doseG: number | null;
-		replay: boolean;
-		mirrorCopy: boolean;
-	}): ShotBagMove {
-		assertOrdinaryLibraryWriter();
-		const from = input.fromBagId ? this.getBean(input.fromBagId) : null;
-		const to = input.toBagId ? this.getBean(input.toBagId) : null;
-		const plan = JSON.parse(
-			wasmShotBagMoveJson(
-				JSON.stringify({
-					fromBagId: input.fromBagId ?? undefined,
-					fromBag: from ? bagWeight(from) : undefined,
-					toBagId: input.toBagId ?? undefined,
-					toBag: to ? bagWeight(to) : undefined,
-					bagDebit: input.bagDebit ?? undefined,
-					doseG: input.doseG ?? undefined,
-					// The web is never a remote: it records every shot it sees, so it
-					// writes no mirror copies and has no legacy ones to guess at. A
-					// copy restored from an Android backup carries its mark.
-					remote: false,
-					mirrorRow: false,
-					mirrorCopy: input.mirrorCopy,
-					replay: input.replay
-				} satisfies ShotBagMoveInput)
-			)
-		) as ShotBagMove;
-		this.setRemaining([from, plan.fromRemaining], [to, plan.toRemaining]);
-		return plan;
-	}
-
-	/**
 	 * Shot detail's Save (X43): the bags a shot's saved edits move, each
 	 * written at most once. A new bag is the core's `shot_bag_move` with what
-	 * the row recorded (its `bagDebit` and its old dose, as {@link
-	 * moveShotDebit}); a dose change then re-settles the new bag from the
-	 * plan's debit (`resettle_remaining`), unless the row took nothing here (a
-	 * replay or a remote's copy of the hub's shot). A dose change on the same
+	 * the row recorded (its `bagDebit` and its old dose); a dose change
+	 * then re-settles the new bag from the plan's debit (`resettle_remaining`),
+	 * unless the row took nothing here (a replay or a remote's copy of the hub's shot). A dose change on the same
 	 * bag is {@link resettleBean}. Never worked out from a weight.
 	 */
 	settleShotEdit(input: ShotEditSettle): ShotEditSettled {

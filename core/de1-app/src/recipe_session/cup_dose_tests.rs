@@ -318,7 +318,11 @@ fn a_weigh_during_the_water_before_the_brew_counts() {
         1_000,
     );
     let mut out = crate::CoreOutput::default();
-    core.recipe_rowless_started(MachineSession::Water, Duration::from_millis(2_000));
+    core.recipe_rowless_started(
+        MachineSession::Water,
+        Duration::from_millis(2_000),
+        &mut crate::CoreOutput::default(),
+    );
     weigh(&mut core, 16.5, 3_000);
     assert_eq!(dose(&core), (16.5, CupDoseFrom::Scale));
     core.recipe_rowless_completed(

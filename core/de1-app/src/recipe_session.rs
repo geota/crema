@@ -656,7 +656,9 @@ impl CremaCore {
     }
 
     /// The current physical start, not the later shell's history event.
-    pub(crate) fn recipe_shot_started(&mut self, now: Duration) {
+    /// Called before the shot's dose is locked, so a hand brew it passes over
+    /// keeps its beans.
+    pub(crate) fn recipe_shot_started(&mut self, now: Duration, out: &mut CoreOutput) {
         self.recipe_shot_lost(now);
         if !self.user_session.recipe_attribution
             || self.read_only
@@ -665,7 +667,7 @@ impl CremaCore {
         {
             return;
         }
-        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now);
+        self.recipe_shot_claim = self.recipe_flow_claim(MachineSession::Shot, now, out);
     }
 
     /// A physical start of a `kind` flow claims the step it counts for
@@ -675,6 +677,7 @@ impl CremaCore {
         &mut self,
         kind: MachineSession,
         now: Duration,
+        out: &mut CoreOutput,
     ) -> Option<de1_domain::FlowClaim> {
         if self.recipe_close_waits() {
             // A deactivated run whose close waits counts no flow.
@@ -690,6 +693,7 @@ impl CremaCore {
         if claim.is_some() && began {
             self.recipe_take_dose_reading();
         }
+        self.recipe_brew_began(out);
         claim
     }
 
@@ -1616,7 +1620,7 @@ impl CremaCore {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 flow_running: self.flow_lock().is_some(),
-                ..r.view(self.recipe_now(self.clock))
+                ..r.view_with_previews(self.recipe_now(self.clock), self.recipe_shot_previews())
             };
             if !self.recipe_close_waits() {
                 return view;
@@ -2105,12 +2109,7 @@ impl CremaCore {
         }
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
-        if events
-            .iter()
-            .any(|event| matches!(event, RunEvent::Started))
-        {
-            self.recipe_brew_began(&mut output);
-        }
+        self.recipe_brew_began(&mut output);
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))

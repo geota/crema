@@ -747,8 +747,10 @@ internal fun PhoneShotRow(
                 flowStroke = 1.2f,
                 modifier = sparkModifier,
             )
+        } else if (recipe != null) {
+            coffee.crema.ui.brewlog.RowRecipeIcon(recipe, badgeDp = 30)
         } else {
-            RowMethodMark(recipe?.method ?: shot.methodOf)
+            RowMethodMark(shot.methodOf)
         }
         val line = if (recipe != null) coffee.crema.ui.recipes.runRowLine(recipe, shot) else shot.beanGrindLine
         Column(

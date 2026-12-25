@@ -333,9 +333,8 @@ impl CremaCore {
 
     /// The pending Water step, if any.
     fn overlay_water(&self) -> Option<PendingWater> {
-        // × the shot falls back to the target yield of the profile it ran.
         self.recipe_overlay()?
-            .pending_water(self.desired_target_yield())
+            .pending_water(|| self.recipe_shot_previews())
     }
 
     /// The pending Steam step, if any.

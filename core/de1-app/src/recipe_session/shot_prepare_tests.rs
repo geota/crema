@@ -376,8 +376,12 @@ fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_only_holds_the_close
             // No later shot counts for it, and the step's profile is never
             // prepared again: back on it, it is the saved one.
             assert!(
-                core.recipe_flow_claim(MachineSession::Shot, Duration::from_millis(5_500))
-                    .is_none()
+                core.recipe_flow_claim(
+                    MachineSession::Shot,
+                    Duration::from_millis(5_500),
+                    &mut CoreOutput::default()
+                )
+                .is_none()
             );
             let _ = core.set_desired_profile_settling(
                 Some(&latte),
@@ -452,8 +456,11 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
         &[("s_shot0001", &latte)],
     );
     let _ = core.on_tick(1_000);
-    core.recipe_shot_claim =
-        core.recipe_flow_claim(MachineSession::Shot, Duration::from_millis(2_000));
+    core.recipe_shot_claim = core.recipe_flow_claim(
+        MachineSession::Shot,
+        Duration::from_millis(2_000),
+        &mut CoreOutput::default(),
+    );
     pick(&mut core, 3_000);
     let _ = core.on_tick(4_000);
     assert_eq!(phase(&core), RunPhase::Running);
@@ -489,8 +496,11 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
     let _ = core.on_tick(1_000);
     counted(&mut core, 2_000);
     let _ = core.on_tick(4_000);
-    core.recipe_shot_claim =
-        core.recipe_flow_claim(MachineSession::Shot, Duration::from_millis(5_000));
+    core.recipe_shot_claim = core.recipe_flow_claim(
+        MachineSession::Shot,
+        Duration::from_millis(5_000),
+        &mut CoreOutput::default(),
+    );
     pick(&mut core, 6_000);
     let _ = core.on_tick(7_000);
     assert_eq!(phase(&core), RunPhase::Running);
@@ -503,7 +513,11 @@ fn a_flow_in_flight_holds_the_end_until_it_is_over() {
         &[("s_shot0001", &latte)],
     );
     let _ = core.on_tick(1_000);
-    core.recipe_rowless_started(MachineSession::Water, Duration::from_millis(2_000));
+    core.recipe_rowless_started(
+        MachineSession::Water,
+        Duration::from_millis(2_000),
+        &mut crate::CoreOutput::default(),
+    );
     assert!(core.recipe_rowless_claim.is_some());
     pick(&mut core, 3_000);
     let _ = core.on_tick(4_000);
@@ -1735,7 +1749,10 @@ fn a_pick_over_an_armed_run_leaves_it_with_no_row() {
         assert_eq!(desired(&core).1, CupChanges::default(), "{request:?}");
         assert_left_without_a_trace(&mut core);
         for kind in [MachineSession::Shot, MachineSession::Water] {
-            assert!(core.recipe_flow_claim(kind, core.clock).is_none());
+            assert!(
+                core.recipe_flow_claim(kind, core.clock, &mut CoreOutput::default())
+                    .is_none()
+            );
         }
         let _ = core.on_tick(3_000);
         assert_eq!(phase(&core), RunPhase::Ended);
@@ -2195,4 +2212,539 @@ fn a_bag_pick_loads_its_linked_profile_only_when_no_armed_step_names_its_own() {
     };
     left.commit_pick(&request, now(2_000)).unwrap();
     assert!(loads(&pick(&left)));
+}
+
+/// A 1:2 shot of an 18 g profile and hot water × 2, with a 25 g pour-over
+/// before them (`Some(true)`), after them or none, armed with 28 g weighed.
+fn brew_and_shot(shot_dose: Option<f32>, brew: Option<bool>) -> CremaCore {
+    brew_and_shot_after(&[], shot_dose, brew)
+}
+
+/// [`brew_and_shot`] with `first`'s steps before it.
+fn brew_and_shot_after(first: &[Value], shot_dose: Option<f32>, brew: Option<bool>) -> CremaCore {
+    let shot = ratio_shot("s_shot0001", "profile:a", shot_dose);
+    let steps = match brew {
+        Some(true) => vec![pour_over(), shot, times_two()],
+        Some(false) => vec![shot, times_two(), pour_over()],
+        None => vec![shot, times_two()],
+    };
+    cup_of(
+        json!([first, &steps[..]].concat()),
+        brew.is_some(),
+        &[("s_shot0001", &dosed("profile:a", 18.0))],
+        28.0,
+    )
+}
+
+fn dosed(id: &str, dose_g: f32) -> CremaProfile {
+    CremaProfile {
+        dose: dose_g,
+        ..profile(id)
+    }
+}
+
+/// A 1:2 shot.
+fn ratio_shot(step_id: &str, profile_id: &str, dose_g: Option<f32>) -> Value {
+    json!({"id": step_id, "kind": "shot", "doseG": dose_g,
+           "profile": {"type": "profile", "id": profile_id, "name": profile_id},
+           "yieldTarget": {"mode": "ratio", "value": 2}})
+}
+
+fn pour_over() -> Value {
+    json!({"id": "s_pour0001", "kind": "pour", "advance": "manual",
+           "target": {"mode": "total", "g": 400, "on": "cupScale"}})
+}
+
+/// Hot water × 2 the shot.
+fn times_two() -> Value {
+    json!({"id": "s_water001", "kind": "water", "amount": {"mode": "timesShot", "value": 2}})
+}
+
+/// `steps`, with a 25 g hand brew or none, armed with `weighed` g weighed.
+fn cup_of(steps: Value, brew: bool, profiles: &[(&str, &CremaProfile)], weighed: f32) -> CremaCore {
+    let mut core = synced(&profile("profile:daily"));
+    core.set_shot_selections(de1_domain::ShotSelections::default());
+    let mut doc = json!({"v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+                         "steps": steps});
+    if brew {
+        doc["brew"] = json!({"method": "pourover", "doseG": 25,
+                             "water": {"mode": "ratio", "value": 16}});
+    }
+    core.recipe_attributed_arm_with_profiles(
+        RecipeDoc::from_value(doc).unwrap(),
+        RunArm::default(),
+        profiles
+            .iter()
+            .map(|(id, p)| ((*id).to_owned(), (*p).clone()))
+            .collect(),
+        &RecipeFacts::default(),
+        &authority(),
+        now(100),
+    )
+    .unwrap();
+    let _ = core.on_tick(400);
+    weigh(&mut core, weighed, 500);
+    let _ = core.on_tick(1_000);
+    core
+}
+
+/// What the runner shows for the shot and its hot water, and the grams the
+/// DE1 is given for that water.
+fn shown(core: &CremaCore) -> (String, String, Option<f32>) {
+    let view = core.recipe_run_view().unwrap();
+    let words = |id: &str| {
+        let step = view.steps.iter().find(|s| s.id == id).unwrap();
+        step.primary.clone().unwrap_or_default()
+    };
+    let run = core.user_session.recipe_run.as_ref().unwrap();
+    let water = run.pending_water(|| core.recipe_shot_previews());
+    (
+        words("s_shot0001"),
+        words("s_water001"),
+        water.and_then(|w| w.water_g),
+    )
+}
+
+fn hand(core: &mut CremaCore, action: RunActionKind, at: u64) {
+    let view = core.recipe_run_view().unwrap();
+    let action = RunAction {
+        run_id: run_id(core),
+        step_id: view.current.filter(|_| action != RunActionKind::Start),
+        action,
+    };
+    let _ = core
+        .recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
+        .unwrap();
+    let _ = core.on_tick(at + 1_000);
+}
+
+/// A hand brew's weigh is the brew's alone: the shot after it, and the hot
+/// water × that shot, follow the shot's own dose, before the brew, during it
+/// and after a shot no scale weighed. A weighed one gives its grams.
+#[test]
+fn a_shot_after_a_hand_brew_never_gets_its_dose() {
+    for (shot_dose, target, water) in [(None, 36.0, 72.0), (Some(17.0), 34.0, 68.0)] {
+        let mut core = brew_and_shot(shot_dose, Some(true));
+        let says = |core: &CremaCore, when: &str| {
+            let (shot, hot, set) = shown(core);
+            assert!(shot.ends_with(&format!("{target} g")), "{when}: {shot}");
+            assert!(hot.contains(&format!("{water} g")), "{when}: {hot}");
+            // Hot water goes to the DE1 once the shot is done.
+            let after = when.starts_with("after");
+            assert_eq!(set, after.then_some(water), "{when}");
+        };
+        says(&core, "armed");
+        assert_eq!(core.recipe_run_view().unwrap().brew.unwrap().dose_g, 28.0);
+        hand(&mut core, RunActionKind::Start, 2_000);
+        says(&core, "brewing");
+        hand(&mut core, RunActionKind::Next, 30_000);
+        says(&core, "before the shot");
+        assert_eq!(
+            core.desired_target_yield(),
+            Some(target),
+            "what the shot runs to"
+        );
+        let _ = real_shot(&mut core, 40_000);
+        says(&core, "after the shot, not weighed");
+        // On a cup scale: the shot as weighed, 45 g.
+        let mut core = brew_and_shot(shot_dose, Some(true));
+        hand(&mut core, RunActionKind::Start, 2_000);
+        hand(&mut core, RunActionKind::Next, 30_000);
+        counted(&mut core, 40_000);
+        assert_eq!(shown(&core).2, Some(90.0));
+    }
+}
+
+/// Hot water first, then the hand brew, then the shot: the brew begins with
+/// the water's end, or a Skip of it, and its weigh is used up there too.
+#[test]
+fn a_shot_after_hot_water_and_a_hand_brew_never_gets_its_dose() {
+    let first = json!({"id": "s_water000", "kind": "water",
+                       "amount": {"mode": "grams", "value": 240}});
+    for skipped in [false, true] {
+        let mut core = brew_and_shot_after(std::slice::from_ref(&first), None, Some(true));
+        let mut out = CoreOutput::default();
+        core.recipe_rowless_started(MachineSession::Water, ms(2_000), &mut out);
+        if skipped {
+            core.recipe_rowless_lost();
+            hand(&mut core, RunActionKind::Skip, 10_000);
+        } else {
+            let ran = Duration::from_secs(8);
+            core.recipe_rowless_completed(MachineSession::Water, ran, None, ms(10_000), &mut out);
+            let _ = core.on_tick(11_000);
+        }
+        let label = format!("skipped={skipped}");
+        let brew = core.recipe_run_view().unwrap().brew.unwrap();
+        assert_eq!((brew.dose_g, brew.water_g), (28.0, 448.0), "{label}");
+        assert_eq!(
+            core.desired_target_yield(),
+            Some(36.0),
+            "{label}: as the brew begins"
+        );
+        while core.take_recipe_session_change().is_some() {}
+        hand(&mut core, RunActionKind::Next, 30_000);
+        assert_eq!(
+            core.desired_target_yield(),
+            Some(36.0),
+            "{label}: at the shot"
+        );
+        let (shot, hot, _) = shown(&core);
+        assert!(shot.ends_with("36 g"), "{label}: {shot}");
+        assert!(hot.contains("72 g"), "{label}: {hot}");
+        let _ = real_shot(&mut core, 40_000);
+        assert_eq!(shown(&core).2, Some(72.0), "{label}");
+        assert_eq!(
+            core.completed_dose_source(),
+            Some(DoseSource::Profile),
+            "{label}"
+        );
+        let _ = take_shot(&mut core);
+        core.recipe_rowless_started(MachineSession::Water, ms(60_000), &mut out);
+        let ran = Duration::from_secs(8);
+        core.recipe_rowless_completed(MachineSession::Water, ran, None, ms(70_000), &mut out);
+        // The record: the brew's own dose, and the water × what the shot ran
+        // to.
+        let closed = std::iter::from_fn(|| core.take_recipe_session_change())
+            .flat_map(|change| change.events)
+            .find_map(|event| match event {
+                RunEvent::Closed(closed) => Some(closed),
+                _ => None,
+            })
+            .expect("the run closed");
+        let kept = closed.record.resolved_brew.expect("a hand brew");
+        assert_eq!((kept.dose_g, kept.water_g), (28.0, 448.0), "{label}");
+        let de1_domain::RunPart::Known(last) = &closed.record.parts[3] else {
+            panic!("{label}: the last step's part");
+        };
+        assert!(
+            matches!(last.detail, de1_domain::PartDetail::Water { asked_g: Some(g), .. } if g == 72.0),
+            "{label}: {last:?}"
+        );
+    }
+}
+
+/// This cup's own change to the shot is what it runs to, and is what shows.
+#[test]
+fn a_shot_after_a_hand_brew_shows_this_cups_yield() {
+    let mut core = brew_and_shot(None, Some(true));
+    hand(&mut core, RunActionKind::Start, 2_000);
+    hand(&mut core, RunActionKind::Next, 30_000);
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(40.0),
+        ms(31_000),
+        WALL0 + 31_000,
+    );
+    assert_eq!(core.desired_target_yield(), Some(40.0));
+    let (shot, hot, _) = shown(&core);
+    assert!(shot.ends_with("40 g"), "{shot}");
+    assert!(hot.contains("80 g"), "{hot}");
+    let _ = real_shot(&mut core, 40_000);
+    assert_eq!(shown(&core).2, Some(80.0));
+}
+
+/// Brew the pour-over: Start, then Next.
+fn brew(core: &mut CremaCore) {
+    hand(core, RunActionKind::Start, 2_000);
+    hand(core, RunActionKind::Next, 30_000);
+}
+
+/// The shot's target on its step, the water × 2 on its step, and the grams
+/// the DE1 is given.
+fn assert_ran(core: &CremaCore, target: f32, when: &str) {
+    let (shot, hot, set) = shown(core);
+    assert!(shot.ends_with(&format!(" {target} g")), "{when}: {shot}");
+    let water = target * 2.0;
+    assert!(hot.contains(&format!("{water} g")), "{when}: {hot}");
+    assert_eq!(set, Some(water), "{when}");
+}
+
+/// The next Shot step is prepared before the water runs: the water is × the
+/// shot that was pulled.
+#[test]
+fn the_next_shots_profile_never_moves_the_water_after_this_one() {
+    let mut core = cup_of(
+        json!([
+            pour_over(),
+            ratio_shot("s_shot0001", "profile:a", None),
+            times_two(),
+            ratio_shot("s_shot0002", "profile:b", None)
+        ]),
+        true,
+        &[
+            ("s_shot0001", &dosed("profile:a", 18.0)),
+            ("s_shot0002", &dosed("profile:b", 25.0)),
+        ],
+        18.0,
+    );
+    brew(&mut core);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = take_shot(&mut core);
+    let _ = core.on_tick(56_000);
+    assert_eq!(desired(&core).0, "profile:b");
+    assert_eq!(core.desired_target_yield(), Some(50.0));
+    assert_ran(&core, 36.0, "B prepared");
+}
+
+/// Beans weighed for the shot are used up by it; the water after it still
+/// follows what it ran to, with a hand brew before it or none.
+#[test]
+fn a_spent_weigh_never_moves_the_water_after_its_shot() {
+    let mut core = cup_of(
+        json!([
+            pour_over(),
+            ratio_shot("s_shot0001", "profile:a", None),
+            times_two()
+        ]),
+        true,
+        &[("s_shot0001", &dosed("profile:a", 20.0))],
+        16.0,
+    );
+    brew(&mut core);
+    weigh(&mut core, 16.0, 32_000);
+    let _ = core.on_tick(33_000);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = take_shot(&mut core);
+    let _ = core.on_tick(56_000);
+    assert_eq!(dose(&core), 20.0, "the weigh is spent");
+    assert_ran(&core, 32.0, "after a hand brew");
+
+    let mut core = brew_and_shot(None, None);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = take_shot(&mut core);
+    let _ = core.on_tick(56_000);
+    assert_eq!(dose(&core), 18.0, "the weigh is spent");
+    assert_ran(&core, 56.0, "no hand brew");
+}
+
+/// This cup's yield beats the step's own dose and ratio, before the shot and
+/// after it.
+#[test]
+fn this_cups_yield_over_a_steps_own_dose_is_what_the_water_follows() {
+    let mut core = brew_and_shot(Some(20.0), Some(true));
+    brew(&mut core);
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(30.0),
+        ms(32_000),
+        WALL0 + 32_000,
+    );
+    assert_eq!(core.desired_target_yield(), Some(30.0));
+    assert!(shown(&core).0.ends_with(" 30 g"), "{}", shown(&core).0);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = core.on_tick(56_000);
+    assert_ran(&core, 30.0, "after the shot");
+}
+
+/// The record and the last run a remote shows keep what ran.
+#[test]
+fn the_record_and_the_last_run_keep_the_shots_target() {
+    let mut core = brew_and_shot(None, Some(true));
+    brew(&mut core);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = take_shot(&mut core);
+    let mut out = CoreOutput::default();
+    core.recipe_rowless_started(MachineSession::Water, ms(60_000), &mut out);
+    let ran = Duration::from_secs(8);
+    core.recipe_rowless_completed(MachineSession::Water, ran, None, ms(70_000), &mut out);
+    let last = core
+        .user_session
+        .recipe_run
+        .as_ref()
+        .and_then(de1_domain::RecipeRun::last_run)
+        .expect("a last run");
+    let words = |i: usize| last.view.steps[i].primary.clone().unwrap();
+    assert!(words(1).ends_with(" 36 g"), "{}", words(1));
+    assert!(words(2).contains("72 g"), "{}", words(2));
+    let closed = std::iter::from_fn(|| core.take_recipe_session_change())
+        .flat_map(|change| change.events)
+        .find_map(|event| match event {
+            RunEvent::Closed(closed) => Some(closed),
+            _ => None,
+        })
+        .expect("the run closed");
+    let de1_domain::RunPart::Known(water) = &closed.record.parts[2] else {
+        panic!("the water's part");
+    };
+    assert!(
+        matches!(water.detail, de1_domain::PartDetail::Water { asked_g: Some(g), .. } if g == 72.0),
+        "{water:?}"
+    );
+}
+
+/// While the shot flows its dose is locked, so a new one moves nothing. A
+/// new yield does move the stop, and with it the step and the water.
+#[test]
+fn a_change_during_the_shot_shows_only_when_it_moves_the_stop() {
+    use de1_domain::CupField::{Dose, Yield};
+    for (field, value, target) in [(Dose, 24.0, 36.0), (Yield, 40.0, 40.0)] {
+        let mut core = brew_and_shot(None, Some(true));
+        brew(&mut core);
+        let _ = core.on_notification(Source::De1State, &[4, 5], 40_000);
+        let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, 40_250);
+        let _ = core.set_cup_value(field, Some(value), ms(41_000), WALL0 + 41_000);
+        assert_eq!(core.effective_target_weight(), Some(target), "{field:?}");
+        let (shot, hot, _) = shown(&core);
+        assert!(shot.ends_with(&format!(" {target} g")), "{field:?}: {shot}");
+        let water = target * 2.0;
+        assert!(hot.contains(&format!("{water} g")), "{field:?}: {hot}");
+        let _ = core.on_notification(Source::De1State, &[2, 0], 52_000);
+        let _ = core.on_tick(56_000);
+        assert_ran(&core, target, "after the shot");
+    }
+}
+
+/// Removes `key` wherever it is, as in a session saved before it existed.
+fn without(value: &mut Value, key: &str) -> usize {
+    match value {
+        Value::Object(map) => {
+            let here = usize::from(map.remove(key).is_some());
+            here + map.values_mut().map(|v| without(v, key)).sum::<usize>()
+        }
+        Value::Array(list) => list.iter_mut().map(|v| without(v, key)).sum(),
+        _ => 0,
+    }
+}
+
+/// Crema closed between the shot and the water: the target is in the saved
+/// run. One saved before targets were kept falls back to the step's own
+/// profile, never the next shot's.
+#[test]
+fn a_restart_keeps_the_shots_target() {
+    let mut core = cup_of(
+        json!([
+            pour_over(),
+            ratio_shot("s_shot0001", "profile:a", None),
+            times_two(),
+            ratio_shot("s_shot0002", "profile:b", None)
+        ]),
+        true,
+        &[
+            ("s_shot0001", &dosed("profile:a", 20.0)),
+            ("s_shot0002", &dosed("profile:b", 25.0)),
+        ],
+        18.0,
+    );
+    brew(&mut core);
+    weigh(&mut core, 16.0, 32_000);
+    let _ = core.on_tick(33_000);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = take_shot(&mut core);
+    let _ = core.on_tick(56_000);
+    let saved = core.recipe_local_checkpoint(now(57_000)).unwrap();
+    for (older, target) in [(false, 32.0), (true, 40.0)] {
+        let mut session: Value = serde_json::from_str(&saved.session_json).unwrap();
+        if older {
+            assert_eq!(without(&mut session, "shotTargets"), 1);
+        }
+        let stamp = de1_domain::CaptureRevision {
+            authority: authority(),
+            lineage: "local-test".into(),
+            revision: 1,
+        };
+        let checkpoint = de1_domain::CaptureCheckpoint {
+            stamp: stamp.clone(),
+            open_run: saved.open_run.clone(),
+            session_json: session.to_string(),
+        };
+        let mut core = CremaCore::new_app_start(1);
+        let _ = core.on_notification(Source::De1State, &[2, 0], 0);
+        let _ = core
+            .recipe_resume_local(&checkpoint, &stamp, now(60_000))
+            .unwrap();
+        let _ = core.on_tick(61_000);
+        assert_ran(&core, target, &format!("older={older}"));
+    }
+}
+
+/// The shot or the water started from the DE1 with the brew never begun in
+/// Crema: the flow passes it over, and its beans still aren't the shot's.
+#[test]
+fn a_flow_that_passes_the_hand_brew_over_uses_up_its_weigh() {
+    let mut core = brew_and_shot(None, Some(true));
+    let _ = core.on_notification(Source::De1State, &[4, 5], 40_000);
+    assert_eq!(core.effective_target_weight(), Some(36.0));
+    let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, 40_250);
+    let _ = core.on_notification(Source::De1State, &[2, 0], 52_000);
+    let _ = core.on_tick(56_000);
+    assert_ran(&core, 36.0, "the shot");
+    assert_eq!(core.completed_dose_source(), Some(DoseSource::Profile));
+
+    let mut core = cup_of(
+        json!([
+            pour_over(),
+            water(),
+            ratio_shot("s_shot0001", "profile:a", None)
+        ]),
+        true,
+        &[("s_shot0001", &dosed("profile:a", 18.0))],
+        28.0,
+    );
+    core.recipe_rowless_started(MachineSession::Water, ms(2_000), &mut CoreOutput::default());
+    assert_eq!(core.desired_target_yield(), Some(36.0), "the water");
+}
+
+/// Beans weighed longer ago than the 30-minute window count as a typed dose.
+/// The brew still uses them, and they go with it.
+#[test]
+fn an_expired_weigh_goes_with_the_hand_brew() {
+    let mut core = brew_and_shot(None, Some(true));
+    let _ = core.on_tick(31 * 60_000);
+    let typed = core.user_session.cup.changes.dose;
+    assert_eq!(typed, Some(28.0), "expired");
+    let at = 31 * 60_000 + 1_000;
+    hand(&mut core, RunActionKind::Start, at);
+    assert_eq!(
+        core.recipe_run_view().unwrap().brew.unwrap().dose_g,
+        28.0,
+        "the brew's"
+    );
+    assert_eq!(core.desired_target_yield(), Some(36.0));
+    hand(&mut core, RunActionKind::Next, at + 30_000);
+    let _ = real_shot(&mut core, at + 40_000);
+    let _ = core.on_tick(at + 56_000);
+    assert_ran(&core, 36.0, "after the shot");
+}
+
+/// A dose typed for the espresso, then beans weighed for the brew: the brew
+/// takes the weigh and leaves the typed dose to the shot.
+#[test]
+fn a_dose_typed_for_the_shot_stays_when_the_brew_takes_its_weigh() {
+    let mut core = brew_and_shot(None, Some(true));
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Dose,
+        Some(20.0),
+        Duration::from_millis(1_100),
+        1_100,
+    );
+    weigh(&mut core, 28.0, 1_200);
+    let _ = core.on_tick(1_300);
+    hand(&mut core, RunActionKind::Start, 2_000);
+    let brew = core.recipe_run_view().unwrap().brew.unwrap();
+    assert_eq!(brew.dose_g, 28.0, "the brew's");
+    assert_eq!(core.desired_target_yield(), Some(40.0), "brewing");
+    let (shot, hot, _) = shown(&core);
+    assert!(
+        shot.ends_with("40 g") && hot.contains("80 g"),
+        "{shot} {hot}"
+    );
+    hand(&mut core, RunActionKind::Next, 30_000);
+    let _ = real_shot(&mut core, 40_000);
+    let _ = core.on_tick(56_000);
+    assert_ran(&core, 40.0, "after the shot");
+}
+
+/// With no hand brew the weigh is the shot's, as before; with one after the
+/// shot it is too, and the brew keeps the recipe's dose.
+#[test]
+fn a_weigh_with_no_hand_brew_before_the_shot_is_the_shots() {
+    for brew in [None, Some(false)] {
+        let core = brew_and_shot(None, brew);
+        assert_eq!(core.desired_target_yield(), Some(56.0), "{brew:?}");
+        let (shot, hot, _) = shown(&core);
+        assert!(shot.ends_with("56 g"), "{shot}");
+        assert!(hot.contains("112 g"), "{hot}");
+        let view = core.recipe_run_view().unwrap();
+        assert_eq!(view.brew.map(|b| b.dose_g), brew.map(|_| 25.0));
+    }
 }

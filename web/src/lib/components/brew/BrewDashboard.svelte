@@ -85,6 +85,7 @@
 	import SteamRestCard from '#lib/components/steam/SteamRestCard.svelte';
 	import { milkTemp, probeRun } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
+	import { cupSteam } from '#lib/steam/cup-steam.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
 	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
@@ -750,7 +751,11 @@
 		{
 			fromCup,
 			write: (key, value) => void app?.setCupValue(CUP_FIELD[key], value),
-			reset: () => void app?.resetCup(),
+			reset: () => {
+				void app?.resetCup();
+				// The recipe's Steam step is this cup's too (#1207).
+				if (steamCup && (steamCup.step.setMilkG != null || steamCup.step.setS != null)) steamCup.set(null);
+			},
 			below: () => belowSeed,
 			changes: () => {
 				const c = cupChanges();
@@ -1196,7 +1201,7 @@
 			dialInShot(shot, new Date(shot.completedAt).toLocaleDateString()),
 			live
 		);
-		if (plan.apply && !(await pickDialIn(plan))) return;
+		if (plan.apply && !pickDialIn(plan)) return;
 		await applyDialInPlan(plan, {
 			// A part of the plan's one pick (`pickDialIn`): the gate isn't asked again.
 			activateBean: selectBag,
@@ -1691,7 +1696,7 @@
 		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
 		for (const d of selection.runnableDocRecipes) {
 			const row = docPickerRow(d);
-			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, search: row.search });
+			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
 		}
 		return rows;
 	});
@@ -2174,7 +2179,7 @@
 				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
 				selection.runnableDocRecipes.map((d) => {
 					const row = docPickerRow(d);
-					return { id: row.id, name: row.name, meta: row.line, method: row.method, search: row.search };
+					return { id: row.id, name: row.name, meta: row.line, method: row.method, icon: row.icon, search: row.search };
 				})
 			)
 			.sort((a, b) => Number(b.id === selection.runnerRecipe?.id) - Number(a.id === selection.runnerRecipe?.id));
@@ -2595,6 +2600,15 @@
 		};
 		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
 	});
+	/** The recipe's Steam step the Steam card sets for this cup (#1207); null without one. */
+	const steamCup = $derived(
+		cupSteam(recipeRun.view, steam.view?.step, (runId, stepId, to) => {
+			void app?.setSteamStep(runId, stepId, to).then(
+				(refused) => refused && toast.info(refused),
+				() => toast.info('That wasn’t set. Try again.')
+			);
+		})
+	);
 	/** What the recipe runner needs of Brew for a Steam step (#856). */
 	const runnerSteam = $derived({
 		run: ui.shotInProgress ? null : steamRun,
@@ -3139,6 +3153,7 @@
 			onToggleStopOnWeight={toggleStopOnWeight}
 			onToggleAutoTare={toggleAutoTare}
 			onToggleSteamEco={toggleSteamEco}
+			{steamCup}
 			onSave={() => void runSave(false)}
 			saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
@@ -3485,6 +3500,7 @@
 				{onDoseAction}
 				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
 				onToggleSteamEco={toggleSteamEco}
+				{steamCup}
 			/>
 		</div>
 	{/if}

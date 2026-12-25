@@ -199,7 +199,7 @@ class ReplaceCoreRowsVmTest {
         flatShot(vm, "shot-old", 1_600_000_000_000)
         val library = VmHarness.library(vm)
         // Nothing of the recipe route on its way: an edit meanwhile is turned down.
-        VmHarness.idleUntil("written") { library.recipeInputSettled && !library.recipeLibraryBlockedForTest }
+        VmHarness.idleUntil("written") { library.recipeInputSettled && !library.recipeWaits }
         VmHarness.onMain("note") { library.updateShot(id, 0, "In the backup") }
         VmHarness.idleUntil("the note") { coreNote(vm, id) == "In the backup" }
         // The backup also holds an older flat shot this device never had.

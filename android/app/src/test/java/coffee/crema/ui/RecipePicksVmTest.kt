@@ -546,27 +546,6 @@ class RecipePicksVmTest {
         assertEquals("BOOKOO Motto 80 isn't connected. It's set when it connects.", state(vm).recipeGrinderNote()?.message)
     }
 
-    @Test fun `a bag or a grinder picked while a recipe capture holds the library is refused with a message`() {
-        val vm = session()
-        val b = bags(vm)
-        val grinder = assertNotNull(vm.addGrinder("Example grinder")).id
-        val before = state(vm).let { it.activeBeanId to it.activeGrinderId }
-        val store = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
-        val owner = store.beginRecipeCut()
-        try {
-            VmHarness.onMain("the bag") { vm.setActiveBean(b) }
-            VmHarness.onMain("the grinder") { vm.setActiveGrinder(grinder) }
-            VmHarness.idle()
-            assertEquals(before, state(vm).let { it.activeBeanId to it.activeGrinderId })
-            assertEquals(
-                listOf("A recipe shot is still being saved. Try again in a moment.").let { it + it },
-                vm.ui.value.userMessages.takeLast(2),
-            )
-        } finally {
-            store.finishRecipeCut(owner, owner.snapshot)
-        }
-    }
-
     /** Hold [g] on the dose scale for 1.2 s from [at], on the core's clock. */
     private fun weighBeans(vm: MainViewModel, g: Double, at: Long) = repeat(13) { i ->
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(

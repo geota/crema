@@ -36,7 +36,6 @@ import {
 } from './grinder';
 import { PickTarget, type PickOrigin, type SelectionChange } from '#lib/core/crema-core.js';
 import { currentPickLockInput, profileLoadVerdict } from '#lib/brew/load-verdict.js';
-import { whenRecipeChangesSaved } from '#lib/history-db/recipe-capture.js';
 import { recipeBootPick } from '#lib/brew/recipe-picks.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 
@@ -129,8 +128,6 @@ export async function selectBag(id: string): Promise<void> {
 	const linked = linkedId ? profiles.get(linkedId) : undefined;
 	const linkedMissing = linkedId != null && !linked;
 	const history = await bagLastGrinds(id);
-	// The grinder is the library's, which waits while a recipe this pick ended is saved.
-	await whenRecipeChangesSaved();
 	// Another bag picked meanwhile: that selection is the one that counts.
 	if (library.activeBeanId !== id) return;
 	// What runs as the change lands (after the history read).

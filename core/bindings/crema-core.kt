@@ -10223,6 +10223,38 @@ data class RecipeGrinderPick (
 	val unreadable: String? = null
 )
 
+/// One path of a drawing.
+@Serializable
+data class RecipeIconLayer (
+	/// SVG path data, in the drawing's box.
+	val d: String,
+	/// `#RRGGBB`, or a theme colour: `ink` (main text), `line` (quiet text),
+	/// `tint` (the overlay tint), `water` or `steam` (the mode hues).
+	val color: String,
+	/// `None` = 1.
+	val opacity: Float? = null,
+	/// The stroke's width, with round caps and joins; `None` = filled.
+	val width: Float? = null,
+	/// Drawn only inside [`RecipeIconDrawing::clip`].
+	val clip: Boolean? = null
+)
+
+/// A recipe's icon, ready to paint.
+@Serializable
+data class RecipeIconDrawing (
+	/// Which drawing it is: "flatwhite", "v60", "plain".
+	val name: String,
+	/// The side of the square box the paths are drawn in.
+	val size: Float,
+	/// A brewer or glyph: drawn at 62% on a soft tile, where a cup fills the
+	/// whole icon.
+	val tile: Boolean,
+	/// The path the layers marked `clip` are cut to: a cup's body.
+	val clip: String? = null,
+	/// Painted in order.
+	val layers: List<RecipeIconLayer>
+)
+
 /// A run's phase.
 @Serializable
 enum class RunPhase(val string: String) {
@@ -10930,7 +10962,8 @@ data class ResolvedStep (
 	/// A Water step's grams: as stored, or × the shot as poured (else its
 	/// target), rounded to the gram; `None` when × the shot has no shot.
 	val waterG: Float? = null,
-	/// A Shot step's target grams out: its grams target, else its ratio ×
+	/// A Shot step's target grams out: what the DE1 is told
+	/// ([`ResolveCup::shot_targets`]), else its grams target, else its ratio ×
 	/// its dose (or this cup's); `None` = the profile's. Its measured yield
 	/// instead feeds subsequent × shot Water steps.
 	val shotOutG: Float? = null,
