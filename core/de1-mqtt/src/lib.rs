@@ -10,8 +10,8 @@
 //! - [`mqtt_online`] and [`mqtt_will`]: `…/availability`.
 //! - [`ha_discovery`] and [`ha_discovery_removal`]: Home Assistant's
 //!   configs, with entity ids the community card reads.
-//! - [`mqtt_subscriptions`] and [`parse_mqtt_command`]: power and a pinned
-//!   profile, off until the user turns commands on (B5).
+//! - [`mqtt_subscriptions`] and [`parse_mqtt_command`]: power, a
+//!   pinned profile and arming a pinned recipe, off until the user turns commands on (B5).
 //! - [`format_broker_password`]: the password Crema makes (B4).
 //! - [`mqtt_broker_carry`]: what another broker keeps of the password and the
 //!   commands switch.
@@ -35,7 +35,7 @@ pub use command::{
     parse_mqtt_command,
 };
 pub use discovery::{
-    MAX_SELECT_OPTIONS, MqttMachine, MqttPinnedProfile, ha_discovery, ha_discovery_removal,
+    MAX_SELECT_OPTIONS, MqttMachine, MqttMenus, MqttPinned, ha_discovery, ha_discovery_removal,
     ha_status_topic,
 };
 pub use link::{

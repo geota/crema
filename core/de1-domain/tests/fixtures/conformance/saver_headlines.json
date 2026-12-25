@@ -8,20 +8,36 @@
           {
             "key": "a",
             "source": "Coffee notes",
-            "titles": [
-              "a1",
-              "a2",
-              "a3"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           },
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 1000,
@@ -50,20 +66,36 @@
           {
             "key": "a",
             "source": "Coffee notes",
-            "titles": [
-              "a1",
-              "a2",
-              "a3"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           },
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 1000,
@@ -92,20 +124,36 @@
           {
             "key": "a",
             "source": "Coffee notes",
-            "titles": [
-              "a1",
-              "a2",
-              "a3"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "a1",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a2",
+                "link": null,
+                "atUnixMs": null
+              },
+              {
+                "title": "a3",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           },
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 1000,
@@ -126,10 +174,14 @@
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 10801000,
@@ -150,10 +202,14 @@
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 10801001,
@@ -169,10 +225,14 @@
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 999,
@@ -188,10 +248,14 @@
           {
             "key": "b",
             "source": "Wikipedia · In the news",
-            "titles": [
-              "b1"
-            ],
-            "atUnixMs": 1000
+            "atUnixMs": 1000,
+            "items": [
+              {
+                "title": "b1",
+                "link": null,
+                "atUnixMs": null
+              }
+            ]
           }
         ],
         "nowUnixMs": 1000,

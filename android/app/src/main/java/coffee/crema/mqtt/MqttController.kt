@@ -5,7 +5,7 @@ import coffee.crema.core.MqttCompletedShot
 import coffee.crema.core.MqttInputs
 import coffee.crema.core.MqttLastShot
 import coffee.crema.core.MqttMachine
-import coffee.crema.core.MqttPinnedProfile
+import coffee.crema.core.MqttMenus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -41,8 +41,8 @@ interface MqttSessionPort {
     /** The connected DE1's model and firmware, and Crema's version. */
     fun machine(): MqttMachine
 
-    /** The pinned profiles, in the order Brew lists them: the only ones a hub can pick. */
-    fun pinnedProfiles(): List<MqttPinnedProfile>
+    /** The pinned profiles and recipes, in the order Brew lists them: the only ones a hub can pick. */
+    fun menus(): MqttMenus
 
     /**
      * Pick profile [id] for a hub, as the core allows it: null once it is
@@ -50,6 +50,13 @@ interface MqttSessionPort {
      * the pick. It starts and arms nothing.
      */
     suspend fun pickProfile(id: String, authorized: () -> Boolean): String?
+
+    /**
+     * Arm recipe [id] for a hub and show it on Brew: null once it is armed,
+     * or why not. [authorized] is asked in the same turn as the arm. It
+     * starts nothing (recipes-unified M5).
+     */
+    suspend fun armRecipe(id: String, authorized: () -> Boolean): String?
 
     /** A line for the event log. Never a username or password. */
     fun log(line: String)
@@ -93,7 +100,8 @@ enum class MqttWaiting { Address, Password, De1, Remote, TakenOver }
  * Settings fail closed: the ones in memory decide, at once, whatever became
  * of their save ([MqttHeldOff] keeps a failed "off" for the next load).
  *
- * A profile pick needs that authority when it is made ([MqttSessionPort.pickProfile]).
+ * A profile or recipe pick needs that authority when it is made
+ * ([MqttSessionPort.pickProfile], [MqttSessionPort.armRecipe]).
  * It then stands, also when commands go off before its upload (X69).
  */
 class MqttController internal constructor(
@@ -333,13 +341,13 @@ class MqttController internal constructor(
         }
     }
 
-    /** Erase all data: off, and nothing kept. The files that remain, if any. */
+    /** Erase all data: off, nothing kept, and, when connected, no entities left in Home Assistant. The files that remain, if any. */
     suspend fun eraseStored(): List<String> {
         _settings.value = MqttShellSettings()
         link.abandonConnect()
         applyLock.withLock {
             stopPolling()
-            link.stop(remove = false)
+            link.stop(remove = true)
             running = ""
             _settings.value = MqttShellSettings()
             secret = MqttSecret()
@@ -424,7 +432,7 @@ class MqttController internal constructor(
             return port.machine().also { machine = it }
         }
 
-        override fun pinnedProfiles() = port.pinnedProfiles()
+        override fun menus() = port.menus()
 
         override fun hasDe1() = port.holdsDe1() && bound()
 
@@ -443,6 +451,7 @@ class MqttController internal constructor(
                 MqttCommand.WakeIfAsleep -> power.run(wake = true, authorized = allowed)
                 MqttCommand.SleepIfIdle -> power.run(wake = false, authorized = allowed)
                 is MqttCommand.SelectProfile -> port.pickProfile(command.content.id, allowed)
+                is MqttCommand.ArmRecipe -> port.armRecipe(command.content.id, allowed)
             }
         }
 

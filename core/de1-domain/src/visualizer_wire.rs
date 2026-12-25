@@ -692,7 +692,7 @@ const MS_PER_DAY: i64 = 86_400_000;
 
 /// Days since the Unix epoch for a UTC civil date (Howard Hinnant's
 /// `days_from_civil`). Returns `None` only on `i64` overflow.
-fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
+pub(crate) fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
     let y = if m <= 2 { y - 1 } else { y };
     let era = if y >= 0 { y } else { y - 399 }.div_euclid(400);
     let yoe = y - era * 400;
@@ -789,6 +789,10 @@ pub fn parse_iso_datetime_ms(s: &str) -> Option<i64> {
     let sec_field = parts.next().unwrap_or("0");
     let (secs, millis): (i64, i64) = match sec_field.split_once('.') {
         Some((s, frac)) => {
+            // Untrusted text: a cut inside a longer character would panic.
+            if !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             // Pad / truncate the fraction to exactly 3 digits (ms).
             let mut f = frac.to_owned();
             f.truncate(3);
@@ -799,6 +803,9 @@ pub fn parse_iso_datetime_ms(s: &str) -> Option<i64> {
         }
         None => (sec_field.parse().ok()?, 0),
     };
+    if !(0..=24).contains(&hours) || !(0..=59).contains(&mins) || !(0..=60).contains(&secs) {
+        return None;
+    }
     let time_ms = ((hours * 60 + mins) * 60 + secs) * 1000 + millis - offset_min * 60_000;
     Some(date_ms + time_ms)
 }

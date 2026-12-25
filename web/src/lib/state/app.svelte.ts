@@ -56,6 +56,8 @@ import type {
 	ResolvedCup,
 	RecipeRunView,
 	RecipeFacts,
+	RecipeStatus,
+	HeadlessSource,
 	RunAction,
 	RunNow,
 	YieldMode,
@@ -1611,9 +1613,33 @@ export class CremaApp {
 	}
 
 	/** Explicit local recipe actions, the runner's (`RecipeRun`). Arm a recipe;
-	 * the core's refusal (it changed nothing) is returned as its message. */
-	armLocalRecipe(recipeJson: string, arm: unknown, validation: RecipeFacts, shotProfiles: Record<string, unknown> = {}): Promise<string | null> {
-		return this.#recipeTap((recipe) => recipe.arm(this.#recipeNow(), recipeJson, arm, validation, shotProfiles)?.refused ?? null);
+	 * the core's refusal (it changed nothing) is returned as its message.
+	 * `headless`: nobody at the app arms it (#865). `refusal` is asked, and
+	 * `armed` told, in the turn of the arm. */
+	armLocalRecipe(
+		recipeJson: string,
+		arm: unknown,
+		validation: RecipeFacts,
+		shotProfiles: Record<string, unknown> = {},
+		headless?: { source: HeadlessSource; refusal: () => string | null; armed: () => void }
+	): Promise<string | null> {
+		return this.#recipeTap((recipe) => {
+			const off = headless?.refusal();
+			if (off) return off;
+			const refused = recipe.arm(this.#recipeNow(), recipeJson, arm, validation, shotProfiles, headless?.source)?.refused ?? null;
+			if (refused === null) headless?.armed();
+			return refused;
+		});
+	}
+
+	/** The recipe armed or in progress and the last one that closed, for MQTT; `null` when this tab runs none. */
+	recipeStatus(): RecipeStatus | null {
+		try {
+			return this.localRecipe?.status ?? null;
+		} catch (e) {
+			this.state.log(`Recipe status failed: ${describeError(e)}`);
+			return null;
+		}
 	}
 
 	/** A run or hand-step action; the core's refusal (it changed nothing) is returned as its message. */

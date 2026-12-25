@@ -882,11 +882,17 @@ impl CremaCore {
         }
         self.recipe_arm_local_json(request)
     }
-    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8). An
+    /// expected refusal ([`Self::recipe_headless_refusal`]) is an ordinary
+    /// result, `{"refused": message}`, as in
+    /// [`Self::recipe_arm_local_outcome_json`].
     pub fn recipe_arm_headless_json(&mut self, request: &str) -> Result<String, String> {
         let r: HeadlessArmRequest = parse(request)?;
         let authority = self.recipe_cut_authority(r.facts.as_ref())?;
         let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        if let Some(refusal) = self.recipe_headless_refusal(r.source, &recipe.id) {
+            return encode(&json!({ "refused": refusal }));
+        }
         let change = self.recipe_arm_headless(
             super::HeadlessArm {
                 source: r.source,

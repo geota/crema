@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
-import { RunActionKind, RunPhase, type DoneCard, type RecipeRunView } from '#lib/core/crema-core.js';
+import { HeadlessSource, RunActionKind, RunPhase, type DoneCard, type RecipeRunView } from '#lib/core/crema-core.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -33,6 +33,8 @@ test('the Done card outlives the fade until a run moves; a closed one stays clos
 	expect(finishedAfter(shown, view(RunPhase.Armed), null)).toBe(shown);
 	// The next run moves: gone.
 	expect(finishedAfter(shown, view(RunPhase.Running), null)).toBeNull();
+	// A hub armed one: its card says so in the Done card's place.
+	expect(finishedAfter(shown, { ...view(RunPhase.Armed, card('run:1')), armedBy: HeadlessSource.Mqtt }, null)).toBeNull();
 	// Closed: it doesn't come back while the core still shows it.
 	expect(finishedAfter(null, view(RunPhase.Armed, card('run:1')), 'run:1')).toBeNull();
 	// A newer run's card replaces it.

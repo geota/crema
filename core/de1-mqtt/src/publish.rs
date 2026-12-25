@@ -8,13 +8,13 @@
 //! out again.
 
 use de1_domain::visualizer_wire::format_iso_datetime_ms;
-use de1_domain::{ShotEffectsInput, brew_ratio, shot_effects};
+use de1_domain::{RecipeStatus, ShotEffectsInput, brew_ratio, shot_effects};
 use de1_protocol::{MachineState, SubState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use typeshare::typeshare;
 
-use crate::settings::{MqttSettings, check_machine_id, topic};
+use crate::settings::{MqttSettings, RECIPE_EVENT, check_machine_id, topic};
 
 /// One message for the shell to publish.
 #[typeshare]
@@ -192,6 +192,10 @@ pub struct MqttInputs {
     pub ready_in_s: Option<f32>,
     pub profile: Option<String>,
     pub bean: Option<String>,
+    /// The run, from `CremaCore::recipe_status`; `None` where the app runs
+    /// no recipes.
+    #[serde(default)]
+    pub recipe: Option<RecipeStatus>,
     pub scale_connected: bool,
     pub last_shot: Option<MqttLastShot>,
     /// From history, when the shell has it.
@@ -227,6 +231,8 @@ pub struct MqttMemory {
     pub shot_id: Option<String>,
     /// The machine error last published, while it shows.
     pub machine_error: Option<String>,
+    /// The last recipe run that had closed.
+    pub recipe_run: Option<String>,
 }
 
 /// [`mqtt_publications`]' answer.
@@ -312,6 +318,12 @@ pub fn state_payload(settings: &MqttSettings, now: &MqttInputs) -> String {
     }
     state.insert("profile".into(), name(&now.profile));
     state.insert("bean".into(), name(&now.bean));
+    let recipe = now.recipe.as_ref();
+    let recipe_name = recipe.and_then(|r| r.name.clone());
+    // A step's label is the user's own words too.
+    let recipe_step = recipe.and_then(|r| r.step.clone());
+    state.insert("recipe".into(), name(&recipe_name));
+    state.insert("recipe_step".into(), name(&recipe_step));
     state.insert("scale_connected".into(), now.scale_connected.into());
     state.insert(
         "shot_running".into(),
@@ -403,6 +415,31 @@ pub fn mqtt_publications(
                 shot_payload(settings, shot),
             ));
         }
+    }
+
+    let closed = now.recipe.as_ref().and_then(|r| r.last_run.as_ref());
+    memory.recipe_run = closed.map(|run| run.run_id.clone());
+    // On the first call of a connection it is only noted: one that closed
+    // while the broker was away is dropped, never told late.
+    if let Some(run) = closed
+        && prev.state.is_some()
+        && memory.recipe_run != prev.recipe_run
+    {
+        let event = if run.completed {
+            "recipe_completed"
+        } else {
+            "recipe_ended"
+        };
+        publications.push(Publication::event(
+            topic(settings, machine_id, RECIPE_EVENT),
+            json!({
+                "type": event,
+                "event_type": event,
+                "id": run.run_id,
+                "recipe": settings.include_names.then_some(&run.name),
+            })
+            .to_string(),
+        ));
     }
 
     match &now.machine_error {
