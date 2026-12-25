@@ -5791,7 +5791,7 @@ class MainViewModel @JvmOverloads constructor(
      * before connect, through the core's `session_resume` (recipes-unified
      * §3.14) with the session blob. The blob is this cup (#662), saved on each
      * change until it ends; the desired profile follows it once the profiles
-     * load. A run on the recipe boot resumes from its history checkpoint when
+     * load. A run resumes from its history checkpoint when
      * the route opens ([RecipeRunController.boot]), never from this blob. The
      * resume is queued on the core lane, ahead of anything the connect brings.
      */

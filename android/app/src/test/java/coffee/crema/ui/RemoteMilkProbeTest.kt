@@ -96,7 +96,7 @@ class RemoteMilkProbeTest {
      * an armed recipe, by milk, that finishes at 60 °C. Returns the stops sent, and the
      * Bengle's milk targets written.
      */
-    private fun steam(bridge: coffee.crema.core.CremaBridge, bengle: Boolean, recipe: Boolean): Pair<Int, List<Int>> {
+    private fun steam(bridge: coffee.crema.core.CremaBridge, bengle: Boolean, recipe: Boolean, route: Boolean = false): Pair<Int, List<Int>> {
         val commands = mutableListOf<coffee.crema.core.Command>()
         fun feed(source: coffee.crema.core.NotificationSource, data: ByteArray, atMs: Int) {
             commands += out(bridge.onNotification(source, data, atMs.toULong())).commands
@@ -120,9 +120,10 @@ class RemoteMilkProbeTest {
         }
         if (recipe) {
             bridge.setWallClock(0uL, 100_000uL)
+            // The app's core has the history's facts from its route.
+            val facts = if (route) "" else """"facts":{"authority":{"generation":1,"epoch":"epoch:example"},"expected":null,"marker":null,"bags":[],"fallbackDoseG":18},"""
             bridge.recipeArmLocalJson(
-                """{"facts":{"authority":{"generation":1,"epoch":"epoch:example"},"expected":null,"marker":null,"bags":[],"fallbackDoseG":18},
-                "at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
+                """{$facts"at":{"monoMs":0,"wallMs":100000},"recipe":{"v":1,"id":"recipe:example","name":"Example drink","steps":[
                 {"id":"s_milk0001","kind":"steam","milkG":200,"steamS":50,"finishC":60},{"id":"s_pour0001","kind":"pour","targetWaterG":50}],
                 "createdAt":1,"updatedAt":1},"arm":{},"validation":{}}""",
             )
@@ -153,7 +154,7 @@ class RemoteMilkProbeTest {
                 val vm = VmHarness.build(own)
                 VmHarness.awaitStartupLoaded(vm)
                 VmHarness.drainCoreLane(vm)
-                val (stops, targets) = steam(vm.bridgeForTest, bengle, recipe)
+                val (stops, targets) = steam(vm.bridgeForTest, bengle, recipe, route = true)
                 assertEquals(0, stops, "bengle=$bengle recipe=$recipe")
                 assertEquals(if (bengle) setOf(0) else emptySet(), targets.toSet(), "bengle=$bengle recipe=$recipe")
                 val view = vm.bridgeForTest.milkProbeViewJson()

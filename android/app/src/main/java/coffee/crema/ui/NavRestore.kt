@@ -106,7 +106,7 @@ object NavRestore {
     /** The phone's pushed Brew Log form (issue #10). */
     const val LOG_BREW = "log-brew"
 
-    /** The phone's pushed guided-brew recipe editor (issue #10 Phase 2). */
+    /** The phone's pushed recipe editor. */
     const val RECIPE_EDIT = "recipe-edit"
 
     /** The phone's pushed add / edit brewing-method dialog (issue #10 feedback). */
