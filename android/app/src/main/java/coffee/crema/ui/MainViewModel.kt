@@ -2278,6 +2278,32 @@ class MainViewModel @JvmOverloads constructor(
     @androidx.annotation.VisibleForTesting
     internal lateinit var historyLoad: kotlinx.coroutines.Job
 
+    /** The home-screen widget's snapshots (#824), headless too. Declared above
+     *  the init block that loads the prefs, which start it: that load can
+     *  land before this constructor returns. */
+    private val widgetWriter by lazy {
+        coffee.crema.widget.WidgetSnapshotWriter(
+            context = getApplication(),
+            scope = viewModelScope,
+            changes = ui,
+            ready = { devicesHydrated },
+            shotsReady = { library.rowsReady },
+        ) {
+            val fw = firmware.ui.value
+            coffee.crema.widget.widgetSnapshotOf(
+                effectiveState(),
+                _live.value,
+                coffee.crema.widget.WidgetFacts(
+                    nowMs = System.currentTimeMillis(),
+                    elapsedMs = SystemClock.elapsedRealtime(),
+                    firmwareUpdate = fw.running || fw.holdsLink,
+                    warmupModel = bridge::warmupModelJson,
+                    shot = library::findShot,
+                ),
+            )
+        }
+    }
+
     // ── `init` blocks: every property is declared above this point (P3-2) ──
 
     init {
@@ -5685,6 +5711,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.rearm(getApplication()) }
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
+        widgetWriter.start()
         // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
         _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
@@ -6273,6 +6300,7 @@ class MainViewModel @JvmOverloads constructor(
             // The relay key store, relay-lost/ and the v3 pairing file (SR-3a).
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
+            coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
             coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
@@ -6565,6 +6593,10 @@ class MainViewModel @JvmOverloads constructor(
         if (window.live) coffee.crema.headless.WindowActionReceiver.cancelBackstop(getApplication())
         // Unregister the power receiver + stop the keep-alive service (#65).
         bgConnection.close()
+        // The widget stops showing this session's machine (#824).
+        if (coffee.crema.widget.WidgetStore.placed.value) {
+            ProcessScope.io.launch { coffee.crema.widget.WidgetStore.disconnected(getApplication()) }
+        }
         // The broker hears the connection drop; its will says Crema went offline.
         mqtt.link.closeNow()
         teardownAfterQuitWrite(ProcessScope.main, quitWrite, QUIT_WRITE_BUDGET_MS + QUIT_TEARDOWN_SLACK_MS) {
