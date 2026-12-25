@@ -2198,6 +2198,11 @@ fn a_bag_pick_loads_its_linked_profile_only_when_no_armed_step_names_its_own() {
 /// A 1:2 shot of an 18 g profile and hot water × 2, with a 25 g pour-over
 /// before them (`Some(true)`), after them or none, armed with 28 g weighed.
 fn brew_and_shot(shot_dose: Option<f32>, brew: Option<bool>) -> CremaCore {
+    brew_and_shot_after(&[], shot_dose, brew)
+}
+
+/// [`brew_and_shot`] with `first`'s steps before it.
+fn brew_and_shot_after(first: &[Value], shot_dose: Option<f32>, brew: Option<bool>) -> CremaCore {
     let mut a = profile("profile:a");
     a.dose = 18.0;
     let mut core = synced(&profile("profile:daily"));
@@ -2210,11 +2215,12 @@ fn brew_and_shot(shot_dose: Option<f32>, brew: Option<bool>) -> CremaCore {
     let water = json!({"id": "s_water001", "kind": "water",
                        "amount": {"mode": "timesShot", "value": 2}});
     let mut doc = json!({"v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1});
-    doc["steps"] = match brew {
-        Some(true) => json!([pour, shot, water]),
-        Some(false) => json!([shot, water, pour]),
-        None => json!([shot, water]),
+    let steps = match brew {
+        Some(true) => vec![pour, shot, water],
+        Some(false) => vec![shot, water, pour],
+        None => vec![shot, water],
     };
+    doc["steps"] = json!([first, &steps[..]].concat());
     if brew.is_some() {
         doc["brew"] = json!({"method": "pourover", "doseG": 25,
                              "water": {"mode": "ratio", "value": 16}});
@@ -2255,11 +2261,11 @@ fn hand(core: &mut CremaCore, action: RunActionKind, at: u64) {
     let view = core.recipe_run_view().unwrap();
     let action = RunAction {
         run_id: run_id(core),
-        step_id: view.current.filter(|_| action == RunActionKind::Next),
+        step_id: view.current.filter(|_| action != RunActionKind::Start),
         action,
     };
     let _ = core
-        .recipe_live_hand_input(super::RecipeHandInput::Action(action), now(at), None)
+        .recipe_action(action, &ActionOrigin::LocalTap, now(at), None, None)
         .unwrap();
     let _ = core.on_tick(at + 1_000);
 }
@@ -2298,6 +2304,77 @@ fn a_shot_after_a_hand_brew_never_gets_its_dose() {
         hand(&mut core, RunActionKind::Next, 30_000);
         counted(&mut core, 40_000);
         assert_eq!(shown(&core).2, Some(90.0));
+    }
+}
+
+/// Hot water first, then the hand brew, then the shot: the brew begins with
+/// the water's end, or a Skip of it, and its weigh is used up there too.
+#[test]
+fn a_shot_after_hot_water_and_a_hand_brew_never_gets_its_dose() {
+    let first = json!({"id": "s_water000", "kind": "water",
+                       "amount": {"mode": "grams", "value": 240}});
+    for skipped in [false, true] {
+        let mut core = brew_and_shot_after(std::slice::from_ref(&first), None, Some(true));
+        core.recipe_rowless_started(MachineSession::Water, ms(2_000));
+        let mut out = CoreOutput::default();
+        if skipped {
+            core.recipe_rowless_lost();
+            hand(&mut core, RunActionKind::Skip, 10_000);
+        } else {
+            let ran = Duration::from_secs(8);
+            core.recipe_rowless_completed(MachineSession::Water, ran, None, ms(10_000), &mut out);
+            let _ = core.on_tick(11_000);
+        }
+        let label = format!("skipped={skipped}");
+        let brew = core.recipe_run_view().unwrap().brew.unwrap();
+        assert_eq!((brew.dose_g, brew.water_g), (28.0, 448.0), "{label}");
+        assert_eq!(
+            core.desired_target_yield(),
+            Some(36.0),
+            "{label}: as the brew begins"
+        );
+        while core.take_recipe_session_change().is_some() {}
+        hand(&mut core, RunActionKind::Next, 30_000);
+        assert_eq!(
+            core.desired_target_yield(),
+            Some(36.0),
+            "{label}: at the shot"
+        );
+        let (shot, hot, _) = shown(&core);
+        assert!(shot.ends_with("36 g"), "{label}: {shot}");
+        assert!(hot.contains("72 g"), "{label}: {hot}");
+        let _ = real_shot(&mut core, 40_000);
+        assert_eq!(shown(&core).2, Some(72.0), "{label}");
+        assert_eq!(
+            core.completed_dose_source(),
+            Some(DoseSource::Profile),
+            "{label}"
+        );
+        let _ = take_shot(&mut core);
+        core.recipe_rowless_started(MachineSession::Water, ms(60_000));
+        let ran = Duration::from_secs(8);
+        core.recipe_rowless_completed(MachineSession::Water, ran, None, ms(70_000), &mut out);
+        // The record: the brew's own dose, and no guess for the water × a
+        // shot nothing weighed.
+        let closed = std::iter::from_fn(|| core.take_recipe_session_change())
+            .flat_map(|change| change.events)
+            .find_map(|event| match event {
+                RunEvent::Closed(closed) => Some(closed),
+                _ => None,
+            })
+            .expect("the run closed");
+        let kept = closed.record.resolved_brew.expect("a hand brew");
+        assert_eq!((kept.dose_g, kept.water_g), (28.0, 448.0), "{label}");
+        let de1_domain::RunPart::Known(last) = &closed.record.parts[3] else {
+            panic!("{label}: the last step's part");
+        };
+        assert!(
+            matches!(
+                last.detail,
+                de1_domain::PartDetail::Water { asked_g: None, .. }
+            ),
+            "{label}: {last:?}"
+        );
     }
 }
 

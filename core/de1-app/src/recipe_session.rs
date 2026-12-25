@@ -2106,7 +2106,7 @@ impl CremaCore {
         let mut output = CoreOutput::default();
         if events
             .iter()
-            .any(|event| matches!(event, RunEvent::Started))
+            .any(|event| matches!(event, RunEvent::Started | RunEvent::StepChanged { .. }))
         {
             self.recipe_brew_began(&mut output);
         }

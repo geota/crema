@@ -144,6 +144,7 @@ impl CremaCore {
             // A steam begins an armed run at its end, not at its start.
             self.recipe_take_dose_reading();
         }
+        self.recipe_brew_began(out);
         if ended {
             // The run's close ends its cup, as a hand step's close does.
             self.cup_recipe_end_at(self.user_session.cup.changes, now, out);
