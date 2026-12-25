@@ -298,6 +298,59 @@ class HubRecipePickTest {
     }
 
     /** The Undo of a pick here is older than what a remote armed since: it changes nothing. */
+    /** A home automation hub's pick (#1322), as its MQTT command reaches the session. */
+    private fun hubPick(vm: MainViewModel, id: String, authorized: () -> Boolean = { true }): String? =
+        VmHarness.onMain("the hub's pick") { vm.mqttPort.pickProfile(id, authorized) }
+
+    @Test
+    fun `a home automation pick leaves an armed recipe, is what Brew shows, and starts nothing`() {
+        val vm = hub()
+        assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white")))
+        val other = otherProfile(vm)
+        assertNull(hubPick(vm, other))
+        VmHarness.idle()
+        val own = VmHarness.ownState(vm)
+        assertEquals(null to other, own.activeRecipeId to own.activeProfileId)
+        assertFalse(own.recipeRun.armedOrLive)
+        assertFalse(own.shotStarting)
+        assertNull(own.recipePickUndo, "nobody here to undo it")
+    }
+
+    @Test
+    fun `a home automation pick changes nothing while a recipe is in progress, the machine runs, or commands are off`() {
+        val vm = hub()
+        val first = recipe(vm, "first", listOf(instruction))
+        assertEquals(CommandOutcome.Accepted, pick(vm, first))
+        val other = otherProfile(vm)
+        fun now() = VmHarness.ownState(vm).let { listOf(it.activeRecipeId, it.activeProfileId, run(vm)?.runId, run(vm)?.phase) }
+        val armed = now()
+        assertEquals("Commands are off in Crema", hubPick(vm, other) { false })
+        assertEquals("That profile is gone", hubPick(vm, "profile:gone"))
+        assertEquals(armed, now())
+
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        val between = now()
+        assertEquals("Finish the current brew first", hubPick(vm, other))
+        assertEquals(between, now())
+
+        act(vm, RunActionKind.End)
+        de1(vm, 6)
+        val water = now()
+        assertEquals("Finish the hot water first", hubPick(vm, other))
+        assertEquals(water, now())
+    }
+
+    @Test
+    fun `a home automation hub is offered the pinned profiles only`() {
+        val vm = hub()
+        val profiles = VmHarness.ownState(vm).profiles
+        assertEquals(profiles.filter { it.pinned }.map { it.id }, vm.mqttPort.pinnedProfiles().map { it.id })
+        val one = profiles.first { !it.pinned }
+        VmHarness.onMain("the pin") { vm.togglePinProfile(one.id) }
+        VmHarness.idleUntil("pinned") { vm.mqttPort.pinnedProfiles().any { it.id == one.id && it.name == one.name } }
+    }
+
     @Test
     fun `an Undo after a remote armed a recipe leaves that recipe alone`() {
         val vm = hub()

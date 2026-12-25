@@ -68,6 +68,16 @@ fn last_shot(key: &str) -> String {
     format!("{{{{ value_json.last_shot.{key} if value_json.last_shot else None }}}}")
 }
 
+/// The select's value: the active profile while it is one of `options`, else
+/// none. Home Assistant refuses any other state, and would keep showing the
+/// last one picked. A JSON string is a Jinja string too, escapes included.
+fn selected_option(options: &[&str]) -> String {
+    format!(
+        "{{% set p = (value_json.profile or '') | trim %}}{{{{ p if p in {} else None }}}}",
+        json!(options)
+    )
+}
+
 /// The profile select's options: pinned, named, each name once, at most
 /// [`MAX_SELECT_OPTIONS`].
 pub(crate) fn select_options(pinned: &[MqttPinnedProfile]) -> Vec<&MqttPinnedProfile> {
@@ -141,13 +151,13 @@ fn entities(
                 config: json!({
                     "command_topic": topic(settings, machine_id, "profile/set"),
                     "state_topic": state,
-                    "value_template": field("profile"),
+                    "value_template": selected_option(&options),
                     "options": options,
                     "icon": "mdi:coffee",
                 }),
             },
             // Home Assistant refuses a select with no options.
-            commands && settings.profile_picks && names && !options.is_empty(),
+            commands && names && !options.is_empty(),
         ),
         (
             sensor(

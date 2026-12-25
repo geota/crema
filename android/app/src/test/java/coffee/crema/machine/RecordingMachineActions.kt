@@ -99,7 +99,7 @@ internal class RecordingMachineActions(
     /** What [leaveForProfilePick] answers: the lock's note while a shot or guided brew runs here. */
     var pickLock: String? = null
 
-    override fun leaveForProfilePick(id: String, remote: String) = pickLock
+    override fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin) = pickLock
 
     override fun notePeerActivity() {
         maybeThrow("notePeerActivity")

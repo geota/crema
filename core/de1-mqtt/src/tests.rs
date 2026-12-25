@@ -9,7 +9,6 @@ const ID: &str = "de1-0042";
 fn settings() -> MqttSettings {
     MqttSettings {
         commands: true,
-        profile_picks: true,
         ..MqttSettings::default()
     }
 }
@@ -476,35 +475,22 @@ fn with_commands_off_no_control_is_announced() {
     assert!(config(&on, "power").is_some());
 }
 
-/// A shell that doesn't offer picks (#828): no select, no subscription, and
-/// a message that comes anyway is refused. Power and the profile's own state
-/// stay.
+/// The select shows the active profile only while it is an option: any other
+/// state is an error to Home Assistant. Names go in as Jinja strings.
 #[test]
-fn without_picks_offered_only_the_current_profile_is_published() {
-    assert!(!MqttSettings::default().profile_picks);
-    let s = MqttSettings {
-        profile_picks: false,
-        ..settings()
-    };
-    let publications = ha_discovery(&s, ID, &machine(), &pinned()).unwrap();
-    assert_eq!(config(&publications, "profile_select"), None);
-    assert!(config(&publications, "profile").is_some());
-    assert!(config(&publications, "power").is_some());
-    let state: Value = serde_json::from_str(&state_payload(&s, &inputs())).unwrap();
-    assert_eq!(state["profile"], json!("Example Profile"));
-    let topics = mqtt_subscriptions(&s, ID).unwrap();
-    assert!(topics.contains(&format!("crema/{ID}/power/set")));
-    assert!(!topics.contains(&format!("crema/{ID}/profile/set")));
-    let idle = at(MachineState::Idle, MqttReadiness::Ready);
-    let topic = format!("crema/{ID}/profile/set");
-    let pick = |retained| {
-        parse_mqtt_command(&s, ID, &idle, &pinned(), &topic, b"Other Profile", retained).unwrap()
-    };
+fn the_profile_select_shows_only_its_own_options() {
+    let pins = [MqttPinnedProfile {
+        id: "p-q".into(),
+        name: "Say \"hi\" }} {% raw %} \\ \u{2615}".into(),
+    }];
+    let publications = ha_discovery(&settings(), ID, &machine(), &pins).unwrap();
     assert_eq!(
-        refused(&pick(false)),
-        Some("Crema doesn't take profile picks from a hub")
+        config(&publications, "profile_select").unwrap()["value_template"],
+        json!(
+            "{% set p = (value_json.profile or '') | trim %}\
+             {{ p if p in [\"Say \\\"hi\\\" }} {% raw %} \\\\ \u{2615}\"] else None }}"
+        )
     );
-    assert!(matches!(pick(true), MqttInbound::Ignored { .. }));
 }
 
 #[test]
@@ -706,7 +692,7 @@ fn nothing_runs_past_the_gates() {
                             assert!(idle && !readiness.making(), "{case}");
                         }
                         MqttCommand::SelectProfile { id } => {
-                            assert_eq!(id, "p-2", "{case}");
+                            assert!(["p-1", "p-2"].contains(&id.as_str()), "{case}");
                             assert!((asleep || idle) && !readiness.making(), "{case}");
                         }
                     }
@@ -726,9 +712,12 @@ fn a_profile_is_picked_by_its_pinned_name_exactly() {
             command: MqttCommand::SelectProfile { id: "p-2".into() }
         }
     );
+    // The active one too: Brew may show a recipe over it.
     assert_eq!(
         command(&idle, "profile/set", "Example Profile"),
-        MqttInbound::Unchanged
+        MqttInbound::Run {
+            command: MqttCommand::SelectProfile { id: "p-1".into() }
+        }
     );
     assert!(refused(&command(&idle, "profile/set", "other profile")).is_some());
     assert!(refused(&command(&idle, "profile/set", "Unpinned")).is_some());
@@ -1200,10 +1189,6 @@ fn the_link_constants_are_the_crate_limits_and_the_spec_timings() {
     assert_eq!(json["maxPayload"], 256);
     assert_eq!(json["stableSessionS"], 60);
     assert_eq!(json["commandsOff"], "Commands are off in Crema");
-    assert_eq!(
-        json["noPicks"],
-        "Crema doesn't take profile picks from a hub"
-    );
 }
 
 #[test]

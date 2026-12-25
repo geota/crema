@@ -54,15 +54,15 @@ class MqttCoreTest {
         assertEquals(MqttCommand.WakeIfAsleep, assertIs<MqttInbound.Run>(answer).content.command)
     }
 
-    @Test fun `no profile pick is offered, and one sent anyway is refused`() {
-        assertTrue(MqttCore.subscriptions(settings, machineId).none { it.endsWith("profile/set") })
-        val select = MqttCore.discovery(settings, machineId, MqttMachine(cremaVersion = "0.0.0-test"), listOf(MqttPinnedProfile("p-1", "Placeholder Profile")))
-            .single { "profile_select" in it.topic }
-        assertEquals("", select.payload)
+    @Test fun `a pinned profile is offered and picked by its name, and nothing else is`() {
+        val pinned = listOf(MqttPinnedProfile("p-1", "Placeholder Profile"))
         val topic = powerTopic().replace("power/set", "profile/set")
-        assertIs<MqttInbound.Refused>(MqttCore.parse(settings, machineId, inputs(MachineState.Idle), emptyList(), topic, "Other Profile".toByteArray(), false))
-        // Never turned on by what was stored.
-        assertEquals(false, MqttShellSettings(publish = settings.copy(profilePicks = true)).checked().publish.profilePicks)
+        assertTrue(topic in MqttCore.subscriptions(settings, machineId))
+        val select = MqttCore.discovery(settings, machineId, MqttMachine(cremaVersion = "0.0.0-test"), pinned).single { "profile_select" in it.topic }
+        assertTrue("Placeholder Profile" in select.payload)
+        fun ask(name: String) = MqttCore.parse(settings, machineId, inputs(MachineState.Idle), pinned, topic, name.toByteArray(), false)
+        assertEquals(MqttCommand.SelectProfile(coffee.crema.core.MqttCommandSelectProfileInner("p-1")), assertIs<MqttInbound.Run>(ask("Placeholder Profile")).content.command)
+        assertIs<MqttInbound.Refused>(ask("Other Profile"))
     }
 
     @Test fun `broken UTF-8 is refused, never repaired`() {

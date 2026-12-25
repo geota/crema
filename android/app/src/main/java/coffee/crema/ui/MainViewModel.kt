@@ -422,7 +422,7 @@ class MainViewModel @JvmOverloads constructor(
     private val secretClipboard by lazy { coffee.crema.mqtt.SecretClipboard(getApplication<Application>(), viewModelScope) }
 
     /** What MQTT reads from this session. */
-    private val mqttPort = object : coffee.crema.mqtt.MqttSessionPort {
+    internal val mqttPort: coffee.crema.mqtt.MqttSessionPort = object : coffee.crema.mqtt.MqttSessionPort {
         override fun holdsDe1() = webhooksSendHere()
 
         override fun machineId(): String? {
@@ -495,7 +495,28 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
+        override fun pinnedProfiles() = _ui.value.profiles.filter { it.pinned }.map { coffee.crema.core.MqttPinnedProfile(it.id, it.name) }
+
+        // Asked and made in one main-thread turn, as every pick is (X69).
+        override suspend fun pickProfile(id: String, authorized: () -> Boolean): String? = withContext(Dispatchers.Main.immediate) {
+            if (!authorized()) return@withContext coffee.crema.mqtt.mqttLink.commandsOff
+            pickProfileForHub(id)
+        }
+
         override fun log(line: String) = appendLog(line)
+    }
+
+    /** A hub's pick of profile [id] (#1322): null once it is what Brew shows, or why not. */
+    private fun pickProfileForHub(id: String): String? {
+        if (!settings.loaded) return "Crema is starting up"
+        if (firmware.ui.value.let { it.running || it.holdsLink }) return "The DE1 is updating its firmware"
+        if (!library.hasProfile(id)) return "That profile is gone"
+        val origin = coffee.crema.core.PickOrigin.Headless(coffee.crema.core.HeadlessSource.Mqtt)
+        machineActions.leaveForProfilePick(id, origin)?.let { return it }
+        val pick = MachineCommand.SetActiveProfile(id)
+        machineActions.showConfig(pick)
+        machineActions.commitConfig(pick, relayed = true)
+        return null
     }
 
     /**
@@ -1439,9 +1460,9 @@ class MainViewModel @JvmOverloads constructor(
         override fun configReady(): Boolean = settings.loaded
         // On the recipe boot the core decides, and ends an armed recipe (X69);
         // else a peer's pick asks the same verdict as a local load (#650).
-        override fun leaveForProfilePick(id: String, remote: String): String? =
+        override fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? =
             if (recipePicks.decides) {
-                recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, coffee.crema.core.PickOrigin.Relay(remote)))
+                recipePicks.refusalOrLeave(profileRequest(coffee.crema.core.PickTarget.Profile, id, origin))
             } else {
                 _ui.value.profileLoadVerdict().takeUnless { it.load }?.message
             }
