@@ -13711,6 +13711,31 @@ data class WidgetPower (
 	val why: String? = null
 )
 
+/// A step of the recipe on Brew.
+@Serializable
+data class WidgetStep (
+	/// None for a step of a newer Crema.
+	val kind: StepKindName? = null,
+	val label: String,
+	/// Its main value: "18 → 36 g", "to 162 g".
+	val key: String? = null,
+	/// 1-based, and how many the recipe has.
+	val number: UInt,
+	val of: UInt
+)
+
+/// The recipe on Brew (#865): armed, in progress, or parked because the DE1
+/// slept. Shown only: the widget arms and starts none.
+@Serializable
+data class WidgetRecipe (
+	val name: String,
+	val phase: RunPhase,
+	/// The current step; the first of an armed one.
+	val step: WidgetStep? = null,
+	/// When its running clock began, Unix ms.
+	val startedAtMs: Long? = null
+)
+
 /// What runs now: a shot, steam, hot water or a flush.
 @Serializable
 data class WidgetRun (
@@ -13791,6 +13816,7 @@ data class WidgetSnapshot (
 	val doseG: Float? = null,
 	val yieldG: Float? = null,
 	val run: WidgetRun? = null,
+	val recipe: WidgetRecipe? = null,
 	val lastShot: WidgetShot? = null,
 	val units: WidgetUnits,
 	/// The app's theme setting: `"light"`, `"dark"`, else the system's.

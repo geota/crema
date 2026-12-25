@@ -12,6 +12,8 @@ use de1_protocol::{MachineState, SubState};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::recipe::StepKindName;
+use crate::recipe_view::RunPhase;
 use crate::units::{bar_to_psi, celsius_to_fahrenheit, grams_to_oz, ml_to_fl_oz};
 use crate::warmup::{TimeToReadyView, TtrStatus, readout, time_to_ready_copy};
 use crate::{brew_ratio, ratio_label};
@@ -79,6 +81,92 @@ pub struct WidgetRun {
     pub target_s: Option<f32>,
     pub bar: Option<f32>,
     pub flow: Option<f32>,
+}
+
+/// A step of the recipe on Brew.
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WidgetStep {
+    /// None for a step of a newer Crema.
+    pub kind: Option<StepKindName>,
+    pub label: String,
+    /// Its main value: "18 → 36 g", "to 162 g".
+    pub key: Option<String>,
+    /// 1-based, and how many the recipe has.
+    pub number: u32,
+    pub of: u32,
+}
+
+/// The recipe on Brew (#865): armed, in progress, or parked because the DE1
+/// slept. Shown only: the widget arms and starts none.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WidgetRecipe {
+    pub name: String,
+    pub phase: RunPhase,
+    /// The current step; the first of an armed one.
+    pub step: Option<WidgetStep>,
+    /// When its running clock began, Unix ms.
+    #[typeshare(serialized_as = "Option<I64>")]
+    pub started_at_ms: Option<i64>,
+}
+
+impl WidgetRecipe {
+    fn live(&self) -> bool {
+        matches!(self.phase, RunPhase::Running | RunPhase::Paused)
+    }
+
+    /// Its current step, once it is in progress and the step is a hand's.
+    fn hand_step(&self) -> Option<&WidgetStep> {
+        let step = self.step.as_ref().filter(|_| self.live())?;
+        let kind = step.kind?;
+        (!matches!(
+            kind,
+            StepKindName::Shot | StepKindName::Steam | StepKindName::Water
+        ))
+        .then_some(step)
+    }
+
+    /// Its current step, once it is in progress and `state` is that step's flow.
+    fn flow_step(&self, state: Option<MachineState>) -> Option<&WidgetStep> {
+        let step = self.step.as_ref().filter(|_| self.live())?;
+        let flow = match step.kind? {
+            StepKindName::Shot => MachineState::Espresso,
+            StepKindName::Steam => MachineState::Steam,
+            StepKindName::Water => MachineState::HotWater,
+            _ => return None,
+        };
+        (state == Some(flow)).then_some(step)
+    }
+
+    /// What a DE1 at rest says of it: "next: Steam · 130 g".
+    fn next_line(&self) -> String {
+        if self.phase == RunPhase::Parked {
+            return "not armed".to_owned();
+        }
+        self.step
+            .as_ref()
+            .map(|s| format!("next: {}", s.what()))
+            .unwrap_or_default()
+    }
+}
+
+impl WidgetStep {
+    /// "Steam · 130 g".
+    fn what(&self) -> String {
+        dots([self.label.as_str(), self.key.as_deref().unwrap_or_default()])
+    }
+
+    /// "step 2 of 3"; nothing for a recipe of one step.
+    fn place(&self) -> String {
+        if self.of > 1 {
+            format!("step {} of {}", self.number, self.of)
+        } else {
+            String::new()
+        }
+    }
 }
 
 /// How the Wake or Sleep asked last stands.
@@ -194,6 +282,7 @@ pub struct WidgetSnapshot {
     pub dose_g: Option<f32>,
     pub yield_g: Option<f32>,
     pub run: Option<WidgetRun>,
+    pub recipe: Option<WidgetRecipe>,
     pub last_shot: Option<WidgetShot>,
     pub units: WidgetUnits,
     /// The app's theme setting: `"light"`, `"dark"`, else the system's.
@@ -342,6 +431,12 @@ pub fn widget_record(
         && (run.started_at_ms - before.started_at_ms).abs() <= START_JITTER_MS
     {
         run.started_at_ms = before.started_at_ms;
+    }
+    if let (Some(recipe), Some(before)) = (&mut next.recipe, &last.recipe)
+        && let (Some(at), Some(was)) = (recipe.started_at_ms, before.started_at_ms)
+        && (at - was).abs() <= START_JITTER_MS
+    {
+        recipe.started_at_ms = Some(was);
     }
     let age = next.captured_at_ms - last.captured_at_ms;
     let due = headline(last) != headline(&next)
@@ -600,6 +695,8 @@ pub fn widget_view(
             && power.is_none()
             && matches!(s.state, Some(MachineState::Idle | MachineState::SchedIdle))
             && s.machine_error.is_none()
+            // A recipe in progress says what is next instead.
+            && !s.recipe.as_ref().is_some_and(WidgetRecipe::live)
             && !s.substate.is_some_and(SubState::is_error)
             && (0..WIDGET_LAST_SHOT_MS).contains(&(now_ms - shot.ended_at_ms))
     });
@@ -618,6 +715,8 @@ pub fn widget_view(
         simple("Machine error", why, WidgetTone::Warning)
     } else if let Some(shot) = shot {
         last_shot(s, shot, now_ms)
+    } else if let Some((recipe, step)) = by_hand(s) {
+        hand_step(recipe, step)
     } else {
         match s.state {
             None => simple("Connecting…", "", WidgetTone::Normal),
@@ -970,6 +1069,22 @@ fn ready(s: &WidgetSnapshot) -> WidgetView {
     } else {
         format!("group {group}")
     };
+    // A recipe has its own profile and amounts, so its step stands for them.
+    let on_brew = s.recipe.as_ref();
+    let name = on_brew.map_or(name, |r| r.name.clone());
+    let (medium, large) = match on_brew {
+        Some(r) => {
+            let next = r.next_line();
+            (
+                [next.clone(), String::new()],
+                [next, dots([bean, day, grind])],
+            )
+        }
+        None => (
+            [bean.clone(), recipe.clone()],
+            [dots([bean, day]), dots([recipe, grind])],
+        ),
+    };
     WidgetView {
         tone: WidgetTone::Good,
         small: WidgetPanel {
@@ -981,16 +1096,53 @@ fn ready(s: &WidgetSnapshot) -> WidgetView {
         medium: WidgetPanel {
             title: title.clone(),
             name: name.clone(),
-            lines: lines([bean.clone(), recipe.clone(), group]),
+            lines: lines(medium.into_iter().chain([group])),
             ..WidgetPanel::default()
         },
         large: WidgetPanel {
             title,
             corner: dots([on_group, tank]),
             name,
-            lines: lines([dots([bean, day]), dots([recipe, grind])]),
+            lines: lines(large),
             buttons: buttons(sleep(s), button("Open Brew", WidgetAction::OpenBrew, true)),
             ..WidgetPanel::default()
+        },
+        ..WidgetView::default()
+    }
+}
+
+/// The hand step a recipe in progress is on, while the DE1 rests.
+fn by_hand(s: &WidgetSnapshot) -> Option<(&WidgetRecipe, &WidgetStep)> {
+    let recipe = s.recipe.as_ref()?;
+    matches!(s.state, Some(MachineState::Idle | MachineState::SchedIdle))
+        .then(|| recipe.hand_step().map(|step| (recipe, step)))?
+}
+
+/// A step done by hand: the recipe's clock, its name and the step.
+fn hand_step(recipe: &WidgetRecipe, step: &WidgetStep) -> WidgetView {
+    let word = if recipe.phase == RunPhase::Paused {
+        "Paused"
+    } else {
+        "By hand"
+    };
+    let panel = WidgetPanel {
+        eyebrow: dots([word.to_owned(), step.place()]),
+        name: recipe.name.clone(),
+        timer: recipe.started_at_ms.is_some(),
+        lines: lines([step.what()]),
+        ..WidgetPanel::default()
+    };
+    WidgetView {
+        started_at_ms: recipe.started_at_ms,
+        small: WidgetPanel {
+            eyebrow: word.to_owned(),
+            name: String::new(),
+            ..panel.clone()
+        },
+        medium: panel.clone(),
+        large: WidgetPanel {
+            buttons: vec![button("Open Brew", WidgetAction::OpenBrew, true)],
+            ..panel
         },
         ..WidgetView::default()
     }
@@ -1043,7 +1195,18 @@ fn running(s: &WidgetSnapshot, word: &str, now_ms: i64) -> WidgetView {
         u.volume_unit()
     };
     let timer = run.started_at_ms > 0;
-    let name = s.profile.clone().filter(|_| shot).unwrap_or_default();
+    // The recipe whose step this is, else a shot's profile.
+    let on_step = s
+        .recipe
+        .as_ref()
+        .and_then(|r| r.flow_step(s.state).map(|step| (r, step)));
+    let name = match on_step {
+        Some((recipe, _)) => recipe.name.clone(),
+        None => s.profile.clone().filter(|_| shot).unwrap_or_default(),
+    };
+    let step = on_step
+        .map(|(_, step)| dots([step.place(), step.key.clone().unwrap_or_default()]))
+        .unwrap_or_default();
     let readings = if shot {
         dots([
             present(run.bar).map(|b| u.pressure(b)).unwrap_or_default(),
@@ -1077,12 +1240,12 @@ fn running(s: &WidgetSnapshot, word: &str, now_ms: i64) -> WidgetView {
             ..panel.clone()
         },
         medium: WidgetPanel {
-            lines: lines([name.clone()]),
+            lines: lines([name.clone(), step.clone()]),
             ..panel.clone()
         },
         large: WidgetPanel {
             eyebrow: dots([word.to_owned(), name]),
-            lines: lines([readings]),
+            lines: lines([step, readings]),
             ..panel
         },
         ..WidgetView::default()
@@ -1467,6 +1630,102 @@ mod tests {
             ("Steam", "/ 60 s")
         );
         assert!((v.progress.unwrap() - 0.3).abs() < 0.001);
+    }
+
+    fn on_recipe(phase: RunPhase, kind: StepKindName, number: u32) -> WidgetSnapshot {
+        let (label, key) = match kind {
+            StepKindName::Steam => ("Steam", "130 g"),
+            StepKindName::Pour => ("Pour", "to 162 g"),
+            _ => ("Shot", "18 → 36 g"),
+        };
+        WidgetSnapshot {
+            recipe: Some(WidgetRecipe {
+                name: "Example drink".into(),
+                phase,
+                step: Some(WidgetStep {
+                    kind: Some(kind),
+                    label: label.into(),
+                    key: Some(key.into()),
+                    number,
+                    of: 2,
+                }),
+                started_at_ms: (phase == RunPhase::Running).then_some(NOW - 57_000),
+            }),
+            ..idle()
+        }
+    }
+
+    #[test]
+    fn ready_shows_the_recipe_on_brew_and_its_next_step() {
+        let s = on_recipe(RunPhase::Armed, StepKindName::Shot, 1);
+        let v = view(&s, NOW);
+        assert_eq!(v.medium.title, "Ready");
+        assert_eq!(v.medium.name, "Example drink");
+        assert_eq!(v.medium.lines, ["next: Shot · 18 → 36 g", "92.0 °C"]);
+        assert_eq!(
+            v.large.lines,
+            ["next: Shot · 18 → 36 g", "Example bag · day 12 · grind 1.8"]
+        );
+        // No button of its own: the widget arms and starts nothing.
+        assert_eq!(labels(&v.large), labels(&view(&idle(), NOW).large));
+        let parked = on_recipe(RunPhase::Parked, StepKindName::Shot, 1);
+        assert_eq!(view(&parked, NOW).medium.lines[0], "not armed");
+    }
+
+    #[test]
+    fn between_steps_the_next_one_shows_and_not_the_last_shot() {
+        let mut s = on_recipe(RunPhase::Running, StepKindName::Steam, 2);
+        s.last_shot = Some(shot(NOW - 20_000));
+        let v = view(&s, NOW);
+        assert_eq!(v.medium.name, "Example drink");
+        assert_eq!(v.medium.lines[0], "next: Steam · 130 g");
+        assert!(!v.medium.timer);
+        // Done, the next cup armed: the shot's quarter of an hour.
+        s.recipe.as_mut().unwrap().phase = RunPhase::Armed;
+        assert_eq!(view(&s, NOW).tap, WidgetAction::OpenHistory);
+    }
+
+    #[test]
+    fn a_flow_shows_the_recipes_step_only_when_it_is_that_step() {
+        let mut s = on_recipe(RunPhase::Running, StepKindName::Steam, 2);
+        s.state = Some(MachineState::Steam);
+        let v = view(&s, NOW);
+        assert_eq!(v.medium.lines, ["Example drink", "step 2 of 2 · 130 g"]);
+        assert_eq!(v.large.eyebrow, "Steam · Example drink");
+        // A flush between the steps is none of them.
+        s.state = Some(MachineState::HotWaterRinse);
+        assert!(view(&s, NOW).medium.lines.is_empty());
+        // Nor is a shot over an armed recipe that hasn't taken it.
+        let mut armed = on_recipe(RunPhase::Armed, StepKindName::Shot, 1);
+        armed.state = Some(MachineState::Espresso);
+        assert_eq!(view(&armed, NOW).medium.lines, ["Example profile"]);
+    }
+
+    #[test]
+    fn a_hand_step_shows_the_recipes_clock() {
+        let s = on_recipe(RunPhase::Running, StepKindName::Pour, 1);
+        let v = view(&s, NOW);
+        assert_eq!(v.medium.eyebrow, "By hand · step 1 of 2");
+        assert_eq!(v.medium.name, "Example drink");
+        assert_eq!(v.medium.lines, ["Pour · to 162 g"]);
+        assert_eq!(
+            (v.medium.timer, v.started_at_ms),
+            (true, Some(NOW - 57_000))
+        );
+        assert_eq!(labels(&v.large), ["Open Brew"]);
+        let paused = view(&on_recipe(RunPhase::Paused, StepKindName::Pour, 1), NOW);
+        assert_eq!(paused.small.eyebrow, "Paused");
+        assert!(!paused.medium.timer);
+        // Out of date, it says so and stops the clock.
+        let old = view(&s, NOW + WIDGET_STALE_MS);
+        assert!(old.stale && !old.medium.timer && old.medium.name.is_empty());
+        // Its clock may wobble; a new step is written at once.
+        let mut next = s.clone();
+        next.captured_at_ms += 200;
+        next.recipe.as_mut().unwrap().started_at_ms = Some(NOW - 56_900);
+        assert!(widget_record(Some(&s), next.clone()).is_none());
+        next.recipe.as_mut().unwrap().step.as_mut().unwrap().number = 2;
+        assert!(widget_record(Some(&s), next).is_some());
     }
 
     #[test]

@@ -13341,6 +13341,31 @@ export interface WidgetPower {
 	why?: string;
 }
 
+/** A step of the recipe on Brew. */
+export interface WidgetStep {
+	/** None for a step of a newer Crema. */
+	kind?: StepKindName;
+	label: string;
+	/** Its main value: "18 → 36 g", "to 162 g". */
+	key?: string;
+	/** 1-based, and how many the recipe has. */
+	number: number;
+	of: number;
+}
+
+/**
+ * The recipe on Brew (#865): armed, in progress, or parked because the DE1
+ * slept. Shown only: the widget arms and starts none.
+ */
+export interface WidgetRecipe {
+	name: string;
+	phase: RunPhase;
+	/** The current step; the first of an armed one. */
+	step?: WidgetStep;
+	/** When its running clock began, Unix ms. */
+	startedAtMs?: number;
+}
+
 /** What runs now: a shot, steam, hot water or a flush. */
 export interface WidgetRun {
 	/** Unix ms. */
@@ -13419,6 +13444,7 @@ export interface WidgetSnapshot {
 	doseG?: number;
 	yieldG?: number;
 	run?: WidgetRun;
+	recipe?: WidgetRecipe;
 	lastShot?: WidgetShot;
 	units: WidgetUnits;
 	/** The app's theme setting: `"light"`, `"dark"`, else the system's. */
