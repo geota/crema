@@ -1,0 +1,137 @@
+# Known limits
+
+Rare cases Crema accepts for now. Each needs unusual timing, a failed file
+operation, a killed app or an uncommon setup. Most were found by reading the
+code and have never been seen in use. Open an issue for one only if it shows up
+for real.
+
+Add new ones here, one bullet each: what has to happen, and what the person
+sees. This list replaces #1273; the fuller wording of the older entries is in
+that issue and in #965, #1015 and #1017.
+
+## Shots and bags
+
+- **Killed between a bag's save and its shot's save:** repeating the edit can
+  take the dose off the bag twice. An ordinary shot has the same brief gap
+  (#1015, #1017).
+- **Shots from before bag debits were recorded:** moving or editing one can
+  credit its whole dose to the bag (#1017).
+- **Changing between the tablet and phone layouts** can drop an unsaved shot
+  edit without asking (#1017).
+- **After two failed saves** a shot waits in the pending journal, and a backup
+  leaves it out without saying so (#1015).
+- **Android, a shot thrown away as too short and kept with Undo** can be lost if
+  the app is killed before it is written (#1369).
+- **Android, a grind saved for a bag while a finished recipe shot can't be
+  written** goes back to the shot's grind, with auto-save on, if the app also
+  restarts before the shot is written (#1372).
+- **Android, a damaged file of an older version's half-done bag debits:** shots
+  keep waiting to be saved. Nothing is deleted; only the log says why (#1372).
+- **Web, a page that dies in the few milliseconds** between a shot ending and
+  its first write loses that shot (#1371).
+- **Web, not yet on `history.db`:** a shot's row is written a moment after the
+  shot ends, with no other copy, so closing the page in that moment can lose it
+  (#1334).
+- **Web, storage full and then an internal error:** a finished shot still only in
+  the core goes with that core (#1361).
+
+## History
+
+- **A weight of exactly 0.0 g** before the first drops shows as "—" in the chart
+  readout, and the weight line starts at the first other sample. Yield and every
+  stored number are unchanged (#1293).
+- **A curve with no frame numbers** reads back as frame 0 (#1293).
+- **A device whose move to `history.db` never passed** keeps the older way of
+  saving shots until that path is retired (#483, #1297).
+- **Android, a damaged `history.db` while a finished recipe shot waits:** every
+  recovery choice says "History recovery waits for the recipe capture". Nothing
+  is deleted, but don't use Erase all (#1373).
+
+## Recipes
+
+- **A step this version doesn't know,** in an imported recipe: End is refused, so
+  the run comes back as running. No released version makes such a step.
+- **Two shots on one step,** only from inconsistent history in a restore: Undo of
+  "Not part of a recipe" links the first shot there too (#1225).
+- **Android, an Undo delivered twice** after the shot was taken out again puts it
+  back (#1225).
+- **Two devices with the same two-shot run:** a shot taken out on one can come
+  back when a backup from the other is merged. It can be taken out again (#1225).
+- **A guided run saved by an older version** has no record of the target its shot
+  stopped at, so hot water × that shot uses the step's own profile (#1370).
+- **Web, the core restarting while Undo of an aborted recipe shot is on offer:**
+  the Undo fails (#1361).
+
+## Containers and tares
+
+- **Something added while a vessel is off the scale** can count as Beverage, only
+  if the shot opens with the vessel still off and it goes back on, fuller, during
+  preheat. The stop isn't affected (#925).
+- **A container that weighs exactly what a waiting one left with** is taken for
+  it, within two minutes. Picking the right one corrects it (#925).
+- **A tare the scale ignored:** if 20 g or more is lifted while Crema waits for
+  that tare, weights are off by that load. "No container" or a reconnect clears
+  it (#1360).
+- **A tare from the app before the load settled:** a jug recognised, filled and
+  tared within about a second can read 0 g of milk (#1360).
+- **The scale's own button on the empty pan,** within two minutes of lifting a
+  tared vessel, reads as that vessel coming back (#1360).
+- **An unknown container within 20 g of the tared weight** gets no "Which
+  container?" prompt. Picking by long-press works (#1360).
+- **A container picked just before a shot, with auto-tare off:** if 5 g or less
+  was already measured and another container is then picked, the shot stops early
+  by that amount (#1420).
+- **A remote can say the weight stop is off when the hub's is on:** auto-tare off
+  and more than 5 g measured into a tared container. The hub still stops the shot
+  by weight (#1420).
+
+## Steam
+
+- **Steam pressed at the machine just after its time changed** can run with the
+  old time, if the new one is still on its way to the DE1. The run's record says
+  what the steam really ran to (#1355).
+- **Another jug within 1 g of the first,** after the scale's connection drops, is
+  taken for the first. Lifting it and putting it back corrects it (#1355).
+- **Two Steam steps over a restart:** the first step's jug, still on the scale,
+  can be taken for the second step's milk (#1355).
+- **A weigh that moves less than 1 g over a reconnect** isn't a new weigh, even
+  when it crosses a limit (#1355).
+- **Killed between a weigh and its save:** the run comes back with what was set
+  before that weigh (#1355).
+- **A weigh on a recipe nobody set anything on** isn't saved, so a restart loses
+  it (#1355).
+- **Milk on both scales as the DE1's connection drops:** the older of the two
+  jugs can give the time (#1355).
+- **A lost shot marked done with no saved shot, then the last Steam step:** the
+  close can drop the finished run, its steam included (#1355).
+- **No calibration and no seconds in the recipe:** a personal steam time of 1 to
+  4 s is used as it is, below the 5 s minimum (#1355).
+- **"Update from this" on a step changed from milk to a time after the run** can
+  still offer that steam's length as its seconds (#1355).
+
+## Sleep, wake and remote commands
+
+- **A killed app, or a disconnect longer than the window's timeout,** loses
+  unattended sleep enforcement (#1015).
+- **A sleep Crema sends by itself** isn't checked again just before it goes, so
+  one still queued could reach the DE1 after a flow has started (#1029).
+- **Android, a wake sent just as the connection drops:** with no app open, the
+  background service and its notification can stay up to ten minutes longer than
+  needed. Nothing is sent to the DE1 in that time (#1352).
+- **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
+  run late, once the tab wakes (#1393).
+
+## Backups, restores and imports
+
+- **A stored `containers` field that isn't a list** is dropped without keeping a
+  copy, a failed container save isn't reported, and an edit sheet left open can
+  send back an old empty weight (#1015).
+- **Android, archive import:** the photo link is set outside the lock, an archive
+  with too many entries gets the wrong message, and shared files are removed after
+  an hour (#965).
+- **Web, the older `localStorage` ledger** can run out of room on a delete (#965).
+- **Import keys:** building them loads every full row, so a very large history
+  imports slowly (#965).
+- **A bare-bag resume** puts back a photo the person removed (#965).
+- **Sync:** a record with no timestamp, and a bag updated by an import that keeps
+  an old record's time, can be ordered wrongly (#965).
