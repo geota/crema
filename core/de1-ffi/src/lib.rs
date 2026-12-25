@@ -1797,12 +1797,29 @@ pub fn saver_feed_due_ms_json(input_json: String) -> Result<String, CremaError> 
 }
 
 /// The line under a feed's name in Settings (#830):
-/// `{ items, readAt, problem }` in.
+/// `{ items, readAt, problem, nowUnixMs }` in.
 /// # Errors
 /// On malformed input.
 #[uniffi::export]
 pub fn saver_feed_row_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::saver_feed_row_json(&input_json).map_err(crema_err)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_count_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_count_json(&input_json).map_err(crema_err)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_recent_headlines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_recent_headlines_json(&input_json).map_err(crema_err)
 }
 
 /// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.

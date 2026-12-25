@@ -8,6 +8,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
+import coffee.crema.core.SaverFeedItem
 import coffee.crema.core.SaverFeedProblem
 import coffee.crema.core.SaverFeedReading
 import coffee.crema.core.SaverPlace
@@ -30,6 +32,7 @@ import coffee.crema.persist.StoreLock
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.VmHarness
 import coffee.crema.ui.components.AddFeedForm
+import coffee.crema.ui.components.RecentHeadlines
 import coffee.crema.ui.components.SaverHeadlineRows
 import coffee.crema.ui.components.SaverOverlay
 import coffee.crema.ui.theme.CremaTheme
@@ -74,6 +77,7 @@ class SaverFeedsTest : SaverFetchHarness() {
         reply = { request -> ok(if (request.url.host == wikipedia) """{"news":[{"story":"A <b>bridge</b> opens."}]}""" else rss("One", "Two")) }
     }
 
+    private fun SaverFeedReading?.titles() = this?.items?.map { it.title }
     private fun source() = SaverFeedSource(http)
     private fun controller() = controller { SaverController(app, scope, SaverWeatherSource(http), source(), ::now) { error(it) } }
 
@@ -183,13 +187,13 @@ class SaverFeedsTest : SaverFetchHarness() {
         scope.launch { c.keepFresh() }
         reply = { request -> if (request.url.host == notes) throw IOException("synthetic") else ok(rss("Three")) }
         time.advanceTimeBy(minutes(30))
-        until("both tried") { c.state.value.feedProblems.isNotEmpty() && c.state.value.headlines[second.key]?.titles == listOf("Three") }
+        until("both tried") { c.state.value.feedProblems.isNotEmpty() && c.state.value.headlines[second.key].titles() == listOf("Three") }
         assertEquals(mapOf(first.key to SaverFeedProblem.Unreachable), c.state.value.feedProblems)
-        assertEquals(listOf("One", "Two"), c.state.value.headlines[first.key]?.titles)
+        assertEquals(listOf("One", "Two"), c.state.value.headlines[first.key].titles())
 
         reply = { ok(rss("Four")) }
         time.advanceTimeBy(minutes(5))
-        until("recovered") { c.state.value.headlines[first.key]?.titles == listOf("Four") }
+        until("recovered") { c.state.value.headlines[first.key].titles() == listOf("Four") }
         assertEquals(emptyMap(), c.state.value.feedProblems)
     }
 
@@ -244,7 +248,7 @@ class SaverFeedsTest : SaverFetchHarness() {
         c.add("https://$notes/a.xml")
         c.edit { update { it.copy(headlinesOn = true, wikipediaOn = false) } }
         val again = controller()
-        assertEquals(listOf("One", "Two"), again.state.value.shownReadings().single().titles)
+        assertEquals(listOf("One", "Two"), again.state.value.shownReadings().single().titles())
         again.edit { removeFeed(again.state.value.prefs.feeds.single().key) }
         assertEquals("[]", file.readText())
         assertEquals(emptyMap(), again.state.value.headlines)
@@ -312,6 +316,42 @@ class SaverFeedsTest : SaverFetchHarness() {
         VmHarness.idleUntil("removed") { c.state.value.prefs.feeds.isEmpty() && !c.state.value.busy }
     }
 
+    @Test fun `a recent headline opens its page in a browser, only on a tap`() {
+        val c = SaverController(app, uiScope, SaverWeatherSource(http), source()) { error(it) }
+        VmHarness.idleUntil("saver loaded") { c.state.value.ready && !c.state.value.busy }
+        val page = "https://pages.example.org/one?key=$secret"
+        val date = java.time.Instant.ofEpochMilli(System.currentTimeMillis() - minutes(125)).toString()
+        reply = {
+            ok("<rss><channel><title>Coffee notes</title><item><title>One</title><link>${page.replace("?", "?a=1&amp;")}</link><dc:date>$date</dc:date></item>" +
+                "<item><title>Two</title><link>intent://x#Intent;end</link></item></channel></rss>")
+        }
+        ShadowLog.clear()
+        var found: SaverFeedCheck? = null
+        uiScope.launch { found = c.checkFeed("https://$notes/a.xml") }
+        VmHarness.idleUntil("checked") { found != null }
+        c.addFeed(assertIs<SaverFeedCheck.Found>(found))
+        VmHarness.idleUntil("saved") { !c.state.value.busy }
+        c.update { it.copy(headlinesOn = true, wikipediaOn = false) }
+        VmHarness.idleUntil("added") { c.state.value.shownReadings().size == 1 && !c.state.value.busy }
+        var library by androidx.compose.runtime.mutableStateOf(c.state.value)
+        compose.setContent { CremaTheme { RecentHeadlines(library) } }
+        val opened = org.robolectric.Shadows.shadowOf(compose.activity)
+        compose.onNodeWithText("Two").performClick()
+        assertEquals(null, opened.nextStartedActivity, "no link, nothing opens")
+        compose.onNodeWithText("Coffee notes · your feed · 2 h ago · pages.example.org").assertIsDisplayed()
+        compose.onNodeWithText("One").performClick()
+        val intent = opened.nextStartedActivity
+        assertEquals(page.replace("?", "?a=1&"), intent.dataString)
+        // A browser, not whichever app claims the site.
+        assertEquals("https:", intent.selector?.dataString)
+        assertEquals(1, requests.size, "Crema never reads the page")
+        assertFalse(secret in c.state.value.toString() || secret in found.toString())
+        assertTrue(ShadowLog.getLogs().none { secret in it.msg.orEmpty() })
+
+        library = c.state.value.copy(headlines = emptyMap())
+        compose.onNodeWithText("Nothing read yet. Headlines are read while the screensaver is showing.").assertIsDisplayed()
+    }
+
     // ── On the card ──────────────────────────────────────────────────────
 
     /** The card with clock, machine, weather and up to three long headlines; the headlines drawn. */
@@ -325,7 +365,7 @@ class SaverFeedsTest : SaverFetchHarness() {
             background = background, nightOn = false, weatherOn = true, weatherPlace = place, headlinesOn = true, headlinesAtOnce = 3,
         )))
         File(app.noBackupFilesDir, "saver/weather.json").writeText(json.encodeToString(SaverWeather(38.72, -9.14, now, 14f, 17f, 9f, 61u, false)))
-        file.writeText(json.encodeToString(listOf(SaverFeedReading(WIKIPEDIA_KEY, "Wikipedia · In the news", titles, now))))
+        file.writeText(json.encodeToString(listOf(SaverFeedReading(WIKIPEDIA_KEY, "Wikipedia · In the news", titles.map { SaverFeedItem(it) }, now))))
         val c = SaverController(app, uiScope, SaverWeatherSource(http), source()) { error(it) }
         VmHarness.idleUntil("saver loaded") { c.state.value.ready && !c.state.value.busy }
         compose.setContent {

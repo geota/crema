@@ -699,12 +699,13 @@ pub use saver::{
     saver_bean_line_json, saver_status_lines, saver_status_lines_json,
 };
 pub use saver_feeds::{
-    SAVER_FEED_REPLY_MAX, SAVER_FEEDS_MAX, SaverFeedContent, SaverFeedLink, SaverFeedProblem,
-    SaverFeedReading, SaverHeadline, saver_feed, saver_feed_due_ms, saver_feed_due_ms_json,
+    SAVER_FEED_REPLY_MAX, SAVER_FEEDS_MAX, SaverFeedContent, SaverFeedItem, SaverFeedLink,
+    SaverFeedProblem, SaverFeedReading, SaverHeadline, SaverRecentHeadline, saver_feed,
+    saver_feed_count, saver_feed_count_json, saver_feed_due_ms, saver_feed_due_ms_json,
     saver_feed_json, saver_feed_link, saver_feed_link_json, saver_feed_name, saver_feed_refusal,
     saver_feed_refusal_json, saver_feed_row, saver_feed_row_json, saver_headlines,
-    saver_headlines_json, saver_wikipedia, saver_wikipedia_json, saver_wikipedia_url,
-    saver_wikipedia_url_json,
+    saver_headlines_json, saver_recent_headlines, saver_recent_headlines_json, saver_wikipedia,
+    saver_wikipedia_json, saver_wikipedia_url, saver_wikipedia_url_json,
 };
 pub use saver_presence::{
     SAVER_ATTRIBUTION_WINDOW_MS, SAVER_CACHE_BYTES, SAVER_PHOTO_CAP, SaverBusyInput, SaverChange,

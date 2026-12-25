@@ -1,8 +1,8 @@
 //! The screensaver's headlines (#830, D5): RSS, Atom and JSON Feeds a person
 //! adds, and Wikipedia's "In the news". No network here; the shell fetches.
 //!
-//! **Everything in a reply is untrusted.** Only feed and item titles are read.
-//! They come out as short plain text: no tags, control characters or text
+//! **Everything in a reply is untrusted.** Only the feed's title and each item's
+//! title, date and link are read. Titles come out as short plain text: no tags, control characters or text
 //! direction overrides. A reply over [`SAVER_FEED_REPLY_MAX`], or nested past
 //! [`DEPTH_MAX`], is refused. DTDs are skipped: an entity is a standard HTML
 //! name for a letter or mark ([`ENTITIES`]), or it stays as it was written.
@@ -10,24 +10,32 @@
 //! **A feed's link can hold a secret token.** It never goes into a log, a
 //! notice, a report or an error: messages and rows name the host at most.
 //!
+//! **An item's link** is https or it is dropped. A shell opens it in the browser
+//! when the person taps it in Recent headlines, never from the saver, and never
+//! fetches it.
+//!
 //! A shell decodes a reply as strict UTF-8 and reports
 //! [`SaverFeedProblem::TextFormat`] itself when that fails.
 
 mod entities;
 
 use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use self::entities::ENTITIES;
 use crate::saver_weather::{bridge, due_ms};
-use crate::visualizer_wire::format_iso_datetime_ms;
+use crate::visualizer_wire::{days_from_civil, format_iso_datetime_ms, parse_iso_datetime_ms};
+use crate::widget::ago;
 
 /// The largest reply read, in bytes after decompression.
 pub const SAVER_FEED_REPLY_MAX: usize = 1024 * 1024;
 /// The feeds a person can add; Wikipedia comes on top.
 pub const SAVER_FEEDS_MAX: usize = 5;
+/// An item dated this far ahead is taken as just out: clocks differ. Further
+/// ahead its date is wrong, and it counts as undated.
+const AHEAD_MS: i64 = 60 * 60_000;
 /// Headlines kept of one feed, and in all.
 const ITEMS_MAX: usize = 20;
 /// The deepest element read.
@@ -43,6 +51,8 @@ const LINK_MAX: usize = 2000;
 const KEEP_MS: i64 = 3 * 60 * 60_000;
 
 const WIKIPEDIA_URL: &str = "https://api.wikimedia.org/feed/v1/wikipedia/en/featured";
+/// Where a story's article may be.
+const WIKIPEDIA_PAGES: &str = "https://en.wikipedia.org/wiki/";
 const WIKIPEDIA_NAME: &str = "Wikipedia · In the news";
 
 /// Why a feed can't be added or read.
@@ -79,7 +89,20 @@ pub struct SaverFeedLink {
     pub problem: Option<SaverFeedProblem>,
 }
 
-/// A feed's reply, read: `name` and `titles`, or a `problem`.
+/// One item of a feed.
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaverFeedItem {
+    pub title: String,
+    /// Its page: always https. Untrusted, and perhaps secret, as the feed's own.
+    pub link: Option<String>,
+    /// When it came out.
+    #[typeshare(serialized_as = "Option<I64>")]
+    pub at_unix_ms: Option<i64>,
+}
+
+/// A feed's reply, read: `name` and `items`, or a `problem`.
 #[typeshare]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,12 +110,12 @@ pub struct SaverFeedContent {
     /// The feed's own name; empty when it gives none.
     pub name: String,
     /// In the feed's own order, at most 20.
-    pub titles: Vec<String>,
+    pub items: Vec<SaverFeedItem>,
     pub problem: Option<SaverFeedProblem>,
 }
 
 /// One feed's last good read, as the shell keeps it on the device. It holds
-/// no link: `key` is the shell's own id for the feed.
+/// no link of the feed's own: `key` is the shell's own id for the feed.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +123,7 @@ pub struct SaverFeedReading {
     pub key: String,
     /// The line under its headlines.
     pub source: String,
-    pub titles: Vec<String>,
+    pub items: Vec<SaverFeedItem>,
     #[typeshare(serialized_as = "I64")]
     pub at_unix_ms: i64,
 }
@@ -112,6 +135,18 @@ pub struct SaverFeedReading {
 pub struct SaverHeadline {
     pub text: String,
     pub source: String,
+}
+
+/// A line of Recent headlines.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaverRecentHeadline {
+    pub text: String,
+    /// "Coffee notes · your feed · 2 h ago · example.org": the site a tap opens
+    /// is always named, as the feed chose it.
+    pub detail: String,
+    pub link: Option<String>,
 }
 
 // ── Links ────────────────────────────────────────────────────────────────
@@ -182,6 +217,93 @@ fn https_link(link: &str) -> Result<(String, String, bool), SaverFeedProblem> {
     Ok((url, host, scheme == "http"))
 }
 
+/// An item's link and its host, or `None`: only a whole web address counts.
+/// `http://` becomes https, as a pasted one does.
+fn item_link(raw: &str) -> Option<(String, String)> {
+    let raw = raw.trim();
+    let scheme = raw.split_once("://")?.0.to_ascii_lowercase();
+    if scheme != "https" && scheme != "http" {
+        return None;
+    }
+    https_link(raw).ok().map(|(url, host, _)| (url, host))
+}
+
+// ── Dates ────────────────────────────────────────────────────────────────
+
+/// A feed's date: RSS's "Tue, 22 Dec 2026 10:00:00 +0100", or Atom's and JSON
+/// Feed's "2026-12-22T10:00:00Z". A year no feed could have is no date.
+fn feed_date(raw: &str) -> Option<i64> {
+    let raw = raw.trim();
+    if raw.len() > 40 || !raw.is_ascii() {
+        return None;
+    }
+    parse_iso_datetime_ms(raw)
+        .or_else(|| rss_date(raw))
+        .filter(|at| {
+            (days_from_civil(1990, 1, 1)..days_from_civil(2100, 1, 1))
+                .contains(&Some(at.div_euclid(DAY_MS)))
+        })
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+fn rss_date(raw: &str) -> Option<i64> {
+    // The weekday is optional, and says nothing new.
+    let mut parts = raw.rsplit(',').next()?.split_whitespace();
+    let day: i64 = parts.next()?.parse().ok()?;
+    let month = parts.next()?.get(..3)?.to_ascii_lowercase();
+    let month = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ]
+    .iter()
+    .position(|m| *m == month)?;
+    let year: i64 = parts.next()?.parse().ok()?;
+    let year = match year {
+        0..50 => year + 2000,
+        50..100 => year + 1900,
+        _ => year,
+    };
+    let mut time = parts
+        .next()
+        .unwrap_or("0:0")
+        .split(':')
+        .map(str::parse::<i64>);
+    let hours = time.next()?.ok()?;
+    let mins = time.next()?.ok()?;
+    let secs = time.next().unwrap_or(Ok(0)).ok()?;
+    if !(1..=31).contains(&day)
+        || !(0..10_000).contains(&year)
+        || !(0..24).contains(&hours)
+        || !(0..60).contains(&mins)
+        || !(0..=60).contains(&secs)
+    {
+        return None;
+    }
+    let offset_min = zone_minutes(parts.next().unwrap_or("GMT"))?;
+    let days = days_from_civil(year, i64::try_from(month).ok()? + 1, day)?;
+    Some(days * DAY_MS + ((hours * 60 + mins - offset_min) * 60 + secs) * 1000)
+}
+
+/// RFC 822's zones, in minutes ahead of UTC. A zone not known is no date.
+fn zone_minutes(zone: &str) -> Option<i64> {
+    if let Some(digits) = zone.strip_prefix(['+', '-']) {
+        if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let ahead = digits[..2].parse::<i64>().ok()? * 60 + digits[2..].parse::<i64>().ok()?;
+        return Some(if zone.starts_with('-') { -ahead } else { ahead });
+    }
+    Some(match zone.to_ascii_uppercase().as_str() {
+        "GMT" | "UTC" | "UT" | "Z" => 0,
+        "EDT" => -4 * 60,
+        "EST" | "CDT" => -5 * 60,
+        "CST" | "MDT" => -6 * 60,
+        "MST" | "PDT" => -7 * 60,
+        "PST" => -8 * 60,
+        _ => return None,
+    })
+}
+
 // ── Replies ──────────────────────────────────────────────────────────────
 
 /// Reads an RSS, Atom or JSON Feed reply.
@@ -212,28 +334,42 @@ pub fn saver_feed(reply: &str) -> SaverFeedContent {
 #[derive(Default)]
 struct Found {
     name: String,
-    titles: Vec<String>,
+    items: Vec<SaverFeedItem>,
 }
 
 impl Found {
-    fn add(&mut self, raw: &str) {
-        let title = plain_text(raw, TITLE_MAX);
-        if !title.is_empty() && !self.titles.contains(&title) {
-            self.titles.push(title);
+    /// Adds an item. A bad date or link costs it only that.
+    fn add(&mut self, raw: &RawItem) {
+        let title = plain_text(&raw.title, TITLE_MAX);
+        if !title.is_empty() && !self.items.iter().any(|i| i.title == title) {
+            self.items.push(SaverFeedItem {
+                title,
+                link: item_link(&raw.link).map(|(url, _)| url),
+                at_unix_ms: feed_date(&raw.published).or_else(|| feed_date(&raw.updated)),
+            });
         }
     }
 
     fn full(&self) -> bool {
-        self.titles.len() >= ITEMS_MAX
+        self.items.len() >= ITEMS_MAX
     }
 
     fn content(self) -> SaverFeedContent {
         SaverFeedContent {
             name: self.name,
-            titles: self.titles,
+            items: self.items,
             problem: None,
         }
     }
+}
+
+/// An item as the feed writes it.
+#[derive(Default)]
+struct RawItem {
+    title: String,
+    link: String,
+    published: String,
+    updated: String,
 }
 
 #[derive(Deserialize)]
@@ -246,6 +382,13 @@ struct JsonFeed {
 #[derive(Deserialize)]
 struct JsonItem {
     title: Option<String>,
+    // Any JSON: a wrong type costs the item only its link or date.
+    #[serde(default)]
+    url: serde_json::Value,
+    #[serde(default)]
+    date_published: serde_json::Value,
+    #[serde(default)]
+    date_modified: serde_json::Value,
 }
 
 fn json_feed(reply: &str) -> Option<SaverFeedContent> {
@@ -258,11 +401,17 @@ fn json_feed(reply: &str) -> Option<SaverFeedContent> {
         name: plain_text(feed.title.as_deref().unwrap_or_default(), NAME_MAX),
         ..Found::default()
     };
+    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
     for item in feed.items {
         if found.full() {
             break;
         }
-        found.add(item.title.as_deref().unwrap_or_default());
+        found.add(&RawItem {
+            link: text(&item.url),
+            published: text(&item.date_published),
+            updated: text(&item.date_modified),
+            title: item.title.unwrap_or_default(),
+        });
     }
     Some(found.content())
 }
@@ -277,7 +426,60 @@ enum At {
     Item,
     /// A title directly in the feed or in an item, and any markup inside it.
     Title,
+    /// An item's own link or date, as text.
+    Link,
+    Published,
+    Updated,
     Other,
+}
+
+impl At {
+    fn is_text(self) -> bool {
+        matches!(self, At::Title | At::Link | At::Published | At::Updated)
+    }
+}
+
+/// The element `name` opens inside `parent`. `atom` is the prefix of an Atom
+/// feed's own elements ("" or "atom:"), or `None` in RSS.
+fn place(parent: At, name: &str, atom: Option<&str>) -> At {
+    // Markup inside a title, whatever its name.
+    if parent == At::Title {
+        return At::Title;
+    }
+    let Some(prefix) = atom else {
+        return match (parent, name) {
+            (At::Root, "channel") => At::Channel,
+            // RSS 1.0 keeps its items beside the channel.
+            (At::Root | At::Channel, "item") => At::Item,
+            (At::Channel | At::Item, "title") => At::Title,
+            (At::Item, "link") => At::Link,
+            (At::Item, "pubDate" | "dc:date") => At::Published,
+            _ => At::Other,
+        };
+    };
+    match (parent, name.strip_prefix(prefix)) {
+        (At::Root, Some("entry")) => At::Item,
+        (At::Root | At::Item, Some("title")) => At::Title,
+        (At::Item, Some("published")) => At::Published,
+        (At::Item, Some("updated")) => At::Updated,
+        // Its address is in an attribute: see [`atom_link`].
+        _ => At::Other,
+    }
+}
+
+/// The address of an Atom entry's own page, from its `link` element.
+fn atom_link(e: &BytesStart) -> Option<String> {
+    let mut href = None;
+    // No check for repeats: on hostile input it takes square time.
+    for attribute in e.attributes().with_checks(false).flatten() {
+        match attribute.key.as_ref() {
+            "href" => href = Some(with_entities(&attribute.value)),
+            // "self", "replies", "enclosure": not the page.
+            "rel" if &*attribute.value != "alternate" => return None,
+            _ => {}
+        }
+    }
+    href
 }
 
 fn xml_feed(reply: &str) -> Option<SaverFeedContent> {
@@ -287,32 +489,38 @@ fn xml_feed(reply: &str) -> Option<SaverFeedContent> {
     reader.config_mut().expand_empty_elements = true;
     let mut found = Found::default();
     let mut open: Vec<At> = Vec::new();
-    let mut atom = false;
+    let mut atom: Option<String> = None;
+    let mut item = RawItem::default();
     let mut raw = String::new();
     loop {
         match reader.read_event().ok()? {
             Event::Start(e) => {
                 let name = e.name();
                 let name: &str = name.as_ref();
-                let at = match (open.last(), name) {
+                let at = match open.last() {
+                    Some(parent) => place(*parent, name, atom.as_deref()),
                     // One root only: anything else is a page, not a feed.
-                    (None, "rss" | "rdf:RDF") => At::Root,
-                    (None, "feed") => {
-                        atom = true;
+                    None if name == "rss" || name == "rdf:RDF" => At::Root,
+                    None => {
+                        let prefix = name.strip_suffix("feed")?;
+                        if !prefix.is_empty() && !prefix.ends_with(':') {
+                            return None;
+                        }
+                        atom = Some(prefix.to_owned());
                         At::Root
                     }
-                    (None, _) => return None,
-                    (Some(At::Root), "channel") if !atom => At::Channel,
-                    // RSS 1.0 keeps its items beside the channel.
-                    (Some(At::Root | At::Channel), "item") if !atom => At::Item,
-                    (Some(At::Root), "entry") if atom => At::Item,
-                    (Some(At::Title), _) => At::Title,
-                    (Some(At::Channel | At::Item), "title") => At::Title,
-                    (Some(At::Root), "title") if atom => At::Title,
-                    _ => At::Other,
                 };
-                if at == At::Title && open.last() != Some(&At::Title) {
+                if at == At::Item {
+                    item = RawItem::default();
+                }
+                if at.is_text() && open.last() != Some(&At::Title) {
                     raw.clear();
+                }
+                if open.last() == Some(&At::Item)
+                    && item.link.is_empty()
+                    && atom.as_deref().and_then(|p| name.strip_prefix(p)) == Some("link")
+                {
+                    item.link = atom_link(&e).unwrap_or_default();
                 }
                 open.push(at);
                 if open.len() > DEPTH_MAX {
@@ -320,24 +528,26 @@ fn xml_feed(reply: &str) -> Option<SaverFeedContent> {
                 }
             }
             Event::End(_) => {
-                if open.pop() == Some(At::Title) {
-                    match open.last() {
-                        Some(At::Title) => {}
-                        Some(At::Item) => found.add(&raw),
-                        _ => found.name = plain_text(&raw, NAME_MAX),
-                    }
-                    // RSS 1.0 and Atom name the feed before its items.
-                    if found.full() {
-                        return Some(found.content());
-                    }
+                let closed = open.pop();
+                let inside = open.last();
+                match closed {
+                    Some(At::Title) if inside == Some(&At::Title) => {}
+                    Some(At::Title) if inside == Some(&At::Item) => item.title.clone_from(&raw),
+                    Some(At::Title) => found.name = plain_text(&raw, NAME_MAX),
+                    Some(At::Link) => item.link.clone_from(&raw),
+                    Some(At::Published) => item.published.clone_from(&raw),
+                    Some(At::Updated) => item.updated.clone_from(&raw),
+                    Some(At::Item) => found.add(&item),
+                    _ => {}
                 }
-                if open.is_empty() {
+                // RSS 1.0 and Atom name the feed before its items.
+                if found.full() || open.is_empty() {
                     return Some(found.content());
                 }
             }
-            Event::Text(e) if open.last() == Some(&At::Title) => push_raw(&mut raw, &e),
-            Event::CData(e) if open.last() == Some(&At::Title) => push_raw(&mut raw, &e),
-            Event::GeneralRef(e) if open.last() == Some(&At::Title) => {
+            Event::Text(e) if open.last().is_some_and(|at| at.is_text()) => push_raw(&mut raw, &e),
+            Event::CData(e) if open.last().is_some_and(|at| at.is_text()) => push_raw(&mut raw, &e),
+            Event::GeneralRef(e) if open.last().is_some_and(|at| at.is_text()) => {
                 push_entity(&mut raw, &e, push_raw);
             }
             // Cut off before its root closed.
@@ -368,6 +578,9 @@ struct Wikipedia {
 #[derive(Deserialize)]
 struct WikipediaNews {
     story: String,
+    /// The story's own article first, then the others it names.
+    #[serde(default)]
+    links: serde_json::Value,
 }
 
 /// Today's page, by UTC: earlier pages carry no news.
@@ -402,7 +615,18 @@ pub fn saver_wikipedia(reply: &str) -> SaverFeedContent {
         let story: String = news.story.chars().take(RAW_TITLE_MAX).collect();
         // No picture here: "(pictured)", "(damage pictured)".
         let story = without_tags(&story);
-        found.add(&without_pictured(&story));
+        let link = news.links.pointer("/0/content_urls/desktop/page");
+        let link = link.and_then(serde_json::Value::as_str).unwrap_or_default();
+        found.add(&RawItem {
+            title: without_pictured(&story),
+            link: if link.starts_with(WIKIPEDIA_PAGES) {
+                link
+            } else {
+                ""
+            }
+            .to_owned(),
+            ..RawItem::default()
+        });
     }
     found.content()
 }
@@ -584,16 +808,11 @@ pub fn saver_headlines(
         .iter()
         .filter(|r| (0..=KEEP_MS).contains(&now_unix_ms.saturating_sub(r.at_unix_ms)))
         .collect();
-    let all: Vec<SaverHeadline> = (0..ITEMS_MAX)
-        .flat_map(|i| {
-            fresh.iter().filter_map(move |r| {
-                Some(SaverHeadline {
-                    text: r.titles.get(i)?.clone(),
-                    source: r.source.clone(),
-                })
-            })
+    let all: Vec<SaverHeadline> = in_turns(&fresh)
+        .map(|(r, item)| SaverHeadline {
+            text: item.title.clone(),
+            source: r.source.clone(),
         })
-        .take(ITEMS_MAX)
         .collect();
     if all.is_empty() {
         return all;
@@ -605,6 +824,83 @@ pub fn saver_headlines(
     (0..count)
         .map(|i| all[(start + i) % all.len()].clone())
         .collect()
+}
+
+/// Each feed's first item, then each one's second, up to 20 in all.
+fn in_turns<'a>(
+    readings: &'a [&'a SaverFeedReading],
+) -> impl Iterator<Item = (&'a SaverFeedReading, &'a SaverFeedItem)> {
+    (0..ITEMS_MAX)
+        .flat_map(|i| {
+            readings
+                .iter()
+                .filter_map(move |r| Some((*r, r.items.get(i)?)))
+        })
+        .take(ITEMS_MAX)
+}
+
+/// The headlines read last, for the page in Settings: the same 20 the saver
+/// takes turns with, however old, the newest first and undated ones after them.
+#[must_use]
+pub fn saver_recent_headlines(
+    readings: &[SaverFeedReading],
+    now_unix_ms: i64,
+) -> Vec<SaverRecentHeadline> {
+    let readings: Vec<&SaverFeedReading> = readings.iter().collect();
+    let mut all: Vec<_> = in_turns(&readings)
+        .map(|(r, item)| (r, item, item_age(item, now_unix_ms)))
+        .collect();
+    all.sort_by_key(|(_, _, age)| age.unwrap_or(i64::MAX));
+    all.into_iter()
+        .map(|(r, item, age)| {
+            // Checked again: a shell's file could hold anything.
+            let link = item.link.as_deref().and_then(item_link);
+            let mut detail = r.source.clone();
+            for part in [
+                age.map(age_text),
+                link.as_ref().map(|(_, host)| host.clone()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                detail.push_str(" · ");
+                detail.push_str(&part);
+            }
+            SaverRecentHeadline {
+                text: item.title.clone(),
+                detail,
+                link: link.map(|(url, _)| url),
+            }
+        })
+        .collect()
+}
+
+/// How long ago an item came out, ms; `None` when undated, or dated too far
+/// ahead to be true.
+fn item_age(item: &SaverFeedItem, now_unix_ms: i64) -> Option<i64> {
+    let age = now_unix_ms.saturating_sub(item.at_unix_ms?);
+    (age >= -AHEAD_MS).then_some(age.max(0))
+}
+
+fn age_text(age_ms: i64) -> String {
+    if age_ms < 60_000 {
+        "just now".to_owned()
+    } else {
+        ago(age_ms)
+    }
+}
+
+/// "20 items, newest 2 h ago"; without the age when no item has a date.
+#[must_use]
+pub fn saver_feed_count(items: &[SaverFeedItem], now_unix_ms: i64) -> String {
+    let count = match items.len() {
+        1 => "1 item".to_owned(),
+        n => format!("{n} items"),
+    };
+    match items.iter().filter_map(|i| item_age(i, now_unix_ms)).min() {
+        Some(age) => format!("{count}, newest {}", age_text(age)),
+        None => count,
+    }
 }
 
 /// How long until a feed is read again, ms; `None` was never read.
@@ -636,20 +932,22 @@ fn row_problem(problem: SaverFeedProblem) -> &'static str {
     }
 }
 
-/// The line under a feed's name in Settings: "20 items · read 7:31", or
-/// "Couldn’t reach it · last read 7:31". `read_at` is the last good read as
-/// the shell writes clock times.
+/// The line under a feed's name in Settings: "20 items, newest 2 h ago · read
+/// 7:31", or "Couldn’t reach it · last read 7:31". `items` and `read_at` are
+/// the last good read's, the time as the shell writes clock times.
 #[must_use]
 pub fn saver_feed_row(
-    items: Option<usize>,
+    items: Option<&[SaverFeedItem]>,
     read_at: Option<&str>,
     problem: Option<SaverFeedProblem>,
+    now_unix_ms: i64,
 ) -> String {
     match (problem, items, read_at) {
         (Some(p), _, Some(at)) => format!("{} · last read {at}", row_problem(p)),
         (Some(p), _, None) => row_problem(p).to_owned(),
-        (None, Some(1), Some(at)) => format!("1 item · read {at}"),
-        (None, Some(n), Some(at)) => format!("{n} items · read {at}"),
+        (None, Some(items), Some(at)) => {
+            format!("{} · read {at}", saver_feed_count(items, now_unix_ms))
+        }
         _ => "Not read yet".to_owned(),
     }
 }
@@ -761,19 +1059,61 @@ pub fn saver_feed_due_ms_json(input_json: &str) -> Result<String, String> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RowInput {
-    items: Option<usize>,
+    items: Option<Vec<SaverFeedItem>>,
     read_at: Option<String>,
     problem: Option<SaverFeedProblem>,
+    now_unix_ms: i64,
 }
 
-/// JSON bridge for [`saver_feed_row`]: `{ items, readAt, problem }` in, the
+/// JSON bridge for [`saver_feed_row`]: `{ items, readAt, problem, nowUnixMs }` in, the
 /// line out.
 ///
 /// # Errors
 /// Invalid input JSON.
 pub fn saver_feed_row_json(input_json: &str) -> Result<String, String> {
     bridge(input_json, |i: RowInput| {
-        saver_feed_row(i.items, i.read_at.as_deref(), i.problem)
+        saver_feed_row(
+            i.items.as_deref(),
+            i.read_at.as_deref(),
+            i.problem,
+            i.now_unix_ms,
+        )
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CountInput {
+    items: Vec<SaverFeedItem>,
+    now_unix_ms: i64,
+}
+
+/// JSON bridge for [`saver_feed_count`]: `{ items, nowUnixMs }` in, the text
+/// out.
+///
+/// # Errors
+/// Invalid input JSON.
+pub fn saver_feed_count_json(input_json: &str) -> Result<String, String> {
+    bridge(input_json, |i: CountInput| {
+        saver_feed_count(&i.items, i.now_unix_ms)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecentInput {
+    readings: Vec<SaverFeedReading>,
+    now_unix_ms: i64,
+}
+
+/// JSON bridge for [`saver_recent_headlines`]: `{ readings, nowUnixMs }` in,
+/// `SaverRecentHeadline`s out.
+///
+/// # Errors
+/// Invalid input JSON.
+pub fn saver_recent_headlines_json(input_json: &str) -> Result<String, String> {
+    bridge(input_json, |i: RecentInput| {
+        saver_recent_headlines(&i.readings, i.now_unix_ms)
     })
 }
 

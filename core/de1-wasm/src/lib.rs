@@ -1351,12 +1351,29 @@ pub fn saver_feed_due_ms_json(input_json: &str) -> Result<String, String> {
 }
 
 /// The line under a feed's name in Settings (#830):
-/// `{ items, readAt, problem }` in.
+/// `{ items, readAt, problem, nowUnixMs }` in.
 /// # Errors
 /// Throws on malformed input.
 #[wasm_bindgen(js_name = saverFeedRowJson)]
 pub fn saver_feed_row_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_feed_row_json(input_json)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedCountJson)]
+pub fn saver_feed_count_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_count_json(input_json)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverRecentHeadlinesJson)]
+pub fn saver_recent_headlines_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_recent_headlines_json(input_json)
 }
 
 /// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.

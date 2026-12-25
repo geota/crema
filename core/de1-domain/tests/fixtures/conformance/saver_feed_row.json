@@ -4,27 +4,264 @@
     {
       "name": "Read",
       "input": {
-        "items": 20,
+        "items": [
+          {
+            "title": "t0",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t1",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t2",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t3",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t4",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t5",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t6",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t7",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t8",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t9",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t10",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t11",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t12",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t13",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t14",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t15",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t16",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t17",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t18",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t19",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
         "readAt": "7:31",
-        "problem": null
+        "problem": null,
+        "nowUnixMs": 3600000000
       },
       "expected": "20 items · read 7:31"
     },
     {
+      "name": "With dates",
+      "input": {
+        "items": [
+          {
+            "title": "a",
+            "link": null,
+            "atUnixMs": 3582000000
+          },
+          {
+            "title": "b",
+            "link": null,
+            "atUnixMs": 3592800000
+          },
+          {
+            "title": "c",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
+        "readAt": "7:31",
+        "problem": null,
+        "nowUnixMs": 3600000000
+      },
+      "expected": "3 items, newest 2 h ago · read 7:31"
+    },
+    {
       "name": "One",
       "input": {
-        "items": 1,
+        "items": [
+          {
+            "title": "t0",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
         "readAt": "7:31",
-        "problem": null
+        "problem": null,
+        "nowUnixMs": 3600000000
       },
       "expected": "1 item · read 7:31"
     },
     {
       "name": "Offline",
       "input": {
-        "items": 20,
+        "items": [
+          {
+            "title": "t0",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t1",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t2",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t3",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t4",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t5",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t6",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t7",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t8",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t9",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t10",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t11",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t12",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t13",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t14",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t15",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t16",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t17",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t18",
+            "link": null,
+            "atUnixMs": null
+          },
+          {
+            "title": "t19",
+            "link": null,
+            "atUnixMs": null
+          }
+        ],
         "readAt": "7:31",
-        "problem": "unreachable"
+        "problem": "unreachable",
+        "nowUnixMs": 3600000000
       },
       "expected": "Couldn’t reach it · last read 7:31"
     },
@@ -33,7 +270,8 @@
       "input": {
         "items": null,
         "readAt": null,
-        "problem": "notAFeed"
+        "problem": "notAFeed",
+        "nowUnixMs": 3600000000
       },
       "expected": "This isn’t an RSS, Atom or JSON feed"
     },
@@ -42,7 +280,8 @@
       "input": {
         "items": null,
         "readAt": null,
-        "problem": "tooLarge"
+        "problem": "tooLarge",
+        "nowUnixMs": 3600000000
       },
       "expected": "Too large (over 1 MB)"
     },
@@ -51,7 +290,8 @@
       "input": {
         "items": null,
         "readAt": null,
-        "problem": null
+        "problem": null,
+        "nowUnixMs": 3600000000
       },
       "expected": "Not read yet"
     }
