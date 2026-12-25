@@ -10208,6 +10208,14 @@ data class RecipeGrinderPick (
 	val unreadable: String? = null
 )
 
+/// One icon a person can pick for a recipe.
+@Serializable
+data class RecipeIconChoice (
+	/// What `SetIcon` stores, and [`recipe_icon`] draws.
+	val name: String,
+	val label: String
+)
+
 /// One path of a drawing.
 @Serializable
 data class RecipeIconLayer (
@@ -10238,6 +10246,14 @@ data class RecipeIconDrawing (
 	val clip: String? = null,
 	/// Painted in order.
 	val layers: List<RecipeIconLayer>
+)
+
+/// A section of the icon picker.
+@Serializable
+data class RecipeIconGroup (
+	val title: String,
+	val sub: String,
+	val icons: List<RecipeIconChoice>
 )
 
 /// A run's phase.
