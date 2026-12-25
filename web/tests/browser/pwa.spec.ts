@@ -252,6 +252,58 @@ test('a new deploy is offered, waits for the user, and applies on Reload', async
 	}
 });
 
+const ELSEWHERE = 'Crema is open in another tab';
+
+test('one tab runs Crema: a second one is refused until the first is closed (#1334)', async ({ context, page }) => {
+	const site = await serveCopy();
+	try {
+		await page.goto(site.url);
+		await expectShell(page);
+		const second = await context.newPage();
+		await second.goto(site.url);
+		const refused = second.getByRole('heading', { name: ELSEWHERE });
+		await expect(refused).toBeVisible({ timeout: 15_000 });
+		await second.getByRole('button', { name: 'Try again' }).click();
+		await second.waitForLoadState();
+		await expect(refused).toBeVisible({ timeout: 15_000 });
+		await expectShell(page);
+		// Settings opens these in a tab of their own.
+		await second.goto(`${site.url}/privacy`);
+		await expect(second.getByRole('heading', { name: 'Privacy Policy' }).first()).toBeVisible({ timeout: 15_000 });
+		await second.getByRole('link', { name: 'Back to Crema' }).click();
+		await expect(refused).toBeVisible({ timeout: 15_000 });
+		await page.close();
+		await second.getByRole('button', { name: 'Try again' }).click();
+		await expectShell(second);
+	} finally {
+		await site.close();
+	}
+});
+
+test('a reload, and coming back from another site, start Crema again (#1334)', async ({ page }) => {
+	const site = await serveCopy();
+	const other = await serveCopy();
+	try {
+		await page.goto(site.url);
+		await expectShell(page);
+		for (let i = 0; i < 3; i++) {
+			await page.reload();
+			await expectShell(page);
+		}
+		// A sign-in goes to another site and comes back as a new page, while the
+		// browser may keep the old one for its Back button.
+		await page.goto(`${other.url}/sw-window-count.js`);
+		await page.goto(`${site.url}/history`);
+		await expectShell(page);
+		await page.goto(`${other.url}/sw-window-count.js`);
+		await page.goBack();
+		await expectShell(page);
+	} finally {
+		await site.close();
+		await other.close();
+	}
+});
+
 test('the service worker counts the open windows for the history flip (#310 M2)', async ({ context, page }) => {
 	const site = await serveCopy();
 	const count = (p: Page) =>
@@ -274,7 +326,8 @@ test('the service worker counts the open windows for the history flip (#310 M2)'
 		expect(await count(page)).toBe(1);
 		const second = await context.newPage();
 		await second.goto(site.url);
-		await expectShell(second);
+		// One tab runs Crema (#1334); the other still counts as a window.
+		await expect(second.getByRole('heading', { name: ELSEWHERE })).toBeVisible({ timeout: 15_000 });
 		expect(await count(page)).toBe(2);
 		await second.close();
 		// clients.matchAll() may still list a just-closed window for a moment (WebKit). A
