@@ -14266,7 +14266,8 @@ data class ButtonRefusalStepInner (
 /// Why a press did nothing.
 @Serializable
 sealed class ButtonRefusal {
-	/// The DE1 sleeps: only Wake / sleep acts.
+	/// The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+	/// doesn't use the DE1.
 	@Serializable
 	@SerialName("Asleep")
 	object Asleep: ButtonRefusal()

@@ -35,7 +35,6 @@ internal class ScaleController(
     private val presumeDead: suspend (String) -> Unit,
     /** The dose scale's twin of [presumeDead]. */
     private val presumeDoseDead: suspend (String) -> Unit = {},
-    /** A scale-button press mapped to Next step: the guided brew's own skip. */
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
      *  power button marks it). */
     private val markAppSleepRequest: () -> Unit = {},

@@ -31,11 +31,12 @@
 //! skips the milk; so does a paused step. While the DE1 runs a flow it does
 //! nothing and shows nothing: that step ends itself.
 //!
-//! **While the DE1 sleeps** only Wake / sleep acts; every other action is
-//! refused (`Asleep`). A Decent Scale lights its LCD on a press, so the core
-//! turns it off again [`LCD_REDISABLE_DELAY`] later, as de1app does
-//! (`bluetooth.tcl:3141`, `after 1000 decentscale_disable_lcd`) — unless the
-//! press woke the DE1, or it woke since. Sleep is refused while anything
+//! **While the DE1 sleeps** only Wake / sleep acts, and Next step on a running
+//! recipe that doesn't use the DE1 (a pour-over), which leaves the LCD lit;
+//! every other action is refused (`Asleep`). A Decent Scale lights its LCD on
+//! a press, so the core turns it off again [`LCD_REDISABLE_DELAY`] later, as
+//! de1app does (`bluetooth.tcl:3141`, `after 1000 decentscale_disable_lcd`) —
+//! unless the press woke the DE1, or it woke since. Sleep is refused while anything
 //! pours, during a maintenance cycle, and in Refill on firmware that would
 //! latch it.
 //!
@@ -57,7 +58,7 @@ use std::time::Duration;
 
 use de1_domain::is_run_now_state;
 use de1_domain::{
-    ButtonAction, ButtonContext, ButtonMapEntry, RunPhase, ScaleRole, StopReason,
+    ButtonAction, ButtonContext, ButtonMapEntry, RunPhase, ScaleRole, StopReason, needs_de1,
     resolve_button_action,
 };
 use de1_protocol::{MachineState, sleep_request_latches_in_refill};
@@ -82,7 +83,8 @@ pub const LCD_REDISABLE_DELAY: Duration = Duration::from_millis(1_000);
 #[serde(tag = "kind", content = "details")]
 #[non_exhaustive]
 pub enum ButtonRefusal {
-    /// The DE1 sleeps: only Wake / sleep acts.
+    /// The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+    /// doesn't use the DE1.
     Asleep,
     /// The DE1 isn't connected (start, wake / sleep).
     NotConnected,
@@ -288,6 +290,7 @@ impl CremaCore {
             context,
         );
         let asleep = self.de1_asleep();
+        let hands_free = resolved.action == ButtonAction::NextStep && self.recipe_without_de1();
         let (outcome, message) = match resolved.action {
             ButtonAction::Nothing if resolved.stored => (ButtonOutcome::Done, None),
             ButtonAction::Nothing => (
@@ -298,6 +301,7 @@ impl CremaCore {
                 )),
             ),
             ButtonAction::WakeSleep => self.button_wake_sleep(asleep, out),
+            ButtonAction::NextStep if hands_free => self.button_next_step(out),
             _ if asleep => (
                 ButtonOutcome::Refused {
                     reason: ButtonRefusal::Asleep,
@@ -309,7 +313,8 @@ impl CremaCore {
         };
         // A press that woke the DE1 leaves the LCD to the Idle transition.
         let woke = resolved.action == ButtonAction::WakeSleep && outcome == ButtonOutcome::Done;
-        if asleep && redisables_lcd && !woke {
+        // One for a hand brew leaves it lit: the scale is being read.
+        if asleep && redisables_lcd && !woke && !hands_free {
             self.scale_buttons.lcd_off_at = Some(now + LCD_REDISABLE_DELAY);
             self.emit_wake(out);
         }
@@ -344,6 +349,17 @@ impl CremaCore {
             .recipe_run
             .as_ref()
             .is_some_and(|s| matches!(s.phase(), RunPhase::Running | RunPhase::Paused))
+    }
+
+    /// The recipe running (or paused) on this device doesn't use the DE1, so
+    /// its Next step has nothing to do with the DE1's sleep.
+    fn recipe_without_de1(&self) -> bool {
+        self.brew_session_live()
+            && self
+                .user_session
+                .recipe_run
+                .as_ref()
+                .is_some_and(|run| !needs_de1(run.doc()))
     }
 
     /// Sleep would interrupt a maintenance cycle, or be latched by older

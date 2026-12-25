@@ -4,7 +4,7 @@ use de1_domain::{
     ButtonAction, ButtonContext, ButtonMapEntry, RecipeDoc, RecipeFacts, RunAction, RunActionKind,
     RunArm, RunNow, RunPhase, ScaleRole,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{ActionOrigin, RecipeCaptureEntry, RecipeSessionChange};
 use crate::scale_buttons::{ButtonOutcome, ButtonRefusal};
@@ -17,14 +17,28 @@ fn now(ms: u64) -> RunNow {
     }
 }
 
-/// An idle DE1 and a Skale II whose square is Next step during a recipe, with
-/// wait, steam, wait begun on this device at 2 s.
+fn wait(id: &str) -> Value {
+    json!({"id": id, "kind": "wait", "durationS": 30, "advance": "manual"})
+}
+
+/// [`begun`] with a Skale II, on wait, steam, wait.
 fn running() -> CremaCore {
+    let steam =
+        json!({"id": "s_steam001", "kind": "steam", "target": {"mode": "time", "value": 20}});
+    begun(
+        "Skale",
+        json!([wait("s_wait0001"), steam, wait("s_wait0002")]),
+    )
+}
+
+/// An idle DE1 and `scale`, whose second button is Next step during a recipe,
+/// with a recipe of `steps` begun on this device at 2 s.
+fn begun(scale: &str, steps: Value) -> CremaCore {
     let mut core = CremaCore::new_app_start(1);
     let _ = core.on_notification(Source::De1State, &[2, 0], 0);
-    core.connect_scale("Skale", &[]);
+    core.connect_scale(scale, &[]);
     core.set_scale_buttons(vec![ButtonMapEntry {
-        model: "Skale II".to_owned(),
+        model: core.scale.codec.as_ref().unwrap().label().to_owned(),
         role: ScaleRole::Cup,
         button: 2,
         long: false,
@@ -37,12 +51,9 @@ fn running() -> CremaCore {
     };
     core.recipe_open_route(authority.clone(), None, now(500))
         .unwrap();
-    let wait = |id: &str| json!({"id": id, "kind": "wait", "durationS": 30, "advance": "manual"});
     let doc = RecipeDoc::from_value(json!({
         "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
-        "steps": [wait("s_wait0001"),
-                  {"id": "s_steam001", "kind": "steam", "target": {"mode": "time", "value": 20}},
-                  wait("s_wait0002")]
+        "steps": steps
     }))
     .unwrap();
     core.recipe_attributed_arm_with_profiles(
@@ -90,6 +101,17 @@ fn current(core: &CremaCore) -> Option<String> {
 /// Press the square: what the press did, and the pill's sentence.
 fn press(core: &mut CremaCore, at: u64) -> (ButtonOutcome, Option<String>, CoreOutput) {
     let out = core.on_notification(Source::ScaleButton, &[2], at);
+    next_step(out)
+}
+
+/// The same on a Decent Scale, whose presses come with its weights.
+fn press_decent(core: &mut CremaCore, at: u64) -> (ButtonOutcome, Option<String>, CoreOutput) {
+    let mut frame = [0x03, 0xAA, 2, 0x01, 0x00, 0x00, 0x00];
+    frame[6] = frame[..6].iter().fold(0, |a, b| a ^ b);
+    next_step(core.on_notification(Source::ScaleWeight, &frame, at))
+}
+
+fn next_step(out: CoreOutput) -> (ButtonOutcome, Option<String>, CoreOutput) {
     let (outcome, message) = out
         .events
         .iter()
@@ -199,4 +221,49 @@ fn a_mirrors_press_moves_nothing() {
     let out = core.on_notification(Source::ScaleButton, &[2], 3_000);
     assert!(out.events.is_empty() && out.commands.is_empty());
     assert_eq!(current(&core).as_deref(), Some("s_wait0001"));
+}
+
+/// A pour-over doesn't use the DE1, so its sleep doesn't stop the press, and
+/// the Decent Scale's LCD stays lit for the next pour.
+#[test]
+fn while_the_de1_sleeps_a_hand_brew_still_moves_on() {
+    let steps = json!([wait("s_wait0001"), wait("s_wait0002")]);
+    let mut core = begun("Decent Scale", steps);
+    let _ = core.on_notification(Source::De1State, &[0, 0], 2_500);
+    act(&mut core, RunActionKind::Pause, 2_600);
+    let (outcome, message, _) = press_decent(&mut core, 3_000);
+    assert_eq!(
+        (outcome, message),
+        step_refusal("It's paused \u{b7} Resume first")
+    );
+    act(&mut core, RunActionKind::Resume, 3_500);
+    let (outcome, _, out) = press_decent(&mut core, 4_000);
+    assert_eq!(outcome, ButtonOutcome::Done);
+    assert_eq!(current(&core).as_deref(), Some("s_wait0002"));
+    assert!(out.commands.is_empty(), "nothing is written: {out:?}");
+    assert!(core.on_tick(6_000).commands.is_empty(), "the LCD stays lit");
+}
+
+/// One that uses the DE1 waits for it to wake, and so does a press with no
+/// recipe; the Decent Scale's LCD goes off again, as before.
+#[test]
+fn while_the_de1_sleeps_any_other_press_is_refused() {
+    let steam =
+        json!({"id": "s_steam001", "kind": "steam", "target": {"mode": "time", "value": 20}});
+    for no_recipe in [false, true] {
+        let mut core = begun("Decent Scale", json!([wait("s_wait0001"), steam.clone()]));
+        if no_recipe {
+            act(&mut core, RunActionKind::End, 2_200);
+            let mut any = core.scale_buttons.map.clone();
+            any[0].context = ButtonContext::Any;
+            core.set_scale_buttons(any);
+        }
+        let _ = core.on_notification(Source::De1State, &[0, 0], 2_500);
+        let before = current(&core);
+        let (outcome, ..) = press_decent(&mut core, 3_000);
+        let reason = ButtonRefusal::Asleep;
+        assert_eq!(outcome, ButtonOutcome::Refused { reason });
+        assert_eq!(current(&core), before);
+        assert!(!core.on_tick(6_000).commands.is_empty(), "the LCD goes off");
+    }
 }

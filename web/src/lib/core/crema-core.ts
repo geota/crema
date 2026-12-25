@@ -13758,7 +13758,10 @@ export type ButtonOutcome =
 
 /** Why a press did nothing. */
 export type ButtonRefusal = 
-	/** The DE1 sleeps: only Wake / sleep acts. */
+	/**
+	 * The DE1 sleeps: only Wake / sleep acts, and Next step on a recipe that
+	 * doesn't use the DE1.
+	 */
 	| { kind: "Asleep", details?: undefined }
 	/** The DE1 isn't connected (start, wake / sleep). */
 	| { kind: "NotConnected", details?: undefined }
