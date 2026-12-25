@@ -120,7 +120,7 @@ internal data class MigrationRecord(
     val duplicates: Int = 0,
 )
 
-/** A line of `history-pending.jsonl`: a row to put, an id to delete, or coffee a shot with no row took. A shot's lines are applied as one ([JournalChange]). */
+/** A line of `history-pending.jsonl`: a row to put, an id to delete, or what a shot with no row owes a bag. A shot's lines are applied as one ([JournalChange]). */
 @Serializable
 internal data class JournalEntry(
     val put: StoredShot? = null,
@@ -1460,7 +1460,7 @@ class HistoryStore(
     /** Bags that entered the library, with their weights, or left it (null), not yet told to `history.db`. */
     private val bagsToTell = LinkedHashMap<String, BagWeightSet?>()
 
-    /** Coffee shots with no row took, not yet in `history.db`; [owedOnDisk]: those the journal has too. */
+    /** What shots with no row in memory owe the bags, not yet in `history.db`; [owedOnDisk]: those the journal has too. */
     private val owed = ConcurrentHashMap<String, BagDebitLine>()
     private val owedOnDisk: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -1479,8 +1479,8 @@ class HistoryStore(
         return try {
             val here = library.stored() ?: return false
             // Only a library no app has saved with an id can be an older version's.
-            val waiting = if (here.id != null) emptyList() else runCatching { waitingDebits(context.filesDir) }
-                .onFailure { persistLine("bags: what an older version left half done can't be read: ${it.message}") }.getOrDefault(emptyList())
+            // What it left half done must be read: without it that coffee would be taken twice, or never.
+            val waiting = if (here.id != null) emptyList() else waitingDebits(context.filesDir)
             val held = a.db.now { it.reconcileBags(here.copy(waiting = waiting)) }
             bagsReady = true
             library.reconciled(held)
@@ -1520,9 +1520,15 @@ class HistoryStore(
     }
 
     private fun addDebit(a: HistoryAuthority, d: BagDebitLine) {
-        bagsMoved(a.db.now { it.addDebit(d.shotId, d.beanId, d.doseG) })
-        // Its row may still come back from the journal: a write of it is a late one.
-        if (d.deleted) a.db.now { it.delete(listOf(d.shotId)) }
+        val last = d.lastRow
+        if (last == null) return bagsMoved(a.db.now { it.addDebit(d.shotId, d.beanId, d.doseG) })
+        try {
+            bagsMoved(a.write(listOf(HistoryAuthority.Write(last))).written)
+        } catch (e: CoreRowRefused) {
+            // It would be refused each time; the delete stands.
+            persistLine("bags: ${d.shotId}'s last change not written before its delete: ${e.message}")
+        }
+        a.deleteNow(listOf(d.shotId))
     }
 
     /** Each debit still [owed], into [a]. */
@@ -1533,6 +1539,13 @@ class HistoryStore(
             addDebit(a, d)
             owed.remove(d.shotId, d)
             if (owedOnDisk.remove(d.shotId)) retireLines(pendingFile) { it.debit?.shotId == d.shotId }
+            // Its delete landed with it, unless the shot was brought back since.
+            if (d.last != null && d.shotId in deleting) {
+                retireJournal(setOf(d.shotId))
+                forgetMemory(d.shotId)
+                deleting -= d.shotId
+                bumpVersion()
+            }
         }
     }
 
@@ -1543,7 +1556,8 @@ class HistoryStore(
 
     /** [d] is owed from now, and [flush] (or any later write) lands it. */
     fun oweDebit(d: BagDebitLine) {
-        owed[d.shotId] = d
+        // Another one for the shot replaces it, in the journal too.
+        if (owed.put(d.shotId, d) != d) owedOnDisk -= d.shotId
     }
 
     /** What is [owed] now, or in the journal when it can't be. */
@@ -2511,7 +2525,9 @@ class HistoryStore(
         for (c in JournalChange.of(journalEntries())) {
             c.debit?.let { d ->
                 owed.putIfAbsent(d.shotId, d)
-                if (c.lines.any { it.debit != null }) owedOnDisk += d.shotId
+                if (c.lines.any { it.debit == d }) owedOnDisk += d.shotId
+                // Its delete waits with it.
+                if (d.last != null && c.put == null) deleting += d.shotId
             }
             val put = c.put ?: continue
             val id = put.id
@@ -2920,12 +2936,13 @@ class HistoryStore(
             if (waitForCapture && mode == Mode.AUTH) recipeCuts.first { !recipeBacklog() }
             lockedOnIo {
                 ensureOpenLocked()
-                // Deleted before its row was written: its coffee is gone from the bag all the same (X70).
-                val unpaid = ids.mapNotNull { id -> latest[id]?.takeIf { !stored.containsKey(id) }?.light()?.unpaid() }
-                if (unpaid.isNotEmpty() && (mode == Mode.AUTH || mode == Mode.BLOCKED)) {
-                    unpaid.forEach(::oweDebit)
-                    landOwedOrJournal()
+                // What a row still owes a bag goes first, and the row with it (X70).
+                if (mode == Mode.AUTH || mode == Mode.BLOCKED) {
+                    val owing = ids.mapNotNull { latest[it]?.light()?.owing() }
+                    owing.forEach(::oweDebit)
+                    if (owing.isNotEmpty()) landOwedOrJournal()
                 }
+                val waits = ids.filterTo(HashSet()) { owed[it]?.last != null }
                 when (mode) {
                     Mode.SQL -> {
                         tables.write(db().writableDatabase) { tables.delete(this, ids) }
@@ -2946,7 +2963,7 @@ class HistoryStore(
                         // store's does, rather than throwing out of a job nothing
                         // catches (#760).
                         val landed = try {
-                            checkNotNull(auth) { "the shot history's database is closed" }.deleteNow(ids.toList())
+                            checkNotNull(auth) { "the shot history's database is closed" }.deleteNow(ids.filterNot { it in waits })
                             true
                         } catch (e: Exception) {
                             persistLine("delete didn't land, journaled: ${e.message}")
@@ -2983,7 +3000,7 @@ class HistoryStore(
                 if (mode == Mode.SQL || mode == Mode.AUTH || mode == Mode.LEGACY) {
                     runCatching { shotCaptures.delete(ids) }.onFailure { persistLine("capture delete: ${it.message}") }
                 }
-                deleting.removeAll(ids.toSet())
+                deleting.removeAll(ids.toSet() - waits)
                 bumpVersion()
                 refreshReads()
             }

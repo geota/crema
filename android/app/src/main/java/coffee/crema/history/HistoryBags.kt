@@ -58,9 +58,22 @@ data class DebitNow(
     }
 }
 
-/** Coffee the shot [shotId] took from [beanId] with no row of its own: an aborted pull, or, [deleted], one deleted before its row was written. */
+/**
+ * What the shot [shotId], with no row in memory, still owes a bag: an aborted
+ * pull's coffee, [doseG] of [beanId]; or, with [last], a deleted shot's row as
+ * it waited to be written, which is written and then deleted.
+ */
 @Serializable
-data class BagDebitLine(val shotId: String, val beanId: String? = null, val doseG: Float? = null, val deleted: Boolean = false)
+data class BagDebitLine(
+    val shotId: String,
+    val beanId: String? = null,
+    val doseG: Float? = null,
+    val last: StoredShot? = null,
+    /** [last]'s, which its own JSON never carries. */
+    val debitNow: DebitNow? = null,
+) {
+    val lastRow: StoredShot? get() = last?.copy(debitNow = debitNow)
+}
 
 /** What became of setting bags' weights ([HistoryStore.setBags]). */
 enum class BagSet {
@@ -140,8 +153,8 @@ internal class JournalChange(val id: String) {
         lines += e
         e.debit?.let { debit = it }
         if (e.delete != null) {
-            // Never written, so its coffee is still to be taken; the store knows if it was.
-            put?.unpaid()?.let { if (debit == null) debit = it }
+            // What waited before the delete goes first; the store knows if it did already.
+            put?.owing()?.let { debit = it }
             put = null
             fillProfile = null
             whole = false
@@ -169,8 +182,9 @@ internal class JournalChange(val id: String) {
     }
 }
 
-/** What this shot still has to take, when it is a new one deleted before its row was written. */
-internal fun StoredShot.unpaid(): BagDebitLine? = debitNow?.takeIf { it.isNew }?.let { BagDebitLine(id, bean?.beanId, doseG ?: it.doseG, deleted = true) }
+/** What this shot, now deleted, still has to take from a bag or move to another. */
+internal fun StoredShot.owing(): BagDebitLine? =
+    debitNow?.let { BagDebitLine(id, last = copy(samples = emptyList(), debitNow = null), debitNow = it) }
 
 /**
  * [commit] with its debits worked out from the weights in [bags], for an

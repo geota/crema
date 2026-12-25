@@ -298,10 +298,79 @@ class HistoryBagsTest {
         assertEquals(164f, last.bags["a"])
         // Nor does one that names another bag move what was taken.
         s3.delete(listOf("s1", "s2"))
-        s3.oweDebit(BagDebitLine("s4", "a", 18f, deleted = true))
+        s3.oweDebit(shot("s4").owing()!!)
         s3.flush()
         s3.save(listOf(shot("s4", bag = "b")))
         assertEquals(mapOf("a" to 146f, "b" to 100f), last.bags)
+    }
+
+    /** What waited before a delete goes first (debit-design's case), in every way a row can wait. */
+    @Test fun `a shot changed and then deleted before that landed leaves its coffee as changed`() = runBlocking<Unit> {
+        val moved = mapOf("a" to 200f, "b" to 82f)
+        for (way in listOf("nothing", "a full disk", "a full disk, killed", "a late library", "a late library, killed")) for (first in listOf("saved", "new", "aborted")) {
+            val what = "$way, $first"
+            var library = Library()
+            var s = open(library)
+            when (first) {
+                "saved" -> s.save(listOf(shot("s1")))
+                "aborted" -> { s.oweDebit(BagDebitLine("s1", "a", 18f)); s.flush() }
+            }
+            if ("disk" in way) HistoryStore.faults += MigrationFault.DISK_FULL
+            if ("library" in way) { library.read = false; s.libraryRead() }
+            if (first != "saved") s.save(listOf(shot("s1")))
+            s.update("s1") { it.copy(bean = ShotBean(beanId = "b", name = "Example bag"), debitNow = it.debitNow ?: DebitNow(DebitNow.EDIT)) }
+            if (way != "nothing") s.flush()
+            s.delete(listOf("s1"))
+            assertTrue(s.rows().isEmpty(), "$what: gone at once")
+            if (way != "nothing") {
+                assertEquals(1, s.takesWaiting(), what)
+                assertEquals(BagSet.SET != s.setBags(listOf(BagWeightSet("a", 90f, 250f)), waitMs = 0), true, what)
+            }
+            if ("killed" in way) {
+                s.closeForTest()
+                library = library.relaunched().apply { read = "library" !in way }
+                s = open(library)
+                assertTrue(s.rows().isEmpty(), "$what: gone at the next start")
+                assertEquals(1, s.takesWaiting(), what)
+            }
+            HistoryStore.faults.clear()
+            library.read = true
+            s.libraryRead()
+            assertEquals(moved, library.bags, what)
+            repeat(2) {
+                assertEquals(0, s.takesWaiting(), what)
+                assertFalse(s.deletesOwed(), what)
+                assertTrue(s.truthIdsForTest().isEmpty() && s.rows().isEmpty(), what)
+                relaunch(s, library).let { (next, lib) -> s = next; library = lib }
+                assertEquals(moved, library.bags, "$what: the next start")
+            }
+            s.erase()
+            s.closeForTest()
+        }
+    }
+
+    /** Without what it left half done, that coffee would be taken twice or never. */
+    @Test fun `shots wait while what an older version left half done can't be read`() = runBlocking<Unit> {
+        stores.last().closeForTest()
+        val dir = File(app.filesDir, RecipeCaptureInbox.DIR_NAME)
+        try {
+            RecipeCaptureInbox(dir).append("""{"v":2,"id":"handoff:example","kind":"commit"}""", null, null)
+            val entry = dir.listFiles()!!.single { it.name.endsWith(".json") }
+            entry.writeText("not an entry")
+            val library = Library()
+            val s = open(library)
+            assertNull(library.savedId, "not compared")
+            s.save(listOf(shot("s1")))
+            assertEquals(1, s.takesWaiting())
+            assertEquals(200f, library.bags["a"])
+            assertEquals(BagSet.UNAVAILABLE, s.setBags(listOf(BagWeightSet("a", 90f, 250f)), waitMs = 0))
+            entry.delete()
+            s.libraryRead()
+            assertEquals(182f, library.saved["a"])
+            assertEquals(0, s.takesWaiting())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun `a typed weight comes after the shots before it`() = runBlocking<Unit> {
@@ -348,8 +417,10 @@ class HistoryBagsTest {
             val gate = java.util.concurrent.CountDownLatch(1)
             coroutineScope {
                 // The store is in the middle of another write.
-                HistoryAuthority.afterUpsert = { _, _ -> gate.await() }
+                val writing = java.util.concurrent.CountDownLatch(1)
+                HistoryAuthority.afterUpsert = { _, _ -> writing.countDown(); gate.await() }
                 val busy = async(start = CoroutineStart.UNDISPATCHED) { s.save(listOf(shot("busy$n", bag = null))) }
+                assertTrue(writing.await(30, java.util.concurrent.TimeUnit.SECONDS))
                 val typed = async(start = CoroutineStart.UNDISPATCHED) { s.setBags(listOf(BagWeightSet("a", 50f, 250f, from))) }
                 val made = async(start = CoroutineStart.UNDISPATCHED) {
                     if (aborted) { s.oweDebit(BagDebitLine("made$n", "a", 18f)); s.flush() } else s.save(listOf(shot("made$n")))
@@ -484,8 +555,9 @@ class HistoryBagsTest {
             val library = Library()
             val old = open(library)
             old.oweDebit(BagDebitLine("before", "b", 18f))
-            old.flush()
+            old.save(listOf(shot("moved")))
             old.closeForTest()
+            assertEquals(mapOf("a" to 182f, "b" to 82f), library.saved)
             HistoryStore.rowUpgradeEnabled = true
             val next = library.relaunched()
             val s = HistoryStore(app, coreJson, 7).also { it.bagLibrary = next; stores += it }
@@ -494,7 +566,9 @@ class HistoryBagsTest {
                 HistoryRowUpgrade.duringForTest = null
                 ran = true
                 runBlocking {
-                    s.save(listOf(shot("made"), shot("before", bag = "b")))
+                    s.save(listOf(shot("made"), shot("before", bag = "b"), shot("moved", bag = "b").copy(debitNow = DebitNow(DebitNow.EDIT))))
+                    s.flush()
+                    s.delete(listOf("moved"))
                     s.oweDebit(BagDebitLine("aborted", "a", 10f))
                     s.flush()
                     assertEquals(BagSet.UNAVAILABLE, s.setBags(listOf(BagWeightSet("a", 90f, 250f)), waitMs = 0))
@@ -503,7 +577,8 @@ class HistoryBagsTest {
             s.loadAll()
             s.flush()
             assertTrue(ran)
-            assertEquals(mapOf("a" to 172f, "b" to 82f), next.saved, "18 g and 10 g from a; b's was paid before")
+            assertEquals(mapOf("a" to 172f, "b" to 64f), next.saved, "18 g and 10 g from a; b's was paid before, and the moved shot's 18 g are b's")
+            assertNull(s.truthRowJsonForTest("moved"), "and it is deleted")
             assertEquals("18.0", debitOf(s, "made"))
             assertEquals("18.0", debitOf(s, "before"))
             val (_, last) = relaunch(s, next)
@@ -523,10 +598,14 @@ class HistoryBagsTest {
         }
         // Deleted before it landed: a debit, then the delete.
         one(JournalEntry(put = base), JournalEntry(delete = "s1")).let {
-            assertEquals(BagDebitLine("s1", "a", 18f, deleted = true), it.debit)
+            assertEquals(base, it.debit?.lastRow)
             assertTrue(it.delete)
             assertNull(it.put)
         }
+        // So is an edit deleted before it landed, whatever the shot owed first.
+        val moved = base.copy(bean = ShotBean(beanId = "b", name = "Example bag"), debitNow = DebitNow(DebitNow.EDIT))
+        one(JournalEntry(debit = BagDebitLine("s1", "a", 18f)), JournalEntry(put = moved), JournalEntry(delete = "s1")).let { assertEquals(moved, it.debit?.lastRow) }
+        one(JournalEntry(put = moved), JournalEntry(debit = moved.owing()), JournalEntry(delete = "s1")).let { assertEquals(moved, it.debit?.lastRow) }
         one(JournalEntry(put = base.copy(debitNow = null)), JournalEntry(delete = "s1")).let { assertFalse(it.takes) }
         // Brought back after a delete.
         one(JournalEntry(delete = "s1"), JournalEntry(put = base.copy(debitNow = null), whole = true)).let { assertTrue(it.delete && it.whole && it.put != null) }

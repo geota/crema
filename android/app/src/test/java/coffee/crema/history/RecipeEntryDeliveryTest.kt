@@ -89,7 +89,8 @@ class RecipeEntryDeliveryTest {
     /** As the store does when it opens the file: history.db and the library agree on the bags. */
     private fun ready(db: HistoryDbBridge) {
         if (readied === db) return
-        val held = db.now { it.reconcileBags(HistoryLibraryBags(bagsId, initial.beans.map { b -> HistoryBag(b.id, b.remaining!!, b.bagSize!!) }, waitingDebits(app.filesDir))) }
+        val here = runBlocking { lib.load() }.beans.map { b -> HistoryBag(b.id, b.remaining!!, b.bagSize!!) }
+        val held = db.now { it.reconcileBags(HistoryLibraryBags(bagsId, here, waitingDebits(app.filesDir))) }
         bagsId = held.id
         readied = db
     }
@@ -498,8 +499,16 @@ class RecipeEntryDeliveryTest {
      * removed it) is never delivered again. */
     @Test
     fun `an older version's refused capture lands every shot once, and its source entry goes`() = runBlocking<Unit> {
-        seed()
-        val db = db("legacy-chain")
+        // That version took from the bag, then wrote the row, one shot after another.
+        for ((rows, weight) in listOf(emptyList<String>() to 40f, emptyList<String>() to 22f, listOf("a") to 22f, listOf("a") to 4f, listOf("a", "b") to 4f)) {
+            olderChain("legacy-chain-${rows.size}-${weight.toInt()}", rows, weight)
+        }
+    }
+
+    private suspend fun olderChain(name: String, written: List<String>, weight: Float) {
+        seedOlder(weight)
+        val db = db(name)
+        for (id in written) db.now { it.upsert(listOf(coffee.crema.core.HistoryRowIn(plainRow("shot:example-$id", 18f), null, false))) }
         val core = core()
         val inbox = RecipeCaptureInbox(File(app.filesDir, RecipeCaptureInbox.DIR_NAME))
         val fifo = RecipeCaptureFifo(core, coreJson, inbox).also { closing += it }
@@ -518,21 +527,80 @@ class RecipeEntryDeliveryTest {
             journal.writeText("""{"tab":"android-unowned:handoff:example-src","seq":1,"atMs":100000,"unowned":$first}""")
             fifo.adoptLegacyJournal(app.filesDir)
             assertEquals(listOf("journal-handoffexample-src"), inbox.entries().map { it.id }, "its source entry is gone")
-            // Neither debit was charged: the bags' reconcile did, before any row.
-            assertEquals(4f, remaining(db))
+            // What that version hadn't charged, the bags' reconcile did, before any row.
+            assertEquals(4f, remaining(db), name)
             landed = { throw IOException("killed") }
             assertFails { cut(db) { fifo.deliver(it) } }
             landed = {}
-            assertEquals(1, cut(db) { fifo.deliver(it) })
-            assertEquals(4f, remaining(db), "each shot's debit once")
+            assertEquals(1, cut(db) { fifo.deliver(it) }, name)
+            assertEquals(4f, remaining(db), "$name: each shot's debit once")
             for (id in listOf("shot:example-a", "shot:example-b")) {
-                assertNotNull(db.now { it.get(listOf(id)) }.singleOrNull(), id)
+                assertNotNull(db.now { it.get(listOf(id)) }.singleOrNull(), "$name: $id")
             }
             assertTrue(inbox.entries().isEmpty())
         } finally {
+            landed = {}
             SafeFile.beforeRename = {}
             journal.delete()
             db.closeAll()
+        }
+    }
+
+    /** The library as an older version left it, with [weight] in the bag and no id. */
+    private suspend fun seedOlder(weight: Float) {
+        if (!libraryFile.exists()) seed()
+        bagsId = null
+        libraryFile.writeText(coreJson.encodeToString(BeanLibrary.serializer(), initial.copy(beans = initial.beans.map { it.copy(remaining = weight) })))
+    }
+
+    /** The version before the switch wrote an entry, then its bag. Killed anywhere in that,
+     * the first start of this one takes the coffee once. */
+    @Test
+    fun `an entry an older version was killed in takes its coffee once`() = runBlocking<Unit> {
+        for ((at, state) in listOf(false to 40f, true to 40f, true to 22f).withIndex()) {
+            val (written, weight) = state
+            seedOlder(40f)
+            var db = db("older-$at")
+            val core = core()
+            val dir = File(app.filesDir, RecipeCaptureInbox.DIR_NAME)
+            val fifo = RecipeCaptureFifo(core, coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+            try {
+                open(db, core)
+                arm(core)
+                pull(core, seconds = 12)
+                fifo.intake(::physical) {}
+                // The file as that version has it: it knows nothing of the bags.
+                db.closeAll()
+                val file = File(app.filesDir, "older-$at.db")
+                val before = file.copyTo(File(app.filesDir, "older-$at-file.db"), overwrite = true)
+                db = reopen("older-$at", db)
+                val commits = LinkedHashSet<String>()
+                SafeFile.beforeRename = { f ->
+                    if (f.path.startsWith(dir.path)) (obj(f.readText())["progress"] as? JsonObject)?.get("commit")?.let { commits += it.toString() }
+                }
+                landed = killAsBagsMove
+                assertFails { cut(db) { fifo.deliver(it) } }
+                landed = {}
+                SafeFile.beforeRename = {}
+                assertEquals(2, commits.size, "the arm's, and the shot's")
+                db.closeAll()
+                before.copyTo(file, overwrite = true)
+                db = reopen("older-$at", db)
+                for (c in if (written) commits else commits.take(1)) db.now { it.recipeEntryWrite(c) }
+                assertNull(db.now { it.bags() })
+                seedOlder(weight)
+
+                val after = RecipeCaptureFifo(core(), coreJson, RecipeCaptureInbox(dir)).also { closing += it }
+                assertEquals(1, cut(db) { after.deliver(it) }, "$state")
+                assertEquals(22f, remaining(db), "$state")
+                db = reopen("older-$at", db)
+                cut(db) {}
+                assertEquals(22f, remaining(db), "$state, the next start")
+            } finally {
+                landed = {}
+                SafeFile.beforeRename = {}
+                db.closeAll()
+            }
         }
     }
 
