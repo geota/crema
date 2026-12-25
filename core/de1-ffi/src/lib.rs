@@ -1797,12 +1797,29 @@ pub fn saver_feed_due_ms_json(input_json: String) -> Result<String, CremaError> 
 }
 
 /// The line under a feed's name in Settings (#830):
-/// `{ items, readAt, problem }` in.
+/// `{ items, readAt, problem, nowUnixMs }` in.
 /// # Errors
 /// On malformed input.
 #[uniffi::export]
 pub fn saver_feed_row_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::saver_feed_row_json(&input_json).map_err(crema_err)
+}
+
+/// "20 items, newest 2 h ago" (#1379): `{ items, nowUnixMs }` in.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_feed_count_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_feed_count_json(&input_json).map_err(crema_err)
+}
+
+/// The headlines read last, for Settings (#1379): `{ readings, nowUnixMs }`
+/// in, `SaverRecentHeadline`s out.
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn saver_recent_headlines_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::saver_recent_headlines_json(&input_json).map_err(crema_err)
 }
 
 /// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
@@ -5673,6 +5690,10 @@ impl CremaBridge {
             .map_err(crema_err)?;
         Ok(self.emit(out))
     }
+    /// What the run says to Home Assistant: a `RecipeStatus` JSON.
+    pub fn recipe_status_json(&self) -> Result<String, CremaError> {
+        self.core().recipe_status_json().map_err(crema_err)
+    }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: String) -> Result<String, CremaError> {
@@ -5882,7 +5903,8 @@ impl CremaBridge {
     pub fn recipe_saved_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_saved_json(&request)))
     }
-    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8).
+    /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8). An
+    /// expected refusal is an ordinary result, `{"refused": message}`.
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_arm_headless_json(&request))
     }

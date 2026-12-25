@@ -7,15 +7,26 @@ import androidx.glance.testing.unit.hasTextEqualTo
 import androidx.test.core.app.ApplicationProvider
 import coffee.crema.MachineNotices
 import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.proxy.Golden
 import coffee.crema.core.MachineState
+import coffee.crema.core.RecipeRelayFields
+import coffee.crema.core.RecipeRunView
+import coffee.crema.core.RunClock
+import coffee.crema.core.RunPhase
+import coffee.crema.core.StepKindName
 import coffee.crema.core.SubState
 import coffee.crema.core.WidgetAction
 import coffee.crema.core.WidgetShot
 import coffee.crema.core.WidgetSnapshot
 import coffee.crema.core.WidgetUnits
 import coffee.crema.ui.LiveTelemetry
+import coffee.crema.settings.MirroredSettings
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.RecipeRunUi
+import coffee.crema.ui.coreJson
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -126,6 +137,47 @@ class WidgetTest {
         val steam = assertNotNull(widgetSnapshotOf(ui.copy(machineStateName = MachineState.Steam), live, facts()).run)
         assertEquals(988_000, steam.startedAtMs)
         assertNotNull(steam.targetS)
+    }
+
+    /** The run of the core's golden, 57 s in at [facts]' now. */
+    private val run: RecipeRunView = coreJson
+        .decodeFromJsonElement<RecipeRunView>(coreJson.parseToJsonElement(Golden.require("config-snapshot/recipe-fields.json")).jsonObject.getValue("recipeRun"))
+        .let { it.copy(phase = RunPhase.Running, current = it.steps.first().id, clock = RunClock(elapsedMs = 7_000, atMs = 950_000, running = true)) }
+
+    @Test
+    fun `the recipe on Brew is in the snapshot, the hub's on a remote`() {
+        val ui = MainUiState(bleState = De1BleManager.State.READY, recipeRun = RecipeRunUi(view = run))
+        fun of(ui: MainUiState) = widgetSnapshotOf(ui, LiveTelemetry(), facts()).recipe
+        val recipe = assertNotNull(of(ui))
+        assertEquals(run.recipeName to 943_000L, recipe.name to recipe.startedAtMs)
+        assertEquals(run.steps.first().label to run.steps.size.toUInt(), recipe.step?.label to recipe.step?.of)
+        assertNull(of(ui.copy(recipeRun = RecipeRunUi(view = run.copy(phase = RunPhase.Done)))), "it is over")
+        assertNull(of(ui.copy(recipeRun = RecipeRunUi(view = run.copy(runId = null)))), "a preview")
+        assertNull(of(ui.copy(bleState = De1BleManager.State.IDLE)))
+
+        val remote = ui.copy(recipeRun = RecipeRunUi(), mirror = MirroredSettings(recipes = RecipeRelayFields(recipeRun = run)))
+        assertEquals(run.recipeName, of(remote)?.name)
+        assertNull(of(remote.copy(mirror = remote.mirror?.reconnectingNow())), "the hub's run stands still here")
+    }
+
+    @Test
+    fun `a hand step draws the recipe, its step and a running clock`() {
+        val hand = run.copy(steps = run.steps.map { it.copy(kind = StepKindName.Pour, label = "Pour", primary = "to 162 g") })
+        val s = widgetSnapshotOf(
+            MainUiState(bleState = De1BleManager.State.READY, machineStateName = MachineState.Idle, recipeRun = RecipeRunUi(view = hand)),
+            LiveTelemetry(), facts(),
+        )
+        val shift = System.currentTimeMillis() - s.capturedAtMs
+        record(s.copy(capturedAtMs = s.capturedAtMs + shift, recipe = s.recipe?.let { it.copy(startedAtMs = it.startedAtMs?.plus(shift)) }))
+        val drawing = WidgetStore.drawing.value
+        assertTrue(view.medium.timer)
+        runGlanceAppWidgetUnitTest {
+            setContext(app)
+            setAppWidgetSize(CremaWidget.MEDIUM)
+            provideComposable { WidgetContent(drawing) }
+            onNode(hasTextEqualTo(run.recipeName)).assertExists()
+            onNode(hasTextEqualTo("Pour · to 162 g")).assertExists()
+        }
     }
 
     @Test

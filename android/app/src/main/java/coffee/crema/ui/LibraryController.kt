@@ -652,11 +652,12 @@ class LibraryController internal constructor(
      * and the consumer writes it afterwards; [request] takes no history
      * facts (X66). The core's expected refusal (a flow on the DE1, a recipe
      * already running, saves failing) changed nothing: its message is
-     * returned, and the route goes on (#1064). Null once armed.
+     * returned, and the route goes on (#1064). Null once armed. [arm] is the
+     * bridge's: this app's own, or a headless source's.
      */
-    internal suspend fun armRecipe(request: () -> String): String? {
+    internal suspend fun armRecipe(arm: (String) -> String = bridge::recipeArmLocalOutcomeJson, request: () -> String): String? {
         checkRecipeRoute()
-        val raw = bridge.recipeArmLocalOutcomeJson(request())
+        val raw = arm(request())
         intakeNow()
         signalRecipeDrain()
         // Armed: JSON null; refused: `{"refused": message}`.

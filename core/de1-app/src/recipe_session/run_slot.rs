@@ -55,6 +55,7 @@ impl CremaCore {
         self.recipe_run_took_recipe();
         self.recipe_fill_brew_dose();
         self.drop_left_start();
+        self.flow_cal_follow_run();
     }
 
     /// Change the recipe run in place; `None` when there is none.
@@ -66,6 +67,7 @@ impl CremaCore {
         self.recipe_run_took_recipe();
         self.recipe_fill_brew_dose();
         self.drop_left_start();
+        self.flow_cal_follow_run();
         Some(changed)
     }
 }

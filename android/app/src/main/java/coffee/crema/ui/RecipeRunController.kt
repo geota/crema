@@ -69,6 +69,8 @@ data class RecipeRunUi(
     val pickLock: coffee.crema.core.BrewPickLock? = null,
     /** The armed recipe Brew's Save writes to (#1390), read with `resolvedCup`. */
     val save: coffee.crema.core.RecipeSaveTarget? = null,
+    /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
+    val headlessUndo: String? = null,
 ) {
     val onRecipes: Boolean get() = boot == AppBootKind.Recipes
     val live: Boolean get() = runLive(view)
@@ -78,6 +80,9 @@ data class RecipeRunUi(
     val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
 }
 
+/** Who arms a recipe with nobody at the app, and why it may not any more ([refusal], asked in the turn of the arm). */
+internal class HeadlessArm(val source: coffee.crema.core.HeadlessSource, val refusal: () -> String?)
+
 /**
  * A finished run's Done card: the core's card (its lines outlive its fade
  * here), the recipe's name, and the run's total time when this session saw
@@ -86,13 +91,13 @@ data class RecipeRunUi(
 data class FinishedRun(val card: DoneCard, val recipeName: String?, val totalMs: Long?)
 
 /**
- * The Done card after [view]: a run moving clears it; the core's new card
+ * The Done card after [view]: a run moving, or one a hub armed (#865), clears it; the core's new card
  * (a run id not shown yet) replaces it, with the total from [lastLive], the
  * last live view of that run; otherwise it stays, past the core's fade. A
  * card the person [closed] doesn't come back.
  */
 internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: RecipeRunView?, nowWall: Long, closed: String? = null): FinishedRun? {
-    if (runLive(view)) return null
+    if (runLive(view) || (view?.phase == RunPhase.Armed && view.armedBy != null)) return null
     val card = view?.done ?: return shown
     if (card.runId == closed) return null
     if (shown?.card?.runId == card.runId) return shown.copy(card = card)
@@ -367,6 +372,9 @@ internal class RecipeRunController(
         applyHolds()
     }
 
+    /** The run a hub armed that Undo still takes back; null for none. */
+    internal fun offerHeadlessUndo(runId: String?) = update { it.copy(headlessUndo = runId) }
+
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
         if (!uiFlow.value.runsRecipes || released) return
@@ -449,11 +457,13 @@ internal class RecipeRunController(
      * Arm [recipeId] for this cup from the doc-JSON seam. False when it can't
      * run here (no doc, a blocking issue, a run in progress, a flow on the
      * machine), with a message, which [tell] shows: here, or on the remote
-     * that picked it (#859).
+     * that picked it (#859). For a [headless] source it goes through the
+     * core's arm-only entry, which can start nothing (#865).
      */
     suspend fun arm(
         recipeId: String,
         startOnPour: Boolean = true,
+        headless: HeadlessArm? = null,
         tell: (String) -> Unit = notify,
     ): Boolean = userOp(tell) {
         val s = uiFlow.value
@@ -465,10 +475,13 @@ internal class RecipeRunController(
         val arm = armJson(s, startOnPour, recipeWeighsOn(recipeId))
         // A flow on the DE1: the core refuses the arm with a message ("Finish
         // steaming first"), and the route goes on (#1064).
-        val refusal = library.armRecipe {
+        // Asked in the turn of the arm: nothing below waits before it.
+        headless?.refusal()?.let { return@userOp refuse(it, tell) }
+        val refusal = library.armRecipe(if (headless == null) bridge::recipeArmLocalOutcomeJson else bridge::recipeArmHeadlessJson) {
             buildJsonObject {
                 putJsonObject("at") { put("monoMs", mono); put("wallMs", wall) }
                 put("recipe", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                headless?.let { put("source", it.source.string) }
                 put("arm", arm)
                 putJsonObject("validation") {}
                 put("shotProfiles", shotProfiles(doc))

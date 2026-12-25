@@ -8144,11 +8144,11 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power and profile picks): off until the
+	 * Commands from the broker (power, and profile and recipe picks): off until the
 	 * user turns them on (B5).
 	 */
 	commands: boolean;
-	/** Bean and profile names in what Crema publishes. */
+	/** Bean, profile and recipe names in what Crema publishes. */
 	includeNames: boolean;
 }
 
@@ -8243,6 +8243,26 @@ export enum MqttReadiness {
 	Steaming = "steaming",
 	Water = "water",
 	Flushing = "flushing",
+}
+
+/** The last run that closed. */
+export interface RecipeStatusRun {
+	runId: string;
+	name: string;
+	/** Every step done or skipped; else it ended early. */
+	completed: boolean;
+}
+
+/** The run now, and the last one that closed. */
+export interface RecipeStatus {
+	/**
+	 * The recipe armed or in progress; `None` for none, one that was left
+	 * or parked, or one that doesn't use the DE1.
+	 */
+	name?: string;
+	/** Its step ("Shot · 1 of 2"), or [`STEP_DONE`]. */
+	step?: string;
+	lastRun?: RecipeStatusRun;
 }
 
 /** The last shot, as the state topic carries it. */
@@ -8359,6 +8379,11 @@ export interface MqttInputs {
 	readyInS?: number;
 	profile?: string;
 	bean?: string;
+	/**
+	 * The run, from `CremaCore::recipe_status`; `None` where the app runs
+	 * no recipes.
+	 */
+	recipe?: RecipeStatus;
 	scaleConnected: boolean;
 	lastShot?: MqttLastShot;
 	/** From history, when the shell has it. */
@@ -8381,12 +8406,19 @@ export interface MqttInputs {
 	live?: MqttLiveSample;
 }
 
-/** A pinned profile, as the profile select lists it. */
-export interface MqttPinnedProfile {
+/** A pinned profile or recipe, as its select lists it. */
+export interface MqttPinned {
 	id: string;
 	name: string;
 	/** The user's own, not a built-in. */
 	custom: boolean;
+}
+
+/** What a hub can pick, each in the order Brew lists it. */
+export interface MqttMenus {
+	profiles: MqttPinned[];
+	/** The pinned recipes that need the DE1 (`recipe_menu`). */
+	recipes: MqttPinned[];
 }
 
 /** [`parse_mqtt_command_json`]'s request. */
@@ -8394,7 +8426,7 @@ export interface MqttCommandRequest {
 	settings: MqttSettings;
 	machineId: string;
 	inputs: MqttInputs;
-	pinned: MqttPinnedProfile[];
+	pinned: MqttMenus;
 	topic: string;
 	/**
 	 * The message's bytes as received, undecoded: the core alone decodes
@@ -8422,7 +8454,7 @@ export interface MqttDiscoveryRequest {
 	settings: MqttSettings;
 	machineId: string;
 	machine: MqttMachine;
-	pinned: MqttPinnedProfile[];
+	pinned: MqttMenus;
 }
 
 /** [`mqtt_link_constants`]' answer. */
@@ -8470,6 +8502,8 @@ export interface MqttMemory {
 	shotId?: string;
 	/** The machine error last published, while it shows. */
 	machineError?: string;
+	/** The last recipe run that had closed. */
+	recipeRun?: string;
 }
 
 /** [`mqtt_publications_json`]'s request. */
@@ -11144,6 +11178,15 @@ export interface SaverBusyInput {
 	machineState?: MachineState;
 }
 
+/** One item of a feed. */
+export interface SaverFeedItem {
+	title: string;
+	/** Its page: always https. Untrusted, and perhaps secret, as the feed's own. */
+	link?: string;
+	/** When it came out. */
+	atUnixMs?: number;
+}
+
 /** Why a feed can't be added or read. */
 export enum SaverFeedProblem {
 	/** Not a web link. */
@@ -11162,12 +11205,12 @@ export enum SaverFeedProblem {
 	NotAFeed = "notAFeed",
 }
 
-/** A feed's reply, read: `name` and `titles`, or a `problem`. */
+/** A feed's reply, read: `name` and `items`, or a `problem`. */
 export interface SaverFeedContent {
 	/** The feed's own name; empty when it gives none. */
 	name: string;
 	/** In the feed's own order, at most 20. */
-	titles: string[];
+	items: SaverFeedItem[];
 	problem?: SaverFeedProblem;
 }
 
@@ -11183,13 +11226,13 @@ export interface SaverFeedLink {
 
 /**
  * One feed's last good read, as the shell keeps it on the device. It holds
- * no link: `key` is the shell's own id for the feed.
+ * no link of the feed's own: `key` is the shell's own id for the feed.
  */
 export interface SaverFeedReading {
 	key: string;
 	/** The line under its headlines. */
 	source: string;
-	titles: string[];
+	items: SaverFeedItem[];
 	atUnixMs: number;
 }
 
@@ -11249,6 +11292,17 @@ export interface SaverPlace {
 	label: string;
 	latitude: number;
 	longitude: number;
+}
+
+/** A line of Recent headlines. */
+export interface SaverRecentHeadline {
+	text: string;
+	/**
+	 * "Coffee notes · your feed · 2 h ago · example.org": the site a tap opens
+	 * is always named, as the feed chose it.
+	 */
+	detail: string;
+	link?: string;
 }
 
 /**
@@ -13407,6 +13461,31 @@ export interface WidgetPower {
 	why?: string;
 }
 
+/** A step of the recipe on Brew. */
+export interface WidgetStep {
+	/** None for a step of a newer Crema. */
+	kind?: StepKindName;
+	label: string;
+	/** Its main value: "18 → 36 g", "to 162 g". */
+	key?: string;
+	/** 1-based, and how many the recipe has. */
+	number: number;
+	of: number;
+}
+
+/**
+ * The recipe on Brew (#865): armed, in progress, or parked because the DE1
+ * slept. Shown only: the widget arms and starts none.
+ */
+export interface WidgetRecipe {
+	name: string;
+	phase: RunPhase;
+	/** The current step; the first of an armed one. */
+	step?: WidgetStep;
+	/** When its running clock began, Unix ms. */
+	startedAtMs?: number;
+}
+
 /** What runs now: a shot, steam, hot water or a flush. */
 export interface WidgetRun {
 	/** Unix ms. */
@@ -13485,6 +13564,7 @@ export interface WidgetSnapshot {
 	doseG?: number;
 	yieldG?: number;
 	run?: WidgetRun;
+	recipe?: WidgetRecipe;
 	lastShot?: WidgetShot;
 	units: WidgetUnits;
 	/** The app's theme setting: `"light"`, `"dark"`, else the system's. */
@@ -14739,6 +14819,13 @@ export type MqttCommand =
 	 */
 	| { type: "SelectProfile", content: {
 	id: string;
+}}
+	/**
+	 * Arm this pinned recipe, only through `CremaCore::recipe_arm_headless`,
+	 * whose gate may still refuse. Never a start.
+	 */
+	| { type: "ArmRecipe", content: {
+	id: string;
 }};
 
 /** What one received message asks. */
@@ -14752,10 +14839,10 @@ export type MqttInbound =
 	 * nothing to do and nothing to say.
 	 */
 	| { type: "Unchanged", content?: undefined }
-	/** Refused: publish `publication` and change nothing. */
+	/** Refused: publish `publications` and change nothing. */
 	| { type: "Refused", content: {
 	reason: string;
-	publication: Publication;
+	publications: Publication[];
 }}
 	/** Not run, and nothing to publish: log the reason. A retained command. */
 	| { type: "Ignored", content: {

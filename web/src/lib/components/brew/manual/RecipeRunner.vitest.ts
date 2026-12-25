@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -202,6 +202,17 @@ describe('RecipeRunner', () => {
 		expect(t.querySelectorAll('.rr-sheet')).toHaveLength(1);
 		expect(t.querySelector('.ms')).toBeNull();
 		expect(t.textContent).not.toContain('00:00');
+	});
+
+	it('a recipe a hub armed says so, and nothing of a pour starting it', () => {
+		const steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', kind: StepKindName.Pour })];
+		const { run } = fakeRun({ phase: RunPhase.Armed, current: 's1', steps, armedBy: HeadlessSource.Mqtt }, { live: false });
+		const t = render(run, { recipe: RECIPE });
+		const line = t.querySelector('[data-testid="recipe-armed-over"]')!;
+		expect(line.textContent?.trim()).toBe('Armed over MQTT');
+		// Armed before this page opened: nothing to put back.
+		expect(line.querySelector('button')).toBeNull();
+		expect(t.textContent).not.toMatch(/pour to start/i);
 	});
 
 	it('an armed cup whose first step is a Shot says nothing of pouring', () => {

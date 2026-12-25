@@ -13,18 +13,20 @@ import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
+import { hubUndo } from './hub-undo.svelte';
 import { CANT_CHECK, gateAnswer } from './pick-gate';
 import { runArmedOrLive, runLive } from './recipe-run.svelte';
 import { getBrewSelectionStore } from './selection.svelte.js';
 
 /** What a pick can change. */
-interface Selection {
+export interface PickSelection {
 	recipe: string | null;
 	profile: string | null;
 	bag: string | null;
 }
 
-function selection(): Selection {
+/** What Brew has selected now. */
+export function pickSelection(): PickSelection {
 	return {
 		recipe: getBrewSelectionStore().recipeId,
 		profile: getProfileStore().activeId,
@@ -33,25 +35,26 @@ function selection(): Selection {
 }
 
 /** The offered Undo: its toast, and the selection before and after the pick. */
-let undo: { seq: number; toast: number; before: Selection; after: Selection } | null = null;
+let undo: { seq: number; toast: number; before: PickSelection; after: PickSelection } | null = null;
 let seq = 0;
 
 /**
  * Make the pick `request`, called `name`: `make` changes the selection, once
  * the core has allowed it and ended the run it leaves. Whether it was made;
  * `refused` is told what to finish when not. `undefined` on the facade,
- * whose old rules the caller keeps.
+ * whose old rules the caller keeps. `undoable`: offer an Undo of it.
  */
 export function recipeBootPick(
 	request: PickRequest,
 	name: string,
 	make: () => void,
-	refused: (message: string) => void = (message) => void toast.info(message)
+	refused: (message: string) => void = (message) => void toast.info(message),
+	undoable = true
 ): boolean | undefined {
 	const app = bootedRecipeApp();
 	if (!app) return undefined;
 	const run = app.localRecipeView;
-	const before = selection();
+	const before = pickSelection();
 	const answer = app.commitPick(request, make);
 	if (answer != null && 'refused' in answer) {
 		refused(answer.refused);
@@ -62,14 +65,16 @@ export function recipeBootPick(
 		refused(gate.message ?? CANT_CHECK);
 		return false;
 	}
+	// Newer than a hub's pick, whose Undo goes with it.
+	hubUndo.offered = null;
 	// A parked run stays: nothing of it was left. A hub's pick has nobody here to undo it.
-	if (request.origin.kind !== 'headless' && gate.endsRun && runArmedOrLive(run)) {
+	if (undoable && request.origin.kind !== 'headless' && gate.endsRun && runArmedOrLive(run)) {
 		offer(runLive(run) ? `Ended “${run?.recipeName ?? ''}”` : `Picked “${name}”`, before, after(request, before));
 	}
 	return true;
 }
 
-function after(request: PickRequest, before: Selection): Selection {
+function after(request: PickRequest, before: PickSelection): PickSelection {
 	switch (request.target) {
 		case PickTarget.Recipe:
 			return { ...before, recipe: request.id };
@@ -85,7 +90,7 @@ function after(request: PickRequest, before: Selection): Selection {
 	}
 }
 
-function offer(message: string, before: Selection, after: Selection): void {
+function offer(message: string, before: PickSelection, after: PickSelection): void {
 	if (undo) dismissToast(undo.toast);
 	const n = ++seq;
 	const id = toast.action(message, 'Undo', () => undoPick(n), 8000, 'info', {
@@ -117,16 +122,24 @@ function undoPick(n: number): void {
 		toast.info(runLive(run) ? 'Finish the current recipe first' : 'Not undone: another recipe is ready');
 		return;
 	}
-	const now = selection();
-	if (u.before.bag !== u.after.bag && now.bag === u.after.bag) {
-		getBeanStore().setActiveBean(u.before.bag);
+	const now = pickSelection();
+	const profile = u.before.profile !== u.after.profile && now.profile === u.after.profile ? u.before.profile : null;
+	putBack(u.before, u.after, profile);
+}
+
+/**
+ * Each part a pick changed from `before` to `after` goes back, if it is still
+ * as the pick left it; then the profile is `profile` (`null`: as it is).
+ */
+export function putBack(before: PickSelection, after: PickSelection, profile: string | null): void {
+	const now = pickSelection();
+	if (before.bag !== after.bag && now.bag === after.bag) {
+		getBeanStore().setActiveBean(before.bag);
 	}
 	// A bag's own profile too, unless another was picked since.
-	if (u.before.profile !== null && u.before.profile !== u.after.profile && now.profile === u.after.profile) {
-		getProfileStore().setActive(u.before.profile);
-	}
-	if (u.before.recipe !== u.after.recipe && now.recipe === u.after.recipe) {
-		if (u.before.recipe) getBrewSelectionStore().pickRecipe(u.before.recipe);
+	if (profile !== null) getProfileStore().setActive(profile);
+	if (before.recipe !== after.recipe && now.recipe === after.recipe) {
+		if (before.recipe) getBrewSelectionStore().pickRecipe(before.recipe);
 		else getBrewSelectionStore().clearRecipe();
 	}
 }

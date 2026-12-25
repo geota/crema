@@ -107,7 +107,9 @@ internal sealed interface SaverFetch {
 /** What reading a pasted link once came to. */
 internal sealed interface SaverFeedCheck {
     data class Refused(val why: String) : SaverFeedCheck
-    data class Found(val feed: SaverFeed, val reading: SaverFeedReading) : SaverFeedCheck
+    data class Found(val feed: SaverFeed, val reading: SaverFeedReading) : SaverFeedCheck {
+        override fun toString() = "Found($feed)"
+    }
 }
 
 internal data class SaverLibraryUi(
@@ -127,6 +129,9 @@ internal data class SaverLibraryUi(
     /** What went wrong with a feed's last read; none after a good one. */
     val feedProblems: Map<String, SaverFeedProblem> = emptyMap(),
 ) {
+    /** Items' links can hold a secret, as feeds' own can: neither is ever in text about this state. */
+    override fun toString() = "SaverLibraryUi(ready=$ready, busy=$busy, headlines=${headlines.mapValues { it.value.items.size }}, feedProblems=$feedProblems)"
+
     /** What the saver reads from the network now. */
     fun wanted(): Set<SaverFetch> = if (!ready) emptySet() else buildSet {
         if (prefs.weatherOn) prefs.weatherPlace?.let { add(SaverFetch.Weather(it)) }
@@ -173,7 +178,7 @@ internal class SaverController(
     private val file = File(context.noBackupFilesDir, "saver/appearance.json")
     // Holds the place's position, so out of backups like the place itself.
     private val weatherFile = File(context.noBackupFilesDir, "saver/weather.json")
-    /** The last headlines, without their feeds' links. */
+    /** The last headlines with their pages' links, without their feeds' own. */
     private val feedsFile = File(context.noBackupFilesDir, "saver/feeds.json")
     private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private val _state = MutableStateFlow(SaverLibraryUi())
@@ -409,7 +414,7 @@ internal class SaverController(
         prefs.copy(feeds = prefs.feeds.filter { it.key != key })
     }
 
-    private fun SaverFeed.reading(content: SaverFeedContent) = SaverFeedReading(key, "$name · your feed", content.titles, now())
+    private fun SaverFeed.reading(content: SaverFeedContent) = SaverFeedReading(key, "$name · your feed", content.items, now())
 
     /** In [lane]. The file is a copy for the next start only: the rows work without it. */
     private suspend fun keepHeadlines(headlines: Map<String, SaverFeedReading>) {
@@ -446,7 +451,7 @@ internal class SaverController(
                 is SaverFetch.Weather -> weatherSource.weather(what.place, now)?.let { reading -> keep(what) { keepWeather(reading) } }
                 is SaverFetch.Feed -> keepFeed(what, what.feed.key, feedSource.feed(what.feed.url, what.feed.host)) { what.feed.reading(it) }
                 SaverFetch.Wikipedia -> keepFeed(what, saverWikipediaKey(), feedSource.wikipedia(now())) {
-                    SaverFeedReading(saverWikipediaKey(), it.name, it.titles, now())
+                    SaverFeedReading(saverWikipediaKey(), it.name, it.items, now())
                 }
             }
         }
