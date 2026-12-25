@@ -2936,6 +2936,14 @@ export interface ConfirmGate {
 	ignoreCase: boolean;
 }
 
+/** A confirm's words. */
+export interface ConfirmText {
+	title: string;
+	/** Empty for the firmware update, whose step shows the builds instead. */
+	body: string;
+	confirmLabel: string;
+}
+
 /**
  * What the user set: the mode plus every mode's value, so switching modes
  * brings each value back.
@@ -14084,6 +14092,82 @@ export type ConfirmAction =
 	/** Put the machine-wide flow multiplier back to its default. */
 	| { type: "resetFlowDefault", content?: undefined };
 
+/**
+ * What a confirm asks about, with the values its words name. Dates and
+ * sizes arrive as the shell shows them. The restore, discard and forget
+ * questions have their own words: the restore plan, [`discard_changes_text`]
+ * and [`forget_device_text`].
+ */
+export type ConfirmQuestion = 
+	| { type: "eraseAll", content?: undefined }
+	| { type: "resetPreferences", content?: undefined }
+	| { type: "resetMachineSettings", content?: undefined }
+	| { type: "startEmptyHistory", content?: undefined }
+	| { type: "disconnectWhilePouring", content?: undefined }
+	/** A shot, by its profile (or method) and when it was pulled. */
+	| { type: "deleteShot", content: {
+	name: string;
+	pulled?: string;
+	pinned: boolean;
+	onVisualizer: boolean;
+}}
+	| { type: "deleteBag", content: {
+	name: string;
+	onVisualizer: boolean;
+}}
+	/** A roaster with `bags` filed under it, kept or deleted too. */
+	| { type: "deleteRoaster", content: {
+	name: string;
+	bags: number;
+	deleteBags: boolean;
+	onVisualizer: boolean;
+}}
+	/** A custom profile that `bags` prefer: they lose the link. */
+	| { type: "deleteProfile", content: {
+	name: string;
+	bags: number;
+}}
+	| { type: "deleteRecipe", content: string }
+	/** A custom brew method; its `recipes` stay. */
+	| { type: "deleteBrewMethod", content: {
+	name: string;
+	recipes: number;
+}}
+	| { type: "removeGrinder", content: string }
+	/** Delete the shots dated before a day. */
+	| { type: "freeUpSpace", content: {
+	shots: number;
+	before: string;
+	size: string;
+	pinnedKept: number;
+	backUp: boolean;
+}}
+	/** Delete this many raw captures. */
+	| { type: "deleteCaptures", content: number }
+	/**
+	 * Keep `keep` automatic Drive copies. `doomed` is how many today's
+	 * listing puts past that, `None` when Drive couldn't be listed. The next
+	 * backup adds a copy, which can push one more out, so it's "at least".
+	 */
+	| { type: "deleteDriveCopies", content: {
+	keep: number;
+	doomed?: number;
+}}
+	/** Forget a paired remote, on the hub. */
+	| { type: "forgetRelayRemote", content: string }
+	/** Forget the hub, on a remote. */
+	| { type: "forgetRelayHub", content: string }
+	| { type: "resetRelayKey", content?: undefined }
+	| { type: "startMaintenance", content: MaintenanceCycle }
+	| { type: "firmwareUpdate", content?: undefined }
+	| { type: "setMainsVoltage", content: number }
+	| { type: "setMainsFrequency", content: number }
+	| { type: "calibrateSensor", content: CalTarget }
+	| { type: "resetSensorCalibration", content: CalTarget }
+	/** The new machine-wide flow multiplier, as shown ("1.05"). */
+	| { type: "setFlowDefault", content: string }
+	| { type: "resetFlowDefault", content?: undefined };
+
 /** What an add or an edit gives the shell: the container, or the reason. */
 export type ContainerEdit = 
 	| { kind: "saved", details: Container }
@@ -14594,6 +14678,13 @@ export type MaintenanceAction =
 	/** Armed. */
 	enabled: boolean;
 }};
+
+/** The maintenance cycles that ask before they start. */
+export enum MaintenanceCycle {
+	Descale = "descale",
+	Clean = "clean",
+	SteamRinse = "steamRinse",
+}
 
 /**
  * Why a held cold-maintenance request ended [`MaintenancePhase::Failed`] —

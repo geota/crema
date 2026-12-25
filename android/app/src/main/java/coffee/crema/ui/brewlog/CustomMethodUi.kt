@@ -365,10 +365,15 @@ fun YourMethodsSection(vm: MainViewModel, methods: List<CustomBrewMethod>, modif
     confirmDelete?.let { m ->
         // Only while the question shows: the count its body names.
         val recipes by vm.ui.collectAsStateWithLifecycle()
+        val text = coffee.crema.ui.confirmText(
+            coffee.crema.core.ConfirmQuestion.DeleteBrewMethod(
+                coffee.crema.core.ConfirmQuestionDeleteBrewMethodInner(m.label, recipes.brewRecipes.count { it.method == m.id && it.deletedAt == null }.toUInt()),
+            ),
+        )
         CremaConfirmDialog(
-            title = "Delete brew method?",
-            body = coffee.crema.ui.deleteBrewMethodBody(m.label, recipes.brewRecipes.count { it.method == m.id && it.deletedAt == null }),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteBrewMethod,
             onConfirm = { vm.deleteCustomMethod(m.id); confirmDelete = null },
             onDismiss = { confirmDelete = null },

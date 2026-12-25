@@ -71,7 +71,7 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getBeanStore } from '#lib/bean/index.js';
 	import { bagsPreferring } from '#lib/profiles/delete-confirm.js';
-	import { deleteBrewMethodText, deleteProfileText, deleteRecipeText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText, deleteBrewMethodText, deleteProfileText } from '#lib/components/shared/confirm-copy.js';
 	import CustomMethodDialog from '#lib/components/brewlog/CustomMethodDialog.svelte';
 	import type { CustomBrewMethod } from '#lib/core/crema-core.js';
 	import {
@@ -789,7 +789,7 @@
 	}
 
 	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
-		if (await confirmAction({ type: 'deleteRecipe' }, deleteRecipeText(r.name))) {
+		if (await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: r.name }))) {
 			recipeStore.remove(r.id);
 		}
 	}

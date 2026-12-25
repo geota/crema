@@ -431,8 +431,7 @@ fun PhoneBeansScreen(
 
     confirmDelete?.let { b ->
         coffee.crema.ui.components.DeleteWithVisualizerDialog(
-            title = "Delete bag?",
-            body = { remote -> coffee.crema.ui.deleteBagBody(b.name, remote) },
+            text = { remote -> coffee.crema.ui.deleteBagText(b.name, remote) },
             what = "bag",
             action = ConfirmAction.DeleteBag,
             remoteAvailable = vm.canDeleteOnVisualizer(b.visualizerId),

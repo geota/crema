@@ -36,7 +36,7 @@
 	} from '#lib/bean/grinder.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { choiceDialog, confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
-	import { removeGrinderText } from '#lib/components/shared/confirm-copy.js';
+	import { confirmText } from '#lib/components/shared/confirm-copy.js';
 	import { phoneLayout } from '#lib/shell/phone.svelte.js';
 	import { guardUnsavedChanges } from '#lib/beans/unsaved-guard.js';
 	import GrinderTypeOrPick from './GrinderTypeOrPick.svelte';
@@ -229,7 +229,7 @@
 		if (!selected) return;
 		const { id, name } = selected;
 		closeEditors();
-		const ok = await confirmAction({ type: 'removeGrinder' }, removeGrinderText(name));
+		const ok = await confirmAction({ type: 'removeGrinder' }, confirmText({ type: 'removeGrinder', content: name }));
 		if (!ok) return;
 		lib.archiveGrinder(id);
 		if (pickedId === id) pickedId = null;

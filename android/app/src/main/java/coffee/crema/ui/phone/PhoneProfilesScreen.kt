@@ -399,10 +399,11 @@ fun PhoneProfilesScreen(
     }
 
     confirmDelete?.let { p ->
+        val text = coffee.crema.ui.deleteProfileText(p.name, ui.beans.preferringProfileCount(p.id))
         CremaConfirmDialog(
-            title = "Delete profile?",
-            body = coffee.crema.ui.profileDeleteBody(p.name, ui.beans.preferringProfileCount(p.id)),
-            confirmLabel = "Delete",
+            title = text.title,
+            body = text.body,
+            confirmLabel = text.confirmLabel,
             action = ConfirmAction.DeleteProfile,
             onConfirm = { vm.deleteProfile(p.id); confirmDelete = null },
             onDismiss = { confirmDelete = null },
