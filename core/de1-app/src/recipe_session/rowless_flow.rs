@@ -24,9 +24,11 @@ impl CremaCore {
             return;
         }
         // Read before the claim: the DE1 keeps it for the whole steam.
-        let set = self.recipe_steam_set();
+        let ran = (kind == MachineSession::Steam)
+            .then(|| self.recipe_steam_begins())
+            .flatten();
         self.recipe_rowless_claim = self.recipe_flow_claim(kind, now).map(|claim| (kind, claim));
-        self.recipe_steam_began = set.filter(|_| kind == MachineSession::Steam);
+        self.recipe_steam_began = ran;
     }
 
     /// Leave run `run_id` with only its close waiting for the user's End or
@@ -39,20 +41,7 @@ impl CremaCore {
         if self.read_only || !self.user_session.recipe_attribution {
             return;
         }
-        self.queue_session_handoff(RecipeSessionChange {
-            run_id,
-            events: Vec::new(),
-            open_run: None,
-            session_json: String::new(),
-            released_shots: Vec::new(),
-            summary_row: None,
-            brew_debit: None,
-            session_only: true,
-            brew_draft: None,
-            run_only_if_no_rows: false,
-            note: None,
-        });
-        self.seal_recipe_handoff(now);
+        self.queue_run_checkpoint(run_id, Vec::new(), now);
     }
 
     /// The run's last flow completed and its close waits for Mark done.
@@ -99,12 +88,10 @@ impl CremaCore {
             MachineSession::Steam => "steam",
             MachineSession::Water => "water",
         };
-        // The milk weighed for a Steam step, or none (a cup's water isn't weighed).
-        let weighed_g = (kind == MachineSession::Steam)
-            .then(|| self.step_milk_g(&claim.run_ref().run_id, &claim.run_ref().step_id))
-            .flatten();
-        let steam_set = self
+        // A cup's water isn't weighed.
+        let steam_ran = self
             .recipe_steam_began
+            .take()
             .filter(|_| kind == MachineSession::Steam);
         let mut candidate = run.clone();
         let mut events = candidate.flow_ended_claimed(
@@ -114,9 +101,9 @@ impl CremaCore {
                 id: format!("{name}:{}", claim.started_ms()),
                 kept: true,
                 ran_s: Some(ran.as_secs_f32()),
-                weighed_g,
+                weighed_g: steam_ran.as_ref().and_then(|ran| ran.weighed_g),
                 finish_measured_c,
-                steam_set,
+                steam_ran,
                 previous_profile: false,
                 started_ms: claim.started_ms(),
             },
@@ -223,6 +210,17 @@ impl CremaCore {
         if events.is_empty() || !self.user_session.recipe_attribution {
             return;
         }
+        self.queue_run_checkpoint(run_id, events, now);
+    }
+
+    /// Save the run as it stands, with the `events` that changed it, as a
+    /// change of its own.
+    pub(crate) fn queue_run_checkpoint(
+        &mut self,
+        run_id: String,
+        events: Vec<RunEvent>,
+        now: Duration,
+    ) {
         self.queue_session_handoff(RecipeSessionChange {
             run_id,
             events,

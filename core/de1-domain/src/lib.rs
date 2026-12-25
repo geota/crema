@@ -188,6 +188,7 @@ pub mod shot_summary;
 pub mod start_policy;
 pub mod steam;
 pub mod steam_calc;
+pub mod steam_input;
 pub mod step_weight;
 pub mod stolen_serials;
 pub mod stop;
@@ -636,7 +637,7 @@ pub use recipe_run::{
     FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
     PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
     RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
-    SCREEN_LONG_STEP_S, SteamOneOff, SteamSet, SteamSetTo, SteamTimeSource, end_reason,
+    SCREEN_LONG_STEP_S, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,
@@ -754,6 +755,7 @@ pub use steam_calc::{
     SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
     steam_time, steam_time_needed,
 };
+pub use steam_input::{NEW_WEIGH_G, SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{
     STOLEN_SERIALS_REFRESH_MS, STOLEN_SERIALS_URL, parse_stolen_serials, serial_on_stolen_list,

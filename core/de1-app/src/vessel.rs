@@ -110,6 +110,8 @@ pub struct MeasureView {
 /// The milk a vessel holds for steam ([`VesselSlot::milk_weigh`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct MilkWeigh {
+    /// The scale it's on.
+    pub scale: ScaleRole,
     /// The vessel.
     pub container_id: String,
     /// Grams of milk.
@@ -1041,6 +1043,7 @@ impl VesselSlot {
             }
         };
         Some(MilkWeigh {
+            scale: self.role,
             container_id: a.id.clone(),
             milk_g,
             steady: self.steady(now).is_some(),
@@ -1049,6 +1052,13 @@ impl VesselSlot {
                 .find(|c| c.id == a.id)
                 .and_then(|c| c.capacity_g),
         })
+    }
+
+    /// A milk vessel stands on the scale, weighed for steam or not.
+    pub(crate) fn milk_stands(&self) -> bool {
+        self.active
+            .as_ref()
+            .is_some_and(|a| a.lifted_at.is_none() && a.usual_contents == Some(Contents::Milk))
     }
 
     /// The step measure's contents names something other than the dose: the
@@ -1348,6 +1358,7 @@ impl crate::CremaCore {
     pub(crate) fn vessel_cup_link_lost(&mut self) -> Vec<crate::Event> {
         let mut out = Vec::new();
         self.vessel_cup.link_lost(self.clock, &mut out);
+        self.steam_milk.scale_lost(ScaleRole::Cup);
         out
     }
 
@@ -1356,6 +1367,7 @@ impl crate::CremaCore {
     pub(crate) fn vessel_dose_link_lost(&mut self) -> Vec<crate::Event> {
         let mut out = Vec::new();
         self.vessel_dose.link_lost(self.clock, &mut out);
+        self.steam_milk.scale_lost(ScaleRole::Dose);
         out
     }
 

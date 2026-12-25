@@ -90,7 +90,7 @@ fn ended(kind: MachineSession, id: &str) -> FlowEnd {
         ran_s: Some(30.0),
         weighed_g: None,
         finish_measured_c: None,
-        steam_set: None,
+        steam_ran: None,
         previous_profile: false,
         // At the first run's arm: an end with no start seen counts in it.
         started_ms: WALL0,
@@ -1230,7 +1230,7 @@ fn step_op(
                 ran_s: [None, Some(4.9), Some(5.0), Some(30.0)][r.pick(4)],
                 weighed_g: (r.below(2) == 0).then_some(36.0),
                 finish_measured_c: None,
-                steam_set: None,
+                steam_ran: None,
                 previous_profile: r.below(5) == 0,
                 started_ms: t.wall_ms.saturating_sub(r.below(90_000)),
             };
@@ -1745,11 +1745,8 @@ fn a_steam_step_set_for_the_cup_goes_with_it() {
     .unwrap();
     let set = |run: &mut RecipeRun, at: u64| {
         let id = run.run_id().to_owned();
-        let to = de1_domain::SteamOneOff {
-            to: de1_domain::SteamSetTo::MilkG(150.4),
-            standing_g: None,
-        };
-        run.set_steam_one_off(&id, "s_steam001", Some(to), now(at))
+        let to = de1_domain::SteamSetTo::MilkG(150.4);
+        run.set_steam_step(&id, "s_steam001", Some(to), None, now(at))
     };
     let milk = |run: &RecipeRun| run.pending_steam().and_then(|s| s.milk_g);
     let mut run = RecipeRun::arm(doc, RunArm::default(), "run:1".into(), now(0));

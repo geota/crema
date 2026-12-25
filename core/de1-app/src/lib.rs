@@ -1250,8 +1250,8 @@ pub struct CremaCore {
     /// the same claim a shot takes, finished at its `WaterSessionCompleted`
     /// or `SteamSessionCompleted`. One flow runs at a time.
     recipe_rowless_claim: Option<(de1_domain::MachineSession, de1_domain::FlowClaim)>,
-    /// What the DE1 was set to when the claimed steam began.
-    recipe_steam_began: Option<de1_domain::SteamSet>,
+    /// What the claimed steam runs to, as it began.
+    recipe_steam_began: Option<de1_domain::SteamRan>,
     /// Finalized recipe captures own their telemetry, identity and
     /// transition together until taken, ordered with rowless owner releases.
     pending_recipe_handoffs: VecDeque<recipe_session::PendingRecipeHandoff>,
@@ -4307,6 +4307,7 @@ impl CremaCore {
         self.milk_update(&mut out);
         self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
+        self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)
@@ -4503,6 +4504,7 @@ impl CremaCore {
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
         self.tick_recipe_run(now, &mut out);
+        self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
         self.gate_read_only(out)

@@ -1103,6 +1103,56 @@ fn a_steam_step_set_mid_shot_survives_a_kill() {
     assert_eq!((steam.run_id, steam.milk_g), (run_id, Some(150.0)));
 }
 
+/// Milk weighed after a Steam step was set is saved by itself (#1207): a kill
+/// with nothing tapped since keeps it the newer one, on either side of a
+/// recipe armed again after the DE1 slept.
+#[test]
+fn a_weigh_after_a_value_survives_a_kill() {
+    use crate::scale_trust_tests::bookoo;
+    let jug = de1_domain::Container {
+        id: "container:jug".into(),
+        name: "Small jug".into(),
+        empty_g: 226.0,
+        usual_contents: Some(de1_domain::Contents::Milk),
+        ..Default::default()
+    };
+    let mut m = Model::new(17);
+    m.core.set_containers(vec![jug]);
+    m.core.connect_scale("BOOKOO_SC", &[]);
+    let recipe = json!({"v": 1, "id": "recipe:example", "name": "Example drink",
+                        "createdAt": 1, "updatedAt": 1,
+                        "steps": [{"id": "s_steam001", "kind": "steam", "milkG": 130}]});
+    assert_eq!(m.arm(&recipe), Value::Null);
+    let (run_id, ..) = m.run_step().expect("a run");
+    let at = m.at();
+    let set = json!({"at": at, "runId": run_id, "stepId": "s_steam001", "set": {"milkG": 150}});
+    let _ = m.core.recipe_set_steam_step_json(&set.to_string()).unwrap();
+    m.drain();
+    for g in [0.0, 226.3, 426.3, 0.0] {
+        for _ in 0..25 {
+            m.now += 100;
+            let _ = m
+                .core
+                .on_notification(Source::ScaleWeight, &bookoo(g), m.now);
+        }
+    }
+    m.drain();
+    m.restart();
+    let steam = m.core.overlay_steam().expect("the steam is still to do");
+    let weigh = steam.input.weigh().expect("the newer of the two");
+    assert!((weigh.milk_g - 200.0).abs() < 0.5, "{weigh:?}");
+    assert!(!steam.input.stands(weigh.milk_g), "lifted since");
+    assert_eq!(steam.milk_g, Some(150.0), "still what was asked for");
+
+    let t = m.tick();
+    let _ = m.core.on_notification(Source::De1State, &[0, 0], t);
+    m.drain();
+    m.restart();
+    assert_eq!(m.arm(&recipe), Value::Null);
+    let steam = m.core.overlay_steam().expect("armed again");
+    assert_eq!(steam.input.weigh().map(|w| w.milk_g.round()), Some(200.0));
+}
+
 /// History facts belong to the other route, and their absence to this one.
 #[test]
 fn each_route_takes_only_its_own_facts() {

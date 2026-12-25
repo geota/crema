@@ -821,7 +821,7 @@ impl CremaCore {
             ran_s: Some(shot.record.duration.as_secs_f32()),
             weighed_g: shot.final_weight,
             finish_measured_c: None,
-            steam_set: None,
+            steam_ran: None,
             previous_profile,
             started_ms: claim.started_ms(),
         };
@@ -1766,7 +1766,7 @@ impl CremaCore {
             .map(|_| self.user_session.shot_selections.clone());
         let mut run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(now));
         if let Some(old) = self.user_session.recipe_run.as_ref() {
-            run.keep_steam_one_offs(old);
+            run.keep_steam_inputs(old);
         }
         self.set_recipe_run(Some(run));
         // The last run's step layer comes off through its record first, a

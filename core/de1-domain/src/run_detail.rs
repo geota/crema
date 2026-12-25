@@ -23,13 +23,14 @@ use crate::recipe::{
     StepKind, StepKindName, step_kind_info,
 };
 use crate::recipe_rules::{ResolveCup, ResolvedRecipe, ResolvedStep, resolve_steps, step_end};
-use crate::recipe_run::{SteamTimeSource, end_reason};
+use crate::recipe_run::end_reason;
 use crate::recipe_update::{ShotNumbers, is_ratio_in_grams, same_yield, seconds, usable};
 use crate::recipe_view::{StepView, ViewUnits, mmss, step_views};
 use crate::run_history::{LegacyRunView, detach_run_shot, legacy_run_view};
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunStatus, WaterSource,
 };
+use crate::steam_input::SteamTimeSource;
 use crate::yield_target::YieldTarget;
 
 /// Some words of a line. The shells join them as they are.

@@ -1241,7 +1241,7 @@ mod recipe_overlay {
             ran_s: Some(10.0),
             weighed_g,
             finish_measured_c: None,
-            steam_set: None,
+            steam_ran: None,
             previous_profile: false,
             started_ms: now(at).wall_ms,
         };

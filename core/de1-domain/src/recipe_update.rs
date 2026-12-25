@@ -44,10 +44,10 @@ use crate::recipe::{
 };
 use crate::recipe_edit::{BrewChange, RecipeEditOp, RecipeEditResult, StepField, recipe_edits};
 use crate::recipe_rules::{CupDoseFrom, ResolveCup, resolve_steps, step_end};
-use crate::recipe_run::SteamTimeSource;
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::{ViewUnits, WaterMode, mmss, step_views};
 use crate::run_record::{PartDetail, PartStatus, RunPart, RunRecord};
+use crate::steam_input::SteamTimeSource;
 use crate::yield_target::YieldTarget;
 
 /// One difference, as the sheet draws it.
