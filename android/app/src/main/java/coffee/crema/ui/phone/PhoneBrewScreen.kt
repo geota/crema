@@ -200,8 +200,9 @@ fun PhoneBrewScreen(
         topBar = {
             CremaPhoneTopBar(
                 title = "Brew",
-                actions = listOf(
-                    BarAction("sliders-horizontal") { quickOpen = true },
+                actions = listOfNotNull(
+                    // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
+                    BarAction("sliders-horizontal") { quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -806,6 +807,8 @@ private fun SwapDropdown(
     }
 }
 
+private const val DD_SEARCH = "Search profiles, recipes, beans, grinders"
+
 /** The dropdown's search box, with ✕ back to the sections. */
 @Composable
 private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
@@ -829,7 +832,7 @@ private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
         Box(Modifier.weight(1f)) {
             if (query.isEmpty()) {
                 Text(
-                    "Search profiles, recipes, beans, grinders",
+                    DD_SEARCH,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -842,7 +845,7 @@ private fun DdSearchField(query: String, onQueryChange: (String) -> Unit) {
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth().testTag("dd-search"),
+                modifier = Modifier.fillMaxWidth().testTag("dd-search").fieldName(DD_SEARCH),
             )
         }
         if (query.isNotEmpty()) {

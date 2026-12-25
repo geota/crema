@@ -175,6 +175,7 @@ import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.selectedDocRecipe
 import androidx.compose.ui.platform.testTag
 import coffee.crema.ui.StopTargetsView
+import coffee.crema.ui.yieldTargetOn
 import coffee.crema.ui.components.CremaAnchoredPopup
 import coffee.crema.ui.components.CremaCard
 import coffee.crema.ui.components.BrewStatus
@@ -712,6 +713,7 @@ fun BrewScreen(
                     activeBeanId = ui.activeBeanId,
                     autoTare = ui.autoTare,
                     stopOnWeight = ui.stopOnWeight,
+                    yieldTarget = ui.yieldTargetOn(),
                     steamEco = ui.steamEco,
                     preFlush = ui.preFlush,
                     steamPurge = ui.steamPurge,
@@ -739,6 +741,7 @@ fun BrewScreen(
                     onSaveToProfile = { vm.quickSave(toProfile = true) },
                     onAutoTare = vm::setAutoTare,
                     onStopOnWeight = vm::setStopOnWeight,
+                    onYieldTarget = vm::setYieldTarget,
                     onSteamEco = vm::setSteamEco,
                     onPreFlush = vm::setPreFlush,
                     onSteamPurge = vm::setSteamPurge,

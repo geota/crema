@@ -52,11 +52,9 @@
 			"id": "yield-target-off",
 			"shown": {
 				"webWide": "Yield target on (click to disable for this shot)",
-				"webPhone": "Yield target on (click to disable for this shot)"
-			},
-			"gaps": {
-				"androidWide": "Missing: only Stop on weight can be turned off",
-				"androidPhone": "Missing: only Stop on weight can be turned off"
+				"webPhone": "Yield target on (click to disable for this shot)",
+				"androidWide": "Yield target on (tap to turn off until you pick another profile)",
+				"androidPhone": "Yield target on (tap to turn off until you pick another profile)"
 			}
 		},
 		{
@@ -64,10 +62,8 @@
 			"shown": {
 				"webWide": "temp ×4",
 				"webPhone": "Brew temp",
-				"androidWide": "TEMP ×4"
-			},
-			"gaps": {
-				"androidPhone": "A cell with a title and no switch, so there is nothing to read"
+				"androidWide": "TEMP ×4",
+				"androidPhone": "BREW TEMP"
 			}
 		},
 		{
@@ -85,7 +81,7 @@
 				"webWide": "time ×2",
 				"webPhone": "time ×2",
 				"androidWide": "TIME ×2",
-				"androidPhone": "FLUSH"
+				"androidPhone": "TIME ×2"
 			}
 		},
 		{
@@ -93,10 +89,8 @@
 			"shown": {
 				"webWide": "temp ×4",
 				"webPhone": "temp ×3",
-				"androidWide": "TEMP ×4"
-			},
-			"gaps": {
-				"androidPhone": "Missing: the cell it shares with Pre-inf sets only the time"
+				"androidWide": "TEMP ×4",
+				"androidPhone": "TEMP ×3"
 			}
 		},
 		{
@@ -105,7 +99,7 @@
 				"webWide": "time ×2",
 				"webPhone": "time ×2",
 				"androidWide": "TIME ×2",
-				"androidPhone": "TIME"
+				"androidPhone": "TIME ×2"
 			}
 		},
 		{
@@ -123,7 +117,7 @@
 				"webWide": "temp ×4",
 				"webPhone": "temp ×3",
 				"androidWide": "TEMP ×4",
-				"androidPhone": "TEMP ×2"
+				"androidPhone": "TEMP ×3"
 			}
 		},
 		{
@@ -141,7 +135,7 @@
 				"webWide": "temp ×4",
 				"webPhone": "temp ×3",
 				"androidWide": "TEMP ×4",
-				"androidPhone": "TEMP ×2"
+				"androidPhone": "TEMP ×3"
 			}
 		},
 		{
@@ -324,11 +318,11 @@
 		{
 			"id": "search-favourites",
 			"shown": {
-				"webWide": "Search profiles and beans"
+				"webWide": "Search profiles and beans",
+				"androidWide": "Search profiles + beans"
 			},
 			"gaps": {
 				"webPhone": "The phone's sheet has no favourites: Brew's own picker is above it",
-				"androidWide": "It is there, but the field has no label to read",
 				"androidPhone": "The phone's sheet has no favourites: Brew's own picker is above it"
 			}
 		}

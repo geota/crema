@@ -29,6 +29,51 @@
 			}
 		},
 		{
+			"id": "grinder",
+			"shown": {
+				"webWide": "Grinder model",
+				"webPhone": "Grinder model",
+				"androidWide": "Grinder",
+				"androidPhone": "Grinder"
+			}
+		},
+		{
+			"id": "barista",
+			"shown": {
+				"webWide": "Barista",
+				"webPhone": "Barista",
+				"androidWide": "Barista",
+				"androidPhone": "Barista"
+			}
+		},
+		{
+			"id": "drinker",
+			"shown": {
+				"webWide": "Drinker",
+				"webPhone": "Drinker",
+				"androidWide": "Drinker",
+				"androidPhone": "Drinker"
+			}
+		},
+		{
+			"id": "tasting-notes",
+			"shown": {
+				"webWide": "Tasting notes",
+				"webPhone": "Tasting notes",
+				"androidWide": "Tasting notes",
+				"androidPhone": "Tasting notes"
+			}
+		},
+		{
+			"id": "next-time",
+			"shown": {
+				"webWide": "Next time",
+				"webPhone": "Next time",
+				"androidWide": "Next time",
+				"androidPhone": "Next time"
+			}
+		},
+		{
 			"id": "privacy",
 			"shown": {
 				"webWide": ["Public", "Unlisted", "Private"],
@@ -112,12 +157,10 @@
 		{
 			"id": "view-upload",
 			"shown": {
+				"webWide": "View on Visualizer",
+				"webPhone": "View on Visualizer",
 				"androidWide": "View on Visualizer",
 				"androidPhone": "View on Visualizer"
-			},
-			"gaps": {
-				"webWide": "Missing: a copy with a public page offers only Share link",
-				"webPhone": "Missing: a copy with a public page offers only Share link"
 			}
 		},
 		{

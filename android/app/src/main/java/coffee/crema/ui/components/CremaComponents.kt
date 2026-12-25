@@ -1405,12 +1405,13 @@ fun CremaFilterDivider(modifier: Modifier = Modifier) {
 // A small circular button that enables/disables an optional setting: filled
 // copper when ON, a hollow grey ring when OFF. Pair with Modifier.alpha(0.4) on
 // the control it gates. The hit target is padded out around the 9dp visual dot.
+/** [label]: what it turns on and off, and how it is, for accessibility services. */
 @Composable
-fun CremaDotToggle(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier) {
+fun CremaDotToggle(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, label: String? = null) {
     Box(
         // 16dp keeps the dot header the same height as a plain eyebrow, so dot
         // and non-dot tiles line up in the Target + Limits row.
-        modifier.size(16.dp).clip(CircleShape).clickable(onClick = onToggle),
+        modifier.size(16.dp).clip(CircleShape).clickable(onClick = onToggle).fieldName(label),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -1521,6 +1522,8 @@ fun CremaSplitLabel(
     icon: String? = null,
     // The gate of the setting the dot toggles (spec §7.6).
     dotGate: RowGate = RowGate.Open,
+    // The dot's name for accessibility services.
+    dotLabel: String? = null,
     // An active `menu` option was tapped again: open its menu.
     onMenu: ((String) -> Unit)? = null,
     // What a tap on an active `menu` option does, for accessibility services.
@@ -1529,7 +1532,7 @@ fun CremaSplitLabel(
     val style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.5.sp)
     val copper = MaterialTheme.colorScheme.primary
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (dot) CremaDotToggle(dotOn, { onDot?.invoke() }, Modifier.gated(dotGate))
+        if (dot) CremaDotToggle(dotOn, { onDot?.invoke() }, Modifier.gated(dotGate), dotLabel)
         // A leading icon (when given) replaces the text prefix; otherwise the prefix
         // carries the same 3dp bottom padding the options use to clear their
         // underline, so prefix + options share a baseline (no high options). Blank
@@ -1619,7 +1622,7 @@ fun CremaTextField(
     keyboardActions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default,
     /** Autofill hint (e.g. `ContentType.Username` / `ContentType.Password`), so a password manager can fill it. */
     contentType: androidx.compose.ui.autofill.ContentType? = null,
-    /** The field's name for TalkBack, when its title is in the host row and not in [label]. */
+    /** The field's name for TalkBack, when its title is in the host row and not in [label]; else [label], else [placeholder]. */
     fieldName: String? = null,
     /** Set while the machine counts in this field: read-only, in this color. */
     liveColor: Color? = null,
@@ -1648,15 +1651,8 @@ fun CremaTextField(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = liveColor ?: MaterialTheme.colorScheme.onSurface),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.fillMaxWidth().then(
-                    if (contentType != null || fieldName != null) {
-                        Modifier.semantics {
-                            contentType?.let { this.contentType = it }
-                            fieldName?.let { this.contentDescription = it }
-                        }
-                    } else {
-                        Modifier
-                    },
-                ),
+                    if (contentType != null) Modifier.semantics { this.contentType = contentType } else Modifier,
+                ).fieldName(fieldName ?: label.ifEmpty { null } ?: placeholder),
             )
         }
     }
@@ -2914,9 +2910,16 @@ fun CremaSearchPill(
                     singleLine = true,
                     textStyle = style.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fieldName(placeholder),
                 )
             }
         }
     }
 }
+
+/** A control's name for accessibility services, when nothing on it keeps one: a placeholder goes with the first letter. */
+fun Modifier.fieldName(name: String?): Modifier = if (name == null) this else semantics { contentDescription = name }
+
+/** The yield dot's name on both layouts: what a tap does. */
+fun yieldTargetLabel(on: Boolean): String =
+    if (on) "Yield target on (tap to turn off until you pick another profile)" else "Yield target off (tap to turn on)"

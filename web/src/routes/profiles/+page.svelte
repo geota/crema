@@ -788,6 +788,13 @@
 		}
 	}
 
+	/** "Duplicate" on a recipe only the step editor shows. */
+	function duplicateDoc(id: string): void {
+		const copy = recipeStore.duplicateDoc(id);
+		if (copy) editDoc(copy);
+		else toast.error("Couldn't duplicate it");
+	}
+
 	async function removeRecipe(r: { id: string; name: string }): Promise<void> {
 		if (await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: r.name }))) {
 			recipeStore.remove(r.id);
@@ -1028,7 +1035,11 @@
 									r.id,
 									r.name || 'New recipe',
 									appBoot.kind === 'recipes',
-									() => [{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) }, ...shareItems(r.id)],
+									() => [
+										{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
+										{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
+										...shareItems(r.id)
+									],
 									r.method ?? 'espresso'
 								)}
 							</div>

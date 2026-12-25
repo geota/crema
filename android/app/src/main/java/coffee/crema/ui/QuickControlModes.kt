@@ -79,15 +79,6 @@ enum class YieldRatioMode(val value: String) {
     }
 }
 
-enum class PiFlushMode(val value: String) {
-    Preinf("preinf"),
-    Flush("flush"),
-    ;
-    companion object {
-        fun of(value: String): PiFlushMode = entries.firstOrNull { it.value == value } ?: Preinf
-    }
-}
-
 /** Decodes the core's bounds JSON (the typeshare'd tables). */
 private val boundsJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 

@@ -137,7 +137,8 @@ internal fun recipeFactChange(before: StoredShot, after: StoredShot): String? {
         barista = before.barista, drinker = before.drinker, pinned = before.pinned,
         privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,
         grindRpm = before.grindRpm, visualizerId = before.visualizerId, decentId = before.decentId,
-        visualizerUpdatedAt = before.visualizerUpdatedAt, run = before.run, recipeName = before.recipeName,
+        visualizerUpdatedAt = before.visualizerUpdatedAt, tds = before.tds, extractionYield = before.extractionYield,
+        run = before.run, recipeName = before.recipeName,
     )
     if (kept.samples.map(::wireSample) != before.samples.map(::wireSample)) return "its curve"
     if (kept.profile != before.profile) return "its profile"

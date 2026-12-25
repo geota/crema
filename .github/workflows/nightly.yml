@@ -29,11 +29,12 @@ concurrency:
   group: nightly-${{ github.ref }}
   cancel-in-progress: true
 
-# Read-only by default. Three jobs: `build` runs Gradle and cargo with the
-# keystore but can't write to the repo; `publish` can write (to replace the
-# rolling prerelease) but runs no build code and gets no secrets; `play`
-# uploads the AAB with the Play service account. A Play failure can't hold up
-# the GitHub prerelease, because both depend only on `build`.
+# Read-only by default. Four jobs: `build` runs Gradle and cargo with the
+# keystore but can't write to the repo; `launch` starts the built APK on an
+# emulator; `publish` can write (to replace the rolling prerelease) but runs no
+# build code and gets no secrets; `play` uploads the AAB with the Play service
+# account. Nothing is published unless the app starts. A Play failure can't
+# hold up the GitHub prerelease: neither depends on the other.
 permissions:
   contents: read
 
@@ -227,11 +228,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # The APK about to be published, started on an emulator: after an update from
+  # the last stable release, from cold, and in the background. No unit test
+  # runs what R8 made of the app.
+  launch:
+    name: nightly (starts on an emulator)
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout (the check)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nightly-apk
+          path: dist
+
+      - name: One path for the APK
+        run: mv dist/*.apk dist/crema.apk
+
+      - name: Start it
+        uses: ./.github/actions/android-launch-check
+        with:
+          apk: dist/crema.apk
+          # A debug-signed nightly (no keystore) can't update a release.
+          stable-flavor: ${{ needs.build.outputs.signed == 'true' && 'play' || '' }}
+
   # Replace the rolling `nightly` prerelease. The only job with write access;
   # it runs no build code and needs no secrets.
   publish:
     name: nightly (github prerelease)
-    needs: build
+    needs: [build, launch]
     runs-on: ubuntu-26.04
     permissions:
       contents: write # replace the rolling `nightly` prerelease + its assets
@@ -275,12 +306,12 @@ jobs:
             dist/*.sha256
           fail_on_unmatched_files: false
 
-  # Google Play internal testing (repo variable PLAY_NIGHTLY_UPLOAD). Needs only
-  # `build`, so it runs beside `publish` and a Play problem can't hold up
+  # Google Play internal testing (repo variable PLAY_NIGHTLY_UPLOAD). Doesn't
+  # need `publish`, so it runs beside it and a Play problem can't hold up
   # Obtainium users. `build` uploads the AAB only when this should run.
   play:
     name: nightly (play internal)
-    needs: build
+    needs: [build, launch]
     if: needs.build.outputs.signed == 'true' && vars.PLAY_NIGHTLY_UPLOAD == 'true' && needs.build.outputs.commits != '0'
     runs-on: ubuntu-26.04
     # The Play service account lives in the `release` environment.

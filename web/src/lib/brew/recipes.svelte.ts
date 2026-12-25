@@ -622,6 +622,22 @@ export class RecipeStore {
 		return this.get(copy.id) ?? copy;
 	}
 
+	/**
+	 * A copy of stored recipe `id`, whatever its steps (core
+	 * `recipe_row_copy`, {@link duplicate}'s rule on the document): its id, or
+	 * null when it can't be read or stored.
+	 */
+	duplicateDoc(id: string): string | null {
+		const row = this.doc(id);
+		if (!row) return null;
+		try {
+			const copy = call<RecipeRow & { id: string }>('recipe_row_copy', { row, id: recipeId(), now: Date.now() });
+			return this.putDoc(copy) ? copy.id : null;
+		} catch {
+			return null;
+		}
+	}
+
 	/** Set top-level times on the row `id` (core `recipe_row_set`). */
 	private setRow(id: string, set: { lastUsedAt?: number; deletedAt?: number }): boolean {
 		const idx = this.indexOf(id);

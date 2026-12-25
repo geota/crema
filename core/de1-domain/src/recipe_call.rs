@@ -29,7 +29,7 @@ use crate::recipe_save::{recipe_from_plan_json, save_as_recipe_plan_json};
 use crate::recipe_share::recipe_export_plan_json;
 
 use crate::recipe_legacy::{
-    recipe_from_legacy_json, recipe_legacy_views_json, recipe_row_set_json,
+    recipe_from_legacy_json, recipe_legacy_views_json, recipe_row_copy_json, recipe_row_set_json,
 };
 use crate::recipe_rules::{resolve_steps_json, step_end_json};
 use crate::recipe_store::recipe_store_load_json;
@@ -50,6 +50,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_legacy_views",
     "recipe_from_legacy",
     "recipe_row_set",
+    "recipe_row_copy",
     "recipe_edit",
     "recipe_editor_view",
     "recipe_dirty",
@@ -96,6 +97,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         "recipe_legacy_views" => recipe_legacy_views_json(input_json),
         "recipe_from_legacy" => recipe_from_legacy_json(input_json),
         "recipe_row_set" => recipe_row_set_json(input_json),
+        "recipe_row_copy" => recipe_row_copy_json(input_json),
         "recipe_edit" => recipe_edit_json(input_json),
         "recipe_editor_view" => recipe_editor_view_json(input_json),
         "recipe_dirty" => recipe_dirty_json(input_json),
