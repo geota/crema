@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.ble.BleTransport
 import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.ScaleBleManager
 import coffee.crema.ble.proxy.DeviceInfo
 import coffee.crema.ble.proxy.Peer
 
@@ -72,6 +73,13 @@ internal fun MainUiState.remoteBrewCue(connected: Boolean): String? {
 internal fun hubDe1(address: String, state: De1BleManager.State): DeviceInfo {
     val up = state == De1BleManager.State.DISCOVERING || state == De1BleManager.State.SUBSCRIBING || state == De1BleManager.State.READY
     return DeviceInfo(address, "DE1", "de1", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
+}
+
+/** The hub's cup scale as its roster lists it, as [hubDe1]. A remote attaches it when it
+ *  turns CONNECTED: its attach needs no read, so a lost scale would show as connected. */
+internal fun hubScale(address: String, name: String?, state: ScaleBleManager.State): DeviceInfo {
+    val up = state == ScaleBleManager.State.DISCOVERING || state == ScaleBleManager.State.SUBSCRIBING || state == ScaleBleManager.State.READY
+    return DeviceInfo(address, name ?: "Scale", "scale", (if (up) BleTransport.ConnState.CONNECTED else BleTransport.ConnState.FAILED).name)
 }
 
 /** A remote may connect the machine itself when its hub is unreachable, no

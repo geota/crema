@@ -296,6 +296,10 @@ class ProxyTransport(
         // The first session may take a while (the hub restarting): no timeout.
         val settled = handshake.first { it !is Handshake.Pending }
         if (settled is Handshake.Refused) throw settled.error
+        // The hub is looking for it itself: an attach would succeed with no device behind it.
+        if (roster.value.any { it.address == device.address && parseState(it.state) == BleTransport.ConnState.FAILED }) {
+            error("the hub has lost ${device.name ?: "it"}")
+        }
         val id = nextId.getAndIncrement()
         val reply = request(id) { Frame.Attach(id, device.address) }
         if (reply is Frame.ControlErr) error("attach refused: ${reply.reason}")
