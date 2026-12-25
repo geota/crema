@@ -1201,7 +1201,7 @@
 			dialInShot(shot, new Date(shot.completedAt).toLocaleDateString()),
 			live
 		);
-		if (plan.apply && !(await pickDialIn(plan))) return;
+		if (plan.apply && !pickDialIn(plan)) return;
 		await applyDialInPlan(plan, {
 			// A part of the plan's one pick (`pickDialIn`): the gate isn't asked again.
 			activateBean: selectBag,

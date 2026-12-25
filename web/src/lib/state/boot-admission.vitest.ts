@@ -265,8 +265,9 @@ test('with the recipe boot switched off, a stage-2 page boots the facade as befo
 
 /** The recipe app (1c B): its coordinator holds this page's ordinary
  * admission while nothing is written, lets it go to write and takes it back
- * after. Each ordinary write kind lands around that; none lands during it. */
-test('the recipe app admits each ordinary write kind while no change is written, and none during one', async () => {
+ * after. The history owner's writes land around that, none during it; the
+ * library's at any time (X70, D). */
+test('the recipe app admits the history owner\'s writes while no change is written, and the library\'s always', async () => {
 	const page = await stage2Page(DONE);
 	try {
 		const { app, recipe } = await recipeApp(page);
@@ -274,31 +275,27 @@ test('the recipe app admits each ordinary write kind while no change is written,
 		const library = getBeanStore();
 		try {
 			expect(page.holds()).toBe(1);
-			// The bean store's synchronous write, a short ordinary library
-			// effect, and the history owner's row write.
+			// The bean store's synchronous write and the history owner's row write.
 			library.upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
-			await drive(recipe.ordinaryLibraryEffect(() => library.updateBean('bean:example', { notes: 'first' })));
 			expect(await drive(page.tab.client.capture(row('shot:ordinary-a', 1)))).toBe('written');
 			expect(page.busy.count).toBe(0);
-			// While a change is written: none of them.
+			// While a change is written: the library's only.
 			const stuck = stickWrites(page);
 			expect(await drive(app.armLocalRecipe(RECIPE, {}, {}))).toBeNull();
 			await until(() => stuck.asked > 0);
 			expect(page.holds(), 'the idle hold is let go to write').toBe(0);
-			expect(() => library.updateBean('bean:example', { notes: 'refused' })).toThrow('committing');
-			const effect = recipe.ordinaryLibraryEffect(() => library.updateBean('bean:example', { notes: 'second' }));
+			library.updateBean('bean:example', { notes: 'first' });
+			expect(library.getBean('bean:example')?.notes).toBe('first');
 			const late = page.tab.client.capture(row('shot:ordinary-b', 2));
 			await vi.advanceTimersByTimeAsync(50);
 			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(0);
-			expect(library.getBean('bean:example')?.notes).toBe('first');
 			// The write fails, and the change waits: still fenced.
 			stuck.fail();
 			await vi.advanceTimersByTimeAsync(500);
 			expect(recipe.holdingIdle, 'not under a backlog').toBe(false);
-			expect(library.getBean('bean:example')?.notes).toBe('first');
+			library.updateBean('bean:example', { notes: 'second' });
 			// Written by the consumer's own next try: all of them go.
 			await until(() => recipe.holdingIdle, 5_000);
-			await drive(effect);
 			expect(library.getBean('bean:example')?.notes).toBe('second');
 			expect(await drive(late), 'the refused row lands after').toBe('written');
 			library.updateBean('bean:example', { notes: 'third' });
@@ -398,9 +395,9 @@ test('the idle hold is taken again once a competing writer finishes', async () =
 
 /** #1063 review 4: a change the inbox can't store stays only in this page's
  * memory (the core's queue). The one fence counts it: the history owner's
- * row write, a library effect, a backup, a restore and an update's reload
+ * row write, a backup, a restore and an update's reload
  * all wait until it is stored. */
-test('a change held only in memory fences the history owner, the library, a restore and a reload', async () => {
+test('a change held only in memory fences the history owner, a restore and a reload', async () => {
 	const page = await stage2Page(DONE);
 	try {
 		const { app, recipe } = await recipeApp(page);
@@ -415,19 +412,14 @@ test('a change held only in memory fences the history owner, the library, a rest
 			expect(recipe.holdingIdle).toBe(false);
 			const before = page.busy.count;
 			const late = page.tab.client.capture(row('shot:ordinary-c', 3));
-			const effect = vi.fn();
-			const edit = recipe.ordinaryLibraryEffect(effect);
 			await vi.advanceTimersByTimeAsync(50);
 			expect(page.busy.count, 'the history owner was refused').toBeGreaterThan(before);
-			expect(effect).not.toHaveBeenCalled();
 			expect(await drive(recipeCapturePending())).toBe(true);
 			expect([recipeChangesHeld(), recipeChangesWaiting()]).toEqual([true, true]);
 			await expect(drive(planNow({} as never, 'merge'))).rejects.toThrow('still being saved');
 			await expect(drive(planNow({} as never, 'wipe'))).rejects.toThrow('still being saved');
 			append.mockRestore();
 			await until(() => !recipe.holdsChanges && recipe.holdingIdle, 5_000);
-			await drive(edit);
-			expect(effect).toHaveBeenCalledOnce();
 			expect(await drive(late), 'the refused row lands once the change is stored').toBe('written');
 			expect(await drive(recipeCapturePending())).toBe(false);
 			expect([recipeChangesHeld(), recipeChangesWaiting()]).toEqual([false, false]);
