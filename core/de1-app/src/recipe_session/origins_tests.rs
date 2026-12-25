@@ -776,23 +776,18 @@ fn every_change_of_the_run_takes_its_waiting_shot_start_along() {
         .unwrap();
     gone(&mut core, &CoreOutput::default(), 32_000, "detach");
 
-    // A lost shot leaves its step to do again; another profile picked then
-    // ends the run with only its close waiting.
+    // Only the run's close waits: it counts no flow from here.
     let mut core = synced(&daily);
     arm_local(&mut core, json!([shot()]), &latte);
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(1_000));
     run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
     let _ = start(&mut core, "s_shot0001", &ActionOrigin::LocalTap, 2_000).unwrap();
-    assert!(core.shot_starting(), "a pick");
-    let picked = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(2_100),
-        false,
-    );
+    assert!(core.shot_starting(), "close-pending");
+    let id = run_id(&core);
+    core.recipe_enter_close_pending(id, Duration::from_millis(2_100));
     assert!(core.recipe_close_waits());
-    gone(&mut core, &picked, 2_500, "a pick");
+    gone(&mut core, &CoreOutput::default(), 2_500, "close-pending");
 
     // Undo of a discard: the kept shot counts after all.
     let mut core = synced(&daily);
@@ -1176,18 +1171,13 @@ fn a_deactivated_run_refuses_start_and_stays_deactivated() {
     let mut core = synced(&daily);
     arm_local(&mut core, json!([shot(), water()]), &latte);
     let _ = core.on_tick(1_000);
-    // A lost shot, then a pick of another profile: the close can't be
-    // proven, so only it waits.
+    // A lost shot: the core can't prove the close, so only it waits.
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(2_000));
     run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
     assert!(core.run_holds().keep_alive, "a live run holds");
-    let _ = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(3_000),
-        false,
-    );
+    let id = run_id(&core);
+    core.recipe_enter_close_pending(id, Duration::from_millis(3_000));
     assert!(core.recipe_close_waits());
     let check = |core: &mut CremaCore| {
         let view = core.recipe_run_view().unwrap();
@@ -1218,8 +1208,8 @@ fn a_deactivated_run_refuses_start_and_stays_deactivated() {
     check(&mut core);
 }
 
-/// A single-shot recipe whose shot was lost, then another profile picked:
-/// the close can't be proven, so the run is close-pending.
+/// A single-shot recipe whose shot was lost: its close can't be proven, so
+/// the run is close-pending.
 fn deactivated_single_shot(daily: &CremaProfile, latte: &CremaProfile) -> CremaCore {
     let mut core = synced(daily);
     arm_local(&mut core, json!([shot()]), latte);
@@ -1227,12 +1217,8 @@ fn deactivated_single_shot(daily: &CremaProfile, latte: &CremaProfile) -> CremaC
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started_claim(de1_domain::MachineSession::Shot, now(2_000));
     run.flow_lost_claimed(&claim.unwrap(), de1_domain::MachineSession::Shot);
-    let _ = core.set_desired_profile_settling(
-        Some(daily),
-        &CupChanges::default(),
-        Duration::from_millis(3_000),
-        false,
-    );
+    let id = run_id(&core);
+    core.recipe_enter_close_pending(id, Duration::from_millis(3_000));
     assert!(core.recipe_close_waits());
     core
 }
@@ -1281,58 +1267,6 @@ fn a_close_pending_run_resumed_after_the_timeout_stays_close_pending() {
     let resumed = resume_from(change, late);
     assert!(resumed.recipe_close_waits());
     assert_eq!(resumed.recipe_run_view().unwrap().phase, RunPhase::Ended);
-}
-
-/// Codex #1043b (new P2): Mark done on a deactivated run closes it and
-/// ends the recipe: no next cup is armed and nothing is prepared over the
-/// profile the user picked.
-#[test]
-fn closing_a_deactivated_run_arms_no_next_cup() {
-    let daily = profile("profile:daily");
-    let mut core = deactivated_single_shot(&daily, &profile("profile:latte"));
-    while core.take_recipe_session_change().is_some() {}
-    let run = run_id(&core);
-    let evidence = de1_history::capture::RecipeCaptureGroupEvidence {
-        stamp: de1_domain::CaptureRevision {
-            authority: authority(),
-            lineage: "local-test".into(),
-            revision: 1,
-        },
-        run_id: run.clone(),
-        has_linked_rows: false,
-    };
-    let action = RunAction {
-        run_id: run.clone(),
-        step_id: Some("s_shot0001".into()),
-        action: RunActionKind::MarkDone,
-    };
-    core.recipe_action(
-        action,
-        &ActionOrigin::LocalTap,
-        now(4_000),
-        None,
-        Some(&evidence),
-    )
-    .expect("Mark done closes it");
-    let after = core.user_session.recipe_run.as_ref().unwrap();
-    assert_eq!(after.run_id(), run, "no next cup armed");
-    assert_eq!(after.phase(), RunPhase::Ended);
-    assert!(!core.recipe_close_waits());
-    assert!(
-        core.user_session.recipe_prepared.is_none(),
-        "nothing prepared"
-    );
-    let out = core.on_tick(5_000);
-    assert!(
-        !out.commands.iter().any(|c| matches!(
-            c,
-            Command::WriteCharacteristic {
-                target: WriteTarget::De1ProfileHeader,
-                ..
-            }
-        )),
-        "no upload over the picked profile"
-    );
 }
 
 /// Codex #1043b (P1): a second Start refused while the first uploads
@@ -1450,13 +1384,12 @@ fn a_sent_start_leaves_no_binding_behind() {
     let _ = core.on_notification(Source::De1State, &[4, 5], 2_000);
     let _ = core.on_notification(Source::De1State, &[2, 0], 30_000);
     let started = core.start_shot(
-        &profile("profile:other"),
+        &latte,
         &CupChanges::default(),
         Duration::from_millis(31_000),
     );
     assert!(started.accepted);
-    let mut outs = ack_out(&mut core, &started.output, 31_500);
-    outs.push(core.on_tick(32_000));
+    let outs = [started.output, core.on_tick(32_000)];
     assert!(
         outs.iter()
             .any(|o| flow_requests(o) == vec![requested_state(MachineState::Espresso)]),

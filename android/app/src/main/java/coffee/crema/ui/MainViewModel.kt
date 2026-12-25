@@ -3229,12 +3229,13 @@ class MainViewModel @JvmOverloads constructor(
     /**
      * The core's own selection (`StoreSelection`, recipes-unified §3.6): the
      * profile of a recipe's prepared Shot step, and the recipe. Only the keys
-     * are stored, as web's `adoptStored` does: the core has the profile, and
-     * sent back to it as a pick it could end the recipe. False, with nothing
-     * stored, when that recipe has ended since: a pick made meanwhile stands.
+     * are stored, as web's `adoptStored` does: the core has the profile. One
+     * no longer in the library shows as no profile, never as the one before
+     * it, which the DE1 doesn't hold. False, with nothing stored, when that
+     * recipe has ended since: a pick made meanwhile stands.
      */
     private fun adoptStored(stored: coffee.crema.core.StoredBrewSelection): Boolean {
-        val profileId = stored.activeProfileId?.takeIf(library::hasProfile) ?: return false
+        val profileId = stored.activeProfileId?.takeUnless(library::profileGone)
         recipeRun.refresh()
         val run = _ui.value.recipeRun
         if (!run.armedOrLive || run.view?.recipeId != stored.activeRecipeId) return false

@@ -671,9 +671,9 @@ struct UserSession {
     recipe_sent_profile: Option<CremaProfile>,
     /// The headless source that armed the run, if one did (§3.8).
     recipe_armed_by: Option<recipe_session::ArmedBy>,
-    /// A pick of another profile asked to end the run, once its flows are
-    /// over (`shot_prepare`).
-    recipe_end_requested: bool,
+    /// The shell is to store the recipe's profile, which it doesn't show:
+    /// the next drive says so (`shot_prepare`).
+    recipe_selection_due: bool,
     /// The recipe step layer came off, so the next cup changed: the next
     /// drive says so (`shot_prepare`).
     recipe_layer_left: bool,
@@ -766,7 +766,7 @@ impl Default for UserSession {
             recipe_prepared: None,
             recipe_sent_profile: None,
             recipe_armed_by: None,
-            recipe_end_requested: false,
+            recipe_selection_due: false,
             recipe_layer_left: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
@@ -7069,12 +7069,23 @@ impl CremaCore {
     /// the weight exits is kept, so a re-activation mid-shot can't re-send
     /// a skip.
     ///
+    /// While a recipe holds a Shot step's profile, that one is latched
+    /// whatever the shell sends, as the desired profile is (`shot_prepare`).
+    ///
     /// While a shot runs both are held: the DE1 runs the program the shot
     /// started with (the profile sync waits for Idle), so the app-sent
     /// `SkipToNext` keeps following that program's step weights and its
     /// record keeps that program's beverage type. The new ones apply once
     /// the machine is seen out of Espresso ([`held_activation`](Self::held_activation)).
     pub fn set_active_profile(&mut self, profile: Option<&Profile>) {
+        match self.recipe_held_profile() {
+            Some(held) => self.latch_active_profile(Some(&de1_domain::to_wire(&held))),
+            None => self.latch_active_profile(profile),
+        }
+    }
+
+    /// [`set_active_profile`](Self::set_active_profile), whatever a recipe holds.
+    pub(crate) fn latch_active_profile(&mut self, profile: Option<&Profile>) {
         let beverage_type = profile.map(|p| p.beverage_type).unwrap_or_default();
         let weights = profile.map(StepWeightExit::for_profile).unwrap_or_default();
         // A shot in its drip settle is not recorded yet: hold for it too.

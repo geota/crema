@@ -103,6 +103,14 @@ test('StoreSelection stores the keys only, and a Skip queued behind it never end
 		const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
 		const shown = () => [app.resolvedCup?.yieldG?.value, getCremaUiState().current.stopTargets?.weightConfiguredG];
 		const before = shown();
+
+		// Its profile deleted: Brew shows none, never the one before, and the
+		// recipe keeps its shot and stop target.
+		profiles.delete('profile:second');
+		expect(activated).toHaveBeenLastCalledWith(null);
+		await drive(core.onTick(performance.now()));
+		for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(1);
+		expect({ active: profiles.activeId, phase: run.phase, shown: shown() }).toEqual({ active: null, phase: RunPhase.Running, shown: before });
 		await drive(run.act(RunActionKind.End));
 		await drive(core.onTick(performance.now()));
 		for (let i = 0; i < 50; i++) await vi.advanceTimersByTimeAsync(1);

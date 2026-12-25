@@ -302,8 +302,105 @@ fn the_shell_re_sending_the_profile_keeps_the_steps_values_under_its_own() {
     assert_eq!(phase(&core), RunPhase::Armed);
 }
 
+/// The shell's plain send of `p`, or of none.
+fn send(core: &mut CremaCore, p: Option<&CremaProfile>, at: u64) -> CoreOutput {
+    core.set_desired_profile_settling(p, &CupChanges::default(), Duration::from_millis(at), false)
+}
+
+/// The recipe `recipe:t` still holds its step's `latte` at `yield_g`, and
+/// `out` has the shell store that, once.
+#[track_caller]
+fn assert_kept(core: &CremaCore, out: &CoreOutput, latte: &CremaProfile, yield_g: f32) {
+    assert_eq!(desired(core), (latte.id.clone(), step_qc(latte, yield_g)));
+    assert_eq!(stop_g(core), yield_g);
+    let kept = StoredBrewSelection {
+        active_profile_id: Some(latte.id.clone()),
+        active_recipe_id: Some("recipe:t".into()),
+    };
+    assert_eq!(stored(out), [kept]);
+}
+
+/// #1396: a send of another profile, or of none, while a step is prepared is
+/// an older one of the shell's: the step's body stays, and the shell is told
+/// to store it again, each time once. Only the pick itself leaves the run.
 #[test]
-fn another_profile_ends_the_run_and_takes_the_steps_values_off() {
+fn only_a_pick_leaves_the_recipe_never_a_send_of_another_profile() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let steps = json!([shot("s_shot0001", "profile:latte", 41.0)]);
+    let mut core = synced(&daily);
+    arm(&mut core, steps, &[("s_shot0001", &latte)]);
+    while core.take_recipe_session_change().is_some() {}
+    // The connect push of the profile before, ahead of any tick: the step is
+    // prepared in this very call.
+    let out = send(&mut core, Some(&daily), 500);
+    assert_kept(&core, &out, &latte, 41.0);
+    let _ = ack(&mut core, &out, 600);
+    // Its own profile, sent back as stored, says nothing more.
+    let out = send(&mut core, Some(&latte), 1_000);
+    assert!(stored(&out).is_empty() && uploads(&out) == 0);
+    // Again, and none: its profile was deleted.
+    for (sent, at) in [(Some(&daily), 2_000), (None, 3_000)] {
+        let out = send(&mut core, sent, at);
+        assert_kept(&core, &out, &latte, 41.0);
+        assert_eq!(uploads(&out), 0, "the DE1 holds it");
+        assert!(stored(&core.on_tick(at + 500)).is_empty());
+    }
+    assert_eq!(phase(&core), RunPhase::Armed);
+    assert!(core.take_recipe_session_change().is_none());
+
+    // A person's pick: the run goes, then the send counts.
+    quiet_commit(
+        &mut core,
+        &pick_of(PickTarget::Profile, "profile:daily"),
+        4_000,
+    );
+    let out = send(&mut core, Some(&daily), 4_000);
+    assert_eq!(phase(&core), RunPhase::Ended);
+    assert_eq!(uploads(&out), 1);
+    assert!(stored(&out).is_empty());
+    let picked = ("profile:daily".into(), CupChanges::default());
+    assert_eq!(desired(&core), picked);
+    // Nothing was made: no close, so no History row and no debit. The entry
+    // only keeps a relaunch from arming it again (X69).
+    assert_left_without_a_trace(&mut core);
+    let out = core.on_tick(5_000);
+    assert!(stored(&out).is_empty());
+    assert_eq!(desired(&core), picked);
+}
+
+/// Between steps, in a shot of its own, and once its shots are done.
+#[test]
+fn a_send_of_another_profile_never_ends_a_started_recipe() {
+    let daily = profile("profile:daily");
+    let latte = profile("profile:latte");
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0), water()]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    core.recipe_shot_claim = core.recipe_flow_claim(
+        MachineSession::Shot,
+        Duration::from_millis(2_000),
+        &mut CoreOutput::default(),
+    );
+    let out = send(&mut core, Some(&daily), 3_000);
+    assert_kept(&core, &out, &latte, 45.0);
+    core.recipe_shot_claim = None;
+    counted(&mut core, 4_000);
+    for sent in [Some(&daily), None] {
+        let out = send(&mut core, sent, 6_000);
+        assert_kept(&core, &out, &latte, 45.0);
+        assert_eq!(phase(&core), RunPhase::Running);
+    }
+}
+
+/// Parked, the recipe holds nothing (a pick leaves it parked): what is sent
+/// is the desired profile.
+#[test]
+fn a_parked_recipe_holds_no_profile() {
     let daily = profile("profile:daily");
     let latte = profile("profile:latte");
     let mut core = synced(&daily);
@@ -313,99 +410,50 @@ fn another_profile_ends_the_run_and_takes_the_steps_values_off() {
         &[("s_shot0001", &latte)],
     );
     let _ = core.on_tick(1_000);
-    let out = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(1_500),
-        false,
-    );
-    assert_eq!(phase(&core), RunPhase::Ended);
-    // The user's pick stands, with none of the step's values.
+    let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
+    let _ = run.de1_slept();
+    assert_eq!(phase(&core), RunPhase::Parked);
+    let out = send(&mut core, Some(&daily), 2_000);
+    assert!(stored(&out).is_empty());
+    let _ = core.on_tick(3_000);
     assert_eq!(
         desired(&core),
         ("profile:daily".into(), CupChanges::default())
     );
-    assert!(stored(&out).is_empty());
-    // Nothing was made: no close, so no History row and no debit. The entry
-    // only keeps a relaunch from arming it again (X69).
-    assert_left_without_a_trace(&mut core);
-    // Nothing is prepared again.
-    let out = core.on_tick(3_000);
-    assert!(stored(&out).is_empty());
-    assert_eq!(desired(&core).0, "profile:daily");
+    assert_eq!(phase(&core), RunPhase::Parked);
 }
 
-/// A pick of another profile closes a run whose shot is its row at once.
-/// A lost shot (Codex #1039 (8)) leaves a close only the history can
-/// prove: the run is deactivated all the same, and only its close waits.
+/// The step exits the core sends mid-shot are the recipe's profile's too,
+/// also when the shell activates the one it showed before.
 #[test]
-fn a_run_whose_shot_is_its_row_closes_on_it_and_a_lost_shot_only_holds_the_close() {
+fn an_older_activation_keeps_the_recipes_step_exits() {
     let daily = profile("profile:daily");
-    let latte = profile("profile:latte");
-    for lost in [false, true] {
-        let mut core = synced(&daily);
-        arm(
-            &mut core,
-            json!([shot("s_shot0001", "profile:latte", 45.0), water()]),
-            &[("s_shot0001", &latte)],
-        );
-        let _ = core.on_tick(1_000);
-        if lost {
-            let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
-            let (claim, _) = run.flow_started_claim(MachineSession::Shot, now(2_000));
-            run.flow_lost_claimed(&claim.unwrap(), MachineSession::Shot);
-        } else {
-            counted(&mut core, 2_000);
-        }
-        let _ = core.set_desired_profile_settling(
-            Some(&daily),
-            &CupChanges::default(),
-            Duration::from_millis(4_000),
-            false,
-        );
-        assert_eq!(
-            desired(&core),
-            ("profile:daily".into(), CupChanges::default()),
-            "lost {lost}, {:?}",
-            phase(&core)
-        );
-        if lost {
-            // Whether the lost shot has a row only the history knows: the
-            // run is deactivated all the same, and only its close waits.
-            assert!(core.recipe_close_waits());
-            let saved = core.take_recipe_session_change().expect("its checkpoint");
-            assert!(saved.session_only, "close-pending is saved, nothing closed");
-            assert!(core.pending_recipe_handoffs.is_empty());
-            let out = core.on_tick(5_000);
-            assert!(stored(&out).is_empty());
-            assert_eq!(desired(&core).0, "profile:daily");
-            // No later shot counts for it, and the step's profile is never
-            // prepared again: back on it, it is the saved one.
-            assert!(
-                core.recipe_flow_claim(
-                    MachineSession::Shot,
-                    Duration::from_millis(5_500),
-                    &mut CoreOutput::default()
-                )
-                .is_none()
-            );
-            let _ = core.set_desired_profile_settling(
-                Some(&latte),
-                &CupChanges::default(),
-                Duration::from_millis(6_000),
-                false,
-            );
-            let _ = core.on_tick(7_000);
-            assert_eq!(
-                desired(&core),
-                ("profile:latte".into(), CupChanges::default())
-            );
-        } else {
-            assert_eq!(phase(&core), RunPhase::Ended);
-            let change = core.take_recipe_session_change().expect("the close");
-            assert!(change.summary_row.is_none(), "the shot is the run's row");
-        }
+    let mut latte = profile("profile:latte");
+    latte.segments[0].weight = Some(4.0);
+    let wire = |p: &CremaProfile| de1_domain::to_wire(p);
+    let exits = de1_domain::StepWeightExit::for_profile(&wire(&latte))
+        .weights()
+        .to_vec();
+    assert!(exits.iter().any(Option::is_some));
+    let mut core = synced(&daily);
+    arm(
+        &mut core,
+        json!([shot("s_shot0001", "profile:latte", 45.0)]),
+        &[("s_shot0001", &latte)],
+    );
+    let _ = core.on_tick(1_000);
+    assert_eq!(core.active_step_weights(), exits);
+    for sent in [Some(wire(&daily)), None] {
+        core.set_active_profile(sent.as_ref());
+        assert_eq!(core.active_step_weights(), exits);
     }
+    quiet_commit(
+        &mut core,
+        &pick_of(PickTarget::Profile, "profile:daily"),
+        2_000,
+    );
+    core.set_active_profile(Some(&wire(&daily)));
+    assert!(core.active_step_weights().iter().all(Option::is_none));
 }
 
 /// Leaving an armed run needs no History row, so a recipe with a step this
@@ -423,137 +471,43 @@ fn an_armed_run_that_could_have_no_row_is_left_too() {
         ]),
         &[("s_shot0001", &latte)],
     );
+    while core.take_recipe_session_change().is_some() {}
     let out = core.on_tick(1_000);
     assert_eq!(stored(&out).len(), 1);
-    let _ = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(2_000),
-        false,
+    quiet_commit(
+        &mut core,
+        &pick_of(PickTarget::Profile, "profile:daily"),
+        2_000,
     );
+    let _ = send(&mut core, Some(&daily), 2_000);
     assert_eq!(phase(&core), RunPhase::Ended);
     assert_left_without_a_trace(&mut core);
-    assert!(core.pending_recipe_handoffs.is_empty());
     assert_eq!(
         desired(&core),
         ("profile:daily".into(), CupChanges::default())
     );
 }
 
-/// A pick while one of the run's flows is in flight ends the run only once
-/// that flow is over: a shot until it is captured, a pour until it ends.
+/// A start with the profile the shell showed before runs the recipe's shot.
 #[test]
-fn a_flow_in_flight_holds_the_end_until_it_is_over() {
+fn a_shot_started_on_another_profile_is_the_recipes() {
     let daily = profile("profile:daily");
     let latte = profile("profile:latte");
-    let pick = |core: &mut CremaCore, at: u64| {
-        let _ = core.set_desired_profile_settling(
-            Some(&daily),
-            &CupChanges::default(),
-            Duration::from_millis(at),
-            false,
+    for prepared in [true, false] {
+        let mut core = synced(&daily);
+        arm(
+            &mut core,
+            json!([shot("s_shot0001", "profile:latte", 45.0)]),
+            &[("s_shot0001", &latte)],
         );
-    };
-    // A shot.
-    let mut core = synced(&daily);
-    arm(
-        &mut core,
-        json!([shot("s_shot0001", "profile:latte", 45.0), water()]),
-        &[("s_shot0001", &latte)],
-    );
-    let _ = core.on_tick(1_000);
-    core.recipe_shot_claim = core.recipe_flow_claim(
-        MachineSession::Shot,
-        Duration::from_millis(2_000),
-        &mut CoreOutput::default(),
-    );
-    pick(&mut core, 3_000);
-    let _ = core.on_tick(4_000);
-    assert_eq!(phase(&core), RunPhase::Running);
-    let claim = core.recipe_shot_claim.take().unwrap();
-    let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
-    let _ = run.flow_ended_claimed(
-        &claim,
-        &FlowEnd {
-            kind: MachineSession::Shot,
-            id: "shot:a".into(),
-            kept: true,
-            ran_s: Some(25.0),
-            weighed_g: Some(45.0),
-            finish_measured_c: None,
-            steam_ran: None,
-            previous_profile: false,
-            started_ms: claim.started_ms(),
-        },
-        now(5_000),
-    );
-    let _ = core.on_tick(6_000);
-    assert_eq!(phase(&core), RunPhase::Ended);
-    // A second shot, while the first one's row already holds its step.
-    let mut core = synced(&daily);
-    arm(
-        &mut core,
-        json!([
-            shot("s_shot0001", "profile:latte", 45.0),
-            shot("s_shot0002", "profile:latte", 50.0)
-        ]),
-        &[("s_shot0001", &latte), ("s_shot0002", &latte)],
-    );
-    let _ = core.on_tick(1_000);
-    counted(&mut core, 2_000);
-    let _ = core.on_tick(4_000);
-    core.recipe_shot_claim = core.recipe_flow_claim(
-        MachineSession::Shot,
-        Duration::from_millis(5_000),
-        &mut CoreOutput::default(),
-    );
-    pick(&mut core, 6_000);
-    let _ = core.on_tick(7_000);
-    assert_eq!(phase(&core), RunPhase::Running);
-    assert!(core.pending_recipe_handoffs.is_empty());
-    // A pour.
-    let mut core = synced(&daily);
-    arm(
-        &mut core,
-        json!([water(), shot("s_shot0001", "profile:latte", 45.0)]),
-        &[("s_shot0001", &latte)],
-    );
-    let _ = core.on_tick(1_000);
-    core.recipe_rowless_started(
-        MachineSession::Water,
-        Duration::from_millis(2_000),
-        &mut crate::CoreOutput::default(),
-    );
-    assert!(core.recipe_rowless_claim.is_some());
-    pick(&mut core, 3_000);
-    let _ = core.on_tick(4_000);
-    assert_eq!(phase(&core), RunPhase::Running);
-    let mut out = CoreOutput::default();
-    core.recipe_rowless_completed(
-        MachineSession::Water,
-        Duration::from_secs(8),
-        None,
-        Duration::from_millis(5_000),
-        &mut out,
-    );
-    let _ = core.on_tick(6_000);
-    assert_eq!(phase(&core), RunPhase::Ended);
-}
-
-#[test]
-fn a_shot_started_on_another_profile_ends_the_run_before_it_counts() {
-    let daily = profile("profile:daily");
-    let latte = profile("profile:latte");
-    let mut core = synced(&daily);
-    arm(
-        &mut core,
-        json!([shot("s_shot0001", "profile:latte", 45.0)]),
-        &[("s_shot0001", &latte)],
-    );
-    let _ = core.on_tick(1_000);
-    let started = core.start_shot(&daily, &CupChanges::default(), Duration::from_millis(1_500));
-    assert!(started.accepted);
-    assert_eq!(phase(&core), RunPhase::Ended);
+        if prepared {
+            let _ = core.on_tick(1_000);
+        }
+        let started = core.start_shot(&daily, &CupChanges::default(), Duration::from_millis(1_500));
+        assert!(started.accepted);
+        assert_kept(&core, &started.output, &latte, 45.0);
+        assert_eq!(phase(&core), RunPhase::Armed);
+    }
 }
 
 #[test]
@@ -821,21 +775,6 @@ fn a_resume_uploads_nothing() {
         assert_eq!(uploads(&out.output), 1, "shell_first {shell_first}");
         assert_eq!(desired(&core).1, step_qc(&latte, 45.0));
     }
-    // A resume whose stored profile is another ends the run when the shell
-    // sends it, as Decenza deactivates a restored recipe whose profile is
-    // not the loaded one.
-    let mut core = CremaCore::new_app_start(1);
-    let _ = core.on_notification(Source::De1State, &[2, 0], 0);
-    let _ = core
-        .recipe_resume_local(&saved, &stamp, now(60_000))
-        .unwrap();
-    let _ = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(61_000),
-        false,
-    );
-    assert_eq!(phase(&core), RunPhase::Ended);
 }
 
 /// M10 and the resume order: the shell sends its profile, then the run
@@ -1014,10 +953,9 @@ fn an_edited_body_with_the_steps_profile_id_never_replaces_the_frozen_one() {
 }
 
 /// Codex #1039 (4): a resume after the step's shot is done keeps the
-/// layer through the snapshot's owner record, and a pick of another
-/// profile still ends the rest of the run.
+/// layer through the snapshot's owner record, whatever is sent next.
 #[test]
-fn a_resume_after_the_shot_keeps_its_layer_and_a_pick_still_ends_the_run() {
+fn a_resume_after_the_shot_keeps_its_layer() {
     let daily = profile("profile:daily");
     let latte = profile("profile:latte");
     let mut core = synced(&daily);
@@ -1066,13 +1004,10 @@ fn a_resume_after_the_shot_keeps_its_layer_and_a_pick_still_ends_the_run() {
         WALL0 + 61_500,
     );
     assert_eq!(uploads(&core.on_tick(62_500)), 1);
-    let _ = core.set_desired_profile_settling(
-        Some(&daily),
-        &CupChanges::default(),
-        Duration::from_millis(63_000),
-        false,
-    );
-    assert_eq!(phase(&core), RunPhase::Ended);
+    let out = send(&mut core, Some(&daily), 63_000);
+    assert_eq!(stored(&out).len(), 1);
+    assert_eq!(phase(&core), RunPhase::Running);
+    assert_eq!(desired(&core).0, "profile:latte");
 }
 
 /// A snapshot written before the next Shot step was prepared holds the
@@ -1347,11 +1282,11 @@ fn a_step_on_the_desired_profile_with_its_own_values_uploads() {
     );
 }
 
-/// Codex #1039b (2), rule D: a resume reconciles the desired profile with
-/// the prepared step. Another profile desired at resume is a pick of it,
-/// whichever comes first, and the run ends.
+/// A relaunch whose shell still has the profile from before the recipe: the
+/// recipe goes on with its own, whichever comes first, and uploads nothing
+/// with nobody there (M10).
 #[test]
-fn a_resume_onto_another_profile_ends_the_run_in_either_order() {
+fn a_resume_onto_another_profile_goes_on_with_the_recipes_in_either_order() {
     let daily = profile("profile:daily");
     let latte = profile("profile:latte");
     let mut core = synced(&daily);
@@ -1364,29 +1299,22 @@ fn a_resume_onto_another_profile_ends_the_run_in_either_order() {
     let (checkpoint, stamp) = saved(&core, 1_500);
     for shell_first in [true, false] {
         let mut core = fresh();
-        let send = |core: &mut CremaCore, at: u64| {
-            let _ = core.set_desired_profile_settling(
-                Some(&daily),
-                &CupChanges::default(),
-                Duration::from_millis(at),
-                false,
-            );
-        };
         if shell_first {
-            send(&mut core, 20);
+            let _ = send(&mut core, Some(&daily), 20);
         }
         let _ = core
             .recipe_resume_local(&checkpoint, &stamp, now(60_000))
             .unwrap();
-        if !shell_first {
-            send(&mut core, 60_500);
-        }
-        let _ = core.on_tick(61_000);
-        assert_eq!(phase(&core), RunPhase::Ended, "shell first {shell_first}");
-        assert_eq!(
-            desired(&core),
-            ("profile:daily".into(), CupChanges::default())
-        );
+        let out = if shell_first {
+            core.on_tick(60_500)
+        } else {
+            send(&mut core, Some(&daily), 60_500)
+        };
+        assert_kept(&core, &out, &latte, 45.0);
+        assert_eq!(uploads(&out), 0, "shell first {shell_first}");
+        let out = core.on_tick(62_000);
+        assert!(stored(&out).is_empty() && uploads(&out) == 0);
+        assert_eq!(phase(&core), RunPhase::Armed);
     }
 }
 
@@ -1424,7 +1352,7 @@ fn a_recipes_weight_target_is_what_the_start_checks() {
     }
 }
 
-/// The close a foreign profile makes is one the history store accepts:
+/// What leaving an armed run queues is an entry the history store accepts:
 /// for a run with nothing made, and for a hand brew with a Shot step, whose
 /// row its frozen selections recover.
 #[cfg(not(target_arch = "wasm32"))]
@@ -1516,11 +1444,10 @@ fn the_history_store_accepts_leaving_an_armed_run() {
             .unwrap();
         assert!(matches!(applied, Applied::Done(_)), "{applied:?}");
         let _ = core.on_tick(1_000);
-        let _ = core.set_desired_profile_settling(
-            Some(&daily),
-            &CupChanges::default(),
-            Duration::from_millis(1_500),
-            false,
+        quiet_commit(
+            &mut core,
+            &pick_of(PickTarget::Profile, "profile:daily"),
+            1_500,
         );
         assert_eq!(phase(&core), RunPhase::Ended, "hand brew: {hand_brew}");
         let change = core.take_recipe_session_change().expect("the entry");
@@ -2201,6 +2128,22 @@ fn a_bag_pick_loads_its_linked_profile_only_when_no_armed_step_names_its_own() {
                 "text": "Recipe keeps its profile \u{2014} \u{201c}Daily\u{201d} not loaded"}])
     );
     assert_eq!(phase(&core), RunPhase::Armed);
+
+    // Between steps, and once its shots are done: the recipe goes on.
+    let hand = |id: &str| json!({"id": id, "kind": "instruction", "body": "Example"});
+    let steps = json!([
+        hand("s_cup00001"),
+        shot("s_shot0001", "profile:latte", 45.0),
+        hand("s_serve001")
+    ]);
+    let mut core = armed(&steps, &[("s_shot0001", &latte)]);
+    runner(&mut core, RunActionKind::Start, None, 2_000).expect("started");
+    runner(&mut core, RunActionKind::Next, Some("s_cup00001"), 2_100).expect("next");
+    assert!(!loads(&pick(&core)));
+    counted(&mut core, 3_000);
+    let _ = core.on_tick(5_000);
+    assert_eq!(phase(&core), RunPhase::Running);
+    assert!(!loads(&pick(&core)));
 
     // A recipe with no Shot step, or one on the bean's profile, holds none.
     assert!(loads(&pick(&armed(&json!([water()]), &[]))));

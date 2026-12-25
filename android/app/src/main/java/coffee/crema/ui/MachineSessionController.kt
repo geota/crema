@@ -191,9 +191,8 @@ internal class MachineSessionController(
     private var machineInfoJob: kotlinx.coroutines.Job? = null
 
     /** Bumped by a shot start, whose own push supersedes every
-     *  [pushDesiredProfile] still queued on the lane, and by the core's own
-     *  selection ([adoptSelection]): one queued before the bump does nothing
-     *  when it runs. */
+     *  [pushDesiredProfile] still queued on the lane: one queued before the
+     *  bump does nothing when it runs. */
     private val desiredPushEpoch = java.util.concurrent.atomic.AtomicLong()
 
     init {
@@ -467,7 +466,9 @@ internal class MachineSessionController(
         // A recipe's prepared Shot step (recipes-unified §3.6): the core holds
         // its profile already, so it is stored here and never sent back.
         lane.on<Event.StoreSelection> { event ->
-            if (uiState().mirror == null) scope.launch { adoptSelection(event.content.stored) }
+            if (uiState().mirror != null) return@on
+            refreshCupOnLane()
+            scope.launch { adoptSelection(event.content.stored) }
         }
         lane.on<Event.HotWaterTarget> { event ->
             // A remote's own core is a read-only mirror: not the hub's number.
@@ -1309,18 +1310,15 @@ internal class MachineSessionController(
     }
 
     /**
-     * The core made [stored]'s profile the desired one. On Main, as a person's
-     * pick is, so the two never mix. A push still queued carries the profile
-     * before it: sent now, it would be a pick that ends the recipe, so it goes.
+     * The core made [stored]'s profile the desired one, its cup read already:
+     * the store tells the remotes, whose snapshot has both. On Main, as a
+     * person's pick is, so the two never mix.
      */
     private fun adoptSelection(stored: coffee.crema.core.StoredBrewSelection) {
         if (!storeSelection(stored)) return
-        desiredPushEpoch.incrementAndGet()
         // A later pick's Undo goes back to this one.
         lane.post { desiredProfileId = stored.activeProfileId }
-        refreshCup()
         refreshStopTargetProjection()
-        pushConfig()
     }
 
     /** A DE1 disconnect closed the session: stop the in-flight connect-time

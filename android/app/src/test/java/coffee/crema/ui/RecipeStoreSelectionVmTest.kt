@@ -15,6 +15,10 @@ import coffee.crema.history.Stage2Rule
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.persist.SafeFile
 import coffee.crema.settings.ConfigSnapshot
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -125,7 +129,7 @@ class RecipeStoreSelectionVmTest {
     // ── The profiles and the recipe ──────────────────────────────────────
 
     private fun state(vm: MainViewModel) = VmHarness.ownState(vm)
-    private fun a(vm: MainViewModel) = state(vm).profiles.first()
+    private fun a(vm: MainViewModel) = state(vm).profiles.first { it.source != "custom" }
     private fun b(vm: MainViewModel) = state(vm).profiles.last { it.beverageType == a(vm).beverageType }
     private fun act(vm: MainViewModel, kind: RunActionKind) = assertTrue(VmHarness.onMain("$kind") { vm.recipeRun.act(kind) }, "$kind")
 
@@ -137,12 +141,18 @@ class RecipeStoreSelectionVmTest {
     private fun sync(vm: MainViewModel) = coreJson.decodeFromString(ProfileSyncStatus.serializer(), VmHarness.bridge(vm).profileSyncStatus())
 
     /** A picked and on the DE1, then the recipe picked and armed. */
-    private fun armed(vm: MainViewModel): String {
+    private fun armed(vm: MainViewModel, vararg profiles: String = arrayOf(b(vm).id)): String {
         vm.pickProfile(a(vm).id)
         settle(vm)
         assertEquals(fingerprint(vm, a(vm).id), sync(vm).lastPushed, "A is on the DE1")
-        val shot = """{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"${b(vm).id}","name":"B"},"doseG":17,"yieldTarget":{"mode":"grams","value":41}}"""
-        val doc = """{"v":1,"id":"recipe:example","name":"Example","steps":[{"id":"s_cup00000","kind":"instruction","text":"Warm the cup"},$shot],"createdAt":1,"updatedAt":1}"""
+        return arm(vm, *profiles)
+    }
+
+    private fun arm(vm: MainViewModel, vararg profiles: String): String {
+        val shots = profiles.withIndex().joinToString(",") { (i, id) ->
+            """{"id":"s_shot000$i","kind":"shot","profile":{"type":"profile","id":"$id","name":"B"},"doseG":17,"yieldTarget":{"mode":"grams","value":41}}"""
+        }
+        val doc = """{"v":1,"id":"recipe:example","name":"Example","steps":[{"id":"s_cup00000","kind":"instruction","text":"Warm the cup"},$shots],"createdAt":1,"updatedAt":1}"""
         val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
         VmHarness.idle()
         VmHarness.onMain("the pick") { vm.pickRecipe(id) }
@@ -293,5 +303,75 @@ class RecipeStoreSelectionVmTest {
         go.countDown()
         settle(vm)
         assertRecipesProfile(vm, RunPhase.Armed)
+    }
+
+    @Test fun `a remote is never told the recipe's profile with the cup before it`() {
+        val vm = session("primary")
+        fun snapshot() = coreJson.decodeFromString(ConfigSnapshot.serializer(), VmHarness.remoteConfig(vm).configSnapshotJson())
+        readied(vm)
+        assertEquals(a(vm).id, snapshot().activeProfileId)
+        VmHarness.idle()
+        val told = snapshot()
+        assertEquals(b(vm).id, told.activeProfileId)
+        val cup = assertNotNull(told.cup?.resolved)
+        assertEquals(17f to 41f, cup.dose.value to cup.yieldG.value, "the recipe's dose and yield")
+    }
+
+    @Test fun `a recipe armed before the DE1 connects goes on with its profile`() {
+        val vm = session()
+        vm.pickProfile(a(vm).id)
+        settle(vm)
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).de1LinkLost())
+        lane(vm)
+        arm(vm, b(vm).id)
+        assertEquals(a(vm).id, state(vm).activeProfileId, "the connect sends A")
+        connect(vm)
+        assertRecipesProfile(vm, RunPhase.Armed)
+    }
+
+    // ── A profile deleted under the recipe ───────────────────────────────
+
+    /** A copy of B in the library, which can be deleted. */
+    private fun custom(vm: MainViewModel): String {
+        val raw = coreJson.parseToJsonElement(assertNotNull(VmHarness.library(vm).profileJson(b(vm).id))).jsonObject
+        val copy = raw + mapOf("id" to JsonPrimitive("profile:example"), "name" to JsonPrimitive("Example copy"), "source" to JsonPrimitive("custom"))
+        runBlocking { VmHarness.library(vm).adoptCustomProfile(JsonObject(copy).toString()) }
+        VmHarness.idle()
+        return "profile:example"
+    }
+
+    /** What the DE1 holds and the core wants, which are the same. */
+    private fun held(vm: MainViewModel) = sync(vm).let { assertEquals(it.desired, it.lastPushed); assertNotNull(it.desired) }
+
+    @Test fun `deleting the recipe's profile keeps its shot and stop target`() {
+        val vm = session()
+        val own = custom(vm)
+        armed(vm, own)
+        settle(vm)
+        assertEquals(own, state(vm).activeProfileId)
+        val before = held(vm)
+        vm.deleteProfile(own)
+        settle(vm)
+        assertEquals(null, state(vm).activeProfileId, "no profile, never another one")
+        assertEquals(before, held(vm), "the DE1 keeps it")
+        assertEquals(41f, state(vm).stopTargets?.weightConfiguredG)
+        assertEquals(RunPhase.Armed, state(vm).recipeRun.view?.phase)
+    }
+
+    @Test fun `a next shot whose profile was deleted shows no profile, not the one before`() {
+        val vm = session()
+        val own = custom(vm)
+        armed(vm, b(vm).id, own)
+        act(vm, RunActionKind.Start)
+        act(vm, RunActionKind.Next)
+        settle(vm)
+        assertEquals(b(vm).id, state(vm).activeProfileId)
+        vm.deleteProfile(own)
+        pull(vm)
+        settle(vm)
+        assertEquals(null, state(vm).activeProfileId)
+        assertTrue(held(vm) != fingerprint(vm, b(vm).id))
+        assertEquals(41f, state(vm).stopTargets?.weightConfiguredG)
+        assertEquals(RunPhase.Running, state(vm).recipeRun.view?.phase)
     }
 }

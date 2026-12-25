@@ -1772,7 +1772,6 @@ impl CremaCore {
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
-        self.user_session.recipe_end_requested = false;
         self.user_session.recipe_shot_profiles = shot_profiles;
         self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))
