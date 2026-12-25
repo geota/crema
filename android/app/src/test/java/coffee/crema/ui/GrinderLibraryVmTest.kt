@@ -465,7 +465,11 @@ class GrinderLibraryVmTest {
         val src = File("../../core/de1-domain/tests/fixtures/archives/web-library.crema.zip")
         val file = File(app.cacheDir, "crema-library-web.crema.zip").apply { writeBytes(src.readBytes()) }
         vm.importBeanconquerorUri(Uri.fromFile(file))
-        VmHarness.idleUntil("the photos") { coffee.crema.beans.BeanImageStore.exists(app, "bean:a") && coffee.crema.beans.BeanImageStore.exists(app, "bean:b") }
+        // The bags name their photos after the files are written.
+        val images = coffee.crema.beans.BeanImageStore
+        VmHarness.idleUntil("the photos, on their bags") {
+            listOf("bean:a", "bean:b").all { id -> vm.own().beans.any { it.id == id && it.imageRef == images.refForBean(id) } }
+        }
         VmHarness.idle()
         assertEquals(listOf("bean:a", "bean:b", "bean:c"), vm.own().beans.filter { it.deletedAt == null }.map { it.id }.sorted())
         assertEquals("photo of bean:a", coffee.crema.beans.BeanImageStore.beanImageFile(app, "bean:a").readText())
