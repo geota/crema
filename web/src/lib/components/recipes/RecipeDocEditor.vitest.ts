@@ -79,6 +79,47 @@ afterEach(() => {
 });
 
 describe('RecipeDocEditor', () => {
+	describe('the icon (#1378)', () => {
+		const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+		const tap = (id: string) => {
+			at(id)!.click();
+			flushSync();
+		};
+		const shown = () => at('recipe-icon')!;
+
+		it('is picked from a sheet, stored on Save, and given back to the method by Automatic', () => {
+			const doc = v60();
+			getRecipeStore().putDoc(doc);
+			const root = open(doc);
+			expect(shown().textContent).toContain('Automatic');
+			expect(shown().querySelector('[data-icon]')!.getAttribute('data-icon')).toBe('plain');
+
+			tap('recipe-icon');
+			expect((at('icon-auto') as HTMLInputElement).checked).toBe(true);
+			tap('icon-sun');
+			expect((at('icon-sun') as HTMLInputElement).checked).toBe(true);
+			expect((at('icon-auto') as HTMLInputElement).checked).toBe(false);
+			expect(shown().textContent).toContain('Morning');
+			expect(root.querySelector('.rde-hero-icon [data-icon]')!.getAttribute('data-icon')).toBe('sun');
+			tap('icon-done');
+			saveBtn(root).click();
+			expect(getRecipeStore().doc(doc.id)!.icon).toEqual({ type: 'glyph', name: 'sun' });
+
+			tap('recipe-icon-edit');
+			tap('icon-auto');
+			expect(shown().textContent).toContain('Automatic');
+			saveBtn(root).click();
+			expect(getRecipeStore().doc(doc.id)!.icon ?? null).toBeNull();
+		});
+
+		it('says so when a newer Crema picked it, and marks no choice', () => {
+			open({ ...v60(), icon: { type: 'glyph', name: 'teapot-9000' } });
+			expect(shown().textContent).toContain('Not in this version');
+			tap('recipe-icon');
+			expect(document.querySelectorAll('[data-testid="recipe-icon-sheet"] input:checked')).toHaveLength(0);
+		});
+	});
+
 	describe('the Grinder settings group (#861)', () => {
 		const group = (root: HTMLElement) => [...root.querySelectorAll<HTMLElement>('[data-testid="recipe-grinder-settings"]')];
 		const input = (root: HTMLElement, name: string) => root.querySelector<HTMLInputElement>(`input[aria-label$="${name}"]`)!;

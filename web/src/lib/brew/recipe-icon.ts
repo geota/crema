@@ -3,7 +3,7 @@
  * recipe gets, and the drawing. `RecipeIcon.svelte` paints it.
  */
 import { recipeCall } from '#lib/wasm/de1_wasm.js';
-import type { RecipeIconDrawing } from '#lib/core/crema-core.js';
+import type { RecipeIconDrawing, RecipeIconGroup } from '#lib/core/crema-core.js';
 
 const drawn = new Map<string, RecipeIconDrawing>();
 
@@ -20,4 +20,16 @@ export function recipeIcon(
 		drawn.set(input, d);
 	}
 	return d;
+}
+
+let groups: RecipeIconGroup[] | null = null;
+
+/** The icons a person can pick, in the picker's sections (`recipe_icon_choices`). */
+export function recipeIconGroups(): RecipeIconGroup[] {
+	return (groups ??= JSON.parse(recipeCall('recipe_icon_choices', '{}')) as RecipeIconGroup[]);
+}
+
+/** The picker's word for the drawing called `name`; none for the plain cup. */
+export function recipeIconLabel(name: string): string | null {
+	return recipeIconGroups().flatMap((g) => g.icons).find((i) => i.name === name)?.label ?? null;
 }
