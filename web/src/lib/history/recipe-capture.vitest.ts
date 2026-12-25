@@ -97,16 +97,18 @@ async function fixture(capacity?: number) {
 	const refused = createRecipeRefused({ read: async () => aside, write: async (text) => { aside = text; } });
 
 	const log: string[] = [];
+	const told: string[] = [];
 	const page = () => {
 		const core = new CremaBridge();
 		const library = new BeanLibraryStore();
 		const coordinator = new RecipeCaptureCoordinator(core, history, library, inbox, refused, journal);
 		coordinator.onLog = (line) => { log.push(line); };
+		coordinator.onRefused = (line) => { told.push(line); };
 		return { core, library, coordinator };
 	};
 	let now = page();
 	const f = {
-		history, inbox, refused, names, log,
+		history, inbox, refused, names, log, told,
 		get core() { return now.core; }, get library() { return now.library; }, get coordinator() { return now.coordinator; },
 		rows: (ids: string[]) => (JSON.parse(db.get(JSON.stringify(ids))) as { rowJson: string }[]).map((r) => JSON.parse(r.rowJson) as Record<string, unknown>),
 		checkpoint: () => history.once<CaptureCheckpoint | null>('recipeCaptureCheckpoint'),
@@ -629,6 +631,8 @@ test('a refused shot is saved without its recipe, debited once, set aside for a 
 		expect(left(f)).toBe(42);
 		expect(kept[0].unowned?.present).toMatchObject({ beanId: 'bean:example', doseG: 18, content: { duration: 12_000 } });
 		expect(await f.refused.entries()).toMatchObject([{ reason: 'Example refusal', stateOnly: false }]);
+		// The person is told, in the core's words (#1323).
+		expect(f.told).toEqual(['The recipe’s record couldn’t be saved. What it made is in History']);
 		expect(await f.inbox.entries()).toEqual([]);
 		// Reopened from history, the run is on the step history last had.
 		await shot(f, 4, kept);
@@ -992,8 +996,8 @@ test('ordinary library writes wait while a change is written, and go on after', 
 		f.coordinator.wake();
 		await settle();
 		expect(ordinaryLibraryWritable()).toBe(false);
-		expect(() => f.library.updateBean('bean:example', { remaining: 3 })).toThrow('Local recipe capture is committing');
-		const edit = f.coordinator.ordinaryLibraryEffect(() => f.library.updateBean('bean:example', { remaining: 39 }));
+		expect(() => f.library.debitBean('bean:example', 37)).toThrow('Local recipe capture is committing');
+		const edit = f.coordinator.ordinaryLibraryEffect(() => void f.library.debitBean('bean:example', 1));
 		await settle();
 		expect(left(f)).toBe(40);
 		free();

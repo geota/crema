@@ -5585,6 +5585,11 @@ impl CremaBridge {
     pub fn recipe_open_route_json(&self, request: String) -> Result<(), CremaError> {
         self.local_recipe(|c| c.recipe_open_route_json(&request))
     }
+    /// What to tell the person when the store has set a recipe's change aside
+    /// for good (#1323), or none. `request`: `{commit, plain}`.
+    pub fn recipe_refused_line(&self, request: String) -> Result<Option<String>, CremaError> {
+        self.local_recipe(|c| c.recipe_refused_line(&request))
+    }
     /// Reopen the write-behind route after a verdict (X66 item 6), in one
     /// step and only while nothing waits in the core; false while something
     /// does.
@@ -6804,6 +6809,18 @@ impl CremaBridge {
         }
     }
 
+    /// A user's Wake, from any button, screen or paired remote: written only
+    /// to a DE1 still asleep at the write, never a Stop. See
+    /// `CremaCore::request_wake`.
+    pub fn request_wake(&self) -> HeadlessResult {
+        let answer = self.core().request_wake();
+        HeadlessResult {
+            outcome: answer.outcome.into(),
+            intent: answer.intent,
+            output: self.emit(answer.out),
+        }
+    }
+
     /// The schedule's alarm hands its `ticket` to the core at local
     /// `local_ms`, UTC `utc_ms` and core clock `now_ms`: the schedule's own
     /// power intent, if the ticket still holds and something is due. See
@@ -6865,10 +6882,14 @@ impl CremaBridge {
     }
 
     /// The final admission of a power write at transport entry. See
-    /// `CremaCore::accept_power`.
-    pub fn accept_power(&self, token: String, now_ms: u64) -> bool {
-        self.core()
-            .accept_power(&token, std::time::Duration::from_millis(now_ms))
+    /// `latest_state`: the state byte the link last reported, which can be
+    /// ahead of the core's. `CremaCore::accept_power_at`.
+    pub fn accept_power(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
+        self.core().accept_power_at(
+            &token,
+            std::time::Duration::from_millis(now_ms),
+            latest_state,
+        )
     }
 
     /// What became of power intent `intent`. See `CremaCore::power_status`.

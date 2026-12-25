@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.beans.BagEmptyPrompt
 import coffee.crema.beans.BeanLibrary
+import coffee.crema.beans.LibraryStore
 import coffee.crema.beans.newBean
 import coffee.crema.core.ShotBean
 import coffee.crema.history.HistoryStore
@@ -23,6 +24,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * What a shot takes from its bag and what moving it gives back (#303), and the
@@ -89,6 +91,69 @@ class BagDebitVmTest {
         vm.updateBean("b", "Onyx", null, opened) { it.copy(name = "Renamed") }
         VmHarness.idle()
         assertEquals(second.id, VmHarness.ownState(vm).beans.single().roasterId)
+    }
+
+    private fun libraryOnDisk(): BeanLibrary =
+        coreJson.decodeFromString(BeanLibrary.serializer(), File(VmHarness.app().filesDir, LibraryStore.FILE_NAME).readText())
+
+    /** X70: neither a bag edit nor a sync that holds an old copy of the bag changes its weight, on screen or on disk. */
+    @Test
+    fun `an ordinary library save can't change a bag's weight`() {
+        val vm = vmWith(listOf(bag("b", remaining = 200f, size = 250f)))
+        val old = VmHarness.ownState(vm).beans.single()
+        vm.logBrew("b", 18f)
+        VmHarness.library(vm).mutateBean("b") { old.copy(name = "Renamed") }
+        VmHarness.library(vm).editBeanLibrary { lib -> lib.copy(beans = listOf(old.copy(name = "Synced", bagSize = 0f))) }
+        VmHarness.library(vm).persistLibrary()
+        VmHarness.idleUntil("the save") { libraryOnDisk().beans.single().name == "Synced" }
+        for (b in listOf(VmHarness.ownState(vm).beans.single(), libraryOnDisk().beans.single())) {
+            assertEquals(182f, b.remaining)
+            assertEquals(250f, b.bagSize)
+        }
+    }
+
+    /** X70: a save queued before a debit and written after it has the weight as it is now. */
+    @Test
+    fun `a queued save of an older library keeps the weight there is now`() {
+        val old = BeanLibrary(listOf(bag("b", 200f, 250f), bag("gone", 40f, 250f)), emptyList(), null)
+        val file = LibraryStore(VmHarness.app(), coreJson)
+        runBlocking {
+            file.openSaves()
+            val snapshot = file.loadSnapshot().copy(library = old)
+            assertTrue(file.save(snapshot) { listOf(bag("b", 182f, 250f)) })
+        }
+        assertEquals(mapOf("b" to 182f, "gone" to 40f), libraryOnDisk().beans.associate { it.id to it.remaining })
+    }
+
+    @Test
+    fun `Remaining and a size typed in the editor land`() {
+        val vm = vmWith(listOf(bag("b", remaining = 200f, size = 250f)))
+        val opened = VmHarness.ownState(vm).beans.single()
+        vm.updateBean("b", "", null, opened) { it.copy(remaining = 90f, bagSize = 340f) }
+        VmHarness.idle()
+        assertEquals(90f to 340f, VmHarness.ownState(vm).beans.single().let { it.remaining to it.bagSize })
+    }
+
+    @Test
+    fun `a Replace restore and an import that replaces a bag bring the file's weight`() {
+        val vm = vmWith(listOf(bag("b", remaining = 90f, size = 250f).copy(updatedAt = 4_000_000_000_000)))
+        val backup = checkNotNull(VmHarness.backupBytes(vm))
+        val archive = File.createTempFile("beans", ".zip").apply {
+            deleteOnExit()
+            writeBytes(checkNotNull(VmHarness.onMain("the archive") { vm.beansArchiveBytes(coffee.crema.core.ArchiveFormat.CremaLibrary) }))
+        }
+        vm.logBrew("b", 18f)
+        VmHarness.idle()
+        assertEquals(72f, vm.remaining("b"))
+        VmHarness.restore(vm, backup, MainViewModel.RestoreMode.WIPE)
+        assertEquals(90f, vm.remaining("b"), "restored")
+
+        store.clear()
+        VmHarness.idle()
+        val other = vmWith(listOf(bag("b", remaining = 200f, size = 340f).copy(updatedAt = 1)))
+        other.importBeanconquerorUri(android.net.Uri.fromFile(archive))
+        VmHarness.idleUntil("the import") { VmHarness.ownState(other).beans.single().updatedAt != 1L }
+        assertEquals(90f to 250f, VmHarness.ownState(other).beans.single().let { it.remaining to it.bagSize })
     }
 
     private fun MainViewModel.remaining(id: String) = VmHarness.ownState(this).beans.single { it.id == id }.remaining

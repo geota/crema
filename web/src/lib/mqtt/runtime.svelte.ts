@@ -69,7 +69,6 @@ export class MqttRuntime {
 	#idPoll: ReturnType<typeof setInterval> | null = null;
 	#lastShot: MqttLastShot | null = null;
 	#machine: MqttMachine | null = null;
-	#completedShot: MqttCompletedShot | null = null;
 	/** The config the link runs with, to restart only on a change. */
 	#running = '';
 	#applying: Promise<void> = Promise.resolve();
@@ -113,17 +112,17 @@ export class MqttRuntime {
 	 * A shot this tab finished whose webhook fires: the `shot` topic and the
 	 * state's last shot. Only one that finished while the link is connected,
 	 * for the DE1 it publishes: a shot from while MQTT was off, or from
-	 * another DE1, is never announced later (#1295 review).
+	 * another DE1, is never announced later (#1295 review), nor one heard of
+	 * only once the broker is back.
 	 */
 	noteShot(shot: MqttCompletedShot): void {
 		const app = this.#app;
-		if (!app || this.link.status.kind !== 'connected' || !this.#bound(app)) return;
-		this.#completedShot = shot;
-		this.#lastShot = { yieldG: shot.yieldG, durationS: shot.durationS, profile: shot.profile, endedAt: shot.endedAt };
+		if (!app || !this.link.upSince(shot.completedAtMs) || !this.#bound(app)) return;
+		this.#lastShot = { yieldG: shot.yieldG, durationS: shot.durationS, profile: shot.profile, endedAt: new Date(shot.completedAtMs).toISOString() };
+		this.link.publishShot(shot);
 	}
 
 	#forgetShots(): void {
-		this.#completedShot = null;
 		this.#lastShot = null;
 	}
 
@@ -248,7 +247,6 @@ export class MqttRuntime {
 					descaleDue: readout ? !readout.descaleOk : null,
 					filterDue: readout ? !readout.filterOk : null,
 					lastShot: this.#lastShot,
-					completedShot: this.#completedShot,
 					tank: { ml: waterTankMl(snap.waterLevel), pct: waterTankPercent(snap.waterLevel), mm: snap.waterLevel }
 				});
 			},

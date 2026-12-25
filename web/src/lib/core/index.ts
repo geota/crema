@@ -1159,16 +1159,29 @@ export interface CremaCore {
 	/**
 	 * Ask the DE1 to enter a machine state — Sleep (0), Idle (1),
 	 * Espresso (2), Steam (3), HotWater (4), Flush (5), Descale (6),
-	 * Clean (7). Writes one byte to RequestedState (cuuid_02). Idle
-	 * also stops a running shot and wakes from sleep. Most non-Sleep /
+	 * Clean (7). Writes one byte to RequestedState (cuuid_02). Idle is
+	 * Stop; a Wake is {@link requestWake}, never this. Most non-Sleep /
 	 * Idle states are normally initiated by the on-machine touch
 	 * buttons; the shell exposes them for completeness.
 	 */
 	requestMachineState(state: import('./crema-core').MachineState): Promise<CoreOutput>;
 	/**
+	 * A user's Wake, from any button or screen: written only to a DE1 still
+	 * asleep at the write, never a Stop. `CremaCore::request_wake` (#1301).
+	 */
+	requestWake(): Promise<HeadlessAnswer>;
+	/**
+	 * Whether the wake or sleep the core prepared under `token`
+	 * (`PowerAdmission`) may be written now, as it leaves the GATT queue.
+	 * `latestState`: the state byte the link last reported, which can be
+	 * ahead of the core's. Synchronous, so nothing comes between the answer
+	 * and the write. `CremaCore::accept_power_at`.
+	 */
+	acceptPower(token: string, nowMs: number, latestState: number | null): boolean;
+	/**
 	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
-	 * only to a DE1 still asleep, so it never stops a shot as the power
-	 * button's Idle would. An ask: it may wait for the link and goes out when
+	 * only to a DE1 still asleep, so it never stops a shot as Stop's Idle
+	 * would. An ask: it may wait for the link and goes out when
 	 * the core admits it. `CremaCore::headless_wake` (#828).
 	 */
 	headlessWake(nowMs: number, unattended: boolean): Promise<HeadlessAnswer>;
@@ -2140,6 +2153,12 @@ async function createCore(): Promise<CremaCore> {
 				throw new Error(`Machine state ${state} is not requestable from the host`);
 			}
 			return parseOutput(bridge.request_machine_state(req));
+		},
+		async requestWake() {
+			return JSON.parse(bridge.request_wake()) as HeadlessAnswer;
+		},
+		acceptPower(token, nowMs, latestState) {
+			return bridge.accept_power(token, nowMs, latestState ?? undefined);
 		},
 		async headlessWake(nowMs, unattended) {
 			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;

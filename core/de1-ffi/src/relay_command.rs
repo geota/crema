@@ -19,7 +19,7 @@ pub enum RelayCommand {
     },
     /// End whatever the machine is doing.
     Stop,
-    /// Wake a sleeping machine (Stop's wire form).
+    /// Wake the machine if it is still asleep.
     Wake,
     /// Put the machine to sleep.
     Sleep,
@@ -490,7 +490,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 17);
+        assert_eq!(relay_command_methods().len(), 18);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }

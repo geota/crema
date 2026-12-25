@@ -6,10 +6,9 @@
 //! texts a remote shows are unchanged too (see [`crate::jvm`] for the Kotlin
 //! number and text rules they keep).
 //!
-//! Two wire forms stand for more than one command until the protocol can say
-//! more:
-//! - `machineState IDLE` is both [`RelayCommand::Stop`] and
-//!   [`RelayCommand::Wake`]. It decodes as `Stop`, which applies the same write.
+//! `machineState IDLE` is Stop alone; [`RelayCommand::Wake`] is its own verb,
+//! `wake`, which a hub runs as the one-way wake (`CremaCore::request_wake`):
+//! sent late, it never stops what the machine has begun since (#1301).
 //!
 //! A remote's Coffee, Steam and Hot water carry the time they were tapped,
 //! on the hub's clock (X61): `startShot <ms>`, `machineState STEAM,<ms>` and
@@ -40,7 +39,7 @@ pub enum RelayCommand {
     },
     /// End whatever the machine is doing.
     Stop,
-    /// Wake a sleeping machine: the same request as [`RelayCommand::Stop`].
+    /// Wake the machine if it is still asleep. Never stops anything.
     Wake,
     /// Put the machine to sleep.
     Sleep,
@@ -248,6 +247,7 @@ pub enum Decoded {
 
 const START_SHOT: &str = "startShot";
 const MACHINE_STATE: &str = "machineState";
+const WAKE: &str = "wake";
 const CANCEL_MAINTENANCE: &str = "cancelMaintenance";
 const TARE_SCALE: &str = "tareScale";
 const TARE_DOSE_SCALE: &str = "tareDoseScale";
@@ -271,9 +271,10 @@ const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 17] = [
+pub const METHODS: [&str; 18] = [
     START_SHOT,
     MACHINE_STATE,
+    WAKE,
     CANCEL_MAINTENANCE,
     TARE_SCALE,
     TARE_DOSE_SCALE,
@@ -348,7 +349,8 @@ fn wire(method: &str, args: impl Into<String>) -> Option<Wire> {
 pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
     match cmd {
         RelayCommand::StartShot { tapped_ms } => wire(START_SHOT, tapped_ms.to_string()),
-        RelayCommand::Stop | RelayCommand::Wake => wire(MACHINE_STATE, "IDLE"),
+        RelayCommand::Stop => wire(MACHINE_STATE, "IDLE"),
+        RelayCommand::Wake => wire(WAKE, ""),
         RelayCommand::Sleep => wire(MACHINE_STATE, "SLEEP"),
         RelayCommand::StartSteam { tapped_ms } => wire(MACHINE_STATE, format!("STEAM,{tapped_ms}")),
         RelayCommand::StartHotWater { tapped_ms } => {
@@ -440,6 +442,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
     };
     match method {
         START_SHOT => tapped_ms(args).map(|tapped_ms| RelayCommand::StartShot { tapped_ms }),
+        WAKE => no_args(RelayCommand::Wake),
         CANCEL_MAINTENANCE => no_args(RelayCommand::CancelMaintenance),
         TARE_SCALE => no_args(RelayCommand::TareScale),
         TARE_DOSE_SCALE => no_args(RelayCommand::TareDoseScale),

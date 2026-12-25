@@ -4708,8 +4708,12 @@ impl BridgeState {
         Ok(&mut self.core)
     }
     fn new() -> Self {
+        let mut core = CremaCore::new();
+        // The page's GATT queue: every wake and sleep is checked as it
+        // leaves it ([`CremaBridge::accept_power`]).
+        core.set_power_transport_admission(true);
         Self {
-            core: CremaCore::new(),
+            core,
             stashed: None,
         }
     }
@@ -5114,6 +5118,13 @@ impl CremaBridge {
         self.state()
             .local_recipe_core()?
             .recipe_open_route_json(request)
+    }
+    /// What to tell the person when the store has set a recipe's change aside
+    /// for good (#1323), or none. `request`: `{commit, plain}`.
+    pub fn recipe_refused_line(&self, request: &str) -> Result<Option<String>, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_refused_line(request)
     }
     /// Reopen the write-behind route after a verdict (X66 item 6), in one
     /// step and only while nothing waits in the core; false while something
@@ -6330,9 +6341,28 @@ impl CremaBridge {
         json(self.state().core.request_machine_state(state.into()))
     }
 
+    /// A user's Wake, from any button or screen: written only to a DE1 still
+    /// asleep at the write, never a Stop. JSON as [`Self::headless_wake`].
+    /// See `CremaCore::request_wake`.
+    pub fn request_wake(&self) -> String {
+        headless_json(self.state().core.request_wake())
+    }
+
+    /// The final admission, as a wake or sleep the core prepared leaves the
+    /// GATT queue (`PowerAdmission`'s `token`): false, and it isn't written.
+    /// `latest_state`: the state byte the link last reported, which can be
+    /// ahead of the core's. See `CremaCore::accept_power_at`.
+    pub fn accept_power(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {
+        self.state().core.accept_power_at(
+            token,
+            std::time::Duration::from_millis(monotonic_ms(now_ms)),
+            latest_state,
+        )
+    }
+
     /// The one-way wake at the core's `now_ms` (`performance.now()`): a write
-    /// only to a DE1 still asleep, so it never stops a shot the way the power
-    /// button's Idle would. For a hub's MQTT `WakeIfAsleep` (#828). JSON
+    /// only to a DE1 still asleep, so it never stops a shot the way Stop's
+    /// Idle would. For a hub's MQTT `WakeIfAsleep` (#828). JSON
     /// `{"outcome": HeadlessOutcome, "intent": number | null, "output":
     /// CoreOutput}`; the intent is for [`Self::cancel_power`]. See
     /// `CremaCore::headless_wake`.

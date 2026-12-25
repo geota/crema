@@ -132,6 +132,35 @@ class HubRecipePickTest {
         assertEquals(id, VmHarness.ownState(vm).grinderApplyFor?.recipeId)
     }
 
+    /** #1323: a remote may have been told that the recipe ended, so it hears that its record is lost too. */
+    @Test
+    fun `a record the store refuses is said here and on the remotes, once`() {
+        val vm = hub()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val heard = CopyOnWriteArrayList<String>()
+        try {
+            val (client, server) = CodecFrameLink.pair(scope)
+            val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
+            scope.launch { relay.serve(server, TEST_PEER) }
+            scope.launch { client.incoming().collect { f -> if (f is Frame.Event) heard += f.text } }
+            VmHarness.idleUntil("the remote") { relay.remotes().isNotEmpty() }
+            assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white", listOf(instruction))))
+            act(vm, RunActionKind.Start)
+            coffee.crema.history.RecipeEntryCut.refuseForTest = {
+                it["closed_run_json"].let { run -> run != null && run != kotlinx.serialization.json.JsonNull }
+            }
+            act(vm, RunActionKind.End)
+            val line = "The recipe\u2019s record couldn\u2019t be saved"
+            VmHarness.idleUntil("the note") { heard.isNotEmpty() }
+            VmHarness.idle()
+            assertEquals(listOf(line), heard.toList())
+            assertEquals(1, VmHarness.log(vm).count { line in it })
+        } finally {
+            coffee.crema.history.RecipeEntryCut.refuseForTest = { false }
+            scope.cancel()
+        }
+    }
+
     /** A paired remote gets a snapshot for each change it shows, and none for a run that only goes on. */
     @Test
     fun `a change to the run or the lock is pushed to the remotes`() {

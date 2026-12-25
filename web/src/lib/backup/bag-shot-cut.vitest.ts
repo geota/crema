@@ -18,6 +18,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
 	localStorage.clear();
+	getBeanStore().clearAll();
 	getHistoryStore().clearAllShots();
 });
 

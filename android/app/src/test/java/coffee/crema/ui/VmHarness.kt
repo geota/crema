@@ -354,6 +354,16 @@ internal object VmHarness {
         return asked
     }
 
+    /** The DE1 state byte [vm]'s link reported last, as the BLE manager notes
+     *  it before the core is fed; null: none yet on this link. */
+    fun linkState(vm: MainViewModel, byte: Int?) {
+        val ble = MainViewModel::class.java.declaredFields.single { it.type == coffee.crema.ble.De1BleManager::class.java }
+            .apply { isAccessible = true }.get(vm)
+        @Suppress("UNCHECKED_CAST")
+        (coffee.crema.ble.De1BleManager::class.java.getDeclaredField("reportedStates").apply { isAccessible = true }.get(ble)
+            as kotlinx.coroutines.flow.MutableStateFlow<Int?>).value = byte
+    }
+
     /** The VM's [ProxyController], found by type rather than by field name. */
     fun proxyController(vm: MainViewModel): ProxyController {
         val field = MainViewModel::class.java.declaredFields.singleOrNull { it.type == ProxyController::class.java }

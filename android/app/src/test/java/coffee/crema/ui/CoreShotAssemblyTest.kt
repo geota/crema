@@ -130,7 +130,7 @@ class CoreShotAssemblyTest {
             .writeText(coreJson.encodeToString(coffee.crema.beans.BeanLibrary.serializer(), library))
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
-        VmHarness.library(vm).assembling = { vm.library().mutateBean(bag.id) { it.copy(remaining = 150f) } }
+        VmHarness.library(vm).assembling = { vm.library().updateBean(bag.id, "") { it.copy(remaining = 150f) } }
         pour(vm, 48)
         recorded(vm, 0)
         val left = vm.ui.value.beans.single().remaining!!

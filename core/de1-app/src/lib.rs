@@ -51,6 +51,8 @@ mod idle_sleep;
 mod machine_control_tests;
 pub mod machine_requests;
 mod maintenance_run;
+#[cfg(test)]
+mod one_way_wake_tests;
 mod packet_sync;
 #[cfg(test)]
 mod packet_sync_tests;
@@ -1263,6 +1265,9 @@ pub struct CremaCore {
     /// The write-behind route (X66): the store's identity and the last
     /// number given to an entry. Carried across a reset with the FIFO.
     recipe_write_behind: Option<recipe_session::WriteBehind>,
+    /// The last refused recipe change the person was told about, so it is
+    /// said once. Carried across a reset.
+    recipe_refused_said: Option<recipe_session::RefusedSaid>,
     #[cfg(test)]
     recipe_shot_mint: fn() -> String,
     /// Rolling BLE-capture buffer + identity-keeper. Fed at the top of
@@ -1831,6 +1836,7 @@ impl CremaCore {
             recipe_capture_seq: 0,
             capture_owner: CaptureOwner::Ordinary,
             recipe_write_behind: None,
+            recipe_refused_said: None,
             #[cfg(test)]
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
@@ -2453,7 +2459,8 @@ impl CremaCore {
 
     /// Build a [`Command`] that asks the DE1 to enter `state` — e.g.
     /// [`MachineState::Espresso`] to start a shot, [`MachineState::Idle`] to
-    /// stop one or wake from sleep.
+    /// stop whatever runs. A Wake is [`request_wake`](Self::request_wake),
+    /// never this Idle, which would stop a DE1 that has woken since (#1301).
     ///
     /// Flow-mode starts (Espresso / Steam / HotWater / HotWaterRinse) get an
     /// `Idle` bounce first when the machine isn't known to be Idle — the
@@ -2535,6 +2542,7 @@ impl CremaCore {
                 self.ask_user_power(crate::power::PowerAction::Wake)
             } else {
                 self.power_attended();
+                self.drop_attended_wake();
                 None
             }
         };
@@ -4636,6 +4644,7 @@ impl CremaCore {
         let recipe_capture_seq = self.recipe_capture_seq;
         let capture_owner = self.capture_owner;
         let recipe_write_behind = self.recipe_write_behind.take();
+        let recipe_refused_said = self.recipe_refused_said.take();
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
@@ -4754,6 +4763,7 @@ impl CremaCore {
         self.recipe_capture_seq = recipe_capture_seq;
         self.capture_owner = capture_owner;
         self.recipe_write_behind = recipe_write_behind;
+        self.recipe_refused_said = recipe_refused_said;
         self.next_upload_id = next_upload_id;
         self.unknown_substates_reported = unknown_substates_reported;
         self.scale_buttons = scale_buttons;
