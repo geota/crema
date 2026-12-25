@@ -34,7 +34,7 @@ import { mqttLink } from './link-constants.ts';
 import { getMqttSettings, WEB_USERNAME, type MqttSettingsStore } from './settings.svelte.ts';
 
 /** Why the link isn't running although MQTT is on. */
-export type MqttWaiting = 'password' | 'de1' | 'address' | null;
+export type MqttWaiting = 'password' | 'de1' | 'address' | 'takenOver' | null;
 
 /** How often to check which DE1 is connected. */
 
@@ -71,6 +71,11 @@ export class MqttRuntime {
 	#idPoll: ReturnType<typeof setInterval> | null = null;
 	#lastShot: MqttLastShot | null = null;
 	#machine: MqttMachine | null = null;
+	/**
+	 * Another Crema has the DE1 and publishes it (#1351): this tab connects to
+	 * the broker again only once it has a DE1, whatever is changed meanwhile.
+	 */
+	#yielded = false;
 	/** The config the link runs with, to restart only on a change. */
 	#running = '';
 	#applying: Promise<void> = Promise.resolve();
@@ -165,6 +170,8 @@ export class MqttRuntime {
 		const machineId = de1MachineId(app) ?? this.#machineId;
 		this.#pollForId();
 		if (!machineId) return this.#wait('de1');
+		if (de1MachineId(app) !== null) this.#yielded = false;
+		if (this.#yielded) return this.#wait('takenOver');
 		if (machineId !== this.#machineId) {
 			this.#machine = null;
 			this.#forgetShots();
@@ -189,12 +196,12 @@ export class MqttRuntime {
 		this.#forgetShots();
 	}
 
-	/** Restart under the connected DE1's id once it differs from the link's. */
+	/** Restart under the connected DE1's id once it differs from the link's, or once this tab has a DE1 again. */
 	#pollForId(): void {
 		if (this.#idPoll !== null) return;
 		this.#idPoll = setInterval(() => {
 			const id = this.#app ? de1MachineId(this.#app) : null;
-			if (id !== null && id !== this.#machineId) void this.apply();
+			if (id !== null && (id !== this.#machineId || this.#yielded)) void this.apply();
 		}, mqttLink().idPollMs);
 	}
 
@@ -270,6 +277,11 @@ export class MqttRuntime {
 				getProfileStore()
 					.all.filter((p) => p.pinned)
 					.map((p) => ({ id: p.id, name: p.name, custom: p.source === 'custom' })),
+			hasDe1: () => this.#app !== null && this.#bound(this.#app),
+			takenOver: () => {
+				this.#yielded = true;
+				void this.apply();
+			},
 			run: async (command) => {
 				const app = this.#app;
 				if (!app) return "Crema isn't ready";

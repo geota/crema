@@ -305,7 +305,10 @@ class RefusedStoreVmTest {
         val first = vm.putStoreAside(store)
         val second = vm.putStoreAside(store)
         VmHarness.idleUntil("both taps") { first.isCompleted && second.isCompleted }
-        assertEquals(aBean, library.readText(), "the backup came back, and stayed")
+        // Saved again meanwhile, perhaps, with its bags' id (X70).
+        fun saved() = runCatching { coreJson.decodeFromString(coffee.crema.beans.BeanLibrary.serializer(), library.readText()) }.getOrNull()
+        VmHarness.idleUntil("the library's file") { saved() != null }
+        assertEquals(coreJson.decodeFromString(coffee.crema.beans.BeanLibrary.serializer(), aBean), saved(), "the backup came back, and stayed")
     }
 
     @Test

@@ -40,6 +40,11 @@ describe('mqttStatusLine', () => {
 	it('says what it waits for, and nothing while off', () => {
 		expect(mqttStatusLine({ kind: 'off' }, null, URL, null, false, 0)).toEqual({ title: 'Not connected', detail: null, tone: 'idle' });
 		expect(mqttStatusLine({ kind: 'off' }, 'de1', URL, null, true, 0).title).toBe('Waiting for the DE1');
+		expect(mqttStatusLine({ kind: 'off' }, 'takenOver', URL, null, true, 0)).toEqual({
+			title: 'Another Crema publishes this DE1',
+			detail: 'Connect this device to the DE1 to publish from here.',
+			tone: 'idle'
+		});
 		expect(mqttStatusLine({ kind: 'off' }, 'password', URL, null, true, 0).tone).toBe('bad');
 	});
 });

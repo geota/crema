@@ -78,7 +78,7 @@ sealed interface MqttConnectResult {
 }
 
 /** Why the link isn't running although MQTT is on. */
-enum class MqttWaiting { Address, Password, De1, Remote }
+enum class MqttWaiting { Address, Password, De1, Remote, TakenOver }
 
 /**
  * This device's MQTT (#827): it reads the settings and the password, works
@@ -133,12 +133,18 @@ class MqttController internal constructor(
     @Volatile private var machineId: String? = null
     private var machine: MqttMachine? = null
 
+    /**
+     * Another Crema has the DE1 and publishes it (#1351): this device connects
+     * to the broker again only once it has a DE1, whatever is changed meanwhile.
+     */
+    @Volatile private var yielded = false
+
     /** The config the link runs with, without the password, to restart only on a change. */
     @Volatile private var running: String = ""
     private val applyLock = Mutex()
     private var idPoll: Job? = null
 
-    val link = MqttLink(scope, dispatcher, connector, host(), core, now, elapsed)
+    val link: MqttLink = MqttLink(scope, dispatcher, connector, host(), core, now, elapsed)
 
     /** Load the settings and the password, then start if MQTT is on. */
     fun start() {
@@ -293,6 +299,8 @@ class MqttController internal constructor(
         val id = port.machineId() ?: machineId
         pollForId()
         if (id == null) return@withLock wait(MqttWaiting.De1)
+        if (port.machineId() != null) yielded = false
+        if (yielded) return@withLock wait(MqttWaiting.TakenOver)
         if (id != machineId) machine = null
         machineId = id
         _waiting.value = null
@@ -352,14 +360,14 @@ class MqttController internal constructor(
         running = ""
     }
 
-    /** Restart under the connected DE1's id once it differs from the link's; follow the role too. */
+    /** Restart under the connected DE1's id once it differs from the link's, or once this device has a DE1 again; follow the role too. */
     private fun pollForId() {
         if (idPoll?.isActive == true) return
         idPoll = scope.launch(dispatcher) {
             while (isActive) {
                 delay(idPollMs)
                 val id = port.machineId()
-                if ((id != null && id != machineId) || !port.holdsDe1()) apply()
+                if ((id != null && (id != machineId || yielded)) || !port.holdsDe1()) apply()
             }
         }
     }
@@ -417,6 +425,13 @@ class MqttController internal constructor(
         }
 
         override fun pinnedProfiles() = port.pinnedProfiles()
+
+        override fun hasDe1() = port.holdsDe1() && bound()
+
+        override fun takenOver() {
+            yielded = true
+            scope.launch(dispatcher) { apply() }
+        }
 
         override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {
             // Never drive a DE1 other than the one these topics name.

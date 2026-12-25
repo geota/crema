@@ -53,7 +53,6 @@
 	import { isAllowedWebhookUrl } from '#lib/services/webhook-url.js';
 	import { revokeVisualizerToken } from '#lib/bean/index.js';
 	import {
-		announceReset,
 		freezeCremaWrites,
 		wipeAndReport
 	} from '#lib/security/reset-coordinator.js';
@@ -299,10 +298,8 @@
 		resetting = true;
 		const services = appCtx().services;
 		const drive = getDriveAuthStore();
-		// Other Crema tabs stop writing now and reload once the wipe is done
-		// (final review 05 N-3); this tab freezes its own writers after the
-		// revokes, which still need the stored tokens (06 #12).
-		announceReset({ type: 'started' });
+		// This page freezes its own writers after the revokes, which still need
+		// the stored tokens (06 #12).
 		try {
 			// Told after the reload: no dialog may hold the wiped page open
 			// while the live app could write its state back. A wipe that throws
@@ -326,7 +323,6 @@
 			);
 		} finally {
 			freezeCremaWrites();
-			announceReset({ type: 'done' });
 			// Hard reload so every $state / module-singleton re-initialises
 			// from the now-empty stores. The PWA service worker still serves
 			// cached app assets, which is fine; the data layer is what's reset.

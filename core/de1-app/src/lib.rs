@@ -4170,6 +4170,9 @@ impl CremaCore {
     pub fn set_read_only(&mut self, value: bool) {
         if self.read_only != value {
             self.invalidate_prepared_state();
+            // A mirror runs no vessel step, so tares go unseen (#925).
+            self.vessel_cup.zero_unwatched();
+            self.vessel_dose.zero_unwatched();
         }
         self.read_only = value;
     }

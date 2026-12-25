@@ -2,8 +2,19 @@ package coffee.crema.beans
 
 import coffee.crema.core.Bean
 
-/** One bag's weight, set: a debit, a move, a typed number, an import or a restore. */
-data class BagWeightSet(val beanId: String, val remaining: Float?, val bagSize: Float?)
+/**
+ * One bag's weight, set: a debit, a move, a typed number, an import or a
+ * restore. [from]: the weight it was worked out from, when the bag may have
+ * moved since ([over]).
+ */
+data class BagWeightSet(val beanId: String, val remaining: Float?, val bagSize: Float?, val from: BagWeightSet? = null) {
+    /** Over the weight the bag has now: only a number that differs from [from]'s is set. */
+    internal fun over(held: BagWeightSet?): BagWeightSet = if (from == null || held == null) this else BagWeightSet(
+        beanId,
+        if (remaining == from.remaining) held.remaining else remaining,
+        if (bagSize == from.bagSize) held.bagSize else bagSize,
+    )
+}
 
 /** This bag's weight as a set; with [left], what a debit or a move leaves in it. */
 internal fun Bean.weightSet(left: Float? = remaining) = BagWeightSet(id, left, bagSize)
@@ -21,7 +32,8 @@ internal fun List<Bean>.savedOver(held: List<Bean>, sets: List<BagWeightSet> = e
     sets.associateByTo(weights) { it.beanId }
     return map { bean ->
         val w = weights[bean.id]?.takeIf { bean.deletedAt == null } ?: return@map bean
-        if (w.remaining == bean.remaining && w.bagSize == bean.bagSize) bean else bean.copy(remaining = w.remaining, bagSize = w.bagSize)
+        // An untracked bag has no numbers here, and zeros in history.db.
+        if ((w.remaining ?: 0f) == (bean.remaining ?: 0f) && (w.bagSize ?: 0f) == (bean.bagSize ?: 0f)) bean else bean.copy(remaining = w.remaining, bagSize = w.bagSize)
     }
 }
 
