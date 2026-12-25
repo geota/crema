@@ -172,10 +172,10 @@ data class RunPress(val runId: String?, val stepId: String?)
 /** What a button shown now acts on. */
 internal val RecipeRunView.press: RunPress get() = RunPress(runId, activeStep()?.id)
 
-/** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew. */
+/** The run holds the saver back: the hub's on a remote (§3.15), `holds.saver` on the recipe boot, else the guided brew once it runs. An armed one doesn't (Q1). */
 fun MainUiState.runHoldsSaver(): Boolean =
     if (hubRunHolds()?.saver == true) true
-    else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.live
+    else if (recipeRun.onRecipes) recipeRun.view?.holds?.saver == true else guidedBrew.phase == "running" || guidedBrew.phase == "paused"
 
 /** A firmware flash waits: `holds.flashBlocked` on the recipe boot, else the guided brew. */
 fun MainUiState.runBlocksFlash(): Boolean =

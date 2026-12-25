@@ -189,7 +189,7 @@ import {
 	shotStarted
 } from '#lib/restore/tab-safety.js';
 import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
-import { getScreensaver } from '#lib/saver/saver.svelte.js';
+import { getScreensaver, runHoldsSaver } from '#lib/saver/saver.svelte.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	DEVICE_KINDS,
@@ -4750,7 +4750,12 @@ export class CremaApp {
 				saver.scheduleWoke();
 				break;
 			case 'MachineStateChanged':
-				saver.machineState(prev, event.content.state, this.firmware.running || this.firmware.holdsLink);
+				saver.machineState(
+					prev,
+					event.content.state,
+					this.firmware.running || this.firmware.holdsLink,
+					runHoldsSaver(this.localRecipeView?.holds.saver ?? false, getGuidedBrewStore().phase)
+				);
 				break;
 		}
 	}
