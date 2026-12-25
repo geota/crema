@@ -15,6 +15,7 @@
  */
 import { opfsDoneRecordReader, readDoneRecord, readMarker, type DoneRecordReader, type MarkerStorage } from '#lib/history-db/marker.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
+import { TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
 import { RECIPE_BOOT_ENABLED } from './app-boot.svelte.js';
 
@@ -74,10 +75,14 @@ export const APP_OWNER_WAIT_MS = 2_000;
  * or stuck ones too. It is never taken from that tab, which may be running a
  * shot or hold one it hasn't saved; closing it lets the lock go.
  *
+ * Builds up to v0.13.0 don't take this lock. A tab of one counts as another
+ * tab too ({@link olderTabOpen}), as it writes the same stores.
+ *
  * A browser with no Web Locks can't tell, so every page there owns the app.
  * It runs neither history.db nor the recipe app, which need them.
  */
 export function takeAppOwner(): Promise<boolean> {
+	const until = Date.now() + APP_OWNER_WAIT_MS;
 	owner ??= new Promise<boolean>((resolve, reject) => {
 		if (!navigator.locks) return resolve(true);
 		const giveUp = new AbortController();
@@ -91,11 +96,38 @@ export function takeAppOwner(): Promise<boolean> {
 			if (giveUp.signal.aborted) resolve(false);
 			else reject(e);
 		});
+	}).then(async (owns) => {
+		if (!owns || !navigator.locks) return owns;
+		while (await olderTabOpen()) {
+			if (Date.now() >= until) {
+				// Not held while refused: the older tab may reload into this build.
+				releaseOwner?.();
+				releaseOwner = null;
+				return false;
+			}
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		return true;
 	}).catch((e: unknown) => {
 		owner = null;
 		throw e;
 	});
 	return owner;
+}
+
+/**
+ * Whether a tab of a build from before the app's lock is open: this page has
+ * that lock, so any other page's history lock is such a tab's, or the page's a
+ * reload replaces, for a moment. Only looks. Unknown counts as none.
+ */
+async function olderTabOpen(): Promise<boolean> {
+	try {
+		const { held = [] } = await navigator.locks.query();
+		const here = held.find((l) => l.name === APP_OWNER_LOCK)?.clientId;
+		return held.some((l) => l.name?.startsWith(TAB_LOCK_PREFIX) && l.clientId !== here);
+	} catch {
+		return false;
+	}
 }
 
 /**

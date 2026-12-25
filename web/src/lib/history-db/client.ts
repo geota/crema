@@ -1032,9 +1032,11 @@ export class HistoryDbClient {
 			ev.addEventListener(type, f);
 			this.#unlisten.push(() => ev.removeEventListener(type, f));
 		};
-		on('pagehide', () => {
+		on('pagehide', (e: { persisted?: boolean }) => {
 			this.#clearIdle();
 			this.release();
+			// Kept for the Back button only: no open tab to the next page (#1334).
+			if (e.persisted) for (const f of this.#releaseTabLocks.splice(0)) f();
 		});
 		on('pageshow', (e: { persisted?: boolean }) => {
 			if (!e.persisted) return;

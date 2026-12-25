@@ -9,7 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, test, vi } from 'vitest';
 import type { OnceName } from '#lib/history-db/protocol.js';
 import { RECIPE_CAPTURE_LOCK, recipeInbox, recipeJournal } from '#lib/history-db/recipe-capture.js';
-import { MARKER_KEY } from '#lib/history-db/names.js';
+import { MARKER_KEY, TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { Env, openTab, row } from '#lib/history-db/test-kit.js';
 import type { RecipeCaptureCoordinator } from '#lib/history/recipe-capture.js';
 import type { CremaCore } from '#lib/core/index.js';
@@ -335,10 +335,10 @@ async function recipeApp(page: Awaited<ReturnType<typeof stage2Page>>) {
 }
 
 /** Hold the writer lock in `mode` from another context until the returned call. */
-function holdLock(page: Awaited<ReturnType<typeof stage2Page>>, ctx: string, mode: 'shared' | 'exclusive'): () => void {
+function holdLock(page: Awaited<ReturnType<typeof stage2Page>>, ctx: string, mode: 'shared' | 'exclusive', name = RECIPE_CAPTURE_LOCK): () => void {
 	let leave: (() => void) | null = null;
 	let over = false;
-	void page.env.locks.forCtx(ctx).request(RECIPE_CAPTURE_LOCK, { mode }, () => over ? undefined : new Promise<void>((done) => { leave = done; }));
+	void page.env.locks.forCtx(ctx).request(name, { mode }, () => over ? undefined : new Promise<void>((done) => { leave = done; }));
 	return () => { over = true; leave?.(); };
 }
 
@@ -496,6 +496,34 @@ test('a page waits a moment for the lock, and boots once it is let go', async ()
 		expect(page.owns()).toBe(true);
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(page.owns(), 'past the wait').toBe(true);
+	} finally { await page.close(); }
+});
+
+/** #1334: v0.13.0 and before take no app lock, but hold one for their history. */
+test('an older build\'s open tab keeps this one out, and it lets the app go', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	const old = holdLock(page, 'old-tab', 'exclusive', `${TAB_LOCK_PREFIX}old`);
+	try {
+		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: true });
+		await until(() => !page.owns(), 100);
+		expect(page.owns(), 'or the older tab could not reload into this build').toBe(false);
+		expect(page.shared(), 'nothing taken').toBe(false);
+	} finally {
+		old();
+		await page.close();
+	}
+});
+
+test('an older build\'s page that this one replaces is waited for', async () => {
+	const page = await stage2Page(null);
+	await preloadBoot();
+	setTimeout(holdLock(page, 'old-tab', 'exclusive', `${TAB_LOCK_PREFIX}old`), 1_000);
+	try {
+		// This page's own history has such a lock too: it doesn't count.
+		expect(page.env.locks.held.filter((h) => h.name.startsWith(TAB_LOCK_PREFIX))).toHaveLength(2);
+		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: false });
+		expect(page.owns()).toBe(true);
 	} finally { await page.close(); }
 });
 
