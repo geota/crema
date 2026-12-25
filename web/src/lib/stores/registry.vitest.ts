@@ -39,7 +39,6 @@ const NOT_STORES: Record<string, string> = {
 	'crema-history-tab:': 'a Web Lock prefix',
 	'crema-history-migrate': 'a Web Lock',
 	'crema-web': "the MQTT username a password Crema makes goes with (#828)",
-	'crema-web-': "the MQTT client id's prefix (#828)",
 	'crema-recipe-local-writer': 'a Web Lock',
 	'crema-recipe-app-owner': 'a Web Lock',
 	'crema-backup-tmp:': "a temporary backup file's Web Lock prefix",
