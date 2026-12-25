@@ -130,6 +130,7 @@ object WidgetStore {
             is WindowNotice.CouldNotSleep -> WidgetPowerStatus.NotAsleep to notice.why
             is WindowNotice.Unreachable ->
                 (if (notice.sleep) WidgetPowerStatus.SleepUnreachable else WidgetPowerStatus.WakeUnreachable) to ""
+            WindowNotice.SleepUnconfirmed -> WidgetPowerStatus.SleepUnconfirmed to ""
             WindowNotice.Busy -> WidgetPowerStatus.Busy to ""
             WindowNotice.StillAwake -> return
         }

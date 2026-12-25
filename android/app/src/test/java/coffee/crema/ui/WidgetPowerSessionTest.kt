@@ -131,6 +131,66 @@ class WidgetPowerSessionTest {
         VmHarness.idle()
     }
 
+    /** The DE1's own manager reports a READY link to [address], asleep. */
+    private fun readyLink(vm: MainViewModel, address: String) {
+        val type = coffee.crema.ble.De1BleManager::class.java
+        val ble = MainViewModel::class.java.declaredFields.single { it.type == type }.apply { isAccessible = true }.get(vm)
+        fun field(name: String) = type.getDeclaredField(name).apply { isAccessible = true }
+        field("device").set(ble, object : coffee.crema.ble.BleTransport.DeviceHandle {
+            override val address = address
+            override val name = "DE1"
+        })
+        @Suppress("UNCHECKED_CAST")
+        (field("_state").get(ble) as kotlinx.coroutines.flow.MutableStateFlow<coffee.crema.ble.De1BleManager.State>).value =
+            coffee.crema.ble.De1BleManager.State.READY
+        VmHarness.idleUntil("linked to $address") { vm.ui.value.rememberedDe1Address == address }
+        VmHarness.drainCoreLane(vm)
+        state(vm, SLEEP)
+    }
+
+    /**
+     * A Wake waiting for the paired DE1 never reaches another: not once that
+     * one is forgotten, nor when another takes its place. The same one gets it.
+     */
+    @Test
+    fun aWaitingWakeIsOnlyForThePairedDe1() {
+        val other = "02:00:00:00:00:02"
+        for ((forget, to, wakes) in listOf(Triple(false, address, 1), Triple(false, other, 0), Triple(true, other, 0))) {
+            writes.clear()
+            pair()
+            val vm = started { tap(WidgetAction.Wake) }
+            app.session(SessionMode.Activity)
+            vm.setAppForeground(true)
+            VmHarness.idle()
+            assertTrue(vm.windowForTest.live)
+            if (forget) {
+                vm.forgetDe1()
+                vm.answerForget(true)
+                VmHarness.idle()
+                assertFalse(vm.windowForTest.live, "nothing left to wait for")
+            }
+            readyLink(vm, to)
+            assertEquals(List(wakes) { IDLE }, writes.toList(), "forget=$forget to $to")
+            assertEquals(wakes == 1, vm.windowForTest.live, "forget=$forget to $to")
+            app.endSession(SessionEnd.HeadlessDone)
+            VmHarness.idle()
+            VmHarness.settleEnded()
+        }
+    }
+
+    /** A Sleep the DE1 never reports is said as that, not as "Not connected". */
+    @Test
+    fun aSleepNeverConfirmedIsSaid() {
+        pair()
+        val vm = started { tap(WidgetAction.Sleep) }
+        link(vm, IDLE)
+        assertEquals(listOf(SLEEP), writes.toList())
+        shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(HeadlessWindow.SLEEP_CONFIRM_MS + 5_000))
+        VmHarness.idleUntil("the session ended") { app.liveSession() == null }
+        awaitTitle("Sleep not confirmed")
+        assertEquals(listOf(SLEEP), writes.toList())
+    }
+
     private fun awaitTitle(text: String) = VmHarness.idleUntil("the widget says $text, not $title") { title == text }
 
     @Test

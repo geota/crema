@@ -13494,6 +13494,9 @@ enum class WidgetPowerStatus(val string: String) {
 	NotWoken("notWoken"),
 	@SerialName("notAsleep")
 	NotAsleep("notAsleep"),
+	/// A Sleep went out, and the DE1 never said it sleeps.
+	@SerialName("sleepUnconfirmed")
+	SleepUnconfirmed("sleepUnconfirmed"),
 	/// A Sleep found the DE1 doing something.
 	@SerialName("busy")
 	Busy("busy"),

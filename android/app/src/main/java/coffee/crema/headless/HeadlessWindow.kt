@@ -87,6 +87,9 @@ sealed interface WindowNotice {
     /** No READY link within the connect timeout of a window that started at [atWallMs]. */
     data class Unreachable(val atWallMs: Long, val sleep: Boolean) : WindowNotice
 
+    /** A Sleep someone asked for went out, and the DE1 never reported it: it may be asleep. */
+    data object SleepUnconfirmed : WindowNotice
+
     /** A sleep found the DE1 doing something. */
     data object Busy : WindowNotice
 
@@ -114,6 +117,9 @@ interface WindowPort {
 
     /** The checks a window can make before it connects. */
     fun preflight(): Preflight
+
+    /** The DE1 link is READY now. */
+    fun de1Ready(): Boolean
 
     /** Turn the controller's headless leg on, consuming the start's
      *  exemption synchronously. */
@@ -384,7 +390,8 @@ class HeadlessWindow(private val port: WindowPort) {
         intent = null
         intentSent = false
         preflightOk = false
-        linkReady = false
+        // As it is: a link that is up already says nothing new until it drops.
+        linkReady = port.de1Ready()
         machineAsleep = null
         readyInMin = null
         shownView = null
@@ -460,6 +467,19 @@ class HeadlessWindow(private val port: WindowPort) {
             }
         }
         drive()
+    }
+
+    /** The paired DE1 was forgotten, or another took its place: the core
+     *  dropped what was asked of it, and this window has nothing to wait for. */
+    fun onDe1Gone() {
+        if (!live) return
+        port.log("Headless window $windowId: its DE1 is no longer the paired one")
+        val ask = asking
+        if (ask != null && !detached) {
+            val text = "Crema connected to another DE1."
+            port.notice(if (ask.sleep) WindowNotice.CouldNotSleep(text) else WindowNotice.CouldNotWake(text))
+        }
+        end()
     }
 
     /** A machine state report: asleep (Sleep or GoingToSleep) or not. */
@@ -866,8 +886,16 @@ class HeadlessWindow(private val port: WindowPort) {
             }
             Phase.Sleeping -> if (now >= deadline) {
                 port.log("Headless window $windowId: the DE1 never reported Sleep")
-                // A Wake asked since still waits for that report.
-                if (!detached && !reason.sleep) port.notice(WindowNotice.CouldNotWake("The DE1 didn't wake."))
+                if (!detached) {
+                    when (reason) {
+                        // The backstop's own Sleep: nobody waits for word of it.
+                        WindowReason.SleepBackstop -> Unit
+                        WindowReason.WidgetSleep, is WindowReason.NotificationAction -> port.notice(WindowNotice.SleepUnconfirmed)
+                        // A Wake asked since still waits for that report.
+                        WindowReason.WidgetWake, is WindowReason.ScheduledWake ->
+                            port.notice(WindowNotice.CouldNotWake("The DE1 didn't wake."))
+                    }
+                }
                 end()
                 return false
             }

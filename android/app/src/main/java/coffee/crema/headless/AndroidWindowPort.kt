@@ -22,6 +22,7 @@ internal class AndroidWindowPort(
     /** "Keep awake" as use, for the core's idle timer. */
     private val keepAwake: () -> Unit,
     private val preflight: () -> Preflight,
+    private val de1Ready: () -> Boolean,
     /** `endSession(HeadlessDone)`. */
     private val endSession: () -> Unit,
     private val appendLog: (String) -> Unit,
@@ -33,6 +34,8 @@ internal class AndroidWindowPort(
     override fun timeLabel(wallMs: Long): String = android.text.format.DateFormat.getTimeFormat(app).format(Date(wallMs))
 
     override fun preflight() = preflight.invoke()
+
+    override fun de1Ready() = de1Ready.invoke()
 
     override fun startLeg() = leg.startHeadlessLeg()
 

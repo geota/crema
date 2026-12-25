@@ -2132,7 +2132,8 @@ class MainViewModel @JvmOverloads constructor(
             }
             // The DE1 this link is to: a scheduled wake goes out only to the
             // one its alarm was armed for (B1-4 review 1).
-            ble.connectedAddress?.let { bridge.setDe1LinkId(it) }
+            // Another than the paired one ends what was asked of that one.
+            ble.connectedAddress?.let { if (bridge.setDe1LinkId(it)) window.onDe1Gone() }
             presence.linkIdleSleep(true)
             // Re-assert the stop targets on every (re)connect. The core now
             // carries them across `reset()` itself, so this is belt-and-braces
@@ -2243,6 +2244,7 @@ class MainViewModel @JvmOverloads constructor(
             leg = bgConnection,
             keepAwake = { presence.idleActivity(coffee.crema.core.IdleActivity.Command) },
             preflight = { windowPreflight() },
+            de1Ready = { connection.state.value.de1 == De1BleManager.State.READY },
             endSession = { endWindowSession() },
             appendLog = { appendLog(it) },
         ),
@@ -5260,7 +5262,12 @@ class MainViewModel @JvmOverloads constructor(
         // Forgetting the DE1 also drops its companion association.
         if (!on) connection.state.value.rememberedDe1Address?.let { if (companion.isAssociated(it)) companion.remove(it) }
         connection.setDe1AutoConnect(on)
-        if (!on) refreshCompanion()
+        if (!on) {
+            // Nothing asked of the forgotten DE1 reaches the next one.
+            bridge.setRememberedDe1("")
+            window.onDe1Gone()
+            refreshCompanion()
+        }
     }
 
     /** Per-device "Auto-connect" toggle for the scale (the scale-side twin). */
@@ -5711,6 +5718,7 @@ class MainViewModel @JvmOverloads constructor(
         resumeCoreState()
         // Hydrate the remembered addresses, arm each manager's reconnect loop,
         // and cold-start auto-connect to each remembered device.
+        bridge.setRememberedDe1(p.de1Address.orEmpty())
         connection.hydrateRemembered(p.de1Address, p.scaleAddress, p.scaleName)
         // A headless window waits for this to know whether a DE1 is paired.
         devicesHydrated = true

@@ -95,6 +95,8 @@ pub enum WidgetPowerStatus {
     /// It didn't happen; [`WidgetPower::why`] says more.
     NotWoken,
     NotAsleep,
+    /// A Sleep went out, and the DE1 never said it sleeps.
+    SleepUnconfirmed,
     /// A Sleep found the DE1 doing something.
     Busy,
 }
@@ -323,11 +325,17 @@ pub fn widget_record(
     };
     let Some(last) = last else { return Some(next) };
     // A failure outlives the session that had it, until the DE1 connects or
-    // does something else.
+    // does something else. Its time while connected runs out for good.
+    let kept_ms = if last.connected {
+        POWER_FAILED_LIVE_MS
+    } else {
+        POWER_FAILED_MS
+    };
     if next.power.is_none() && !(next.connected && (!last.connected || last.state != next.state)) {
-        next.power = last.power.clone().filter(|p| {
-            !p.pending() && (0..POWER_FAILED_MS).contains(&(next.captured_at_ms - p.at_ms))
-        });
+        next.power = last
+            .power
+            .clone()
+            .filter(|p| !p.pending() && (0..kept_ms).contains(&(next.captured_at_ms - p.at_ms)));
     }
     if let (Some(run), Some(before)) = (&mut next.run, &last.run)
         && last.state == next.state
@@ -700,18 +708,16 @@ fn powering(s: &WidgetSnapshot, power: &WidgetPower, now_ms: i64) -> WidgetView 
     };
     let far = "out of range or off";
     let why = power.why.as_str();
-    let again = |action| s.can_power.then(|| button("Try again", action, true));
     let (title, line, again) = match power.status {
         WidgetPowerStatus::Waking => ("Waking…", trying, None),
         WidgetPowerStatus::Sleeping => ("Going to sleep…", trying, None),
-        WidgetPowerStatus::WakeUnreachable => {
-            ("Couldn't reach the DE1", far, again(WidgetAction::Wake))
+        WidgetPowerStatus::WakeUnreachable => ("Couldn't reach the DE1", far, wake(s)),
+        WidgetPowerStatus::SleepUnreachable => ("Couldn't reach the DE1", far, sleep(s)),
+        WidgetPowerStatus::NotWoken => ("Couldn't wake the DE1", why, wake(s)),
+        WidgetPowerStatus::NotAsleep => ("The DE1 didn't sleep", why, sleep(s)),
+        WidgetPowerStatus::SleepUnconfirmed => {
+            ("Sleep not confirmed", "the DE1 may still be on", sleep(s))
         }
-        WidgetPowerStatus::SleepUnreachable => {
-            ("Couldn't reach the DE1", far, again(WidgetAction::Sleep))
-        }
-        WidgetPowerStatus::NotWoken => ("Couldn't wake the DE1", why, again(WidgetAction::Wake)),
-        WidgetPowerStatus::NotAsleep => ("The DE1 didn't sleep", why, again(WidgetAction::Sleep)),
         WidgetPowerStatus::Busy => ("The DE1 is busy", "it wasn't put to sleep", None),
     };
     let mut view = simple(title, line, WidgetTone::Normal);
@@ -1682,7 +1688,39 @@ mod tests {
         };
         let v = view(&failed, NOW);
         assert_eq!(v.medium.title, "Couldn't reach the DE1");
-        assert_eq!(acts(&v.medium), [("Try again", WidgetAction::Wake)]);
+        assert_eq!(acts(&v.medium), [("Wake", WidgetAction::Wake)]);
+        // Each names what its tap does.
+        for (status, title, button) in [
+            (
+                WidgetPowerStatus::SleepUnreachable,
+                "Couldn't reach the DE1",
+                ("Sleep", WidgetAction::Sleep),
+            ),
+            (
+                WidgetPowerStatus::NotWoken,
+                "Couldn't wake the DE1",
+                ("Wake", WidgetAction::Wake),
+            ),
+            (
+                WidgetPowerStatus::NotAsleep,
+                "The DE1 didn't sleep",
+                ("Sleep", WidgetAction::Sleep),
+            ),
+            (
+                WidgetPowerStatus::SleepUnconfirmed,
+                "Sleep not confirmed",
+                ("Sleep", WidgetAction::Sleep),
+            ),
+        ] {
+            let s = WidgetSnapshot {
+                power: Some(asked(status, NOW)),
+                ..failed.clone()
+            };
+            let v = view(&s, NOW);
+            assert_eq!(v.medium.title, title);
+            assert_eq!(acts(&v.medium), [button], "{title}");
+            assert_eq!(acts(&v.large)[0], button, "{title}");
+        }
         assert_eq!(
             view(&failed, NOW + POWER_FAILED_MS).medium.title,
             "Not connected"
@@ -1712,6 +1750,30 @@ mod tests {
             ..failed
         };
         assert_eq!(widget_record(Some(&asking), next).unwrap().power, None);
+    }
+
+    /// Its minute passed while connected: a disconnect doesn't bring it back.
+    #[test]
+    fn a_failure_that_ran_out_while_connected_is_gone() {
+        let failed = WidgetSnapshot {
+            can_power: true,
+            power: Some(asked(WidgetPowerStatus::NotAsleep, NOW)),
+            ..idle()
+        };
+        for (after_ms, kept) in [
+            (POWER_FAILED_LIVE_MS - 1, true),
+            (POWER_FAILED_LIVE_MS, false),
+        ] {
+            let off = WidgetSnapshot {
+                captured_at_ms: NOW + after_ms,
+                connected: false,
+                state: None,
+                power: None,
+                ..failed.clone()
+            };
+            let off = widget_record(Some(&failed), off).expect("disconnected");
+            assert_eq!(off.power.is_some(), kept, "after {after_ms} ms");
+        }
     }
 
     #[test]

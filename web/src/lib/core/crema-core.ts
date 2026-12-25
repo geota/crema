@@ -13144,6 +13144,8 @@ export enum WidgetPowerStatus {
 	/** It didn't happen; [`WidgetPower::why`] says more. */
 	NotWoken = "notWoken",
 	NotAsleep = "notAsleep",
+	/** A Sleep went out, and the DE1 never said it sleeps. */
+	SleepUnconfirmed = "sleepUnconfirmed",
 	/** A Sleep found the DE1 doing something. */
 	Busy = "busy",
 }
