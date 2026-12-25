@@ -53,6 +53,14 @@ class ScaleButtonPillTest {
     ) = scaleButtonPill(a, model, kind, feedbackOn, saverVisible, nudged, seq = 1)
 
     @Test
+    fun `remotes hear only of a press that changed the machine`() {
+        val told = ButtonAction.entries.filter { tellsRemotes(press(ButtonOutcome.Done, "Words", action = it)) }
+        assertEquals(listOf(ButtonAction.StartStopShot, ButtonAction.StopRunning, ButtonAction.WakeSleep), told)
+        assertFalse(tellsRemotes(press(refused(ButtonRefusal.NotIdle), "Not now", action = ButtonAction.StartStopShot)))
+        assertFalse(tellsRemotes(press(ButtonOutcome.Unmapped, "Square does nothing yet", action = ButtonAction.Nothing)))
+    }
+
+    @Test
     fun `a done press shows the core's sentence for 2_5 s`() {
         val p = pill(press(ButtonOutcome.Done, "Tared"))!!
         assertEquals("Tared", p.title)

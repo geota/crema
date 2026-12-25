@@ -872,7 +872,7 @@ export class CremaApp {
 		});
 		this.ticker = new CoreTicker({
 			core,
-			apply: (out) => this.applyCoreOutput(out),
+			apply: (out) => this.applyTick(out),
 			now: () => performance.now(),
 			// A dose capture's time is wall time (#664): the core learns the
 			// offset with each tick.
@@ -1769,7 +1769,16 @@ export class CremaApp {
 		});
 	}
 
-	private applyCoreOutput(output: CoreOutput, ordered?: OrderedCompletion[]): void {
+	/** Fold a core tick's output. During a replay the replay's core ticks, and
+	 *  its writes aren't for the live devices (a replayed press on a sleeping
+	 *  DE1 turns the scale's display off a second later). */
+	private applyTick(output: CoreOutput): void {
+		this.applyCoreOutput(this.#replaying ? { ...output, commands: [] } : output);
+	}
+
+	/** `replayed`: the output of a replayed notification. It fills the screen
+	 *  but writes nothing, and a scale press in it gives no feedback of its own. */
+	private applyCoreOutput(output: CoreOutput, ordered?: OrderedCompletion[], replayed = false): void {
 		if (this.#recipeOutputs.has(output)) return;
 		if (this.localRecipe && !ordered && output.events.some((e) => e.type === 'ShotCompleted')) {
 			this.#recipeFailed = true;
@@ -2044,13 +2053,13 @@ export class CremaApp {
 					`Stop-at-weight off for this shot — the scale wasn't tared (${Math.round(event.content.weight_g)} g on it)`
 				);
 			}
-			if (event.type === 'ScaleButtonPressed') {
+			if (event.type === 'ScaleButtonPressed' && !replayed) {
 				getScaleButtonFeedback().pressed(event.content.button);
 				// A Decent Scale reports its buttons only after its first
 				// press: read the capabilities again until they say so.
 				if (this.state.current.scaleCapabilities?.buttons == null) void this.#reloadScaleCapabilities();
 			}
-			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content);
+			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content, replayed);
 			if (event.type === 'TareRefusedMidShot') {
 				// The core dropped a tare that landed mid-pour rather than
 				// obeying it (geota/crema#50) — otherwise the Tare control just
@@ -3772,13 +3781,13 @@ export class CremaApp {
 	 * the pill, the rail pulse and, for a stop, the chart mark. The activity
 	 * log line is the `ui-state` fold's.
 	 */
-	#onScaleButtonAction(content: ButtonActionEvent): void {
+	#onScaleButtonAction(content: ButtonActionEvent, replayed: boolean): void {
 		const snap = this.state.current;
 		const last = snap.shotTelemetry.at(-1);
 		getScaleButtonFeedback().action(content, {
 			model: snap.scaleModel,
 			layout: snap.scaleCapabilities?.buttons,
-			showPill: getSettingsStore().current.showButtonFeedback !== false,
+			showPill: !replayed && getSettingsStore().current.showButtonFeedback !== false,
 			shotInProgress: snap.shotInProgress,
 			shotElapsedSec: last ? last.elapsed / 1000 : null,
 			onSetUp: () => void goto(`${devicesHref('scale')}#scale-buttons`),
@@ -4348,7 +4357,7 @@ export class CremaApp {
 				void this.core.onTick(now).catch(() => {}).finally(() => { this.#localTickPending = false; });
 				return;
 			}
-			void this.core.onTick(now).then((out) => this.applyCoreOutput(out));
+			void this.core.onTick(now).then((out) => this.applyTick(out));
 			// Feed the live session chart (display-only; the core records
 			// the series that gets saved).
 			const snap = this.state.current;
@@ -4671,7 +4680,7 @@ export class CremaApp {
 	 */
 	private readonly wake = new WakeTimer(
 		() => performance.now(),
-		(now) => void this.core.onTick(now).then((out) => this.applyCoreOutput(out))
+		(now) => void this.core.onTick(now).then((out) => this.applyTick(out))
 	);
 
 	/** The pending {@link startShot}, settled by the core's `ShotStartEnded`. */
@@ -4948,6 +4957,9 @@ export class CremaApp {
 	 * pace. Progress and outcome are exposed on `state.current.replay`;
 	 * {@link cancelReplay} stops it.
 	 *
+	 * The replay's writes are dropped, so a scale press in the capture doesn't
+	 * act on a connected scale (#700).
+	 *
 	 * Only one replay runs at a time — a second call while one is in progress is
 	 * ignored. The replay does not interact with any live BLE connection: it
 	 * resets the core, so a connected device's session would be discarded — it
@@ -5020,7 +5032,7 @@ export class CremaApp {
 				fileName: file.name,
 				speed: opts.speed,
 				clearedReadout: CLEARED_DE1_READOUT,
-				applyOutput: (output) => this.applyCoreOutput(output),
+				applyOutput: (output) => this.applyCoreOutput({ ...output, commands: [] }, undefined, true),
 				setShotSelections: (selections) => this.core.setShotSelections(selections),
 				patch: (snapshot) => this.state.patch(snapshot),
 				setActiveShot: (data) => getActiveShotStore().set(data),

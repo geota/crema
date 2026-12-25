@@ -1498,6 +1498,9 @@
 				<p class="pshot-more">
 					Peak weight {peakWeightM.value} {peakWeightM.unit} · Ratio {ratioLabel(shot)} · {sampleCountOf(shot) ?? '—'} samples
 				</p>
+				{#if full?.stopByScaleButton ?? saved.stopByScaleButton}
+					<p class="pshot-more" data-testid="scale-stop">Stopped with the scale button</p>
+				{/if}
 				{#if pourAverageLine}
 					<p class="pshot-more" data-testid="pour-averages">Pour average {pourAverageLine}</p>
 				{/if}
@@ -1943,6 +1946,10 @@
 			<div class="hi-metric-v">{sampleCountOf(shot) ?? '—'}</div>
 		</div>
 	</div>
+	{#if full?.stopByScaleButton ?? saved.stopByScaleButton}
+		<!-- As the live Last shot card says it (#700). -->
+		<p class="hi-pour-avg" data-testid="scale-stop">Stopped with the scale button</p>
+	{/if}
 	{#if pourAverageLine}
 		<!-- The pour's averages (#299), beside the peaks above. -->
 		<p class="hi-pour-avg" data-testid="pour-averages">Pour average {pourAverageLine}</p>

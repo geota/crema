@@ -71,6 +71,7 @@ import coffee.crema.history.ShotMeta
 import coffee.crema.history.StoredShot
 import androidx.compose.ui.platform.testTag
 import coffee.crema.history.estimateModelLine
+import coffee.crema.history.scaleStopLine
 import coffee.crema.history.shownEstimateG
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.joined
@@ -1667,6 +1668,14 @@ private fun ShotDetail(
             }
             MetricCard("Ratio", shotRatio(shot) ?: "—", null, Modifier.weight(1f), isText = true)
             MetricCard("Samples", shot.summary.sampleCount?.let { "$it" } ?: "—", null, Modifier.weight(1f))
+        }
+        shot.scaleStopLine()?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("scale-stop"),
+            )
         }
         // The pour's averages (#299), beside the peaks; nothing without a pour.
         pourAverageLine(pourAverages, pressureUnit, tempUnit)?.let {

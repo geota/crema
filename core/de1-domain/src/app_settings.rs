@@ -686,6 +686,25 @@ mod tests {
         assert_eq!(back.scale_buttons, with.scale_buttons);
     }
 
+    /// #700: one action a newer build added must not drop the other buttons.
+    #[test]
+    fn an_unknown_button_action_keeps_the_rest_of_the_map() {
+        let s = sanitize_common_settings(&serde_json::json!({
+            "scaleButtons": [
+                {"model": "Skale II", "button": 1, "action": "openGarage"},
+                {"model": "Skale II", "button": 2, "action": "startStopShot"},
+            ]
+        }));
+        let actions: Vec<_> = s.scale_buttons.iter().map(|e| e.action).collect();
+        assert_eq!(
+            actions,
+            [
+                crate::ButtonAction::Nothing,
+                crate::ButtonAction::StartStopShot
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
