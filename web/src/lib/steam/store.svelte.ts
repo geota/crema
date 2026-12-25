@@ -84,6 +84,14 @@ export class SteamMilkStore {
 		}
 	}
 
+	/** A tap changed the recipe run: which Steam step is next, if any. */
+	async runChanged(): Promise<void> {
+		const host = this.#host;
+		if (!host || host.replaying()) return;
+		const { step } = await host.core.steamFromMilkView();
+		if (this.view && JSON.stringify(step) !== JSON.stringify(this.view.step)) this.view = { ...this.view, step };
+	}
+
 	async #refresh(): Promise<void> {
 		const core = this.#host?.core;
 		const points = (await core?.steamCalibrationPoints().catch(() => null))?.points;
