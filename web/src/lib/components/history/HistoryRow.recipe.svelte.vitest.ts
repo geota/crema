@@ -83,7 +83,8 @@ it("a recipe's shot: its name and tags, the parts line, and the profile under th
 	expect(wide.querySelector('.hi-row-parts')?.textContent).toBe('+ milk 152 g · 33 s');
 	expect(wide.querySelector('.hi-row-bean')?.textContent).toBe('Guji · Adaptive v2 · 7 s');
 	expect(wide.querySelector('.warn')?.textContent).toBe('partial');
-	// The recipe's mark in place of the curve, as drawn.
+	// The recipe's icon in place of the curve, as drawn: this one has none of its own, so a cup.
+	for (const r of [phone, wide]) expect(r.querySelector('.recipe-icon')?.getAttribute('data-icon')).toBe('plain');
 	expect(wide.querySelector('.is-mark')).not.toBeNull();
 	expect(phone.querySelector('.is-mark')).not.toBeNull();
 });
@@ -91,6 +92,7 @@ it("a recipe's shot: its name and tags, the parts line, and the profile under th
 it('a run with no shot says so, with its time in place of the figures', () => {
 	const { phone, wide } = render(row({ run: RUN, runOnly: true, brewMethod: null, recipeName: 'Tea', metadata: {} } as Partial<Row>), {
 		name: 'Tea',
+		icon: 'tea',
 		tags: [],
 		parts: 'water 250 g at 85 °C · steep 3:00',
 		note: 'A recipe run · no shot',
@@ -98,6 +100,7 @@ it('a run with no shot says so, with its time in place of the figures', () => {
 	});
 	for (const r of [phone, wide]) {
 		expect(r.textContent).toContain('A recipe run · no shot');
+		expect(r.querySelector('.recipe-icon')?.getAttribute('data-icon')).toBe('tea');
 		expect(r.textContent).toContain('3 min 40 s');
 		expect(r.textContent).not.toContain('—');
 		expect(r.textContent).not.toMatch(/yield|ratio/);
