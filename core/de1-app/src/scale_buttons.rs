@@ -325,7 +325,7 @@ impl CremaCore {
     }
 
     /// A guided brew session is running or paused.
-    fn brew_session_live(&self) -> bool {
+    pub(crate) fn brew_session_live(&self) -> bool {
         self.user_session
             .recipe_run
             .as_ref()
