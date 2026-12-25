@@ -117,10 +117,7 @@ class DialInVmTest {
         val before = vm.ui.value.profiles.first { it.id != target.id }.id
         vm.setActiveProfile(before)
         VmHarness.idle()
-        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"ShotStarted"}],"commands":[]}""")
-        VmHarness.drainCoreLane(vm)
-        VmHarness.idle()
-        assertTrue(vm.ui.value.shotInProgress)
+        VmHarness.startShot(vm)
 
         vm.startFromShot("shot-1")
         VmHarness.idle()

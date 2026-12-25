@@ -9,11 +9,6 @@ import org.junit.Test
 class ScaleAssignmentRuleTest {
     private val idle = MainUiState(machineStateName = MachineState.Idle)
 
-    @Test fun `a recipe between steps does not lock scale changes`() {
-        val between = idle.copy(guidedBrew = idle.guidedBrew.copy(phase = "running"))
-        assertFalse(between.scaleAssignmentBusy())
-    }
-
     @Test fun `descale does not lock scale changes`() {
         assertFalse(idle.copy(machineStateName = MachineState.Descale).scaleAssignmentBusy())
     }

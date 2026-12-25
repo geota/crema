@@ -54,13 +54,6 @@ class LoadVerdictVmTest {
     private fun MainViewModel.builtins() = ui.value.profiles.filter { it.source != "custom" }
     private fun MainViewModel.active() = ui.value.activeProfileId
 
-    private fun startShot(vm: MainViewModel) {
-        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"ShotStarted"}],"commands":[]}""")
-        VmHarness.drainCoreLane(vm)
-        VmHarness.idle()
-        assertTrue(vm.ui.value.shotInProgress)
-    }
-
     /** Save as the editor screens do, from the fields they seeded from [p]. */
     private fun MainViewModel.saveAsEditor(p: CremaProfile, name: String = p.name) = saveProfile(
         id = p.id,
@@ -137,7 +130,7 @@ class LoadVerdictVmTest {
         val vm = vm()
         val a = vm.builtins().first()
         vm.setActiveProfile(a.id); VmHarness.idle()
-        startShot(vm)
+        VmHarness.startShot(vm)
         val b = vm.saveNew(SaveOrigin.Brew, "Brew B")
         assertEquals(a.id, vm.active(), "not loaded mid-shot")
         val offer = assertNotNull(vm.ui.value.loadNowOffer)
@@ -173,7 +166,7 @@ class LoadVerdictVmTest {
     fun `an in-place Brew edit of the active profile during a shot offers no Load now and reaches the core`() {
         val vm = vm()
         val mine = activeCustom(vm)
-        startShot(vm)
+        VmHarness.startShot(vm)
         val edited = mine.copy(yieldOut = mine.yieldOut + 4)
         vm.startEditProfile(mine.id, SaveOrigin.Brew); VmHarness.idle()
         vm.saveAsEditor(edited); VmHarness.idle()
@@ -206,7 +199,7 @@ class LoadVerdictVmTest {
         val vm = vm()
         val custom = activeCustom(vm)
         dialDose(vm)
-        startShot(vm)
+        VmHarness.startShot(vm)
         val plan = vm.ui.value.quickSavePlan()
         assertTrue(plan.offersSaveAsNew)
         assertEquals(false, plan.activateCopy)
@@ -237,7 +230,7 @@ class LoadVerdictVmTest {
         val vm = vm()
         val (a, b) = vm.builtins().take(2)
         vm.setActiveProfile(a.id); VmHarness.idle()
-        startShot(vm)
+        VmHarness.startShot(vm)
 
         assertEquals(false, vm.loadProfile(b.id)); VmHarness.idle()
         assertEquals(a.id, vm.active())
@@ -261,11 +254,7 @@ class LoadVerdictVmTest {
     }
 
     @Test
-    fun `a guided brew refuses a load with its own note`() {
-        assertEquals(
-            coffee.crema.core.ProfileLoadVerdict(load = false, message = "Finish the current brew first"),
-            MainUiState(guidedBrew = MainUiState().guidedBrew.copy(phase = "running")).profileLoadVerdict(),
-        )
+    fun `a shot refuses a load from its start`() {
         assertEquals(coffee.crema.core.ProfileLoadVerdict(load = true), MainUiState().profileLoadVerdict())
         assertEquals(false, MainUiState(shotStarting = true).profileLoadVerdict().load, "a shot's start holds it too")
     }

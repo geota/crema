@@ -101,6 +101,12 @@ that issue and in #965, #1015 and #1017.
   and more than 5 g measured into a tared container. The hub still stops the shot
   by weight (#1420).
 
+## Scale buttons
+
+- **A scale that sends a short and a long press for one hold** would act twice:
+  Start / stop shot would start a shot and cancel it. No scale is known to do
+  this (#1446).
+
 ## Steam
 
 - **Steam pressed at the machine just after its time changed** can run with the

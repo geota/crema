@@ -58,7 +58,6 @@ class BrewSaveVmTest {
     /** Brew with "Example latte" armed: a shot to 45 g, then 40 s of steam. */
     private fun armed(role: String? = null): MainViewModel {
         role?.let { VmHarness.persistRole(it) }
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

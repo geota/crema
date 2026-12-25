@@ -191,7 +191,7 @@ internal class RecipeCaptureFifo(
             if (head.id == core.recipePendingHeadId()) return done
             val receipt = deliverHead(cut, head, unownedFor)
             inbox.remove(head.id)
-            delivered(receipt)
+            delivered(receipt.copy(completion = completionOf(head)))
             done++
         }
     }
@@ -239,6 +239,10 @@ internal class RecipeCaptureFifo(
         } else handle?.close()
         return receipt
     }
+
+    /** The shell's own id for the shot [entry] is from (its row has the core's), or null. */
+    private fun completionOf(entry: RecipeCaptureInbox.Entry): String? =
+        if (entry.kind != "shot" && entry.kind != "unowned") null else runCatching { contextOf(entry).id }.getOrNull()
 
     private fun contextOf(entry: RecipeCaptureInbox.Entry): ShotCaptureContext = json.decodeFromString(
         ShotCaptureContext.serializer(), Json.parseToJsonElement(entry.core).jsonObject.getValue("ctx").toString())

@@ -73,8 +73,6 @@ internal fun LibrarySectionChips(section: LibrarySection, onNav: (String) -> Uni
 internal fun RecipeMigrationNotice(
     count: Int?,
     onDismiss: () -> Unit,
-    /** The recipe boot: the runner's changes are listed too. */
-    recipeBoot: Boolean,
     modifier: Modifier = Modifier,
 ) {
     if (count == null) return
@@ -112,10 +110,8 @@ internal fun RecipeMigrationNotice(
                 add("The Profiles page is now the Library, with your recipes first.")
                 add("\"Manual recipes\" in Brew's picker is now the Recipes section, at the top.")
                 add("Every recipe, its numbers and its default come with it; nothing was removed.")
-                if (recipeBoot) {
-                    add("An armed brew no longer locks the picker; a running one still does.")
-                    add("Done records the brew and arms the next cup.")
-                }
+                add("An armed brew no longer locks the picker; a running one still does.")
+                add("Done records the brew and arms the next cup.")
             }
             Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 lines.forEach { line ->
