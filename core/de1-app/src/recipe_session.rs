@@ -7,6 +7,7 @@ use std::time::Duration;
 mod brew_save;
 mod capture_wire;
 mod cup_dose;
+pub(crate) use cup_dose::PickedBrew;
 #[cfg(test)]
 mod cup_dose_tests;
 mod origins;
@@ -699,12 +700,7 @@ impl CremaCore {
 
     /// The run begins: the cup's unspent dose reading is its own.
     pub(crate) fn recipe_take_dose_reading(&mut self) {
-        self.user_session.recipe_reading_seq = self
-            .user_session
-            .cup
-            .dose_reading
-            .filter(|r| !r.spent)
-            .map(|r| r.seq);
+        self.user_session.recipe_reading_seq = self.run_reading_seq();
     }
 
     pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {

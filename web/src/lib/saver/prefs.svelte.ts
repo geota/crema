@@ -1,8 +1,8 @@
 /**
  * The screensaver's appearance on this display (SS3, #841): background,
  * slideshow, night hours, overlays and corner. Android's `SaverPrefs`
- * (`saver/appearance.json` in `noBackupFilesDir`): device-local, never in a
- * backup (D1), and not relayed. "Screensaver after" and "Wake machine with
+ * (`saver/appearance.json` in `noBackupFilesDir`): device-local and not
+ * relayed, and of it only the headlines are in a backup (`feeds.svelte.ts`). "Screensaver after" and "Wake machine with
  * screensaver" are settings (`#lib/settings`), as on Android.
  */
 import type { SaverPlace } from '#lib/core/crema-core.js';
@@ -10,6 +10,18 @@ import { readStore, writeStore } from '#lib/utils/storage.js';
 
 export type SaverBackground = 'clock' | 'photos' | 'black';
 export type SaverCorner = 'bottomLeft' | 'bottomRight' | 'topLeft' | 'topRight';
+
+/**
+ * A feed the person added (#1368). `url` can hold a secret token: it is in
+ * this store and in backups, and never goes into a log, a notice or the page,
+ * which name the feed or its `host`. `key` is what its reading is filed under.
+ */
+export interface SaverFeed {
+	readonly key: string;
+	readonly url: string;
+	readonly host: string;
+	readonly name: string;
+}
 
 export interface SaverPrefs {
 	readonly background: SaverBackground;
@@ -30,6 +42,12 @@ export interface SaverPrefs {
 	/** Off without a place, so nothing is asked before one is chosen (#1368). */
 	readonly weatherOn: boolean;
 	readonly weatherPlace: SaverPlace | null;
+	readonly headlinesOn: boolean;
+	/** Wikipedia's own switch, under `headlinesOn`. */
+	readonly wikipediaOn: boolean;
+	/** Headlines at a time, 1 to 3. */
+	readonly headlinesAtOnce: number;
+	readonly feeds: readonly SaverFeed[];
 	readonly corner: SaverCorner;
 }
 
@@ -51,6 +69,10 @@ export const DEFAULT_SAVER_PREFS: SaverPrefs = Object.freeze({
 	lastShotOn: false,
 	weatherOn: false,
 	weatherPlace: null,
+	headlinesOn: false,
+	wikipediaOn: true,
+	headlinesAtOnce: 1,
+	feeds: [],
 	corner: 'bottomLeft'
 });
 
@@ -71,6 +93,13 @@ function placeOf(v: unknown): SaverPlace | null {
 	const within = (n: unknown, max: number): n is number => typeof n === 'number' && Math.abs(n) <= max;
 	if (typeof name !== 'string' || typeof label !== 'string' || !within(latitude, 90) || !within(longitude, 180)) return null;
 	return { name, label, latitude, longitude };
+}
+
+function feedOf(v: unknown): SaverFeed | null {
+	if (v === null || typeof v !== 'object') return null;
+	const { key, url, host, name } = v as Record<string, unknown>;
+	if (typeof key !== 'string' || typeof url !== 'string' || typeof host !== 'string' || typeof name !== 'string') return null;
+	return url.startsWith('https://') ? { key, url, host, name } : null;
 }
 
 /** Any stored value, read field by field; anything unknown is the default
@@ -97,6 +126,10 @@ export function saverPrefsOf(raw: unknown): SaverPrefs {
 		lastShotOn: bool(r.lastShotOn, d.lastShotOn),
 		weatherOn: weatherPlace !== null && bool(r.weatherOn, d.weatherOn),
 		weatherPlace,
+		headlinesOn: bool(r.headlinesOn, d.headlinesOn),
+		wikipediaOn: bool(r.wikipediaOn, d.wikipediaOn),
+		headlinesAtOnce: Number.isInteger(r.headlinesAtOnce) ? Math.min(3, Math.max(1, r.headlinesAtOnce as number)) : d.headlinesAtOnce,
+		feeds: Array.isArray(r.feeds) ? r.feeds.map(feedOf).filter((f) => f !== null) : d.feeds,
 		corner: CORNERS.includes(r.corner as SaverCorner) ? (r.corner as SaverCorner) : d.corner
 	};
 }
@@ -110,11 +143,11 @@ export class SaverPrefsStore {
 		this.current = saverPrefsOf(read.kind === 'loaded' ? read.value : null);
 	}
 
-	/** Change some fields and save. */
-	update(change: Partial<SaverPrefs>): void {
+	/** Change some fields and save. Whether they were stored. */
+	update(change: Partial<SaverPrefs>): boolean {
 		const next = saverPrefsOf({ ...this.current, ...change });
 		this.current = next;
-		writeStore(SAVER_PREFS_KEY, next);
+		return writeStore(SAVER_PREFS_KEY, next) === 'ok';
 	}
 }
 

@@ -8,6 +8,7 @@ import coffee.crema.core.SaverFeedReading
 import coffee.crema.core.SaverPlace
 import coffee.crema.core.SaverWeather
 import coffee.crema.core.saverFeedsMax
+import coffee.crema.core.saverWikipediaKey
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.StoreHealth
 import coffee.crema.persist.StoreLock
@@ -137,7 +138,7 @@ internal data class SaverLibraryUi(
 
     /** The reads whose headlines may show, Wikipedia first. */
     fun shownReadings(): List<SaverFeedReading> = if (!prefs.headlinesOn) emptyList() else
-        (listOfNotNull(WIKIPEDIA_KEY.takeIf { prefs.wikipediaOn }) + prefs.feeds.map { it.key }).mapNotNull(headlines::get)
+        (listOfNotNull(saverWikipediaKey().takeIf { prefs.wikipediaOn }) + prefs.feeds.map { it.key }).mapNotNull(headlines::get)
 
     fun photos(): Set<SaverPhoto> = ((folder as? FolderListing.Ready)?.photos.orEmpty() + copies).toSet()
 
@@ -234,7 +235,7 @@ internal class SaverController(
             if (!replace && old.headlinesForBackup() != null) return@withLock true
             val next = old.withHeadlinesFrom(backup, feedSource::link)
             try { savePrefs(next) } catch (e: CancellationException) { throw e } catch (_: Exception) { return@withLock false }
-            val kept = next.feeds.mapTo(mutableSetOf(WIKIPEDIA_KEY)) { it.key }
+            val kept = next.feeds.mapTo(mutableSetOf(saverWikipediaKey())) { it.key }
             _state.update { it.copy(prefs = next, feedProblems = it.feedProblems.filterKeys(kept::contains)) }
             keepHeadlines(read.filterKeys(kept::contains))
             true
@@ -434,7 +435,7 @@ internal class SaverController(
             val due = when (what) {
                 is SaverFetch.Weather -> saverWeatherDueMs(_state.value.weather, what.place, now())
                 is SaverFetch.Feed -> saverFeedDueMs(_state.value.headlines[what.feed.key]?.atUnixMs, now())
-                SaverFetch.Wikipedia -> saverFeedDueMs(_state.value.headlines[WIKIPEDIA_KEY]?.atUnixMs, now())
+                SaverFetch.Wikipedia -> saverFeedDueMs(_state.value.headlines[saverWikipediaKey()]?.atUnixMs, now())
             }
             // The last try counts too: it may have failed, or been cut short by a touch.
             val sinceTried = tried[what]?.let { now() - it }?.takeIf { it >= 0 }
@@ -444,8 +445,8 @@ internal class SaverController(
             when (what) {
                 is SaverFetch.Weather -> weatherSource.weather(what.place, now)?.let { reading -> keep(what) { keepWeather(reading) } }
                 is SaverFetch.Feed -> keepFeed(what, what.feed.key, feedSource.feed(what.feed.url, what.feed.host)) { what.feed.reading(it) }
-                SaverFetch.Wikipedia -> keepFeed(what, WIKIPEDIA_KEY, feedSource.wikipedia(now())) {
-                    SaverFeedReading(WIKIPEDIA_KEY, it.name, it.titles, now())
+                SaverFetch.Wikipedia -> keepFeed(what, saverWikipediaKey(), feedSource.wikipedia(now())) {
+                    SaverFeedReading(saverWikipediaKey(), it.name, it.titles, now())
                 }
             }
         }

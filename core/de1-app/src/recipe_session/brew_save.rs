@@ -30,7 +30,7 @@ impl CremaCore {
             .and_then(|p| {
                 // Weighed beans are this cup's only, and so is the typed dose
                 // a weigh leaves behind when its time is up.
-                let typed = cup.changes.dose.filter(|_| self.cup_brew_dose().is_none());
+                let typed = cup.changes.dose.filter(|_| self.cup_weigh_dose().is_none());
                 Some(ShotOneOffs {
                     step_id: &p.step_id,
                     changes: CupChanges {
