@@ -306,7 +306,9 @@
 				<strong>Feeds you add</strong> are read directly from the site you
 				give, when you check the link and at each refresh. The site sees your
 				IP address, the app's name and the link itself. The link is kept on
-				your device and in the backups you make.
+				your device and in the backups you make. A headline's own page is
+				never read by Crema: it opens in your browser when you tap it in
+				Recent headlines.
 			</li>
 		</ul>
 		<p>

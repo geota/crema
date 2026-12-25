@@ -381,9 +381,9 @@ class RecipeRunVmTest {
         assertFalse(saver(), "nor while paused, nor the idle clock")
 
         VmHarness.advance(25 * 60_000)
-        VmHarness.idle()
-        assertFalse(VmHarness.ownState(vm).runHoldsSaver(), "20 minutes with no progress ended it")
-        assertTrue(saver(), "and the idle clock shows it")
+        // The timeout's tick is the core's to answer, on its own thread.
+        VmHarness.advanceUntil("20 minutes with no progress to end it") { !VmHarness.ownState(vm).runHoldsSaver() }
+        VmHarness.advanceUntil("the idle clock to show it", stepMs = 1_000) { saver() }
     }
 
     // ── The scale a run weighs on (#877) ─────────────────────────────────
