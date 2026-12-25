@@ -23,8 +23,8 @@
 use std::sync::LazyLock;
 
 use de1_domain::{
-    CupChanges, CupField, HOT_WATER_FIRMWARE, QuickControlBounds, StepRange, grind_number,
-    hot_water_bounds, profile_bounds::MAX_TEMPERATURE_C, quick_control_bounds,
+    CupChanges, CupField, HOT_WATER_FIRMWARE, QuickControlBounds, ScaleRole, StepRange,
+    grind_number, hot_water_bounds, profile_bounds::MAX_TEMPERATURE_C, quick_control_bounds,
 };
 
 use crate::jvm;
@@ -68,6 +68,15 @@ pub enum RelayCommand {
     /// Tare the hub's dose scale (#667): its core's `tare_dose_scale`, the
     /// same writes as its own Dose-card Tare.
     TareDoseScale,
+    /// Pick the container on one of the hub's scales, or none (#677). The
+    /// hub's core decides (`CremaCore::hub_pick_container`), and nothing is
+    /// sent to the scale.
+    PickContainer {
+        /// The scale it is on.
+        role: ScaleRole,
+        /// One of the hub's containers; `None` for no container.
+        id: Option<String>,
+    },
     /// Select the active profile.
     SetActiveProfile {
         /// The profile id.
@@ -273,6 +282,7 @@ const WAKE: &str = "wake";
 const CANCEL_MAINTENANCE: &str = "cancelMaintenance";
 const TARE_SCALE: &str = "tareScale";
 const TARE_DOSE_SCALE: &str = "tareDoseScale";
+const PICK_CONTAINER: &str = "pickContainer";
 const SET_ACTIVE_PROFILE: &str = "setActiveProfile";
 const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
 const RECIPE_STEP: &str = "recipeStep";
@@ -297,13 +307,14 @@ const SAVE_AS_NEW: &str = "new:";
 const SAVE_TO_PROFILE: &str = "profile";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 19] = [
+pub const METHODS: [&str; 20] = [
     START_SHOT,
     MACHINE_STATE,
     WAKE,
     CANCEL_MAINTENANCE,
     TARE_SCALE,
     TARE_DOSE_SCALE,
+    PICK_CONTAINER,
     SET_ACTIVE_PROFILE,
     SET_ACTIVE_RECIPE,
     RECIPE_STEP,
@@ -390,6 +401,15 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
         RelayCommand::CancelMaintenance => wire(CANCEL_MAINTENANCE, ""),
         RelayCommand::TareScale => wire(TARE_SCALE, ""),
         RelayCommand::TareDoseScale => wire(TARE_DOSE_SCALE, ""),
+        // `<cup|dose>,<id>`; no container travels as an empty id.
+        RelayCommand::PickContainer { role, id } => wire(
+            PICK_CONTAINER,
+            format!(
+                "{}{TAP_FIELD}{}",
+                role_name(*role),
+                id.as_deref().unwrap_or_default()
+            ),
+        ),
         RelayCommand::SetActiveProfile { id } => wire(SET_ACTIVE_PROFILE, id.as_str()),
         RelayCommand::SetActiveRecipe { id } => wire(SET_ACTIVE_RECIPE, id.as_str()),
         // `<run>,<step>,<action>,<tapped ms>`.
@@ -491,6 +511,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         CANCEL_MAINTENANCE => no_args(RelayCommand::CancelMaintenance),
         TARE_SCALE => no_args(RelayCommand::TareScale),
         TARE_DOSE_SCALE => no_args(RelayCommand::TareDoseScale),
+        PICK_CONTAINER => pick_container(args),
         RESET_CUP => reset_cup(args),
         MACHINE_STATE => machine_state(args),
         SET_ACTIVE_PROFILE => Some(RelayCommand::SetActiveProfile {
@@ -526,6 +547,7 @@ fn parse_refusal(method: &str, args: &str) -> String {
         MACHINE_STATE => format!("machine state not relayable: {}", jvm::take_utf16(args, 32)),
         SET_STOP_ON_WEIGHT | SET_AUTO_TARE => format!("{method} needs true or false"),
         ADJUST_CUP => "adjustCup needs this cup's changes as JSON".to_owned(),
+        PICK_CONTAINER => "pickContainer takes <cup|dose>,<container id or nothing>".to_owned(),
         RESET_CUP => "resetCup takes nothing or a cup value".to_owned(),
         RECIPE_STEP => "recipeStep takes <run>,<step>,<action>,<tapped ms>".to_owned(),
         END_RECIPE => "endRecipe takes <run>,<step>,<tapped ms>".to_owned(),
@@ -536,6 +558,26 @@ fn parse_refusal(method: &str, args: &str) -> String {
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
     }
+}
+
+/// A scale's wire name.
+fn role_name(role: ScaleRole) -> &'static str {
+    match role {
+        ScaleRole::Dose => "dose",
+        _ => "cup",
+    }
+}
+
+/// `<cup|dose>,<id>`, the id empty for no container.
+fn pick_container(args: &str) -> Option<RelayCommand> {
+    let (role, id) = args.split_once(TAP_FIELD)?;
+    let role = [ScaleRole::Cup, ScaleRole::Dose]
+        .into_iter()
+        .find(|r| role_name(*r) == role)?;
+    Some(RelayCommand::PickContainer {
+        role,
+        id: (!id.is_empty()).then(|| id.to_owned()),
+    })
 }
 
 /// `<run>,<step>,<action>,<tapped ms>`.
@@ -706,7 +748,9 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::RecipeStep { tap, .. }
         | RelayCommand::EndRecipe { tap }
         | RelayCommand::SetSteamStep { tap, .. } => tap_refusal(tap),
-        RelayCommand::SetActiveBean { id } => id.as_deref().and_then(id_refusal),
+        RelayCommand::SetActiveBean { id } | RelayCommand::PickContainer { id, .. } => {
+            id.as_deref().and_then(id_refusal)
+        }
         RelayCommand::SetActiveGrinder { id: None, .. } => None,
         RelayCommand::SetActiveGrinder {
             id: Some(id),

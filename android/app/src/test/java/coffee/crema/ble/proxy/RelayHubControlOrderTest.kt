@@ -76,6 +76,40 @@ class RelayHubControlOrderTest {
         assertEquals(false, overlapped, "two controls of one session ran at once")
     }
 
+    /** A recipe tap or a container pick waiting behind another control when its
+     *  remote goes doesn't run after it; an edit still does. */
+    @Test
+    fun `what a gone remote's screen showed is not acted on`() = runBlocking {
+        val handled = CopyOnWriteArrayList<String>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val hub = hub { method, _, _, _ ->
+            handled += method
+            if (method == "tareScale") release.await()
+            Result.success(null)
+        }
+        val io = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val (client, server) = InMemoryFrameLink.pair()
+            val served = io.launch { hub.serve(server, TEST_PEER) }
+            val rx = CopyOnWriteArrayList<Frame>()
+            io.launch { client.incoming().collect { rx += it } }
+            awaitWelcome(rx)
+            client.send(Frame.Control(1, "tareScale", ""))
+            withTimeout(5_000) { while (handled.isEmpty()) delay(5) }
+            client.send(Frame.Control(2, "pickContainer", "cup,container:a"))
+            client.send(Frame.Control(3, "recipeStep", "run:r,s_a,next,1"))
+            client.send(Frame.Control(4, "setQcGrind", "9.5"))
+            delay(100)
+            client.close()
+            delay(100)
+            release.complete(Unit)
+            withTimeout(5_000) { served.join() }
+            assertEquals(listOf("tareScale", "setQcGrind"), handled.toList())
+        } finally {
+            io.cancel()
+        }
+    }
+
     /** AC-21, the ordering case (spec §7.3): a hub that applies a relayed
      *  edit pushes its new snapshot before it answers, so a remote never sees
      *  its edit accepted while it still holds the old value. */

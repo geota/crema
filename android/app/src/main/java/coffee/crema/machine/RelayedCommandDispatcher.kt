@@ -56,13 +56,15 @@ class RelayedCommandDispatcher(
                 return recipe(method, origin) { machine.tapRecipe(cmd) }
             is MachineCommand.QuickSave ->
                 return recipe(method, origin) { machine.quickSave(cmd) }
+            is MachineCommand.PickContainer ->
+                return recipe(method, origin) { machine.pickContainer(cmd) }
             else -> Unit
         }
         return order.withLock { withContext(lane) { run(method, cmd, origin, tappedMs) } }
     }
 
     /**
-     * A recipe pick, a tap on the run, or a Save ([ask]): asked of the core in its
+     * A recipe or container pick, a tap on the run, or a Save ([ask]): asked of the core in its
      * turn, and answered with what it said. Its change is written afterwards
      * (X66), so nothing here waits for the store; other peers' commands don't
      * wait for the answer either.
@@ -147,6 +149,8 @@ class RelayedCommandDispatcher(
         // Its own message reaches the hub's user; the snapshot shows the rest.
         is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe,
         is MachineCommand.SetSteamStep -> null
+        // The hub's readout shows it (L4-5).
+        is MachineCommand.PickContainer -> null
         is MachineCommand.Config -> null
     }
 }

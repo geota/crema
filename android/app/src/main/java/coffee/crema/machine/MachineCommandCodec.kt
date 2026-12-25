@@ -3,6 +3,8 @@ package coffee.crema.machine
 import coffee.crema.core.RelayCommand
 import coffee.crema.core.RelayDecoded
 import coffee.crema.core.RelayQcField
+import coffee.crema.core.RelayScaleRole
+import coffee.crema.core.ScaleRole
 import coffee.crema.core.relayCommandMethods
 import coffee.crema.core.relayCommandRefusal
 import coffee.crema.core.relayDecodeCommand
@@ -123,6 +125,7 @@ object MachineCommandCodec {
         MachineCommand.CancelMaintenance -> RelayCommand.CancelMaintenance
         MachineCommand.TareScale -> RelayCommand.TareScale
         MachineCommand.TareDoseScale -> RelayCommand.TareDoseScale
+        is MachineCommand.PickContainer -> RelayCommand.PickContainer(role.toRelay(), containerId?.wellFormed())
         is MachineCommand.SetActiveProfile -> RelayCommand.SetActiveProfile(id.wellFormed())
         is MachineCommand.SetActiveRecipe -> RelayCommand.SetActiveRecipe(id.wellFormed())
         is MachineCommand.RecipeStep -> RelayCommand.RecipeStep(run.wellFormed(), step.wellFormed(), action, tappedMs)
@@ -153,6 +156,7 @@ object MachineCommandCodec {
         RelayCommand.CancelMaintenance -> MachineCommand.CancelMaintenance
         RelayCommand.TareScale -> MachineCommand.TareScale
         RelayCommand.TareDoseScale -> MachineCommand.TareDoseScale
+        is RelayCommand.PickContainer -> MachineCommand.PickContainer(role.toScaleRole(), id)
         is RelayCommand.SetActiveProfile -> MachineCommand.SetActiveProfile(id)
         is RelayCommand.SetActiveRecipe -> MachineCommand.SetActiveRecipe(id)
         is RelayCommand.RecipeStep -> MachineCommand.RecipeStep(run, step, action, tappedMs)
@@ -167,6 +171,11 @@ object MachineCommandCodec {
         is RelayCommand.AdjustCup -> MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = dose, yield = yieldG, ratio = ratio, brewTemp = brewTemp, preinf = preinf))
         is RelayCommand.ResetCup -> MachineCommand.ResetCup(field?.toCup())
         is RelayCommand.QuickSave -> MachineCommand.QuickSave(copyName, asNew, toProfile)
+    }
+
+    private fun RelayScaleRole.toScaleRole(): ScaleRole = when (this) {
+        RelayScaleRole.CUP -> ScaleRole.Cup
+        RelayScaleRole.DOSE -> ScaleRole.Dose
     }
 
     private fun coffee.crema.core.CupField.toRelay(): coffee.crema.core.RelayCupField = when (this) {
@@ -204,4 +213,9 @@ object MachineCommandCodec {
         RelayQcField.FLUSH_TIME -> QcField.FLUSH_TIME
         RelayQcField.FLUSH_TEMP -> QcField.FLUSH_TEMP
     }
+}
+
+internal fun ScaleRole.toRelay(): RelayScaleRole = when (this) {
+    ScaleRole.Cup -> RelayScaleRole.CUP
+    ScaleRole.Dose -> RelayScaleRole.DOSE
 }

@@ -41,6 +41,7 @@ internal const val SAMPLE_PROFILE_ID = "019e5fb5-63b5-7333-a2ac-34b9f4f0e604"
 
 /** A grinder the primary owns (its library has it), so it can select it;
  *  the secondary owns a record of the same name. */
+internal const val SAMPLE_CONTAINER_ID = "container:0190a1b2-0000-7000-8000-000000000001"
 internal const val SAMPLE_GRINDER_ID = "grinder:niche-zero"
 internal const val SAMPLE_GRINDER_NAME = "Niche Zero"
 
@@ -63,6 +64,10 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     RelayedVerbSample("tareScale", "tareScale", "") { it.tareScale() },
     // #667: the hub's dose scale, tared from a remote.
     RelayedVerbSample("tareDoseScale", "tareDoseScale", "") { it.tareDoseScale() },
+    // #677: the container on one of the hub's scales, or none.
+    RelayedVerbSample("pickContainer", "pickContainer", "cup,$SAMPLE_CONTAINER_ID") { it.pickContainer(coffee.crema.core.ScaleRole.Cup, SAMPLE_CONTAINER_ID) },
+    RelayedVerbSample("pickContainer.dose", "pickContainer", "dose,$SAMPLE_CONTAINER_ID") { it.pickContainer(coffee.crema.core.ScaleRole.Dose, SAMPLE_CONTAINER_ID) },
+    RelayedVerbSample("pickContainer.none", "pickContainer", "cup,") { it.pickContainer(coffee.crema.core.ScaleRole.Cup, null) },
     // Session config (MachineCommand.Config): applied locally, reverted on refusal.
     RelayedVerbSample("setActiveProfile", "setActiveProfile", SAMPLE_PROFILE_ID) { it.setActiveProfile(SAMPLE_PROFILE_ID) },
     // #859: one of the hub's recipes. No screen sends it yet: the remote's

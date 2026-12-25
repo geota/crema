@@ -52,6 +52,7 @@ import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.TARE_THEN_WEIGH
 import coffee.crema.ui.cupScaleBusy
 import coffee.crema.ui.doseReadingG
+import coffee.crema.ui.picksVessels
 import coffee.crema.ui.vesselsHere
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.scaleAssignmentBusy
@@ -922,9 +923,9 @@ internal fun ScaleTabContent(
     // ── The container on each scale (#670) ──
     val vesselSheet = rememberVesselSheet(ui)
     val vesselActions = RowVesselActions(
-        onChip = if (!ui.vesselsHere) null else { role, vessel -> onVesselChip(vm, ui, role.core, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role.core) } },
+        onChip = if (!ui.picksVessels) null else { role, vessel -> onVesselChip(vm, ui, role.core, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role.core) } },
         onLedger = { role -> vesselSheet.open(VesselSheet.Kind.LEDGER, role.core) },
-        onPick = if (!ui.vesselsHere) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role.core) },
+        onPick = if (!ui.picksVessels) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role.core) },
         // The Tare button is as it was: the core decides.
         onTapWeight = { role -> if (role == ScaleRowRole.BREW && ui.cupScaleBusy) vm.sayTareRefused() else onTare(role) },
     )

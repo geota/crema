@@ -103,6 +103,14 @@ fn command() -> impl Strategy<Value = C> {
         )
             .prop_map(|(tap, set)| C::SetSteamStep { tap, set }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
+        (any::<bool>(), opt_text()).prop_map(|(dose, id)| C::PickContainer {
+            role: if dose {
+                de1_domain::ScaleRole::Dose
+            } else {
+                de1_domain::ScaleRole::Cup
+            },
+            id,
+        }),
         (opt_text(), opt_text()).prop_map(|(id, name)| C::SetActiveGrinder { id, name }),
         any::<bool>().prop_map(|on| C::SetStopOnWeight { on }),
         any::<bool>().prop_map(|on| C::SetAutoTare { on }),

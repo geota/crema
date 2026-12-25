@@ -2381,3 +2381,305 @@ fn a_tare_seen_landing_is_never_an_unseen_zero() {
         }
     }
 }
+
+// ── A remote's pick (#677) ──────────────────────────────────────────────────
+
+/// Both scales on a hub, with the glass, the dosing cup, one for
+/// either scale and a deleted mug.
+fn hub_with_scales(auto_tare: bool) -> CremaCore {
+    let mut mug = container("container:mug", 300.0, ContainerShape::Mug, None);
+    mug.deleted_at = Some(1);
+    let cup = container("container:cup", 42.6, ContainerShape::DoseCup, None);
+    let mut any = container("container:any", 410.0, ContainerShape::Mug, None);
+    any.usual_scale = de1_domain::UsualScale::Any;
+    let mut core = core_with(vec![glass(), jug(), cup, mug, any], auto_tare);
+    assert!(core.connect_dose_scale("BOOKOO_SC", &[]).is_some());
+    core
+}
+
+/// The glass on the cup scale and the DE1 in `state`, from 4.45 s.
+fn hub_in(state: [u8; 2], auto_tare: bool) -> CremaCore {
+    let mut core = hub_with_scales(auto_tare);
+    place(&mut core, 180.0, 0);
+    hold(&mut core, 180.0, 2_800, 4_400);
+    core.on_notification(Source::De1State, &[2, 0], 4_450);
+    core.on_notification(Source::De1State, &state, 4_500);
+    core
+}
+
+#[test]
+fn a_remotes_pick_is_refused_with_the_reason() {
+    use crate::relayed_vessel::{
+        PICK_REFUSED_HOT_WATER, PICK_REFUSED_NO_SCALE, PICK_REFUSED_OTHER_SCALE, PICK_REFUSED_SHOT,
+        PICK_REFUSED_UNKNOWN,
+    };
+    let (cup, dose) = (ScaleRole::Cup, ScaleRole::Dose);
+    let (jug, any) = (Some("container:jug"), Some("container:any"));
+    // A shot, from heating to pouring, and hot water: whatever the pick is.
+    for (state, why) in [
+        ([4, 1], PICK_REFUSED_SHOT),
+        ([4, 5], PICK_REFUSED_SHOT),
+        ([6, 5], PICK_REFUSED_HOT_WATER),
+    ] {
+        let mut core = hub_in(state, false);
+        for id in [jug, None, Some("container:glass"), Some("container:gone")] {
+            assert_eq!(core.hub_pick_container(cup, id, true), Err(why), "{id:?}");
+        }
+        assert_eq!(core.active_vessel(cup).as_deref(), Some("container:glass"));
+        // The dose scale is nobody's then.
+        assert!(core.hub_pick_container(dose, any, true).is_ok());
+    }
+    let mut core = hub_in([2, 0], false);
+    for role in [cup, dose] {
+        for id in [jug, None] {
+            assert_eq!(
+                core.hub_pick_container(role, id, false),
+                Err(PICK_REFUSED_NO_SCALE)
+            );
+        }
+        for id in ["container:gone", "container:mug", ""] {
+            assert_eq!(
+                core.hub_pick_container(role, Some(id), true),
+                Err(PICK_REFUSED_UNKNOWN)
+            );
+        }
+    }
+    // Only what the hub's own picker lists for that scale.
+    for (role, id) in [(cup, "container:cup"), (dose, "container:jug")] {
+        assert_eq!(
+            core.hub_pick_container(role, Some(id), true),
+            Err(PICK_REFUSED_OTHER_SCALE)
+        );
+    }
+    assert!(
+        core.hub_pick_container(dose, Some("container:cup"), true)
+            .is_ok()
+    );
+    assert_eq!(core.active_vessel(cup).as_deref(), Some("container:glass"));
+    // Else it is the hub's own pick.
+    let out = core.hub_pick_container(cup, jug, true).expect("picked");
+    assert_eq!(
+        vessel_changes(&out),
+        [(Some("container:jug".into()), VesselSource::Picked)]
+    );
+    assert!(core.hub_pick_container(cup, None, true).is_ok());
+    assert_eq!(core.active_vessel(cup), None);
+}
+
+/// No pick writes to a scale, at once or on the readings after it: whatever
+/// is on it, whatever the DE1 does, with auto-tare on or off.
+#[test]
+fn no_pick_ever_writes_to_a_scale() {
+    let ids = [
+        None,
+        Some("container:glass"),
+        Some("container:jug"),
+        Some("container:cup"),
+        Some("container:any"),
+        Some("container:mug"),
+    ];
+    for auto_tare in [true, false] {
+        for state in [[2, 0], [4, 1], [4, 5], [5, 7], [6, 5]] {
+            for role in [ScaleRole::Cup, ScaleRole::Dose] {
+                for id in ids {
+                    // What the core writes on its own here, with no pick.
+                    let mut plain = hub_in(state, auto_tare);
+                    let mut core = hub_in(state, auto_tare);
+                    let what = format!("{role:?} {id:?} {state:?} auto-tare {auto_tare}");
+                    if let Ok(out) = core.hub_pick_container(role, id, true) {
+                        assert!(out.commands.is_empty(), "{what}: {:?}", out.commands);
+                    }
+                    let after = |core: &mut CremaCore| {
+                        let mut wrote = hold(core, 180.0, 4_600, 6_600).commands;
+                        wrote.extend(hold(core, 230.0, 6_700, 8_700).commands);
+                        wrote
+                    };
+                    assert_eq!(after(&mut core), after(&mut plain), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// A pick refused during the shot leaves its weight stop where it was.
+#[test]
+fn a_pick_refused_in_a_shot_leaves_its_stop() {
+    let stop = |picks: bool| {
+        let mut core = hub_in([4, 5], false);
+        if picks {
+            for id in [None, Some("container:jug"), Some("container:glass")] {
+                assert!(core.hub_pick_container(ScaleRole::Cup, id, true).is_err());
+            }
+        }
+        assert!((core.saw_zero_offset_g - 180.0).abs() < 0.05);
+        pour_until_stop(&mut core, 180.0, 4_600).expect("a stop")
+    };
+    assert_eq!(stop(true), stop(false));
+    assert_eq!(stop(true).0, StopReason::Weight);
+}
+
+/// The glass tared on the cup scale with `grams` measured into it since, by
+/// 6 s, with auto-tare as given, and 18 g on the dose scale.
+fn hub_measured(grams: f32, auto_tare: bool) -> CremaCore {
+    let mut core = hub_with_scales(auto_tare);
+    place(&mut core, 180.0, 0);
+    core.set_step_measure(
+        ScaleRole::Cup,
+        Some(add(60.0, Contents::Other("syrup".into()))),
+    );
+    core.tare_scale();
+    hold(&mut core, 0.0, 2_800, 4_200);
+    dose_hold(&mut core, 60.6, 4_210, 5_810);
+    hold(&mut core, grams, 5_900, 7_500);
+    core
+}
+
+/// A shot from 9.2 s with `grams` already on the scale: every output, with 2 g/s
+/// of coffee until well past the 36 g target, whatever stops it.
+fn shot_over(core: &mut CremaCore, grams: f32) -> Vec<CoreOutput> {
+    let mut out = vec![hold(core, grams, 7_600, 9_100)];
+    out.push(core.on_notification(Source::De1State, &[2, 0], 9_150));
+    out.push(core.on_notification(Source::De1State, &[4, 5], 9_200));
+    let mut g = grams;
+    for t in (9_300..31_000).step_by(100) {
+        g += 0.2;
+        #[expect(clippy::cast_possible_truncation, reason = "a small sample clock")]
+        let clock = (t / 8) as u16;
+        out.push(core.on_notification(Source::De1ShotSample, &sample(clock), t));
+        out.push(core.on_notification(Source::ScaleWeight, &bookoo(g), t + 1));
+    }
+    out
+}
+
+/// The container already on the scale, picked again just before a shot: it is
+/// the same one, with what was measured into it and its zero, so the weight
+/// stop stays on. The pick still answers "Tall glass, or Mug?".
+#[test]
+fn the_same_container_picked_again_keeps_the_weight_stop() {
+    let glass_id = Some("container:glass");
+    for relayed in [false, true] {
+        let mut core = core_with(vec![glass()], false);
+        place(&mut core, 180.0, 0);
+        hold(&mut core, 180.0, 2_800, 4_400);
+        for _ in 0..2 {
+            let out = if relayed {
+                core.hub_pick_container(ScaleRole::Cup, glass_id, true)
+                    .expect("picked")
+            } else {
+                core.pick_container(ScaleRole::Cup, glass_id)
+            };
+            assert_eq!(
+                vessel_changes(&out),
+                [(Some("container:glass".into()), VesselSource::Picked)]
+            );
+        }
+        // Within the second a new steady window would take.
+        let on = hold(&mut core, 180.0, 4_500, 4_600);
+        assert!(last_measure(&on).is_some(), "its measure is told again");
+        core.on_notification(Source::De1State, &[2, 0], 4_650);
+        core.on_notification(Source::De1State, &[4, 5], 4_700);
+        assert_eq!(core.weight_stop_blocked_by(), None, "relayed {relayed}");
+        let (reason, coffee) = pour_until_stop(&mut core, 180.0, 4_800).expect("a stop");
+        assert_eq!(reason, StopReason::Weight);
+        assert!((34.0..=36.5).contains(&coffee), "{coffee} g");
+    }
+    // What was measured into it stays, and with it the stop.
+    for grams in [4.0, 60.0] {
+        let mut core = hub_measured(grams, false);
+        core.pick_container(ScaleRole::Cup, glass_id);
+        let on = hold(&mut core, grams, 7_600, 7_700);
+        let total = last_measure(&on).expect("its measure").vessel_total_g;
+        assert!((total.expect("known") - grams).abs() < 0.2, "{total:?}");
+        core.on_notification(Source::De1State, &[2, 0], 7_750);
+        core.on_notification(Source::De1State, &[4, 5], 7_800);
+        assert_eq!(core.weight_stop_blocked_by(), None, "{grams} g");
+        let (_, coffee) = pour_until_stop(&mut core, grams, 7_900).expect("a stop");
+        assert!((34.0..=36.5).contains(&coffee), "{grams} g: {coffee} g");
+    }
+    // Edited since, it is taken again, with its new empty weight.
+    let mut core = core_with(vec![glass()], false);
+    place(&mut core, 180.0, 0);
+    let mut edited = glass();
+    edited.empty_g = 170.0;
+    core.set_containers(vec![edited]);
+    core.pick_container(ScaleRole::Cup, glass_id);
+    let on = hold(&mut core, 180.0, 2_800, 4_400);
+    assert!((nets(&on).last().unwrap().unwrap() - 10.0).abs() < 0.2);
+}
+
+/// A remote's pick is the hub's own, to the byte: the same output, and the
+/// same shot after it, on both scales, whatever is picked, over and under the
+/// 5 g a shot takes for an empty cup.
+#[test]
+fn a_remotes_pick_does_what_the_hubs_own_does() {
+    let ids = |role| match role {
+        ScaleRole::Dose => [None, Some("container:cup"), Some("container:any")],
+        _ => [None, Some("container:glass"), Some("container:any")],
+    };
+    for auto_tare in [true, false] {
+        for grams in [0.0, 4.0, 60.0] {
+            for role in [ScaleRole::Cup, ScaleRole::Dose] {
+                for id in ids(role) {
+                    let what = format!("{role:?} {id:?} {grams} g auto-tare {auto_tare}");
+                    let mut own = hub_measured(grams, auto_tare);
+                    let mut relayed = hub_measured(grams, auto_tare);
+                    let picked = own.pick_container(role, id);
+                    assert_eq!(
+                        relayed.hub_pick_container(role, id, true),
+                        Ok(picked),
+                        "{what}"
+                    );
+                    for role in [ScaleRole::Cup, ScaleRole::Dose] {
+                        assert_eq!(
+                            relayed.active_vessel(role),
+                            own.active_vessel(role),
+                            "{what}"
+                        );
+                    }
+                    let shot = shot_over(&mut own, grams);
+                    assert_eq!(shot_over(&mut relayed, grams), shot, "{what}");
+                    // The pour does reach the weight stop, where there is one.
+                    if !auto_tare && grams < 5.0 {
+                        let stops: Vec<_> = shot.iter().flat_map(stop_reasons).collect();
+                        assert_eq!(stops.first(), Some(&StopReason::Weight), "{what}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A pick with more than 5 g measured in turns the weight stop off for the
+/// shot (auto-tare off), and the remote's own core says so in the hub's words.
+#[test]
+fn a_remote_hears_that_a_pick_turned_the_weight_stop_off() {
+    let notice = |out: &[CoreOutput]| {
+        out.iter()
+            .flat_map(|o| &o.events)
+            .filter_map(|e| match e {
+                Event::StopTargetsArmed {
+                    armed: true,
+                    weight,
+                    weight_blocked,
+                    weight_blocked_note,
+                    ..
+                } => Some((*weight, weight_blocked.clone(), weight_blocked_note.clone())),
+                _ => None,
+            })
+            .next_back()
+            .expect("the shot's stops")
+    };
+    for id in [None, Some("container:jug")] {
+        let mut hub = hub_measured(60.0, false);
+        assert!(hub.hub_pick_container(ScaleRole::Cup, id, true).is_ok());
+        let mut remote = core_with(Vec::new(), false);
+        remote.set_read_only(true);
+        place(&mut remote, 180.0, 0);
+        hold(&mut remote, 0.0, 2_800, 4_200);
+        hold(&mut remote, 60.0, 5_900, 7_500);
+        let on_hub = notice(&shot_over(&mut hub, 60.0));
+        assert_eq!(on_hub.1.as_deref(), Some("scale-not-tared"), "{id:?}");
+        assert!(on_hub.2.is_some());
+        assert_eq!(notice(&shot_over(&mut remote, 60.0)), on_hub, "{id:?}");
+    }
+}

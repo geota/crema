@@ -3,6 +3,7 @@ package coffee.crema.machine
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.core.RelaySteamStepSet
+import coffee.crema.core.ScaleRole
 import coffee.crema.profiles.ProfileBounds
 import coffee.crema.ui.CoreBounds
 import coffee.crema.ui.HotWaterUi
@@ -83,6 +84,7 @@ class RelayCommandCoreParityTest {
             "recipeStep" to "run:r,a,next,b,skip,007", "recipeStep" to "run:r,s_a,next,18446744073709551616", "recipeStep" to ",s_a,next,1",
             "endRecipe" to "run:r,1", "endRecipe" to "run:r,s_a,1", "endRecipe" to "run:r,a\nb,1", "endRecipe" to "run:r,s_a,18446744073709551615",
             "setActiveBean" to "a\u0000b", "startShot" to "x", "startShot" to "", "startShot" to "007", "startShot" to "18446744073709551616",
+            "pickContainer" to "cup,container:a", "pickContainer" to "dose,", "pickContainer" to "cup", "pickContainer" to "", "pickContainer" to "Cup,a", "pickContainer" to "cup,a,b", "pickContainer" to "cup,a\nb",
             "machineState" to "STEAM", "machineState" to "HOT_WATER,", "machineState" to "ESPRESSO", "machineState" to "IDLE,1", "machineState" to "STEAM,1,2", "handoff" to "", "writeMmr" to "0x803828",
             "quickSave" to "x", "quickSave" to "new: ", "quickSave" to "copy:" + "n".repeat(129), "m".repeat(40) to "",
         )
@@ -113,6 +115,7 @@ class RelayCommandCoreParityTest {
                     1 -> "${MachineRequest.entries.random(random).name},${if (random.nextBoolean()) random.nextLong(0, 1_000_000).toString() else text(6)}"
                     else -> text(40)
                 }
+                "pickContainer" -> "${listOf("cup", "dose", text(4)).random(random)},${text(if (random.nextInt(10) == 0) 140 else 40)}"
                 "startShot" -> if (random.nextBoolean()) random.nextLong(0, 1_000_000).toString() else text(8)
                 else -> text(if (random.nextInt(10) == 0) 140 else 40)
             }
@@ -123,9 +126,10 @@ class RelayCommandCoreParityTest {
     @Test
     fun `random commands are refused and encoded as they were`() {
         repeat(5_000) {
-            val cmd: MachineCommand.Relayable = when (random.nextInt(12)) {
+            val cmd: MachineCommand.Relayable = when (random.nextInt(13)) {
                 0 -> MachineCommand.SetActiveProfile(text())
                 1 -> MachineCommand.SetActiveBean(if (random.nextBoolean()) text() else null)
+                11 -> MachineCommand.PickContainer(ScaleRole.entries.random(random), if (random.nextBoolean()) text(140) else null)
                 2 -> MachineCommand.SetActiveGrinder(if (random.nextBoolean()) text() else null, if (random.nextBoolean()) text(140) else null)
                 3 -> MachineCommand.SetQc(QcField.entries.random(random), float())
                 4 -> MachineCommand.SetGrind(text())
@@ -209,6 +213,7 @@ class RelayCommandCoreParityTest {
             MachineCommand.CancelMaintenance -> MachineCommandCodec.Wire(CANCEL_MAINTENANCE, "")
             MachineCommand.TareScale -> MachineCommandCodec.Wire(TARE_SCALE, "")
             MachineCommand.TareDoseScale -> MachineCommandCodec.Wire(TARE_DOSE_SCALE, "")
+            is MachineCommand.PickContainer -> MachineCommandCodec.Wire(PICK_CONTAINER, "${cmd.role.string},${cmd.containerId.orEmpty()}")
             is MachineCommand.SetActiveProfile -> MachineCommandCodec.Wire(SET_ACTIVE_PROFILE, cmd.id)
             is MachineCommand.SetActiveRecipe -> MachineCommandCodec.Wire(SET_ACTIVE_RECIPE, cmd.id)
             is MachineCommand.RecipeStep ->
@@ -252,7 +257,7 @@ class RelayCommandCoreParityTest {
         }
 
         val METHODS: Set<String> = setOf(
-            START_SHOT, MACHINE_STATE, WAKE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE, SET_STEAM_STEP,
+            START_SHOT, MACHINE_STATE, WAKE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, PICK_CONTAINER, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE, SET_STEAM_STEP,
             SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
@@ -280,6 +285,7 @@ class RelayCommandCoreParityTest {
             is MachineCommand.EndRecipe -> tapRefusal(cmd.run, cmd.step)
             is MachineCommand.SetSteamStep -> tapRefusal(cmd.run, cmd.step)
             is MachineCommand.SetActiveBean -> cmd.id?.let(::idRefusal)
+            is MachineCommand.PickContainer -> cmd.containerId?.let(::idRefusal)
             is MachineCommand.SetActiveGrinder -> when {
                 cmd.id == null -> null
                 cmd.name == null -> idRefusal(cmd.id) ?: "a grinder pick needs its name"
@@ -365,6 +371,8 @@ class RelayCommandCoreParityTest {
             CANCEL_MAINTENANCE -> MachineCommand.CancelMaintenance.takeIf { args.isEmpty() }
             TARE_SCALE -> MachineCommand.TareScale.takeIf { args.isEmpty() }
             TARE_DOSE_SCALE -> MachineCommand.TareDoseScale.takeIf { args.isEmpty() }
+            PICK_CONTAINER -> if (',' !in args) null else ScaleRole.entries.firstOrNull { it.string == args.substringBefore(',') }
+                ?.let { MachineCommand.PickContainer(it, args.substringAfter(',').ifEmpty { null }) }
             RESET_CUP -> if (args.isEmpty()) {
                 MachineCommand.ResetCup()
             } else {
@@ -408,6 +416,7 @@ class RelayCommandCoreParityTest {
             method == MACHINE_STATE -> "machine state not relayable: ${args.take(32)}"
             method == SET_STOP_ON_WEIGHT || method == SET_AUTO_TARE -> "$method needs true or false"
             method == ADJUST_CUP -> "adjustCup needs this cup's changes as JSON"
+            method == PICK_CONTAINER -> "pickContainer takes <cup|dose>,<container id or nothing>"
             method == RESET_CUP -> "resetCup takes nothing or a cup value"
             method == RECIPE_STEP -> "recipeStep takes <run>,<step>,<action>,<tapped ms>"
             method == END_RECIPE -> "endRecipe takes <run>,<step>,<tapped ms>"
@@ -454,6 +463,7 @@ class RelayCommandCoreParityTest {
         private const val CANCEL_MAINTENANCE = "cancelMaintenance"
         private const val TARE_SCALE = "tareScale"
         private const val TARE_DOSE_SCALE = "tareDoseScale"
+        private const val PICK_CONTAINER = "pickContainer"
         private const val SET_ACTIVE_PROFILE = "setActiveProfile"
         private const val RECIPE_STEP = "recipeStep"
         private const val END_RECIPE = "endRecipe"

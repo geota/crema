@@ -1,11 +1,14 @@
 package coffee.crema.ui
 
+import coffee.crema.machine.toRelay
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.settings.Setting
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
@@ -579,6 +582,26 @@ internal class ScaleController(
         if (!scaleReady(role)) return
         lane.route("Pick container") { bridge.pickContainer(role.string, containerId) }
     }
+
+    /** A remote's pick (#677): the core's `hub_pick_container`, which refuses with a reason
+     *  what [pickContainer] ignores. On the lane with its output, as [pickContainer] is: of two
+     *  picks, the later one is what the core has and what is shown. Sends nothing to the scale. */
+    fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<coffee.crema.machine.CommandOutcome> =
+        scope.async(lane.dispatcher) {
+            try {
+                when (val pick = bridge.hubPickContainer(role.toRelay(), containerId, scaleUp = scaleReady(role))) {
+                    is coffee.crema.core.RelayedPick.Picked -> {
+                        // The core has it by now, whatever showing it does.
+                        runCatching { lane.applyJson(pick.output) }.onFailure { appendLog("Pick container: ${it.message}") }
+                        coffee.crema.machine.CommandOutcome.Accepted
+                    }
+                    is coffee.crema.core.RelayedPick.Refused -> coffee.crema.machine.CommandOutcome.Refused(pick.reason)
+                }
+            } catch (e: Exception) {
+                // A failure is this pick's refusal, and must not end [scope].
+                coffee.crema.machine.CommandOutcome.Refused(e.message ?: "control failed")
+            }
+        }
 
     /** The steady weight on [role]'s scale, or null while it moves: the Containers sheet's empty weight. */
     fun steadyWeightG(role: coffee.crema.core.ScaleRole): Float? = runCatching { bridge.steadyWeightG(role.string) }.getOrNull()
