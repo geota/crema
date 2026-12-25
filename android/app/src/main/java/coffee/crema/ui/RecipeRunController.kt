@@ -291,26 +291,29 @@ internal class RecipeRunController(
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
         if (!state().onRecipes) return
-        val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return }
+        if (!publishView()) return
+        applyHolds()
+        wake.trySend(Unit)
+    }
+
+    /** Read and published under one lock, so a view read earlier never lands
+     *  on one read later. False when it is as shown. */
+    private fun publishView(): Boolean = synchronized(viewLock) {
+        val raw = runCatching { bridge.recipeRunViewJson() }.getOrElse { return false }
         val stopped = bootFailed
         // Before the run's own change: a machine flow moves the lock alone.
         val lock = gatePickLock(bridge::pickJson)
         if (lock != state().pickLock) update { it.copy(pickLock = lock) }
-        val view = synchronized(viewLock) {
-            if (raw == lastViewRaw && stopped == lastStopped) return
-            lastViewRaw = raw
-            lastStopped = stopped
-            runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
-                .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return }
-        }
-        val finished = synchronized(viewLock) {
-            val before = lastLive
-            if (runLive(view)) lastLive = view
-            finishedAfter(state().finished, before, view, wallClock(), closedRun)
-        }
+        if (raw == lastViewRaw && stopped == lastStopped) return false
+        lastViewRaw = raw
+        lastStopped = stopped
+        val view = runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
+            .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return false }
+        val before = lastLive
+        if (runLive(view)) lastLive = view
+        val finished = finishedAfter(state().finished, before, view, wallClock(), closedRun)
         update { it.copy(view = view, stopped = stopped, holdsScreen = screenHeld(view), finished = finished) }
-        applyHolds(view)
-        wake.trySend(Unit)
+        true
     }
 
     /** The run whose Done card the person closed. */
@@ -329,14 +332,16 @@ internal class RecipeRunController(
         return holds.screen || (until != null && wallClock() < until)
     }
 
-    private fun applyHolds(view: RecipeRunView?) {
-        val until = view?.holds?.screenUntilMs
-        val keep = view?.holds?.keepAlive == true
-        // Bounded like the headless window: a timed lock that the run's
-        // progress renews, never past the core's 20-minute timeout plus the
-        // window's slack; rounded to the minute so it re-arms rarely.
-        val lock = if (keep) roundUpToMinute(monoClock() + RUN_LOCK_MS) else null
+    /** The shown view's holds, read on the main thread: whichever call lands last applies the newest. */
+    private fun applyHolds() {
         scope.launch(Dispatchers.Main.immediate) {
+            val holds = state().view?.holds
+            val until = holds?.screenUntilMs
+            val keep = holds?.keepAlive == true
+            // Bounded like the headless window: a timed lock that the run's
+            // progress renews, never past the core's 20-minute timeout plus the
+            // window's slack; rounded to the minute so it re-arms rarely.
+            val lock = if (keep) roundUpToMinute(monoClock() + RUN_LOCK_MS) else null
             screenJob?.cancel()
             screenJob = until?.let { at ->
                 val left = at - wallClock()
