@@ -1154,7 +1154,7 @@ impl CremaCore {
             None,
         )?)
     }
-    /// A remote's `recipeStep` or `endRecipe` on this hub
+    /// A remote's `recipeStep`, `endRecipe` or `setSteamStep` on this hub
     /// ([`Self::hub_apply_relay_command`]) over JSON: the frame's method and
     /// args with this cut's facts in (none on the write-behind route), the
     /// transition out as for a tap here, or `{"refused": message}` for the

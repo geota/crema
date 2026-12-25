@@ -29,6 +29,7 @@ class MachineCommandCodecTest {
         MachineCommand.SetGrind("4⅓"),
         MachineCommand.SetActiveRecipe("recipe:r"),
         MachineCommand.EndRecipe("run:r", "s_a", 42uL),
+        MachineCommand.SetSteamStep("run:r", "s_a", null, 42uL),
         MachineCommand.QuickSave(null, asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = true),

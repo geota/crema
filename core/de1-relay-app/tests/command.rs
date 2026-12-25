@@ -4,8 +4,8 @@
 
 use de1_domain::CupChanges;
 use de1_relay_app::{
-    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, Wire, decode_command,
-    encode_command, refusal,
+    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, Wire,
+    decode_command, encode_command, refusal,
 };
 
 fn ok(method: &str, args: &str) -> C {
@@ -483,6 +483,32 @@ fn a_recipe_tap_names_its_run_its_step_and_its_time() {
         .as_deref(),
         Some("malformed id")
     );
+}
+
+#[test]
+fn a_steam_steps_value_travels_in_whole_grams_or_seconds() {
+    for (word, set) in [
+        ("150g", Some(SteamStepSet::MilkG(150))),
+        ("25s", Some(SteamStepSet::SteamS(25))),
+        ("reset", None),
+    ] {
+        let cmd = C::SetSteamStep {
+            tap: tap("run:r", "s_a", 42),
+            set,
+        };
+        let args = format!("run:r,s_a,{word},42");
+        assert_eq!(ok("setSteamStep", &args), cmd);
+        assert_eq!(encode_command(&cmd), w("setSteamStep", &args));
+    }
+    for bad in [
+        "", "150", "g", "s", "1.5g", "-1s", "+1s", "1e2g", "150G", "65536g", "150g,",
+    ] {
+        assert_eq!(
+            refused("setSteamStep", &format!("run:r,s_a,{bad},42")),
+            "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>",
+            "{bad:?}"
+        );
+    }
 }
 
 #[test]

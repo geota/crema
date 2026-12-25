@@ -95,6 +95,7 @@ import coffee.crema.core.steamAtTemperature
 import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.steamStepCard
+import coffee.crema.ui.stepMilkG
 import coffee.crema.ui.stepMilkLine
 import coffee.crema.ui.tileVessel
 import coffee.crema.ui.components.SteamAfter
@@ -474,7 +475,8 @@ private val TILE_BESIDE_MIN = 560.dp
 @Composable
 private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier) {
     val steam = ui.recipeRun.steamStep
-    val target = ui.recipeRun.current?.target?.g ?: steam?.milkG
+    val step = ui.steamMilk.view?.step?.takeIf { it.stepId == ui.recipeRun.view?.current }
+    val target = ui.recipeRun.current?.target?.g ?: steam?.let { stepMilkG(step, it) }
     LiveReadouts(vm.live) { live ->
         val cup = if (steam == null) null else rememberVessel(ui, live, ScaleRole.Cup)
         val onDose = if (steam == null) ui.recipeRun.view.onDose else ui.milkOnDose(live, cup)
@@ -872,7 +874,7 @@ private fun RunSteamStep(vm: MainViewModel, ui: MainUiState, detail: StepDetailS
             ),
         )
         SteamStepBody(
-            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (detail.milkG ?: 1f), groupHead = ui.runStartPolicy() == StartPolicy.GroupHeadOnly,
+            card, poured = (ui.steamMilk.view?.milkG ?: 0f) / (stepMilkG(step, detail) ?: 1f), groupHead = ui.runStartPolicy() == StartPolicy.GroupHeadOnly,
             onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null }, probe = ui.probePlan(),
         )
     }

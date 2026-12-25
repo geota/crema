@@ -66,6 +66,10 @@ import coffee.crema.ui.QcBounds
 import coffee.crema.ui.QcSteam
 import coffee.crema.ui.SteamMode
 import coffee.crema.ui.steamTimeShownS
+import coffee.crema.ui.CupSteamRow
+import coffee.crema.ui.CupSteamSide
+import coffee.crema.ui.rememberCupSteamSide
+import coffee.crema.ui.cupSteam
 import coffee.crema.ui.WaterMode
 import coffee.crema.ui.HotWaterHeader
 import coffee.crema.ui.hotWaterDose
@@ -348,14 +352,18 @@ fun PhoneQuickSheet(
                         // turns the probe's stop on and off; Change shows the time behind it.
                         val probe = ui.steamProbeControls(vm)
                         var changing by remember { mutableStateOf(false) }
-                        val stopAt = probe?.takeIf { steamMode == SteamMode.Time && it.stopAt(changing) }
+                        // While a recipe's Steam step sets the milk or the time, this card is that step for this cup (#1207).
+                        val cupSteam = ui.cupSteam()
+                        val steamSide = rememberCupSteamSide(cupSteam)
+                        val steamCell = cupSteam?.takeIf { steamMode == SteamMode.Time }?.let(steamSide::cell)
+                        val stopAt = probe?.takeIf { steamMode == SteamMode.Time && steamCell?.milk != true && it.stopAt(changing) }
                         QcCell(
                             modifier = Modifier.fillMaxWidth(),
                             header = {
                                 CremaSplitLabel(
                                     prefix = "Steam",
-                                    options = listOf(SplitOption("time", if (stopAt != null) "Stop at" else "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
-                                    value = steamMode.value, onChange = { steamMode = SteamMode.of(it); changing = false },
+                                    options = listOfNotNull(SplitOption(CupSteamSide.MILK, "Milk").takeIf { steamSide.hasMilk }, SplitOption("time", if (stopAt != null) "Stop at" else "Time"), SplitOption("flow", "Flow"), SplitOption("temp", "Temp")),
+                                    value = if (steamCell?.milk == true) CupSteamSide.MILK else steamMode.value, onChange = { steamSide.tap(it); steamMode = SteamMode.of(it); changing = false },
                                     dot = steamMode == SteamMode.Temp || steamMode == SteamMode.Time && probe != null,
                                     dotOn = if (steamMode == SteamMode.Temp) ui.qcSteamTempC > 0 else probe?.allowed == true,
                                     onDot = {
@@ -365,19 +373,20 @@ fun PhoneQuickSheet(
                                     dotGate = ui.gate(if (steamMode == SteamMode.Temp) Setting.QC_STEAM_TEMP else Setting.QC_STEAM_TIME),
                                 )
                             },
-                            value = stopAt?.stopAtC?.toDouble() ?: when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
-                            unit = if (stopAt != null) "°C" else when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
-                            step = when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
-                            min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
-                            max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
-                            presets = if (stopAt != null) SteamProbeControls.PRESETS else when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
+                            value = stopAt?.stopAtC?.toDouble() ?: steamCell?.value ?: when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
+                            unit = if (stopAt != null) "°C" else steamCell?.unit ?: when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
+                            step = steamCell?.step?.takeIf { stopAt == null } ?: when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
+                            min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else steamCell?.min ?: when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
+                            max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else steamCell?.max ?: when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
+                            presets = if (stopAt != null) SteamProbeControls.PRESETS else steamCell?.chips ?: when (steamMode) { SteamMode.Flow -> listOf(0.6, 0.9, 1.2, 1.6, 2.0); SteamMode.Temp -> listOf(140.0, 145.0, 148.0, 150.0, 155.0); SteamMode.Time -> listOf(5.0, 10.0, 15.0, 20.0, 30.0) },
                             fmt = { if (it % 1.0 == 0.0) fmt("%.0f", it) else fmt("%.1f", it) },
                             enabled = !(steamMode == SteamMode.Temp && ui.qcSteamTempC <= 0f),
-                            onChange = { if (stopAt != null) stopAt.onStopAt(it.toFloat()) else when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
-                            gate = ui.gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME }),
+                            onChange = { if (stopAt != null) stopAt.onStopAt(it.toFloat()) else if (cupSteam != null && steamCell != null) vm.setSteamStep(cupSteam, steamCell.set(it)) else when (steamMode) { SteamMode.Flow -> vm.setQcSteamFlow(it.toFloat()); SteamMode.Temp -> vm.setQcSteamTemp(it.toFloat()); SteamMode.Time -> vm.setQcSteamTime(it.toFloat()) } },
+                            gate = cupSteam?.gate?.takeIf { steamMode == SteamMode.Time } ?: ui.gate(when (steamMode) { SteamMode.Flow -> Setting.QC_STEAM_FLOW; SteamMode.Temp -> Setting.QC_STEAM_TEMP; SteamMode.Time -> Setting.QC_STEAM_TIME }),
                             below = {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    SteamProbeLine(ui, what = steamMode == SteamMode.Time, changing = changing, onChange = { changing = !changing })
+                                    if (cupSteam != null && steamCell != null) CupSteamRow(cupSteam, ui.weightUnit) { vm.setSteamStep(cupSteam, null) }
+                                    SteamProbeLine(ui, what = steamMode == SteamMode.Time && steamCell?.milk != true, changing = changing, onChange = { changing = !changing })
                                     coffee.crema.ui.components.SteamCardLine(ui, steamMode == SteamMode.Time, onCalibrate = { onDismiss(); vm.steamMilk.openCalibration() })
                                 }
                             },
@@ -479,10 +488,10 @@ fun PhoneQuickSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CremaButton(
-                    onClick = vm::resetCup,
+                    onClick = vm::resetQuickControls,
                     variant = CremaButtonVariant.Tonal,
                     icon = "arrow-counter-clockwise",
-                    enabled = ui.hasCupChanges() && brewGate.editable,
+                    enabled = ui.hasCupChanges() && brewGate.editable || ui.cupSteam()?.run { isSet && gate.editable } == true,
                     label = "Reset",
                 )
                 Spacer(Modifier.weight(1f))

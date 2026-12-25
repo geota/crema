@@ -212,6 +212,44 @@ fn done_gives_the_persons_time_back() {
     own_time_is_back(&mut core);
 }
 
+/// A paired remote's edit (`setSteamStep`) is the hub's own: this cup only,
+/// refused late, on a step since left, or out of the step's range.
+#[test]
+fn a_remote_sets_the_step_for_this_cup() {
+    let mut core = ready();
+    arm(&mut core, "recipe:example", &json!([by_milk(), pour()]));
+    let _ = tick(&mut core, 10_000);
+    let ask = |core: &mut CremaCore, step: &str, value: &str, age_ms: u64| {
+        saved(core);
+        let now = at(core);
+        let args = format!("{},{step},{value},{}", run_id(core), now.mono_ms - age_ms);
+        match core.hub_apply_relay_command("setSteamStep", &args, now, None, None) {
+            Ok(RecipeHandChange::Checkpoint { mut output, .. }) => {
+                report(core, &mut output, true);
+                Ok(timeouts(&output))
+            }
+            Err(RecipeActionError::Refused(message)) => Err(message),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(ask(&mut core, STEP, "25s", 0), Ok(vec![25.0]));
+    assert_eq!(step_view(&core).set_s, Some(25.0));
+    assert_eq!(ask(&mut core, STEP, "150g", 0).map(|_| ()), Ok(()));
+    assert_eq!(step_view(&core).set_milk_g, Some(150.0));
+    let before = wanted(&core);
+    for (step, value, age_ms, why) in [
+        (STEP, "20s", 3_001, "That tap came too late"),
+        ("s_gone0001", "20s", 0, de1_domain::MOVED_ON),
+        (STEP, "4s", 0, "Set 5 to 120 s"),
+        (STEP, "9g", 0, "Set 10 to 1000 g"),
+    ] {
+        assert_eq!(ask(&mut core, step, value, age_ms), Err(why.to_owned()));
+        assert_eq!(wanted(&core), before, "{value}");
+    }
+    assert_eq!(ask(&mut core, STEP, "reset", 0), Ok(vec![29.0]));
+    assert_eq!(step_view(&core).set_milk_g, None);
+}
+
 /// The runner's row shows what this cup has, and ↺ the recipe's.
 #[test]
 fn the_steps_row_shows_what_was_set() {

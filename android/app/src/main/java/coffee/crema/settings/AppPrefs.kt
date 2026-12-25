@@ -908,6 +908,9 @@ data class ConfigSnapshot(
     /** This hub takes a remote's taps on its run (#860). An older hub that
      *  sends its run takes none: its remotes show it with nothing to tap. */
     val recipeTaps: Boolean? = null,
+    /** This hub takes a remote's `setSteamStep` (#1207). From an older hub,
+     *  a remote's Steam card shows the step and changes nothing. */
+    val steamStepTaps: Boolean? = null,
 )
 
 /**

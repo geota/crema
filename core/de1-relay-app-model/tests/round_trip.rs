@@ -1,7 +1,7 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, decode_command,
+    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, decode_command,
     encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
@@ -94,6 +94,14 @@ fn command() -> impl Strategy<Value = C> {
         (recipe_tap(), recipe_step_action())
             .prop_map(|(tap, action)| C::RecipeStep { tap, action }),
         recipe_tap().prop_map(|tap| C::EndRecipe { tap }),
+        (
+            recipe_tap(),
+            prop::option::of(prop_oneof![
+                any::<u16>().prop_map(SteamStepSet::MilkG),
+                any::<u16>().prop_map(SteamStepSet::SteamS),
+            ])
+        )
+            .prop_map(|(tap, set)| C::SetSteamStep { tap, set }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
         (opt_text(), opt_text()).prop_map(|(id, name)| C::SetActiveGrinder { id, name }),
         any::<bool>().prop_map(|on| C::SetStopOnWeight { on }),
