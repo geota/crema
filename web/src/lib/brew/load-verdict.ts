@@ -14,6 +14,7 @@
  * A core call that fails refuses: nothing loads on a guess.
  */
 import {
+	HeadlessSource,
 	PickTarget,
 	SaveOrigin,
 	type BrewPickLockInput,
@@ -175,6 +176,29 @@ export function pickBrewProfile(id: string): boolean {
 	if (pick !== undefined) return pick;
 	selection.pickProfile(id);
 	return true;
+}
+
+/**
+ * A home automation hub picked profile `id` over MQTT (#1322): what Brew
+ * shows from now on, as when it is picked here. The core's gate decides on
+ * the recipe boot, the profile lock on the facade. `null` once picked, or
+ * why not: nothing changed then.
+ */
+export function pickProfileForHub(id: string): string | null {
+	if (!getProfileStore().get(id)) return 'That profile is gone';
+	const selection = getBrewSelectionStore();
+	let why: string | null = null;
+	const pick = recipeBootPick(
+		{ target: PickTarget.Profile, id, origin: { kind: 'headless', content: HeadlessSource.Mqtt } },
+		'',
+		() => selection.pickProfile(id),
+		(message) => (why = message)
+	);
+	if (pick !== undefined) return why;
+	const verdict = profileLoadVerdict(currentPickLockInput());
+	if (!verdict.load) return verdict.message ?? "Couldn't load the profile";
+	selection.pickProfile(id);
+	return null;
 }
 
 /** Select recipe `id` on Brew and submit its grinder settings (#861). A save or a duplicate sets no grinder ({@link pickSavedRecipe}). */

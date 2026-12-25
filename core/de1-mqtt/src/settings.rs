@@ -22,14 +22,9 @@ pub struct MqttSettings {
     pub entity_prefix: String,
     /// `…/live` during a shot, steam, water and flush: opt-in.
     pub live: bool,
-    /// Commands from the broker (power, and profile picks where the shell
-    /// offers them): off until the user turns them on (B5).
+    /// Commands from the broker (power and profile picks): off until the
+    /// user turns them on (B5).
     pub commands: bool,
-    /// Whether this shell offers profile picks from the broker: the select
-    /// and its `profile/set` topic. Not a user's choice. Off until a shell can
-    /// keep a pick's authority up to the profile's write, so a deferred or
-    /// retried upload can't outlive the commands switch (#828).
-    pub profile_picks: bool,
     /// Bean and profile names in what Crema publishes.
     pub include_names: bool,
 }
@@ -43,7 +38,6 @@ impl Default for MqttSettings {
             entity_prefix: "decent_de1_".into(),
             live: false,
             commands: false,
-            profile_picks: false,
             include_names: true,
         }
     }

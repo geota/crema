@@ -16,7 +16,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { RunActionKind, StopReason } from '#lib/core/crema-core.js';
 import type { CremaCore } from '#lib/core/index.js';
-import { recipeInbox, recipeJournal, recipeRefused } from '#lib/history-db/recipe-capture.js';
+import { recipeInbox, recipeJournal, recipeRefused, type EntryTaken } from '#lib/history-db/recipe-capture.js';
 import type { OnceName } from '#lib/history-db/protocol.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -98,7 +98,7 @@ test('stop at weight works, and shots are kept, while a recipe cannot be saved (
 	let answer: ((commit: unknown) => Promise<unknown>) | null = null;
 	const once = tab.client.once.bind(tab.client);
 	vi.spyOn(tab.client, 'once').mockImplementation((async (name: OnceName, arg?: unknown) =>
-		name === 'recipeEntryWrite' && answer ? answer(arg) : once(name, arg)) as typeof tab.client.once);
+		name === 'recipeEntryTake' && answer ? answer(arg) : once(name, arg)) as typeof tab.client.once);
 	try {
 		app.state.patch({ de1State: 'ready' });
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
@@ -112,8 +112,8 @@ test('stop at weight works, and shots are kept, while a recipe cannot be saved (
 
 		// The store refuses every capture.
 		answer = async (commit) => {
-			const verdict = await once<{ state: string }>('recipeEntryWrite', { ...(commit as object), run_id: 'run:another' });
-			verdicts.push(verdict.state);
+			const verdict = await once<EntryTaken>('recipeEntryTake', { ...(commit as object), run_id: 'run:another' });
+			verdicts.push(verdict.state === 'done' ? verdict.write.state : verdict.state);
 			return verdict;
 		};
 		expect(await shoot()).toBe(StopReason.Weight);

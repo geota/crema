@@ -110,6 +110,7 @@ import {
 	snapshotFromBean,
 	toCoreShotMachine,
 	type AnyShot,
+	type DebitNow,
 	type ShotBean,
 	type ShotMachine,
 	type ShotMetadata,
@@ -156,8 +157,9 @@ import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdi
 import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
-import type { JournalStorage } from '#lib/history-db/pending.js';
-import type { RunEdit } from '#lib/history-db/protocol.js';
+import { appendPending, pendingDebit, pendingKey, pendingTakes, type JournalStorage } from '#lib/history-db/pending.js';
+import { historyBags } from './history-bags.js';
+import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import { dbFileName, readMarker as readSqliteMarker } from '#lib/history-db/marker.js';
 import { MARKER_KEY } from '#lib/history-db/names.js';
@@ -600,6 +602,10 @@ export class HistoryStore {
 	/** The owner refused this tab's last write: a recipe change goes first. */
 	private ownerBusy = false;
 	private waitingRetry: ReturnType<typeof setTimeout> | null = null;
+	/** Rows a restore put here, to replace the stored ones whole ({@link ShotWrite.restore}). */
+	private readonly restored = new Set<string>();
+	/** A shot's row, as it was stored, left these bags empty (X70). */
+	onBagsEmptied: (beanIds: readonly string[]) => void = () => {};
 	private snapshotting = false;
 	/** The day this tab last tried the snapshot. */
 	private snapshotTried: string | null = null;
@@ -1763,6 +1769,7 @@ export class HistoryStore {
 		this.db = db as unknown as HistoryDb;
 		this.journal = sqliteJournal(next.storage);
 		this.listenToClient(next);
+		historyBags()?.follow(next.client);
 		const mine = afterLoss ? this.forgetLostStore() : new Set<string>();
 		this.mode = 'booting';
 		this.healthState = 'loading';
@@ -2065,7 +2072,8 @@ export class HistoryStore {
 			const k = kept.get(s.id);
 			if (!k) return s;
 			const next = withEdit(s, k.edit);
-			if (!editBetween(s, next)) {
+			const { debitNow: _takes, ...fields } = next;
+			if (!editBetween(s, fields)) {
 				// It landed, and the page went before its entry did.
 				dropEdit(storage, s.id);
 				return s;
@@ -2149,7 +2157,8 @@ export class HistoryStore {
 				details,
 				summary: this.summaries.get(id),
 				...(details && this.fills.has(id) ? { fill: true } : {}),
-				...(this.pulled.has(id) && !this.stored.has(id) ? { pulled: true } : {})
+				...(this.pulled.has(id) && !this.stored.has(id) ? { pulled: true } : {}),
+				...(this.restored.has(id) ? { restore: true } : {})
 			});
 		}
 		for (const w of writes) {
@@ -2162,9 +2171,14 @@ export class HistoryStore {
 		try {
 			const result = (await this.db.putShots(writes, summarize)) as Awaited<ReturnType<HistoryDb['putShots']>> & {
 				duplicates?: { id: string; existingId: string }[];
+				emptied?: string[];
 			};
 			for (const id of writing) this.writingDetails.delete(id);
-			for (const w of writes) this.pulled.delete(w.shot.id);
+			for (const w of writes) {
+				this.pulled.delete(w.shot.id);
+				if (w.restore) this.restored.delete(w.shot.id);
+			}
+			if (result.emptied?.length) this.onBagsEmptied(result.emptied);
 			const dups = new Set((result.duplicates ?? []).map((d) => d.id));
 			if (dups.size > 0) this.dropDuplicates(dups);
 			this.afterWrite(
@@ -2297,12 +2311,15 @@ export class HistoryStore {
 		const rowsOnly: ShotWrite[] = writes.map((w) => ({
 			shot: w.shot,
 			details: false,
-			summary: w.summary ?? summarize(lightOf(w.shot))
+			summary: w.summary ?? summarize(lightOf(w.shot)),
+			...(w.restore ? { restore: true } : {})
 		}));
 		let rowsStored = false;
 		try {
-			const r = await this.db!.putShots(rowsOnly, summarize);
+			const r = (await this.db!.putShots(rowsOnly, summarize)) as Awaited<ReturnType<HistoryDb['putShots']>> & { emptied?: string[] };
 			rowsStored = true;
+			for (const w of rowsOnly) if (w.restore) this.restored.delete(w.shot.id);
+			if (r.emptied?.length) this.onBagsEmptied(r.emptied);
 			const now = this.byId();
 			for (const w of rowsOnly) {
 				this.stored.add(w.shot.id);
@@ -2368,6 +2385,8 @@ export class HistoryStore {
 	private removeRows(ids: readonly string[], after?: () => void): Promise<boolean> {
 		if (ids.length === 0) return Promise.resolve(true);
 		const gone = new Set(ids);
+		// Its row never got there, so nothing took its coffee yet (X70).
+		const unpaid = this.shots.filter((s) => gone.has(s.id) && s.debitNow?.kind === 'new' && !this.stored.has(s.id));
 		this.shots = this.shots.filter((s) => !gone.has(s.id));
 		if (this.mode === 'legacy') {
 			const ok = this.persistLegacy();
@@ -2379,7 +2398,11 @@ export class HistoryStore {
 			this.removing.add(id);
 		}
 		this.clearUnsaved(ids);
-		this.journal.drop(ids);
+		// The debit first, in its row's own place in the journal: a page that dies
+		// in between loses neither.
+		for (const s of unpaid) this.addDebit({ shotId: s.id, beanId: s.bean?.beanId ?? null, doseG: s.metadata.dose ?? s.debitNow?.doseG ?? null });
+		const s2 = this.stage2;
+		this.journal.drop(s2 ? ids.filter((id) => !pendingDebit(s2.storage, id)) : ids);
 		this.settleView();
 		const db = this.db;
 		let result = true;
@@ -3529,7 +3552,7 @@ export class HistoryStore {
 			const part = first.slice(i, i + 25);
 			try {
 				const r = await db.putShots(
-					part.map((shot) => ({ shot, details: true })),
+					part.map((shot) => ({ shot, details: true, ...(shot.debitNow ? {} : { restore: true }) })),
 					summarize
 				);
 				this.lastSeq = Math.max(this.lastSeq, r.seq);
@@ -3564,6 +3587,8 @@ export class HistoryStore {
 			this.unlight(s.id);
 			return withDetails(s, d);
 		});
+		const held = new Map(this.shots.map((s) => [s.id, s]));
+		for (const s of rows) if (held.get(s.id) !== s && !s.debitNow) this.restored.add(s.id);
 		this.shots = [...rows, ...kept].sort(byDateThenId);
 		this.settleView();
 		this.scheduleFlush();
@@ -3590,17 +3615,74 @@ export class HistoryStore {
 	 * values, the grinder, the stop reason — one rule set shared with Android.
 	 * Normalised through the same loader every persisted row goes through,
 	 * inserted by date and persisted, with its series, in one transaction.
-	 * `null` for a shot with no telemetry.
+	 * `null` for a shot with no telemetry. With `debitNow` its row takes from
+	 * its bag as history.db stores it (X70).
 	 */
-	recordCaptured(shot: Record<string, unknown>): StoredShot | null {
-		const record = coerceStoredShot(shot);
-		if (!record || record.record.samples.length === 0) return null;
+	recordCaptured(shot: Record<string, unknown>, debitNow?: DebitNow): StoredShot | null {
+		const captured = coerceStoredShot(shot);
+		if (!captured || captured.record.samples.length === 0) return null;
+		const record = debitNow ? { ...captured, debitNow } : captured;
 		this.insertMade(record);
 		this.persist();
 		// On the legacy backend the series rides IndexedDB (review #27) —
 		// fire-and-forget with a surface, like the capture store.
 		if (this.mode === 'legacy') void putSeries(record.id, record.record.samples).catch(seriesSaveFailed);
 		return record;
+	}
+
+	/**
+	 * Coffee a shot with no row used (X70): history.db takes it once, however
+	 * often it's sent. Until it has, it waits in the journal as a new shot's row does.
+	 */
+	addDebit(debit: BagDebit): void {
+		const s2 = this.stage2;
+		if (!s2) return;
+		void s2.client.addDebit(debit, (emptied) => this.onBagsEmptied(emptied)).catch(() => {
+			try {
+				appendPending(s2.storage, debit);
+			} catch (e) {
+				console.error('[history] a shot’s coffee couldn’t be noted', e);
+			}
+		});
+	}
+
+	/** Whether a shot still has to take from its bag, so that a weight set now would be charged for it after. */
+	get takesWaiting(): boolean {
+		const s2 = this.stage2;
+		if (!s2) return false;
+		if (recipeChangesWaiting()) return true;
+		return s2.client.writing || this.waitingTakes > 0;
+	}
+
+	/** How many shots still have to take, of those known one by one: a recipe
+	 * change isn't, nor what a write on its way holds. */
+	get waitingTakes(): number {
+		const here = this.shots.filter((s) => s.debitNow && !(this.stored.has(s.id) && this.written.get(s.id) === s));
+		return new Set([...here.map((s) => s.id), ...(this.stage2 ? pendingTakes(this.stage2.storage) : [])]).size;
+	}
+
+	/** Give the shots that wait a moment to land, before a weight is set or
+	 * backed up. False: one still waits ({@link takesWaiting}). */
+	async landTakes(waitMs = 2000): Promise<boolean> {
+		const until = Date.now() + waitMs;
+		const pause = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+		// A write the store can't take yet may hold the queue for long.
+		await Promise.race([this.queuedWritesLanded(), pause(waitMs)]);
+		while (this.takesWaiting) {
+			if (Date.now() >= until) return false;
+			await pause(50);
+		}
+		return true;
+	}
+
+	/** Whether `id`'s row would survive this page: stored, or in the journal. */
+	isSafe(id: string): boolean {
+		if (this.stored.has(id)) return true;
+		try {
+			return this.stage2 != null && this.stage2.storage.getItem(pendingKey(id)) !== null;
+		} catch {
+			return false;
+		}
 	}
 
 	/** Replace the row `id` with `edit(row)` and persist; no-op on an unknown id. */
@@ -3623,8 +3705,9 @@ export class HistoryStore {
 	 * it), in the same write. A manual log's new date moves the row to its
 	 * place in the list; a refused date refuses the whole Save. The caller
 	 * marks, settles and syncs (`saveShotEdits` in `#lib/history/shot-edits.js`).
+	 * With `takes` history.db moves the bags with the row instead (X70).
 	 */
-	saveShotEdits(id: string, draft: ShotEditDraft, bagDebit?: number | null): void {
+	saveShotEdits(id: string, draft: ShotEditDraft, bagDebit?: number | null, takes = false): void {
 		const idx = this.shots.findIndex((s) => s.id === id);
 		if (idx < 0) return;
 		const shot = this.shots[idx];
@@ -3636,6 +3719,8 @@ export class HistoryStore {
 			next = bagDebit == null ? rest : { ...rest, bagDebit };
 		}
 		if (next === shot) return;
+		// One that hasn't landed is still new.
+		if (takes && !next.debitNow) next = { ...next, debitNow: { kind: 'edit', doseG: null } };
 		// Edited here before its first write: this tab's own now (REVIEW-476 N5).
 		this.pulled.delete(id);
 		const edited = [...this.shots.slice(0, idx), next, ...this.shots.slice(idx + 1)];
@@ -4125,9 +4210,10 @@ export class HistoryStore {
 	 * Inventory is NOT debited here — the caller pairs this with
 	 * `debitBean(beanId, dose)` and records what it took with
 	 * {@link setBagDebit}, exactly like the live-shot persistence path, so
-	 * the bag-empty prompt logic stays in one place.
+	 * the bag-empty prompt logic stays in one place. With `takes` the row
+	 * takes from its bag itself, as history.db stores it (X70).
 	 */
-	addManualBrew(input: ManualBrewInput): StoredShot {
+	addManualBrew(input: ManualBrewInput, takes = false): StoredShot {
 		const metadata: ShotMetadata = {
 			dose: input.dose ?? null,
 			yieldOut: input.yieldOut ?? null,
@@ -4161,7 +4247,8 @@ export class HistoryStore {
 				? { brewSeries: downsampleBrewSeries(input.brewSeries) }
 				: {}),
 			brewTempTarget: input.brewTempC ?? null,
-			tags: []
+			tags: [],
+			...(takes ? { debitNow: { kind: 'new', doseG: null } } : {})
 		};
 		this.insertMade(record);
 		this.persist();

@@ -27,10 +27,11 @@ async function r1w(ctx: BrowserContext, g: number, base = BASE): Promise<Page> {
 
 type Status = { health: string; ownerHere: boolean };
 interface R1w {
-	recipeAbortAt(phase: 'record' | 'apply' | 'marker' | 'ack'): Promise<void>;
+	recipeAbortAt(phase: 'record' | 'take' | 'copy'): Promise<void>;
 	recipePaused(): boolean;
 	recipeEntry(): Promise<CaptureCommit | null>;
 	recipeFacts(): LibraryFacts;
+	recipeHeld(): Promise<number | null>;
 	recipeCheckpoint(): Promise<CaptureCheckpoint | null>;
 	recipeRecover(): Promise<void>;
 	ordinaryAdmission(): Promise<{ ok: boolean; message?: string }>;
@@ -170,7 +171,7 @@ test.describe('R6 ordered local capture across page death', () => {
 	// WebKit shares OPFS across test profiles on some runners. Keep the
 	// origin-wide recipe inbox separate from unrelated history tests.
 	const recipeBase = BASE.replace('127.0.0.1', 'localhost');
-	for (const phase of ['record', 'apply', 'marker', 'ack'] as const) {
+	for (const phase of ['record', 'take', 'copy'] as const) {
 		test(`recover exact abort from ${phase} boundary`, async ({ profile, tab, gen, browserName }, testInfo) => {
 			test.skip(isAndroid(testInfo.project.name), 'isolated desktop browser profile only');
 			const g = gen();
@@ -179,12 +180,13 @@ test.describe('R6 ordered local capture across page death', () => {
 			await h.page.close();
 			const a = await r1w(profile, g, recipeBase);
 			await on(a, (r) => r.until({ health: 'ok', ownerHere: true }));
-			void on(a, (r, p) => r.recipeAbortAt(p as 'record' | 'apply' | 'marker' | 'ack'), phase).catch(() => {});
+			void on(a, (r, p) => r.recipeAbortAt(p as 'record' | 'take' | 'copy'), phase).catch(() => {});
 			await a.waitForFunction(() => (window as unknown as { r1w: R1w }).r1w.recipePaused());
 			const commit = (await on(a, (r) => r.recipeEntry()))!;
 			expect(commit.aborted_ground).toBeTruthy();
-			const debited = phase === 'marker' || phase === 'ack';
-			expect((await on(a, (r) => r.recipeFacts())).bags[0].weight.remaining).toBe(debited ? 22 : 40);
+			// history.db takes with the write; the library's copy follows (X70).
+			expect(await on(a, (r) => r.recipeHeld())).toBe(phase === 'record' ? 40 : 22);
+			expect((await on(a, (r) => r.recipeFacts())).bags[0].weight.remaining).toBe(phase === 'copy' ? 22 : 40);
 			const b = await r1w(profile, g, recipeBase);
 			await on(b, (r) => r.until({ health: 'ok', ownerHere: false }));
 			expect(await on(b, (r) => r.ordinaryAdmission())).toMatchObject({ ok: false });
@@ -212,7 +214,8 @@ test.describe('R6 ordered local capture across page death', () => {
 			expect(await on(next, (r) => r.recipeEntry())).toBeNull();
 			const facts = await on(next, (r) => r.recipeFacts());
 			expect(facts.bags[0].weight.remaining).toBe(22);
-			expect(facts.marker?.stamp).toEqual(commit.checkpoint.stamp);
+			expect(await on(next, (r) => r.recipeHeld())).toBe(22);
+			expect((await on(next, (r) => r.recipeCheckpoint()))?.stamp).toEqual(commit.checkpoint.stamp);
 			expect(await on(next, (r) => r.ordinaryAdmission())).toMatchObject({ ok: true });
 			await on(next, (r, row) => r.seed([row]), shot('ordinary-after-recovery', 4));
 			expect(await on(next, (r) => r.rows())).toHaveProperty('ordinary-after-recovery', 4);

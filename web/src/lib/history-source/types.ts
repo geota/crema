@@ -4,6 +4,7 @@
  * doesn't load the P3 store.
  */
 import type { RestorePlan } from '#lib/core/crema-core.js';
+import type { BagOf } from '#lib/history-db/protocol.js';
 import type { CaptureCheckpoint } from '#lib/history-db/recipe-capture.js';
 import type { StoredShot } from '#lib/history/model.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
@@ -13,6 +14,8 @@ import type { LocalShot } from '#lib/restore/shots.js';
 export interface ExportShots {
 	/** How many shots each pass yields: the walk's count, before any is read. */
 	readonly total: number;
+	/** The bags' weights at this same cut, where the store holds them (X70); null while it doesn't know them. */
+	bags?(): Promise<BagOf[] | null>;
 	/** Raw portable run records at this same cut; absent on the legacy source. */
 	runs?(): Promise<string[]>;
 	/**

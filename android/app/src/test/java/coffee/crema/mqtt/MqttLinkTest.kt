@@ -119,6 +119,8 @@ class MqttLinkTest {
 
         override fun machine() = MqttMachine(cremaVersion = "test")
 
+        override fun pinnedProfiles() = emptyList<MqttPinnedProfile>()
+
         override suspend fun run(command: MqttCommand, authorized: () -> Boolean): String? {
             ran += command
             gate?.await()

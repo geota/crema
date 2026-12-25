@@ -110,10 +110,10 @@ interface MachineActions {
      *  (before that, the prefs load would overwrite it after the reply). */
     fun configReady(): Boolean = true
 
-    /** Peer [remote] picks profile [id]: why it may not now (something is being
-     *  made here, or a recipe is in progress), worded for the peer. Null = it
+    /** [origin] (a peer or a hub) picks profile [id]: why it may not now (something is
+     *  being made here, or a recipe is in progress), worded for whoever asked. Null = it
      *  may, and an armed recipe has been left for it: the pick is made next. */
-    fun leaveForProfilePick(id: String, remote: String): String? = null
+    fun leaveForProfilePick(id: String, origin: coffee.crema.core.PickOrigin): String? = null
 
     /** Why this device's bag and grinder can't change now (a recipe capture
      *  holds the library while it saves), worded for whoever asked; null = they can. */
@@ -206,7 +206,7 @@ class LocalMachine(
                     // A peer's profile pick while something is made here
                     // (brew-modes §4). Asked last: allowed, it leaves an armed recipe.
                     if (origin != null && cmd is MachineCommand.SetActiveProfile) {
-                        actions.leaveForProfilePick(cmd.id, origin.id.orEmpty())?.let { return CommandOutcome.Refused(it) }
+                        actions.leaveForProfilePick(cmd.id, coffee.crema.core.PickOrigin.Relay(origin.id.orEmpty()))?.let { return CommandOutcome.Refused(it) }
                     }
                     actions.showConfig(cmd)
                     // A peer's bag pick answers with what it changed (F6).

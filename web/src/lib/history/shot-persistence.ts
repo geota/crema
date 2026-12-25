@@ -227,7 +227,8 @@ export function commitShotCompletion(
 		// An aborted pull: the dose was physically ground, so the debit and
 		// the webhook run now; the row, its auto-save and uploads wait for
 		// the Undo.
-		const bagDebit = debitShotBag(beanId, dose, effects.debit);
+		const bags = shotBags(beanId, dose, effects.debit);
+		bags.aborted(capturedId);
 		countShotUpkeep(captured, dose, effects.debit);
 		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, captured, effectsInput);
 		// Freeze everything the undo needs — by the time the user taps it
@@ -248,10 +249,9 @@ export function commitShotCompletion(
 			'Undo',
 			() => {
 				const keep = () => {
-					const record = captured ? getHistoryStore().recordCaptured(captured) : null;
+					const record = captured ? bags.record(captured) : null;
 					if (!record) return;
 					if (capturedId) shotGrind?.claim(capturedId);
-					getHistoryStore().setBagDebit(record.id, bagDebit);
 					// An undone discard is a kept shot: auto-save counts it.
 					if (effects.autoSave) autoSaveGrind(record);
 					if (effects.upload && frozenCtx.runtime) {
@@ -272,10 +272,9 @@ export function commitShotCompletion(
 		clearActive();
 		return;
 	}
-	const record = captured ? getHistoryStore().recordCaptured(captured) : null;
+	const record = captured ? shotBags(beanId, dose, effects.debit).record(captured) : null;
 
 	if (record) {
-		getHistoryStore().setBagDebit(record.id, debitShotBag(beanId, dose, effects.debit));
 		countShotUpkeep(captured, dose, effects.debit);
 		if (effects.webhook) fireShotWebhook(event, activeShot, dose, ctx, captured, effectsInput);
 		if (effects.autoSave) autoSaveGrind(record);
@@ -331,11 +330,11 @@ export function recipeShotPresenter(
 		if (fromMs !== null) void persistCaptureSlice(record, meta, fromMs, toMs, ctx.sliceJsonl);
 	};
 	return ({ capture, unowned, physical, undo, emptied }) => {
+		for (const beanId of emptied) void promptBagEmpty(beanId);
 		if (unowned) {
 			presentUnownedShot(unowned, ctx, keepEffects);
 			return;
 		}
-		for (const beanId of emptied) void promptBagEmpty(beanId);
 		if (!physical) return;
 		const dose = recordedDose(physical, active);
 		const effectsInput: ShotEffectsInput = { disposition: undo ? ShotDisposition.DiscardAborted : ShotDisposition.Record, recordedHere: true, replay: false };
@@ -395,15 +394,14 @@ function offerDiscardUndo(message: string, undo: DiscardUndo, keep: () => Promis
  * An unowned (claimless) shot the write-behind delivered: its row and bag
  * debit already landed. Only the kept-shot effects run here, from the facts
  * frozen with its delivery. An aborted pull offers its Undo, which keeps the
- * delivered row as an ordinary write with fresh admission and no second debit.
+ * delivered row as an ordinary write with fresh admission; history knows it paid.
  */
 function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext, keepEffects: (record: StoredShot, effects: ShotEffects) => void): void {
-	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null; beanId: string | null; emptied: boolean };
+	const present = unowned.present as { shotJson: string; content: ShotCompletedEvent['content']; doseG: number | null };
 	const shot = JSON.parse(present.shotJson) as Record<string, unknown>;
 	const effectsInput: ShotEffectsInput = { disposition: ShotDisposition[present.content.disposition ?? 'Record'], recordedHere: true, replay: false };
 	const effects = shotEffects(effectsInput);
 	const event: ShotCompletedEvent = { type: 'ShotCompleted', content: present.content };
-	if (present.emptied && present.beanId) void promptBagEmpty(present.beanId);
 	countShotUpkeep(shot, present.doseG, effects.debit);
 	if (effects.webhook) fireShotWebhook(event, null, present.doseG, ctx, shot, effectsInput);
 	const id = String(shot.id);
@@ -415,7 +413,7 @@ function presentUnownedShot(unowned: UnownedDelivery, ctx: ShotCompletionContext
 	ctx.shotGrind?.release(id);
 	toast.action(`Aborted shot discarded (${(present.content.duration / 1000).toFixed(1)} s)`, 'Undo', () => {
 		const keep = () => {
-			const record = getHistoryStore().recordCaptured(shot);
+			const record = getHistoryStore().recordCaptured(shot, { kind: 'new', doseG: present.doseG });
 			if (!record) return;
 			ctx.shotGrind?.claim(id);
 			keepEffects(record, effects);
@@ -481,7 +479,7 @@ export async function commitFrozenShots(
 	// library is admitted, in this session (#1063 review 2.3).
 	for (;;) {
 		let fenced = false;
-		if (!locks) fenced = !commitFrozenShotsNow(runtime);
+		if (!locks) fenced = !(await commitFrozenShotsNow(runtime));
 		else {
 			try {
 				fenced = !(await locks.request(FROZEN_SHOTS_KEY, { mode: 'exclusive' }, () => commitFrozenShotsNow(runtime)));
@@ -496,12 +494,12 @@ export async function commitFrozenShots(
 }
 
 /** False when the library was fenced and the stash waits. */
-function commitFrozenShotsNow(runtime: AppRuntime | null): boolean {
+async function commitFrozenShotsNow(runtime: AppRuntime | null): Promise<boolean> {
 	if (restoreFrozen()) return true;
 	if (!peekFrozenShots().length) return true;
 	// Each row and its bag debit together, or neither (#1063 review 3): while
-	// a recipe capture fences the library, the stash waits. All of it runs
-	// in this one task, so no capture starts between.
+	// a recipe capture fences the library, the stash waits. All of it but the
+	// forgetting runs in this one task, so no capture starts between.
 	if (!ordinaryLibraryWritable()) return false;
 	const done: unknown[] = [];
 	for (const shot of peekFrozenShots()) {
@@ -510,10 +508,9 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): boolean {
 			done.push(id);
 			continue;
 		}
-		const record = getHistoryStore().recordCaptured(shot.captured);
+		const record = shotBags(shot.beanId, shot.dose, shot.live).record(shot.captured);
 		done.push(id);
 		if (!record) continue;
-		getHistoryStore().setBagDebit(record.id, debitShotBag(shot.beanId, shot.dose, shot.live));
 		countShotUpkeep(shot.captured, shot.dose, shot.live);
 		if (shot.live) autoSaveGrind(record);
 		if (runtime) {
@@ -522,7 +519,12 @@ function commitFrozenShotsNow(runtime: AppRuntime | null): boolean {
 			runtime.runFork(pushShotToDecent(record.id));
 		}
 	}
-	dropFrozenShots(done);
+	// Until its row is in history or its journal, the kept copy is all there is:
+	// a page that goes before then records it again, and history charges it once.
+	if (getBeanStore().historyHoldsBags) {
+		await getHistoryStore().queuedWritesLanded();
+		dropFrozenShots(done.filter((id) => typeof id !== 'string' || getHistoryStore().isSafe(id)));
+	} else dropFrozenShots(done);
 	return true;
 }
 
@@ -609,16 +611,38 @@ export function autoSaveGrind(shot: StoredShot): void {
 }
 
 /**
- * The shot's bag change and its row's `bagDebit`, by the core's rule
- * (`shot_debit`, REVIEW-FINAL-2 MF1): with `debit` the dose comes off the bag
- * the shot recorded (`beanId`). The row records the grams taken, 0 with a bag
- * that wasn't debited (a replay, no dose, an empty or unheld bag), `null` for a
- * shot with no bag.
+ * What a finished shot takes from the bag it recorded (`beanId`), by the
+ * core's rule (`shot_debit`, REVIEW-FINAL-2 MF1): with `debit`, its dose.
+ *
+ * Where history.db holds the bags (X70) the row takes as it lands there, and
+ * an aborted pull is a debit of its own, which an Undo's row finds paid.
+ * Otherwise the bag is debited here, after its row, and the row records the
+ * grams taken: 0 with a bag that wasn't debited (a replay, no dose, an empty
+ * or unheld bag), none for a shot with no bag.
  */
-function debitShotBag(beanId: string | null, dose: number | null, debit: boolean): number | null {
-	const out = getBeanStore().shotDebit(beanId, dose, debit);
-	if (out.emptied && beanId) void promptBagEmpty(beanId);
-	return out.bagDebit ?? null;
+function shotBags(beanId: string | null, dose: number | null, debit: boolean) {
+	const history = getHistoryStore();
+	const inHistory = getBeanStore().historyHoldsBags;
+	let taken: { grams: number | null } | null = null;
+	const take = () => {
+		if (taken) return taken;
+		const out = getBeanStore().shotDebit(beanId, dose, debit);
+		if (out.emptied && beanId) void promptBagEmpty(beanId);
+		return (taken = { grams: out.bagDebit ?? null });
+	};
+	return {
+		/** The pull was aborted: its coffee is gone, its row waits for an Undo. */
+		aborted(shotId: string | null): void {
+			if (!inHistory) take();
+			else if (debit && shotId) history.addDebit({ shotId, beanId, doseG: dose });
+		},
+		record(captured: Record<string, unknown>): StoredShot | null {
+			if (inHistory && debit) return history.recordCaptured(captured, { kind: 'new', doseG: dose });
+			const record = history.recordCaptured(captured);
+			if (record) history.setBagDebit(record.id, inHistory ? (beanId ? 0 : null) : take().grams);
+			return record;
+		}
+	};
 }
 
 /**
