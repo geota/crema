@@ -265,7 +265,7 @@
 			void sweepBackupTemp();
 			// The SQLite history's owner and client (#310 W1): its stage, the
 			// flip when it may run (W5), and on stage 2 the backup seam on it.
-			startHistoryDb({ canReload: () => canReloadNow(reloadInputs()) });
+			startHistoryDb();
 			void useStage2Seam().catch(() => {});
 		});
 		// Keep the cached Visualizer Premium flag (it gates the edit sync's

@@ -71,6 +71,7 @@ async function scaleSink(core: ReturnType<typeof failingCore>, lines: string[]):
 		disconnect: vi.fn(),
 		setSink: (s: Sink) => (sink = s),
 		setReconnectTimeline: () => undefined,
+		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
 		onReconnectAttempt: () => undefined,

@@ -52,6 +52,7 @@ function fakeScale(id: string) {
 		write: vi.fn(async () => undefined),
 		setSink: (s: Sink) => (box.sink = s),
 		setReconnectTimeline: vi.fn(),
+		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
 		onReconnectAttempt: () => undefined,
@@ -122,6 +123,7 @@ describe('ScaleManager, dose role', () => {
 		expect(t.core.connectScale).not.toHaveBeenCalled();
 		expect(t.core.queryScaleSettings).not.toHaveBeenCalled();
 		expect(scale.raw.setReconnectTimeline).toHaveBeenCalledWith('Dose scale');
+		expect(scale.raw.setConnectRole).toHaveBeenCalledWith('accessory');
 		expect(t.states.at(-1)).toBe('ready');
 
 		const data = new Uint8Array([1, 2]);

@@ -247,7 +247,7 @@ describe('MqttRuntime', () => {
 		const next = await linked(2);
 		await command(next, '1234');
 		expect(powered).toEqual([true]);
-		// Another tab turns commands off: refused here at once.
+		// Commands turned off: refused at once.
 		settings.set({ publish: { ...settings.current.publish, commands: false } });
 		await command(next, '1234');
 		expect(powered).toEqual([true]);

@@ -12,7 +12,7 @@
  * Save has no grind to save. Never a placeholder number.
  */
 
-import { followOtherTabs, readJson, writeJson } from '#lib/utils/storage.js';
+import { readJson, writeJson } from '#lib/utils/storage.js';
 import { DEFAULT_GRIND_SCALE, grindText, type GrindScale } from '#lib/bean/grinder.js';
 
 /** The storage key: one value per device. */
@@ -35,12 +35,6 @@ function fromStored(v: unknown): string | null {
 
 export class BrewGrindSession {
 	#value = $state.raw<string | null>(fromStored(readJson<unknown>(BREW_GRIND_KEY, null, { valid: isStored })));
-
-	constructor() {
-		followOtherTabs(BREW_GRIND_KEY, isStored, (v) => {
-			this.#value = fromStored(v);
-		});
-	}
 
 	/** Brew's grind now, or `null` when not set. */
 	get value(): string | null {

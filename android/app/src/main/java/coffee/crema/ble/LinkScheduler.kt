@@ -609,8 +609,8 @@ internal class LinkScheduler<P : Any>(
          *  withdrew to close; Nordic can take 500 ms. */
         const val CLOSE_WAIT_MS = 1_000L
 
-        /** The longest a shot holds the dose scale, grinder and thermometer back. */
-        const val SHOT_HOLD_MAX_MS = 3 * 60_000L
+        /** The longest a shot holds the dose scale, grinder and thermometer back: the core's number. */
+        val SHOT_HOLD_MAX_MS: Long by lazy { coffee.crema.core.accessoryShotHoldMaxMs().toLong() }
 
         /** How long a sighted attempt looks for its device. */
         const val SIGHTING_WAIT_MS = 12_000L

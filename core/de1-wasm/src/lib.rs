@@ -1365,6 +1365,13 @@ pub fn bag_prompt_shows_json(input_json: &str) -> Result<String, String> {
     de1_domain::bag_prompt_shows_json(input_json)
 }
 
+/// The longest a shot keeps the dose scale, grinder and milk thermometer from
+/// connecting, ms (#884).
+#[wasm_bindgen(js_name = accessoryShotHoldMaxMs)]
+pub fn accessory_shot_hold_max_ms() -> u32 {
+    de1_domain::accessory_links::SHOT_HOLD_MAX_MS
+}
+
 /// How long a new empty-bag prompt ignores taps, ms (#620).
 #[wasm_bindgen(js_name = bagPromptArmMs)]
 pub fn bag_prompt_arm_ms() -> u32 {
@@ -7563,6 +7570,25 @@ pub fn mqtt_link_constants_json() -> String {
 #[must_use]
 pub fn mqtt_retry_delay_s(attempt: u32) -> u32 {
     de1_mqtt::mqtt_retry_delay_s(attempt)
+}
+
+/// The client id every Crema connects to the broker with for this DE1.
+///
+/// # Errors
+///
+/// When the machine id isn't valid.
+#[wasm_bindgen(js_name = mqttClientId)]
+pub fn mqtt_client_id(machine_id: &str) -> Result<String, String> {
+    de1_mqtt::mqtt_client_id(machine_id)
+}
+
+/// Seconds before the next MQTT connect after a session dropped (`reason`: the
+/// broker's DISCONNECT code, if any), or `undefined` to wait for the DE1:
+/// another Crema publishes it.
+#[wasm_bindgen(js_name = mqttAfterDrop)]
+#[must_use]
+pub fn mqtt_after_drop(reason: Option<u8>, has_de1: bool, attempt: u32) -> Option<u32> {
+    de1_mqtt::mqtt_after_drop(reason, has_de1, attempt)
 }
 
 #[cfg(test)]
