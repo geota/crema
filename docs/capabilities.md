@@ -11,8 +11,6 @@ What one layout has and another doesn't. Generated: change the files in `core/co
 | Bag | freeze | In the bag's editor: Frozen storage | In the bag's editor: Frozen storage | Yes | Yes |
 | Bag | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |
 | Quick Controls | tabs | One panel shows everything | Yes | One panel shows everything | Yes |
-| Quick Controls | save to recipe | On Brew's This cup chip: Quick Controls don't open on the web while a recipe is armed | On Brew's This cup chip: Quick Controls don't open on the web while a recipe is armed | Yes | Yes |
-| Quick Controls | save to profile instead | Missing: Quick Controls don't open on the web while a recipe is armed | Missing: Quick Controls don't open on the web while a recipe is armed | Yes | Yes |
 | Quick Controls | pick favourite | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
 | Quick Controls | search favourites | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
 | Roaster | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |

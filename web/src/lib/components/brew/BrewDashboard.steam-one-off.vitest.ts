@@ -39,6 +39,8 @@ test('the Steam card sets this cup, and a weigh after it is stored with no tap',
 		await settle();
 	};
 	const line = () => card().querySelector('.cup-line')!.textContent?.trim();
+	const quick = () => (flushSync(), host.querySelector<HTMLButtonElement>('[aria-label="Quick Controls"]'));
+	const sheetOpen = () => (flushSync(), host.querySelector('.qsheet.is-open') !== null);
 	/** What a restart would find of the step. */
 	const stored = async () => {
 		await saved(app);
@@ -48,7 +50,10 @@ test('the Steam card sets this cup, and a weigh after it is stored with no tap',
 	try {
 		await tap();
 		await machine(4, 5, 12_000);
-		// Set while the shot runs.
+		// Beside "Edit recipe" while the Steam step is to come. Set while the shot runs.
+		expect(host.querySelector('.bh-actions')!.textContent).toContain('Edit recipe');
+		quick()!.click();
+		expect(sheetOpen()).toBe(true);
 		expect(line()).toBe('Example flat white’s 130 g milk · 28 s');
 		expect(card().querySelector('.is-overridden')).toBeNull();
 		await click('Increase Milk');
@@ -105,10 +110,18 @@ test('the Steam card sets this cup, and a weigh after it is stored with no tap',
 		await machine(4, 5, 12_000);
 		await machine(2, 0);
 		expect(line()).toBe('Example flat white’s 130 g milk · 28 s');
+		expect(sheetOpen()).toBe(true);
 		expect(await drive(app.localRecipeRunnerAction({ runId: runId!, action: RunActionKind.End }))).toBeNull();
 		await settle();
 		flushSync();
 		expect(host.querySelector('.qsheet .cup-line')).toBeNull();
+		// No Steam step is left: the sheet closes, its button goes, and the next cup doesn't open it.
+		expect(sheetOpen()).toBe(false);
+		expect(quick()).toBeNull();
+		await tap();
+		await machine(4, 5, 1_000);
+		expect(quick()).not.toBeNull();
+		expect(sheetOpen()).toBe(false);
 	} finally {
 		close();
 	}

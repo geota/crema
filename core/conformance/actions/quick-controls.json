@@ -285,23 +285,19 @@
 		{
 			"id": "save-to-recipe",
 			"shown": {
+				"webWide": "Save to Example Steps",
+				"webPhone": "Save to Example Steps",
 				"androidWide": "Save to Example Steps",
 				"androidPhone": "Save to Example Steps ×2"
-			},
-			"gaps": {
-				"webWide": "On Brew's This cup chip: Quick Controls don't open on the web while a recipe is armed",
-				"webPhone": "On Brew's This cup chip: Quick Controls don't open on the web while a recipe is armed"
 			}
 		},
 		{
 			"id": "save-to-profile-instead",
 			"shown": {
+				"webWide": "Save to profile instead…",
+				"webPhone": "Save to profile instead…",
 				"androidWide": "Save to profile instead…",
 				"androidPhone": "Save to profile instead…"
-			},
-			"gaps": {
-				"webWide": "Missing: Quick Controls don't open on the web while a recipe is armed",
-				"webPhone": "Missing: Quick Controls don't open on the web while a recipe is armed"
 			}
 		},
 		{
