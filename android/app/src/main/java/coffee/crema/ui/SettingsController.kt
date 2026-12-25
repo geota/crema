@@ -98,7 +98,7 @@ internal class SettingsController(
                 proxyPrimaryPort = p.proxyPrimaryPort,
                 replayPrimary = p.replayPrimary,
             ),
-            companionDeclined = p.companionDeclined,
+            de1Device = it.de1Device.copy(companionDeclined = p.companionDeclined),
             rememberedThermometerAddress = p.thermometerAddress,
             rememberedThermometerName = p.thermometerName,
             grinderDevice = it.grinderDevice.copy(
@@ -277,7 +277,7 @@ internal class SettingsController(
                     grinderLinkedAddress = fresh.grinderLinkedAddress,
                     grinderLinkedId = fresh.grinderLinkedId,
                 ),
-                companionDeclined = fresh.companionDeclined,
+                de1Device = it.de1Device.copy(companionDeclined = fresh.companionDeclined),
             )
         }
         persistPrefs()
