@@ -290,7 +290,7 @@ fn a_machine_step_ends_only_by_skip_and_an_unknown_machine_step_never_runs() {
     let r = act(&mut run, RunActionKind::Next, 1_000);
     assert_eq!(
         refused(&r),
-        Some("This step ends with the machine \u{b7} Skip it on screen")
+        Some("Press Espresso on the machine, or Skip on screen")
     );
     weigh(&mut run, DeviceRole::CupScale, 36.0, 2_000);
     run.tick(now(600_000));

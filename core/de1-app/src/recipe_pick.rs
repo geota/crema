@@ -93,26 +93,38 @@ impl CremaCore {
                 self.recipe_disarm(&mut out);
             }
             RunPhase::Running | RunPhase::Paused => {
-                if !self.recipe_write_behind() {
-                    return Err("Ending a recipe with a pick needs the write-behind route".into());
-                }
                 let end = RunAction {
                     run_id: run.run_id().to_owned(),
                     step_id: step,
                     action: RunActionKind::End,
                 };
-                // The close, its row and its debit are in the change, not in
-                // the output.
-                if let RecipeHandChange::Checkpoint { change, output } =
-                    self.recipe_action(end, &ActionOrigin::LocalTap, at, None, None)?
-                {
-                    self.queue_session_handoff(*change);
-                    out = output;
-                }
+                out = self.recipe_action_queued(end, at)?;
             }
             RunPhase::Parked | RunPhase::Done | RunPhase::Ended | RunPhase::Unknown => {}
         }
         Ok(out)
+    }
+
+    /// A tap on the run that the core makes itself (a pick's End, the scale's
+    /// Next step), with no history facts: what it changes is queued for the
+    /// shell to store. Its close, its row and its debit are in the queued
+    /// change, not in the output.
+    pub(crate) fn recipe_action_queued(
+        &mut self,
+        action: RunAction,
+        at: RunNow,
+    ) -> Result<CoreOutput, RecipeActionError> {
+        if !self.recipe_write_behind() {
+            return Err("The core's own recipe action needs the write-behind route".into());
+        }
+        match self.recipe_action(action, &ActionOrigin::LocalTap, at, None, None)? {
+            RecipeHandChange::Checkpoint { change, output } => {
+                self.queue_session_handoff(*change);
+                Ok(output)
+            }
+            RecipeHandChange::Machine(output) => Ok(output),
+            RecipeHandChange::Observed(_) => Ok(CoreOutput::default()),
+        }
     }
 
     /// [`Self::commit_pick`] over JSON: `{ request, at }` in,

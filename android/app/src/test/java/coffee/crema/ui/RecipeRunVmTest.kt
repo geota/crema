@@ -142,6 +142,37 @@ class RecipeRunVmTest {
 
     // ── Arming and the action routing ────────────────────────────────────
 
+    /** §3.11: the core takes the press; the runner shows and saves the step it moved to. */
+    @Test fun `the scale's Next step moves the run on, and a paused run refuses it`() {
+        val vm = session()
+        VmHarness.bridge(vm).connectScale("Skale", emptyList())
+        vm.setScaleButtonAction(
+            "Skale II", 2, false, coffee.crema.core.ButtonContext.Manual, coffee.crema.core.ButtonAction.NextStep,
+        )
+        assertTrue(arm(vm))
+        assertTrue(act(vm, RunActionKind.Start))
+        val steps = assertNotNull(run(vm).view).steps.map { it.id }
+        assertEquals(steps[0], run(vm).view?.current)
+        var at = SystemClock.elapsedRealtime() + 1_000
+        fun press() {
+            at += 1_000
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.SCALE_BUTTON, byteArrayOf(2), at.toULong()))
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        press()
+        VmHarness.idleUntil("the next step") { run(vm).view?.current == steps[1] }
+        assertEquals("Next step", vm.ui.value.scaleButtonPill?.title)
+        VmHarness.idleUntil("saved") { VmHarness.bridge(vm).recipeWaiting() == 0u }
+
+        assertTrue(act(vm, RunActionKind.Pause))
+        press()
+        assertEquals(steps[1], run(vm).view?.current)
+        val pill = assertNotNull(vm.ui.value.scaleButtonPill)
+        assertEquals("It's paused \u00b7 Resume first", pill.title)
+        assertEquals(ScaleButtonPillTone.Refused, pill.tone)
+    }
+
     @Test fun `a built-in arms, starts, steps, goes back and ends`() {
         val vm = session()
         val id = builtinId(vm)

@@ -36,7 +36,6 @@ internal class ScaleController(
     /** The dose scale's twin of [presumeDead]. */
     private val presumeDoseDead: suspend (String) -> Unit = {},
     /** A scale-button press mapped to Next step: the guided brew's own skip. */
-    private val skipBrewStep: () -> Unit = {},
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
      *  power button marks it). */
     private val markAppSleepRequest: () -> Unit = {},
@@ -192,7 +191,6 @@ internal class ScaleController(
             val press = ScaleButtonPress(event.content.button.toInt(), ++pressSeq)
             updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(lastPress = press))) }
         }
-        lane.on<Event.ScaleButtonNextStep> { skipBrewStep() }
         lane.on<Event.ScaleConfig> { event ->
             val c = event.content
             // The Bookoo's `ff12` command channel reports its dynamic
