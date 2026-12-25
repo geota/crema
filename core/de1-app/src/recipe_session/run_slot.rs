@@ -36,6 +36,16 @@ impl RunSlot {
 }
 
 impl CremaCore {
+    /// The run took a recipe saved from Brew (`brew_save`), at once or for
+    /// its next cup: that one's Shot profiles are the frozen ones now.
+    fn recipe_run_took_recipe(&mut self) {
+        let run = self.user_session.recipe_run.0.as_mut();
+        if let Some(profiles) = run.and_then(RecipeRun::take_shot_profiles) {
+            self.user_session.recipe_shot_profiles = profiles;
+            self.user_session.recipe_step_stale = true;
+        }
+    }
+
     /// Replace the recipe run, or clear it. The last run the old one closed
     /// stays for the remotes ([`recipe_relay_fields`](Self::recipe_relay_fields)).
     pub(crate) fn set_recipe_run(&mut self, run: Option<RecipeRun>) {
@@ -43,6 +53,7 @@ impl CremaCore {
         if let Some(last) = old.and_then(|old| old.last_run()) {
             self.user_session.recipe_last_run = Some(last);
         }
+        self.recipe_run_took_recipe();
         self.recipe_fill_brew_dose();
         self.drop_left_start();
     }
@@ -53,6 +64,7 @@ impl CremaCore {
         change: impl FnOnce(&mut RecipeRun) -> R,
     ) -> Option<R> {
         let changed = self.user_session.recipe_run.0.as_mut().map(change)?;
+        self.recipe_run_took_recipe();
         self.recipe_fill_brew_dose();
         self.drop_left_start();
         Some(changed)

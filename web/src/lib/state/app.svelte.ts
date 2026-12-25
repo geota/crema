@@ -28,7 +28,7 @@ import {
 	type CremaCore
 } from '#lib/core/index.js';
 import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
-import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict } from '#lib/core/crema-core.js';
+import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe } from '#lib/core/crema-core.js';
 import { ownedByBrew, setGrinderApplySink, type BrewPicks, type GrinderApplyOwner } from '#lib/grinder/apply.js';
 import { RecipeApplyToast } from '#lib/grinder/recipe-apply-toast.js';
 import { recipeGrinderPick } from '#lib/brew/recipe-doc.js';
@@ -1643,6 +1643,32 @@ export class CremaApp {
 	 */
 	setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
 		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
+	}
+
+	/**
+	 * Stored recipe `doc` with this cup's values in it, for Brew's Save
+	 * (#1390); null when it isn't the armed one, or none of them is its steps'.
+	 */
+	recipeToSave(doc: unknown): QuickSaveRecipe | null {
+		// What it reads in the core: the run, this cup, and the Steam step.
+		void [this.localRecipeView, this.resolvedCup, getSteamMilkStore().view];
+		try {
+			return this.localRecipe?.toSave(doc) ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * Brew's Save stored `doc`, or its Undo put it back: this cup keeps its
+	 * values and the next one is `doc`. The core's refusal changed nothing
+	 * and is returned as its message.
+	 */
+	async recipeSaved(doc: unknown, shotProfiles: Record<string, unknown>, cup: unknown, undo = false): Promise<string | null> {
+		const refused = await this.#recipeTap((recipe) => this.#recipeAnswer(recipe.saved(this.#recipeNow(), doc, shotProfiles, cup, undo)));
+		await this.refreshCup();
+		await this.refreshStopTargets();
+		return refused;
 	}
 
 	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */

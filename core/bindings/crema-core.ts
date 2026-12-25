@@ -9153,6 +9153,23 @@ export interface QuickSaveProfile {
 	kind: QuickSaveProfileKind;
 }
 
+/** The armed recipe as Save writes it. */
+export interface QuickSaveRecipe {
+	/** Its library id. */
+	id: string;
+	/** Its name. */
+	name: string;
+	/** The recipe with this cup's values in it: what Save stores. */
+	doc: unknown;
+	/** It differs from the stored one; else there is nothing to write. */
+	changed: boolean;
+	/**
+	 * What the core is told once it is stored, and once it is undone: a
+	 * [`RecipeCupSave`], passed back as it is.
+	 */
+	cup: unknown;
+}
+
 /**
  * What [`quick_save_plan`] reads: the state on screen (on a remote, the
  * hub's).
@@ -9184,6 +9201,14 @@ export interface QuickSaveInput {
 	 * speed or preset alone is a change worth saving (#1099 review).
 	 */
 	grinderSettings?: GrinderSyncSettings;
+	/**
+	 * The armed recipe with this cup's values in it (the core's
+	 * `recipe_quick_save_json`); `None` = none armed, or none of the values
+	 * is one of its steps'.
+	 */
+	recipe?: QuickSaveRecipe;
+	/** "Save to profile instead…" was picked: the plan as with no recipe. */
+	toProfile?: boolean;
 }
 
 /** How Save writes the recipe. */
@@ -9251,9 +9276,28 @@ export interface QuickSavePlan {
 	 * The Save button's label, naming where it writes (#662): "Save to
 	 * ‹profile›" for a custom profile updated in place, "Save copy…" for a
 	 * built-in (it asks for a name), else "Save" (the grind alone, or
-	 * nothing to write).
+	 * nothing to write). "Save to ‹recipe›" for an armed one.
 	 */
 	label: string;
+	/** The armed recipe Save writes, instead of a profile. */
+	recipe?: QuickSaveRecipe;
+	/**
+	 * "Save to profile instead…" is offered: the dials would go to the
+	 * recipe. Absent is `false`.
+	 */
+	offersSaveToProfile?: boolean;
+}
+
+/** The armed recipe a Save wrote, for its Undo. */
+export interface QuickSaveRecipeUndo {
+	/** Its id. */
+	id: string;
+	/** Its name, for the message. */
+	name: string;
+	/** The stored recipe before the Save. */
+	before: unknown;
+	/** The stored recipe as the Save wrote it: it is put back only over this. */
+	written: unknown;
 }
 
 /** What an in-place Save wrote, for its Undo. */
@@ -9269,6 +9313,8 @@ export interface QuickSaveUndo {
 	writtenProfile: unknown;
 	/** The grind the same Save wrote, if it wrote one. */
 	grind?: QuickSaveGrindUndo;
+	/** The recipe the Save wrote instead of a profile. */
+	recipe?: QuickSaveRecipeUndo;
 }
 
 /** What [`quick_save_undo`] reads: the Undo and the state now. */
@@ -9279,6 +9325,8 @@ export interface QuickSaveUndoInput {
 	nowProfile: unknown;
 	/** The bag as stored now; `None` = it is gone. */
 	nowBag?: Bean;
+	/** The recipe as stored now; `null` = it is gone, or the Save wrote none. */
+	nowRecipe: unknown;
 }
 
 /** How an Undo came out; the shells word the message. */
@@ -9305,7 +9353,9 @@ export interface QuickSaveUndoPlan {
 	 * to leave the bag alone.
 	 */
 	restoreBean?: Bean;
-	/** How it came out. */
+	/** The recipe to store, as it was before the Save; `None` to leave it. */
+	restoreRecipe?: unknown;
+	/** How it came out; the recipe counts as the profile does. */
 	outcome: QuickSaveUndoOutcome;
 }
 

@@ -9530,6 +9530,22 @@ data class QuickSaveProfile (
 	val kind: QuickSaveProfileKind
 )
 
+/// The armed recipe as Save writes it.
+@Serializable
+data class QuickSaveRecipe (
+	/// Its library id.
+	val id: String,
+	/// Its name.
+	val name: String,
+	/// The recipe with this cup's values in it: what Save stores.
+	val doc: kotlinx.serialization.json.JsonElement,
+	/// It differs from the stored one; else there is nothing to write.
+	val changed: Boolean,
+	/// What the core is told once it is stored, and once it is undone: a
+	/// [`RecipeCupSave`], passed back as it is.
+	val cup: kotlinx.serialization.json.JsonElement
+)
+
 /// What [`quick_save_plan`] reads: the state on screen (on a remote, the
 /// hub's).
 @Serializable
@@ -9553,7 +9569,13 @@ data class QuickSaveInput (
 	/// `grinder_live_settings`), while the connected grinder is linked to
 	/// it; `None` otherwise. Save stores them with the grind, so a change of
 	/// speed or preset alone is a change worth saving (#1099 review).
-	val grinderSettings: GrinderSyncSettings? = null
+	val grinderSettings: GrinderSyncSettings? = null,
+	/// The armed recipe with this cup's values in it (the core's
+	/// `recipe_quick_save_json`); `None` = none armed, or none of the values
+	/// is one of its steps'.
+	val recipe: QuickSaveRecipe? = null,
+	/// "Save to profile instead…" was picked: the plan as with no recipe.
+	val toProfile: Boolean? = null
 )
 
 /// How Save writes the recipe.
@@ -9617,8 +9639,26 @@ data class QuickSavePlan (
 	/// The Save button's label, naming where it writes (#662): "Save to
 	/// ‹profile›" for a custom profile updated in place, "Save copy…" for a
 	/// built-in (it asks for a name), else "Save" (the grind alone, or
-	/// nothing to write).
-	val label: String
+	/// nothing to write). "Save to ‹recipe›" for an armed one.
+	val label: String,
+	/// The armed recipe Save writes, instead of a profile.
+	val recipe: QuickSaveRecipe? = null,
+	/// "Save to profile instead…" is offered: the dials would go to the
+	/// recipe. Absent is `false`.
+	val offersSaveToProfile: Boolean? = null
+)
+
+/// The armed recipe a Save wrote, for its Undo.
+@Serializable
+data class QuickSaveRecipeUndo (
+	/// Its id.
+	val id: String,
+	/// Its name, for the message.
+	val name: String,
+	/// The stored recipe before the Save.
+	val before: kotlinx.serialization.json.JsonElement,
+	/// The stored recipe as the Save wrote it: it is put back only over this.
+	val written: kotlinx.serialization.json.JsonElement
 )
 
 /// What an in-place Save wrote, for its Undo.
@@ -9632,7 +9672,9 @@ data class QuickSaveUndo (
 	/// restores the profile only over this, compared by value.
 	val writtenProfile: kotlinx.serialization.json.JsonElement,
 	/// The grind the same Save wrote, if it wrote one.
-	val grind: QuickSaveGrindUndo? = null
+	val grind: QuickSaveGrindUndo? = null,
+	/// The recipe the Save wrote instead of a profile.
+	val recipe: QuickSaveRecipeUndo? = null
 )
 
 /// What [`quick_save_undo`] reads: the Undo and the state now.
@@ -9643,7 +9685,9 @@ data class QuickSaveUndoInput (
 	/// The profile's stored body now (as JSON); `null` = it is gone.
 	val nowProfile: kotlinx.serialization.json.JsonElement,
 	/// The bag as stored now; `None` = it is gone.
-	val nowBag: Bean? = null
+	val nowBag: Bean? = null,
+	/// The recipe as stored now; `null` = it is gone, or the Save wrote none.
+	val nowRecipe: kotlinx.serialization.json.JsonElement
 )
 
 /// How an Undo came out; the shells word the message.
@@ -9672,7 +9716,9 @@ data class QuickSaveUndoPlan (
 	/// The bag to store with the row put back (`updated_at` moved), or `None`
 	/// to leave the bag alone.
 	val restoreBean: Bean? = null,
-	/// How it came out.
+	/// The recipe to store, as it was before the Save; `None` to leave it.
+	val restoreRecipe: kotlinx.serialization.json.JsonElement? = null,
+	/// How it came out; the recipe counts as the profile does.
 	val outcome: QuickSaveUndoOutcome
 )
 

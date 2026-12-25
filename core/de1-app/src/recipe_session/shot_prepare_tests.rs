@@ -2196,3 +2196,7 @@ fn a_bag_pick_loads_its_linked_profile_only_when_no_armed_step_names_its_own() {
     left.commit_pick(&request, now(2_000)).unwrap();
     assert!(loads(&pick(&left)));
 }
+
+/// Brew's Save on the armed recipe (#1390).
+#[path = "brew_save_tests.rs"]
+mod brew_save;

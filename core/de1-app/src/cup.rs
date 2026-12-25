@@ -447,6 +447,50 @@ impl CremaCore {
         out
     }
 
+    /// Save wrote this cup's changes to the recipe's Shot step: the cup ends
+    /// (reason `Saved`) and the step's own values take over with the same
+    /// numbers. A dose typed over a weigh stays the newer of the two.
+    pub(crate) fn cup_saved_to_step(&mut self, out: &mut CoreOutput) {
+        let cup = &mut self.user_session.cup;
+        let typed = matches!(
+            cup_dose(
+                cup.changes.dose,
+                cup.dose_typed_seq,
+                cup.dose_reading.as_ref()
+            ),
+            Some((_, false))
+        );
+        let Some(ended) = cup.apply(&CupEvent::Saved) else {
+            return;
+        };
+        if typed && let Some(reading) = &mut cup.dose_reading {
+            reading.spent = true;
+        }
+        self.cup_normalized_away = None;
+        self.cup_ended_at = Some(self.clock);
+        out.events.push(Event::CupEnded {
+            reason: ended.reason,
+            ended: ended.ended,
+        });
+        out.events.push(Event::CupChanged);
+    }
+
+    /// The Undo of [`cup_saved_to_step`](Self::cup_saved_to_step): the values
+    /// are this cup's again, while nothing else ended or changed it since and
+    /// within [`CUP_UNDO_WINDOW`].
+    pub(crate) fn cup_unsaved_from_step(&mut self, out: &mut CoreOutput) {
+        let open = self
+            .cup_ended_at
+            .is_some_and(|at| self.clock.saturating_sub(at) <= CUP_UNDO_WINDOW);
+        let cup = &mut self.user_session.cup;
+        let saved =
+            cup.last_ended.as_ref().and_then(|e| e.reason) == Some(de1_domain::CupEndReason::Saved);
+        if open && saved {
+            cup.apply(&CupEvent::Undo);
+            out.events.push(Event::CupChanged);
+        }
+    }
+
     /// The JSON face of [`cup_saved`](Self::cup_saved) the bridges export:
     /// `saved_json` is the saved `CremaProfile` (`None` = the desired one). A
     /// malformed profile comes back as one [`Event::DecodeError`] and ends
@@ -552,6 +596,10 @@ impl CremaCore {
             .last_ended
             .clone()
             .filter(|e| e.profile_id.is_some() && e.profile_id == desired)
+            // A recipe's changes are its step's (§2.14): with several Shot
+            // steps the next cup begins on another one, and what the last
+            // had is no "back to", nor a Save, for it.
+            .filter(|e| e.reason != Some(de1_domain::CupEndReason::Done) || self.cup_step_back())
             .filter(|_| self.cup_undo_open_at_wall(input.now_ms));
         cup_view(&CupViewInput {
             cup,
@@ -563,6 +611,11 @@ impl CremaCore {
             temp_unit: input.temp_unit.clone(),
             weight_unit: input.weight_unit.clone(),
         })
+    }
+
+    /// The step the last ended cup's changes were on is the one shown now.
+    fn cup_step_back(&self) -> bool {
+        self.cup_ended_step.is_none() || self.cup_ended_step == self.recipe_prepared_step()
     }
 
     /// The JSON face of [`cup_view`](Self::cup_view): a [`CupViewRequest`]
@@ -836,6 +889,7 @@ impl CremaCore {
         out: &mut CoreOutput,
     ) {
         let reading_seq = self.user_session.recipe_reading_seq.take();
+        self.cup_ended_step = self.recipe_prepared_step();
         let o = self.cup_event(
             &CupEvent::RecipeEnded {
                 at_end,
@@ -882,6 +936,7 @@ impl CremaCore {
             // known, so nothing ends.
             return;
         };
+        self.cup_ended_step = None;
         let reading_before_start = self
             .user_session
             .cup_reading_at

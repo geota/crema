@@ -662,6 +662,9 @@ struct UserSession {
     /// The profile each Shot step runs, frozen at arm (§3.5): step id →
     /// body. A step with none is not prepared.
     recipe_shot_profiles: std::collections::BTreeMap<String, CremaProfile>,
+    /// The prepared step's own values moved (`shot_prepare`): its body is
+    /// adopted again on the next drive.
+    recipe_step_stale: bool,
     /// The Shot step the core prepared on the DE1 (§3.6): its profile is the
     /// desired one, with the step's values, until the run ends.
     recipe_prepared: Option<recipe_session::PreparedShot>,
@@ -760,6 +763,7 @@ impl Default for UserSession {
             recipe_reading_seq: None,
             recipe_brew_selections: None,
             recipe_shot_profiles: std::collections::BTreeMap::new(),
+            recipe_step_stale: false,
             recipe_prepared: None,
             recipe_sent_profile: None,
             recipe_armed_by: None,
@@ -1055,6 +1059,8 @@ pub struct CremaCore {
     /// [`de1_domain::CUP_UNDO_WINDOW`] at most (X20). Not persisted, as the
     /// Undo set isn't.
     cup_ended_at: Option<Duration>,
+    /// The Shot step the last cup a recipe ended had its changes on.
+    cup_ended_step: Option<String>,
     /// Latched when the untared-cup guard gives up on a virtual zero (see
     /// [`UNTARED_CUP_THRESHOLD_G`]): SAW stays suppressed for the rest of
     /// the shot. Cleared on the next `ShotEvent::Started`.
@@ -1788,6 +1794,7 @@ impl CremaCore {
             shot_cup: None,
             cup_normalized_away: None,
             cup_ended_at: None,
+            cup_ended_step: None,
             untared_cup_tripped: false,
             pre_gate_gap: false,
             saw_zero_offset_g: 0.0,

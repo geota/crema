@@ -206,6 +206,24 @@ impl SteamInput {
         }
     }
 
+    /// Save made what was set the recipe's own (settings-layering §2.9): the
+    /// step runs for the same, and nothing is set here now. A weigh from
+    /// before it stays out.
+    pub(crate) fn saved(&mut self) {
+        if !self.weighed_since {
+            self.weigh = None;
+        }
+        self.set = None;
+    }
+
+    /// That Save was undone: `to` is this cup's again, unless the person set
+    /// the step since. A weigh since still counts.
+    pub(crate) fn save_undone(&mut self, to: SteamSetTo) {
+        if self.set.is_none() {
+            self.set = Some(SetBy::Cup(to));
+        }
+    }
+
     /// The same cup's step armed again as `step`: what of it still counts.
     pub(crate) fn armed_again(&self, step: &SteamStep) -> Option<Self> {
         let valid = self

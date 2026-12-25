@@ -150,6 +150,7 @@
 		runQuickSave,
 		undoQuickSave,
 		type QuickSaveDeps,
+		type QuickSaveResult,
 		type QuickSaveUndo
 	} from '#lib/brew/quick-save.js';
 	import { loadProfile, loadSaved, pickBrewProfile, pickBrewRecipe, pickDialIn, pickSavedRecipe, profileLoadVerdict, SaveOrigin } from '#lib/brew/load-verdict.js';
@@ -169,7 +170,7 @@
 	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, shotProfiles, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName } from '#lib/core/crema-core.js';
 	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
@@ -185,6 +186,7 @@
 	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
+		type RecipeRow,
 		isBuiltinRecipe,
 		newRecipeFor,
 		recipeEstimateLabel
@@ -807,7 +809,13 @@
 		const live = app?.grinderSettingsFor(beanLibrary.activeGrinder?.id) ?? null;
 		return live === null ? null : JSON.stringify(live);
 	});
-	const quickSave = $derived(
+	/** The armed recipe with this cup's values in it: where Save puts them (#1390). */
+	const recipeToSave = $derived.by(() => {
+		const id = app?.localRecipeView?.recipeId;
+		const doc = id ? getRecipeStore().doc(id) : null;
+		return doc ? (app?.recipeToSave(doc) ?? null) : null;
+	});
+	const savePlan = (toProfile: boolean) =>
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
 			grinder: beanLibrary.activeGrinder,
@@ -815,9 +823,11 @@
 			profile: activeProfile ?? null,
 			overrides: activeProfile ? effectiveOverrides() : {},
 			lock: lockInput,
-			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings)
-		})
-	);
+			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings),
+			recipe: recipeToSave,
+			toProfile
+		});
+	const quickSave = $derived(savePlan(false));
 	const quickSaveDeps: QuickSaveDeps = {
 		beans: {
 			getBean: (id) => beanLibrary.getBean(id),
@@ -828,6 +838,7 @@
 			storeBagFromCore: (bean) => beanLibrary.storeBagFromCore(bean)
 		},
 		profiles: profileStore,
+		recipes: getRecipeStore(),
 		bake: effectiveCremaProfile,
 		newId: newProfileId,
 		// The core ends this cup as saved to the copy before it is picked.
@@ -840,31 +851,47 @@
 	/** The last Save's message: a newer Save replaces it, so an older Undo can't linger. */
 	let quickSaveToast: number | null = null;
 
-	async function runSave(asNew: boolean): Promise<void> {
+	/** Tell the core what a Save, or its Undo, left in the armed recipe. */
+	async function recipeStored(doc: RecipeRow, cup: unknown, undo: boolean): Promise<void> {
+		const refused = await app?.recipeSaved(doc, shotProfiles(JSON.stringify(doc)), cup, undo);
+		if (refused) toast.info(refused);
+	}
+
+	/** `to`: "Save as new…", or "Save to profile instead…" of an armed recipe. */
+	async function runSave(to: 'owner' | 'new' | 'profile' = 'owner'): Promise<void> {
+		const asNew = to === 'new';
 		// This cup as the core holds it now: a Save right after a tap writes
 		// the tap (#751 review).
 		await app?.refreshCup();
+		const plan = to === 'profile' ? savePlan(true) : quickSave;
 		let copyName: string | null = null;
-		if (quickSave.needsName || (asNew && quickSave.offersSaveAsNew)) {
+		if (plan.needsName || (asNew && plan.offersSaveAsNew)) {
 			copyName =
 				(
 					await promptDialog({
 						title: asNew ? 'Save as new profile' : 'Save a copy',
 						message: 'Profile name:',
-						initialValue: quickSave.copyNameSeed,
+						initialValue: plan.copyNameSeed,
 						confirmLabel: 'Save'
 					})
 				)?.trim() || null;
 			if (!copyName) return;
 		}
 		const profile = activeProfile ?? null;
-		const result = runQuickSave(quickSave, quickSaveDeps, {
-			profile,
-			overrides: profile ? effectiveOverrides() : {},
-			copyName,
-			asNew
-		});
+		let result: QuickSaveResult | null;
+		try {
+			result = runQuickSave(plan, quickSaveDeps, {
+				profile,
+				overrides: profile ? effectiveOverrides() : {},
+				copyName,
+				asNew
+			});
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
 		if (!result) return;
+		if (result.savedRecipe) await recipeStored(result.savedRecipe.doc, result.savedRecipe.cup, false);
 		// An in-place write: the core ends this cup and takes the profile the
 		// Save wrote, in one step (#662), so no target moves in between. A copy
 		// made active was told before its pick; a copy held back, or the grind
@@ -963,14 +990,21 @@
 		// when nothing came back (the window passed), nothing is saved.
 		if (!(await app?.undoCupEnd())) return;
 		await tick();
-		await runSave(false);
+		await runSave();
 	}
 
 	/** Undo an in-place Save: the profile (if unchanged since) and this cup it ended. */
 	async function undoSave(u: QuickSaveUndo): Promise<void> {
 		quickSaveToast = null;
-		const r = undoQuickSave(u, quickSaveDeps);
-		if (r.profileRestored && profileStore.activeId === u.core.profileId) {
+		let r: ReturnType<typeof undoQuickSave>;
+		try {
+			r = undoQuickSave(u, quickSaveDeps);
+		} catch (e) {
+			toast.error(e instanceof Error ? e.message : String(e));
+			return;
+		}
+		if (r.recipeRestored) await recipeStored(r.recipeRestored, u.cup, true);
+		if (r.profileRestored && u.previous && profileStore.activeId === u.core.profileId) {
 			await tick();
 			// The cup comes back unless a value moved since (the core closes
 			// its Undo window on any new change).
@@ -2742,7 +2776,7 @@
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
 		onResetAll={resetAllCup}
-		onSave={() => void runSave(false)}
+		onSave={() => void runSave()}
 		onSaveGrind={saveBrewGrind}
 	/>
 {/snippet}
@@ -3154,14 +3188,15 @@
 			onToggleAutoTare={toggleAutoTare}
 			onToggleSteamEco={toggleSteamEco}
 			{steamCup}
-			onSave={() => void runSave(false)}
+			onSave={() => void runSave()}
 			saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				{doseInfo}
 				{onDoseAction}
-			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
+			onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
+			onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 		/>
 		<PhoneOverflowSheet
 			open={overflowOpen}
@@ -3491,14 +3526,15 @@
 				onToggleStopOnWeight={toggleStopOnWeight}
 				yieldTargetOn={yieldTargetOn}
 				onToggleYieldTarget={onToggleYieldTarget}
-				onSave={() => void runSave(false)}
+				onSave={() => void runSave()}
 				saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
 				saveLabel={quickSave.label}
 				grindInfo={grindInfo}
 				{doseInfo}
 				{onDoseAction}
-				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave(true) : undefined}
+				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
+				onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 				onToggleSteamEco={toggleSteamEco}
 				{steamCup}
 			/>
