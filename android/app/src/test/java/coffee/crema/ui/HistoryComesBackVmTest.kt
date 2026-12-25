@@ -190,10 +190,12 @@ class HistoryComesBackVmTest {
         }
         assertNotNull(VmHarness.ownState(vm).historyFlipError, "Settings offers Try again")
         assertFalse(pass(vm, 300_000), "not by itself")
+        VmHarness.onMain("an edit, still to be saved") { VmHarness.library(vm).historyStoreForTest.update("past") { it.copy(notes = "Example note") } }
         vm.retryHistory()
         tried(vm)
         assertNull(VmHarness.ownState(vm).historyFlipError)
         assertEquals(listOf("past"), VmHarness.rows(vm).map { it.id })
+        assertEquals("Example note", VmHarness.rows(vm).single().notes)
         assertRecipesRun(vm)
     }
 

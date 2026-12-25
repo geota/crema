@@ -61,9 +61,9 @@ class ClosedHistoryVmTest {
         return VmHarness.ownState(vm).beans.single().remaining
     }
 
-    private fun brew(vm: MainViewModel, doseG: Float = 18f): String = vm.addManualBrew(
+    private fun brew(vm: MainViewModel, doseG: Float = 18f, bag: String? = "a"): String = vm.addManualBrew(
         LibraryController.ManualBrewInput(
-            method = "espresso", completedAtMs = 1_700_000_000_000, beanId = "a", doseG = doseG, waterG = null,
+            method = "espresso", completedAtMs = 1_700_000_000_000, beanId = bag, doseG = doseG, waterG = null,
             yieldG = 36f, grind = null, brewTempC = null, durationMs = 28_000, rating = null, notes = null, nextPlan = null,
         ),
     ).also { VmHarness.idle(); runBlocking { VmHarness.library(vm).historyStoreForTest.flush() }; VmHarness.idle() }.id
@@ -154,6 +154,85 @@ class ClosedHistoryVmTest {
         assertEquals(180f, remaining(vm))
         assertEquals(20f, VmHarness.rows(vm).single().doseG)
         assertEquals(180f, remaining(restart()))
+    }
+
+    /** The edit is saved between the opening and what the app does with the rows it brought. */
+    @Test fun `an edit saved right after the history opens again stands`() {
+        opened()
+        var unblock = {}
+        val id = brew(restart { unblock = block(marker) })
+        val vm = restart()
+        unblock()
+        val history = VmHarness.library(vm).historyStoreForTest
+        vm.retryHistory()
+        // Main isn't idled: the store opens on its own thread, and the app doesn't go on yet.
+        val deadline = System.nanoTime() + 10_000_000_000
+        do {
+            check(System.nanoTime() < deadline)
+            Thread.sleep(5) // sleep-ok: the poll interval
+            runBlocking { history.flush() } // once the opening lets go of its lock, its rows are in
+        } while (!history.onHistoryDb)
+        history.update(id) { it.copy(notes = "Example note") }
+        runBlocking { assertTrue(history.flush()) }
+        VmHarness.idleUntil("the rows") { VmHarness.ownState(vm).historyHealth == HistoryHealth.OK }
+        VmHarness.idle()
+        runBlocking { history.flush() }
+        assertEquals("Example note", VmHarness.rows(vm).single().notes)
+        assertEquals("Example note", VmHarness.rows(restart()).single().notes)
+        assertEquals(182f, remaining(restart()))
+    }
+
+    private fun bagLater(restarts: Boolean) {
+        opened()
+        var unblock = {}
+        var vm = restart { unblock = block(marker) }
+        val id = brew(vm, bag = null)
+        if (restarts) vm = restart()
+        vm.setShotBean(id, "a")
+        VmHarness.idle()
+        runBlocking { VmHarness.library(vm).historyStoreForTest.flush() }
+        val back = restart(unblock)
+        assertEquals(182f, remaining(back))
+        assertEquals(18f, VmHarness.rows(back).single().bagDebitG)
+        // Stored now: another bag, or none, moves only what it took.
+        back.setShotBean(id, null)
+        VmHarness.idle()
+        assertEquals(200f, remaining(back))
+        assertEquals(200f, remaining(restart()))
+    }
+
+    @Test fun `a waiting shot that gets its bag before the history opens takes from it`() = bagLater(restarts = false)
+
+    @Test fun `so does one that gets it after a restart`() = bagLater(restarts = true)
+
+    /** A move to history.db that stopped part-way left a file there; then the marker can't be read. */
+    @Test fun `with an unfinished move, a shot is charged and a deleted one stays deleted`() {
+        HistoryStore.stage2Enabled = false
+        val old = brew(opened(), bag = null)
+        HistoryStore.stage2Enabled = true
+        coffee.crema.history.HistoryFlip.FAULTS += coffee.crema.history.FlipFault.ALTER_ROW
+        assertTrue(!VmHarness.library(restart()).historyStoreForTest.onHistoryDb)
+        coffee.crema.history.HistoryFlip.FAULTS.clear()
+        // What a kill part-way leaves.
+        if (!database.exists()) database.writeBytes(ByteArray(0))
+        var unblock = {}
+        val vm = restart { unblock = block(marker) }
+        assertEquals(HistoryHealth.UNAVAILABLE, health(vm))
+        val kept = brew(vm)
+        val gone = brew(vm)
+        unblock()
+        VmHarness.onMain("try again") { VmHarness.library(vm).retryHistory() }
+        VmHarness.idle()
+        assertEquals(HistoryHealth.OK, health(vm))
+        VmHarness.library(vm).deleteShot(gone)
+        VmHarness.idleUntil("deleted") { VmHarness.rows(vm).map { it.id }.toSet() == setOf(kept, old) && gone !in VmHarness.truthIds(vm) }
+        val left = remaining(vm)
+        val next = restart()
+        assertTrue(VmHarness.library(next).historyStoreForTest.onHistoryDb, "the move went through")
+        assertEquals(setOf(kept, old), VmHarness.rows(next).map { it.id }.toSet())
+        assertEquals(164f, left)
+        assertEquals(164f, remaining(next))
+        assertEquals(18f, VmHarness.rows(next).single { it.id == kept }.bagDebitG)
     }
 
     @Test fun `a weight typed while Crema can't tell which file is right is refused, not lost`() {
