@@ -1299,6 +1299,74 @@ pub fn saver_weather_line_json(input_json: &str) -> Result<String, String> {
     de1_domain::saver_weather_line_json(input_json)
 }
 
+/// A pasted feed link as the https address to read (#830): a `SaverFeedLink`.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedLinkJson)]
+pub fn saver_feed_link_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_link_json(input_json)
+}
+
+/// Reads an RSS, Atom or JSON Feed reply (#830): `{ reply, host }` in, a
+/// `SaverFeedContent` out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedJson)]
+pub fn saver_feed_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_json(input_json)
+}
+
+/// Today's Wikipedia "In the news" page (#830): the time in ms in, a URL out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWikipediaUrlJson)]
+pub fn saver_wikipedia_url_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_wikipedia_url_json(input_json)
+}
+
+/// Reads Wikipedia's reply (#830): its text in, a `SaverFeedContent` out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverWikipediaJson)]
+pub fn saver_wikipedia_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_wikipedia_json(input_json)
+}
+
+/// The headlines on the saver now (#830):
+/// `{ readings, nowUnixMs, rotation, count }` in, `SaverHeadline`s out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverHeadlinesJson)]
+pub fn saver_headlines_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_headlines_json(input_json)
+}
+
+/// Milliseconds until a feed is read again (#830):
+/// `{ readAtUnixMs, nowUnixMs }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedDueMsJson)]
+pub fn saver_feed_due_ms_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_due_ms_json(input_json)
+}
+
+/// The line under a feed's name in Settings (#830):
+/// `{ items, readAt, problem }` in.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedRowJson)]
+pub fn saver_feed_row_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_row_json(input_json)
+}
+
+/// Why a feed wasn't added (#830): a `SaverFeedProblem` in, the line out.
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = saverFeedRefusalJson)]
+pub fn saver_feed_refusal_json(input_json: &str) -> Result<String, String> {
+    de1_domain::saver_feed_refusal_json(input_json)
+}
+
 /// Whether the idle screensaver waits (SS3, #841): a `SaverBusyInput` JSON
 /// in, a JSON boolean out. See `de1_domain::saver_busy`.
 ///

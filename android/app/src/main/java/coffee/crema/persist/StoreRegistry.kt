@@ -318,11 +318,16 @@ enum class Store(
             StorePath(StoreRoot.NO_BACKUP, "saver/appearance.json"), StorePath(StoreRoot.NO_BACKUP, "saver/folder.json"),
             // The last forecast, with the place's rounded position.
             StorePath(StoreRoot.NO_BACKUP, "saver/weather.json"),
+            // The last headlines. Their feeds' links are in appearance.json.
+            StorePath(StoreRoot.NO_BACKUP, "saver/feeds.json"),
             // Only its own folders in `copied/`, one per photo source.
             StorePath(StoreRoot.NO_BACKUP, "saver/copied/device", dir = true), StorePath(StoreRoot.NO_BACKUP, "saver/copied/google-photos", dir = true),
         ),
+        // Its headlines only (#830): the photos, look and weather are this device's own.
+        backup = setOf(BackupSection.SETTINGS),
+        restore = RestoreRule(RestoreStep.SETTINGS, writtenBy = setOf(PlanPart.SETTINGS)),
         erase = Eraser.SCREENSAVER,
-        why = "the screensaver's photos, look and weather, on this device",
+        health = true,
     ),
     BLE_CAPTURES(
         dirs("captures") + StorePath(StoreRoot.EXTERNAL, "captures", dir = true),

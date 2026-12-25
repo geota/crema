@@ -20,6 +20,10 @@ typeshare = { package = "typeshare-annotation", version = "1.0.5" }
 # patterns are ASCII (the input is lowercased title/notes), so regex-lite's
 # ASCII `\b` / `\s` semantics match the TS source exactly.
 regex-lite = "0.1"
+# Reads the RSS and Atom feeds a person adds to the screensaver (`saver_feeds`,
+# #830). A stream reader: no recursion, no unsafe, and DTDs and entities are
+# never expanded. MIT; its one dependency, memchr, was here already.
+quick-xml = "0.43"
 # UUID v7 (RFC 9562, 2024) for stable profile IDs — timestamp-prefixed +
 # 74 bits of randomness, lexicographically sortable by creation time.
 # Used by `new_profile_id` for custom profiles + the `gen-builtin-ids`

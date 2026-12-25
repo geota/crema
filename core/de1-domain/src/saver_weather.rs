@@ -314,9 +314,16 @@ pub fn saver_weather_due_ms(
     place: &SaverPlace,
     now_unix_ms: i64,
 ) -> i64 {
-    weather
-        .filter(|w| is_for(w, place))
-        .map(|w| now_unix_ms.saturating_sub(w.at_unix_ms))
+    due_ms(
+        weather.filter(|w| is_for(w, place)).map(|w| w.at_unix_ms),
+        now_unix_ms,
+    )
+}
+
+/// The saver's refresh rule, for the weather and each feed.
+pub(crate) fn due_ms(read_at_unix_ms: Option<i64>, now_unix_ms: i64) -> i64 {
+    read_at_unix_ms
+        .map(|at| now_unix_ms.saturating_sub(at))
         .filter(|age| *age >= 0)
         .map_or(0, |age| (SAVER_WEATHER_REFRESH_MS - age).max(0))
 }
@@ -364,7 +371,7 @@ pub fn saver_weather_line(
 
 // ── The shells' JSON bridges ─────────────────────────────────────────────
 
-fn bridge<I: serde::de::DeserializeOwned, O: Serialize>(
+pub(crate) fn bridge<I: serde::de::DeserializeOwned, O: Serialize>(
     input_json: &str,
     f: impl FnOnce(I) -> O,
 ) -> Result<String, String> {
