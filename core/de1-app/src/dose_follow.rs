@@ -1096,8 +1096,8 @@ impl CremaCore {
     /// badge never disagrees with the dose the shot runs.
     fn typed_over(&self, c: &Capture) -> bool {
         if c.brew {
-            let cup = &self.user_session.cup;
-            return cup.changes.dose.is_some() && cup.dose_typed_seq > c.seq;
+            let (typed, typed_seq) = self.cup_typed_dose_now();
+            return typed.is_some() && typed_seq > c.seq;
         }
         let (typed, typed_seq, reading) = self.cup_dose_inputs();
         reading.is_some_and(|r| !r.spent && c.seq == Some(r.seq))
@@ -1117,20 +1117,7 @@ impl CremaCore {
                 de1_domain::BeverageType::Cleaning | de1_domain::BeverageType::Calibrate
             )
         });
-        let typed = if self
-            .user_session
-            .cup
-            .applies_to(profile.map(|p| p.id.as_str()))
-        {
-            self.user_session.cup.changes.dose
-        } else {
-            None
-        };
-        let typed_seq = self
-            .user_session
-            .cup
-            .dose_typed_seq
-            .filter(|_| typed.is_some());
+        let (typed, typed_seq) = self.cup_typed_dose(profile.map(|p| p.id.as_str()));
         let reading = self.user_session.cup.dose_reading.filter(|_| !maintenance);
         (typed, typed_seq, reading)
     }
@@ -1210,12 +1197,8 @@ impl CremaCore {
             return;
         }
         self.dose_follow.expired_seq = Some(r.seq);
-        let typed_newer = self.user_session.cup.changes.dose.is_some()
-            && self
-                .user_session
-                .cup
-                .dose_typed_seq
-                .is_some_and(|seq| seq > r.seq);
+        let (_, typed_seq) = self.cup_typed_dose_now();
+        let typed_newer = typed_seq.is_some_and(|seq| seq > r.seq);
         if typed_newer {
             return;
         }

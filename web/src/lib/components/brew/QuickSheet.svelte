@@ -63,6 +63,7 @@
 		doseInfo = null,
 		onDoseAction,
 		onSaveAsNew,
+		onSaveToProfile,
 		onToggleSteamEco,
 		steamCup = null
 	}: {
@@ -128,6 +129,8 @@
 		onDoseAction?: (kind: DoseAction) => void;
 		/** "Save as new…": set when Save would update a custom profile in place. */
 		onSaveAsNew?: () => void;
+		/** The armed recipe's Save, to the profile instead (#1390); absent = not offered. */
+		onSaveToProfile?: () => void;
 		/**
 		 * Toggle steam eco mode. Parent owns the `settings.set` +
 		 * `app.applySteamEcoMode` pair so the BLE write fires at the
@@ -220,6 +223,9 @@
 		<div class="qsheet-v2-actions">
 			{#if onSaveAsNew}
 				<button class="qsheet-cta" onclick={onSaveAsNew}>Save as new…</button>
+			{/if}
+			{#if onSaveToProfile}
+				<button class="qsheet-cta" onclick={onSaveToProfile}>Save to profile instead…</button>
 			{/if}
 			{#if onSave}
 				<button class="qsheet-cta" onclick={onSave} disabled={!saveEnabled}>

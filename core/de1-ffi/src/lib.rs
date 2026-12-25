@@ -5894,6 +5894,17 @@ impl CremaBridge {
     pub fn recipe_set_steam_step_json(&self, request: String) -> Result<String, CremaError> {
         self.recipe_output(self.local_recipe(|c| c.recipe_set_steam_step_json(&request)))
     }
+    /// The armed recipe with this cup's values in it (#1390), `{recipe}` as
+    /// stored: a `QuickSaveRecipe` or `null`, the Save plan's `recipe`.
+    pub fn recipe_quick_save_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_quick_save_json(&request))
+    }
+    /// That recipe is stored, or with `undo` the one before it is again:
+    /// `{facts?, at, recipe, validation, shotProfiles, cup, undo?}`; the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_saved_json(&self, request: String) -> Result<String, CremaError> {
+        self.recipe_output(self.local_recipe(|c| c.recipe_saved_json(&request)))
+    }
     /// Arm from MQTT, Home Assistant or the widget: arm-only (§3.8). An
     /// expected refusal is an ordinary result, `{"refused": message}`.
     pub fn recipe_arm_headless_json(&self, request: String) -> Result<String, CremaError> {

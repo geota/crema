@@ -355,6 +355,27 @@ struct SteamStepSetRequest {
     step_id: String,
     set: Option<de1_domain::SteamSetTo>,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuickSaveRequest {
+    recipe: Value,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RecipeSavedRequest {
+    /// None on the write-behind route (X66).
+    #[serde(default)]
+    facts: Option<LocalFacts>,
+    at: RunNow,
+    recipe: Value,
+    validation: RecipeFacts,
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
+    /// `QuickSaveRecipe::cup`, as the plan gave it.
+    cup: de1_domain::RecipeCupSave,
+    #[serde(default)]
+    undo: bool,
+}
 /// A Start's answer, as [`transition_json`] gives it: a Start moves no
 /// checkpoint, so it never has a capture.
 fn start_json(change: RecipeHandChange) -> Result<String, RecipeActionError> {
@@ -801,6 +822,27 @@ impl CremaCore {
         let r: SteamStepSetRequest = parse(request)?;
         self.recipe_cut_authority(r.facts.as_ref())?;
         let change = self.recipe_set_steam_step(&r.run_id, &r.step_id, r.set, r.at)?;
+        Ok(self.recipe_transition_json(change, r.facts.as_ref())?)
+    }
+    /// The armed recipe with this cup's values in it, `{recipe}` (its stored
+    /// document) in, a `QuickSaveRecipe` or `null` out: the Save plan's input.
+    pub fn recipe_quick_save_json(&self, request: &str) -> Result<String, String> {
+        let r: QuickSaveRequest = parse(request)?;
+        let stored = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        encode(&serde_json::to_value(self.recipe_quick_save(&stored)).map_err(|e| e.to_string())?)
+    }
+    /// The recipe [`Self::recipe_quick_save_json`] gave is stored, or with
+    /// `undo` the one from before it is again: `{facts?, at, recipe,
+    /// validation, shotProfiles, cup, undo?}`. The answer is a run action's.
+    pub fn recipe_saved_json(&mut self, request: &str) -> Result<String, String> {
+        refusal_as_result(self.recipe_saved_wire(request))
+    }
+    fn recipe_saved_wire(&mut self, request: &str) -> Result<String, RecipeActionError> {
+        let r: RecipeSavedRequest = parse(request)?;
+        self.recipe_cut_authority(r.facts.as_ref())?;
+        let recipe = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        let change =
+            self.recipe_saved(recipe, r.shot_profiles, &r.validation, &r.cup, r.undo, r.at)?;
         Ok(self.recipe_transition_json(change, r.facts.as_ref())?)
     }
     /// The frozen cup bag a hand brew's close debits, from the cut's facts;

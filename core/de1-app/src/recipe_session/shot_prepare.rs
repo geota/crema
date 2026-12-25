@@ -43,8 +43,8 @@ use de1_domain::{CremaProfile, StoredBrewSelection};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PreparedShot {
-    step_id: String,
-    profile_id: String,
+    pub(crate) step_id: String,
+    pub(crate) profile_id: String,
 }
 
 /// Every frozen profile is for a Shot step of `doc`, and the one it names.
@@ -70,7 +70,7 @@ pub(super) fn check_shot_profiles(
 impl CremaCore {
     /// The attributed run, while it is selected: armed, in progress, parked
     /// or on its Done card; not ended, and not waiting for its close.
-    fn recipe_selected_run(&self) -> Option<&RecipeRun> {
+    pub(super) fn recipe_selected_run(&self) -> Option<&RecipeRun> {
         self.user_session.recipe_run.as_ref().filter(|run| {
             self.user_session.recipe_attribution
                 && run.phase() != RunPhase::Ended
@@ -140,7 +140,10 @@ impl CremaCore {
                     .filter(|_| prepared.is_none_or(|p| p.step_id != s.id));
                 // A step with no frozen profile runs what the DE1 holds.
                 let g = match body {
-                    Some(body) => crate::target_yield(&body, &CupChanges::default(), None),
+                    Some(body) => {
+                        let saved = run.saved_shot(&s.id).unwrap_or_default();
+                        crate::target_yield(&body, &saved.changes, None)
+                    }
                     None => self.recipe_shot_yield(),
                 }?;
                 Some((s.id.clone(), g))
@@ -290,6 +293,11 @@ impl CremaCore {
         if self.read_only {
             return;
         }
+        if std::mem::take(&mut self.user_session.recipe_step_stale) {
+            self.push_scale_dose(out);
+            self.drive_shot_settings(out, false);
+            self.emit_wake(out);
+        }
         let Some(run) = self.recipe_selected_run() else {
             self.recipe_unprepare();
             return;
@@ -351,6 +359,29 @@ impl CremaCore {
         self.emit_wake(out);
     }
 
+    /// The run was armed for its next cup with the recipe Brew's Save stored:
+    /// `profiles` are its Shot steps' frozen ones, and the prepared step's
+    /// body is its. State alone: what the DE1 and the scale hear follows on
+    /// the next drive.
+    pub(super) fn recipe_took_profiles(&mut self, profiles: BTreeMap<String, CremaProfile>) {
+        let prepared = self.user_session.recipe_prepared.as_ref();
+        self.user_session.recipe_step_stale |= prepared.is_some();
+        if let Some(prepared) = prepared
+            && profiles.get(&prepared.step_id).map(|p| &p.id) != Some(&prepared.profile_id)
+        {
+            // The step is gone, or another profile's: its layer comes off
+            // with the profiles it went on with, and the next drive prepares
+            // the step as any other.
+            self.recipe_unprepare();
+        }
+        self.user_session.recipe_shot_profiles = profiles;
+        if let Some(body) = self.recipe_held_profile() {
+            let qc = self.cup_qc(Some(&body));
+            self.adopt_desired_profile(Some(&body), &qc);
+            self.latch_active_profile(Some(&de1_domain::to_wire(&body)));
+        }
+    }
+
     /// Take the recipe step layer off through its owner record: a desired
     /// profile still the step's goes back to the saved one, as last sent
     /// (else its frozen body), with this cup's changes. The upload follows
@@ -377,6 +408,8 @@ impl CremaCore {
         {
             let qc = self.cup_qc(Some(&body));
             self.adopt_desired_profile(Some(&body), &qc);
+            // Its step exits too: an edit sent meanwhile latched nothing.
+            self.latch_active_profile(Some(&de1_domain::to_wire(&body)));
             self.user_session.recipe_layer_left = true;
         }
     }

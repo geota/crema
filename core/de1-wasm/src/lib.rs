@@ -5388,6 +5388,19 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_set_steam_step_json(request)
     }
+    /// The armed recipe with this cup's values in it (#1390), `{recipe}` as
+    /// stored: a `QuickSaveRecipe` or `null`, the Save plan's `recipe`.
+    pub fn recipe_quick_save_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_quick_save_json(request)
+    }
+    /// That recipe is stored, or with `undo` the one before it is again:
+    /// `{facts?, at, recipe, validation, shotProfiles, cup, undo?}`; the
+    /// answer is [`Self::recipe_action_outcome_json`]'s.
+    pub fn recipe_saved_json(&self, request: &str) -> Result<String, String> {
+        self.state().local_recipe_core()?.recipe_saved_json(request)
+    }
     /// Start on a machine step with no history facts (X62, `{at, action}`):
     /// the same answer as [`Self::recipe_action_outcome_json`]'s, so the
     /// shell needn't take its history cut for it.
