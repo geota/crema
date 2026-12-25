@@ -136,6 +136,12 @@ function ownText(el: Element): string {
 	return copy.textContent!.trim().replace(/\s+/g, ' ');
 }
 
+/** The text of the <label> that names a field. */
+function labelText(el: Element): string {
+	const label = (el as HTMLInputElement).labels?.[0];
+	return label ? ownText(label) : '';
+}
+
 const CONTROL = 'button, [role="button"], a[href], input, textarea, select';
 
 /** Every named control under `root`: its label, or a menu row's title, with “×2” when two share it. */
@@ -143,7 +149,7 @@ function controls(root: ParentNode | null, only: (el: Element) => boolean = () =
 	if (!root) throw new Error('nothing to read');
 	const labels = [...root.querySelectorAll<HTMLElement>(CONTROL)]
 		.filter((el) => only(el) && !el.closest('[inert]'))
-		.map((el) => el.getAttribute('aria-label') || ownText(el) || el.title)
+		.map((el) => el.getAttribute('aria-label') || labelText(el) || ownText(el) || el.title)
 		.filter((l) => l !== '' && !VALUE.test(l) && !CHROME.test(l));
 	return [...new Set(labels)].map((l) => {
 		const n = labels.filter((o) => o === l).length;

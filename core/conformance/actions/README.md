@@ -8,7 +8,7 @@ one layout only is either listed as a gap with a reason, or a failing test.
 
 Each test draws the real screen with one of everything on it, opens its menus
 and compares every control it finds with the file. `shown` holds a layout's
-labels as drawn: the accessible name on the web; the first text, else the
+labels as drawn: the accessible name or `<label>` on the web; the first text, else the
 icon's name, on Android; `×2` when two controls share one. `gaps` says why a
 layout hasn't got the action, or where it is instead. Every layout is in one of
 the two. Start the reason with “Missing” when nobody has decided on the gap.

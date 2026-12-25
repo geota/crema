@@ -323,6 +323,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setDefaultBrewRecipe(BrewRecipe)" to "library pointer (lastRecipeByMethod)",
     "$VM.setGuidedStartOnPour(Boolean)" to "guided-setup selection",
     "$VM.setDoseFollowPaused(Boolean)" to "the core's dose follow for today (#665), not persisted",
+    "$VM.setYieldTarget(Boolean)" to "the core's yield dot, on again with another profile (#601), not persisted",
     "$VM.setRecipeEditMethod(String)" to "screen-local draft",
     "$VM.setMethodEditStyle(BrewMethodStyle)" to "screen-local draft",
     "$VM.togglePinProfile(String)" to "library data",

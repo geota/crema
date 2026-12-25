@@ -106,7 +106,7 @@ class ScreenActionsTest {
                 if (phone) {
                     vm.startEditRoaster("roaster:a")
                     show { PhoneRoasterEditScreen(vm) {} }
-                    controls() - setOf("Save", "Cancel") // the editor's own
+                    controls() - setOf("Save", "Cancel", "Name", "City", "Country / region", "Website", "Notes") // the editor's own
                 } else emptySet(),
             "profile" to card(BUILTIN) { library("all", it) } + card("Example Profile") { library("all", it) },
             "recipe" to card("Example Recipe") { library("recipes", it) } + card(builtinRecipe()) { library("recipes", it) },

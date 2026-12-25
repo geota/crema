@@ -5284,6 +5284,9 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun setStopOnWeight(enabled: Boolean) = machine.execute(MachineCommand.SetStopOnWeight(enabled))
 
+    /** Quick Controls' yield dot: this profile's weight target on or off, the setting unchanged. */
+    fun setYieldTarget(on: Boolean) = session.setYieldTarget(on)
+
     /**
      * Opt into the profile's max-volume stop racing stop-at-weight while a
      * scale is connected (Settings → Shot behaviour). Off (default) = volume

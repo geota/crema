@@ -87,6 +87,7 @@ import coffee.crema.ui.components.CremaIconButton
 import coffee.crema.ui.components.CremaSplitLabel
 import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
+import coffee.crema.ui.components.yieldTargetLabel
 import coffee.crema.ui.components.SplitOption
 
 /*
@@ -120,6 +121,8 @@ fun QuickControlsSheet(
     activeBeanId: String?,
     autoTare: Boolean,
     stopOnWeight: Boolean,
+    /** The Yield card's dot: the weight target is on for this profile. Null = no dot (a remote). */
+    yieldTarget: Boolean?,
     steamEco: Boolean,
     preFlush: Boolean,
     steamPurge: Boolean,
@@ -158,6 +161,7 @@ fun QuickControlsSheet(
     onSaveToProfile: () -> Unit = {},
     onAutoTare: (Boolean) -> Unit,
     onStopOnWeight: (Boolean) -> Unit,
+    onYieldTarget: (Boolean) -> Unit,
     onSteamEco: (Boolean) -> Unit,
     onPreFlush: (Boolean) -> Unit,
     onSteamPurge: (Boolean) -> Unit,
@@ -382,9 +386,9 @@ fun QuickControlsSheet(
                     coffee.crema.ui.components.GrinderApplyFooter(grinderApplyNote, onUndoGrinderApply)
                   }
                 },
-                // 2 — Yield (+ live ratio). The dot toggles the weight target
-                // (stop-on-weight); the value resolves Quick Controls override →
-                // profile (whichever is set). Greys out when the target is off.
+                // 2 — Yield (+ live ratio). The dot turns this profile's weight
+                // target off and on, as on the web; Stop on weight below is the
+                // setting. Either one off greys the value.
                 { m ->
                     // g | 1:x (#662): in ratio the stepper is the ratio and the
                     // superscript the core's grams.
@@ -400,7 +404,7 @@ fun QuickControlsSheet(
                         step = if (ratioTarget != null) 0.1 else 0.5,
                         fmt = if (ratioTarget != null) ({ "1:" + fmt("%.1f", it) }) else niceFmt,
                         chips = if (ratioTarget != null) listOf(1.5, 2.0, 2.5, 3.0) else listOf(28.0, 32.0, 36.0, 40.0, 45.0),
-                        enabled = stopOnWeight,
+                        enabled = stopOnWeight && yieldTarget != false,
                         onChange = {
                             if (ratioTarget != null) onSetCup(coffee.crema.core.CupField.Ratio, it)
                             else onSetCup(coffee.crema.core.CupField.Yield, it)
@@ -409,7 +413,7 @@ fun QuickControlsSheet(
                         gate = brewGate,
                         header = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                CremaDotToggle(stopOnWeight, { onStopOnWeight(!stopOnWeight) }, Modifier.gated(gate(Setting.STOP_ON_WEIGHT)))
+                                if (yieldTarget != null) CremaDotToggle(yieldTarget, { onYieldTarget(!yieldTarget) }, label = yieldTargetLabel(yieldTarget))
                                 Row(Modifier.weight(1f)) {
                                     CremaSplitLabel(
                                         prefix = "Yield",

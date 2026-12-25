@@ -332,8 +332,8 @@ class RecipeSteamPageTest {
         compose.waitForIdle()
         val step = { assertNotNull(ui.steamMilk.view?.step) }
         fun tapOn(text: String) {
-            // The Steam card's comes before Flush's.
-            compose.onAllNodesWithText(text)[0].run { if (phone) performScrollTo(); performClick() }
+            // The Steam card's comes before Flush's on a tablet, after it on a phone.
+            compose.onAllNodesWithText(text)[if (phone && text == "TIME") 1 else 0].run { if (phone) performScrollTo(); performClick() }
             VmHarness.idleUntil("taken") { !run.busy }
             settle()
         }
