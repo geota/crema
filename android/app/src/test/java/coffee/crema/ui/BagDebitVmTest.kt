@@ -93,8 +93,15 @@ class BagDebitVmTest {
         assertEquals(second.id, VmHarness.ownState(vm).beans.single().roasterId)
     }
 
-    private fun libraryOnDisk(): BeanLibrary =
-        coreJson.decodeFromString(BeanLibrary.serializer(), File(VmHarness.app().filesDir, LibraryStore.FILE_NAME).readText())
+    /** Read again when a save is swapping the file. */
+    private fun libraryOnDisk(): BeanLibrary {
+        var read: BeanLibrary? = null
+        VmHarness.idleUntil("the library's file") {
+            read = runCatching { coreJson.decodeFromString(BeanLibrary.serializer(), File(VmHarness.app().filesDir, LibraryStore.FILE_NAME).readText()) }.getOrNull()
+            read != null
+        }
+        return read!!
+    }
 
     /** X70: neither a bag edit nor a sync that holds an old copy of the bag changes its weight, on screen or on disk. */
     @Test
@@ -150,9 +157,9 @@ class BagDebitVmTest {
 
         store.clear()
         VmHarness.idle()
-        val other = vmWith(listOf(bag("b", remaining = 200f, size = 340f).copy(updatedAt = 1)))
+        val other = vmWith(listOf(bag("b", remaining = 200f, size = 340f).copy(name = "Older name", updatedAt = 1)))
         other.importBeanconquerorUri(android.net.Uri.fromFile(archive))
-        VmHarness.idleUntil("the import") { VmHarness.ownState(other).beans.single().updatedAt != 1L }
+        VmHarness.idleUntil("the import") { VmHarness.ownState(other).beans.single().name == "b" }
         assertEquals(90f to 250f, VmHarness.ownState(other).beans.single().let { it.remaining to it.bagSize })
     }
 

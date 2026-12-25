@@ -289,8 +289,14 @@ class HistoryBagsTest {
         s2.closeForTest()
         pending.writeText(line)
         val last = next.relaunched()
-        open(last)
+        val s3 = open(last)
         assertEquals(164f, last.bags["a"])
+        // Nor does one that names another bag move what was taken.
+        s3.delete(listOf("s1", "s2"))
+        s3.oweDebit(BagDebitLine("s4", "a", 18f, deleted = true))
+        s3.flush()
+        s3.save(listOf(shot("s4", bag = "b")))
+        assertEquals(mapOf("a" to 146f, "b" to 100f), last.bags)
     }
 
     @Test fun `a typed weight comes after the shots before it`() = runBlocking<Unit> {
@@ -310,25 +316,50 @@ class HistoryBagsTest {
         assertEquals(0, s.takesWaiting())
     }
 
-    /** The upgrade copies the weights with the rows: what waits takes from the new file, once. */
-    @Test fun `a shot journaled before the row upgrade takes once after it`() = runBlocking<Unit> {
-        stores.last().closeForTest()
-        FlatHistoryFixture.plant(app.filesDir)
-        HistoryStore.rowUpgradeEnabled = false
+    /** The upgrade copies the weights, receipts and id with the rows: what waits takes once, whether the
+     * upgrade ends, dies anywhere (each kill point), or is refused and the old file stays. */
+    @Test fun `a shot journaled before the row upgrade takes once after it, however that ends`() = runBlocking<Unit> {
+        val ends = listOf(null, UpgradeFault.AFTER_COPY, UpgradeFault.IN_CONVERT, UpgradeFault.AFTER_CONVERT, UpgradeFault.IN_VERIFY,
+            UpgradeFault.AFTER_DONE, UpgradeFault.AFTER_DONE_RECORD, UpgradeFault.AFTER_MARKER, UpgradeFault.DERIVED)
         try {
-            val library = Library()
-            val s = open(library)
-            HistoryStore.faults += MigrationFault.DISK_FULL
-            s.save(FlatHistoryFixture.shots().map { it.copy(debitNow = null) } + shot("new"))
-            HistoryStore.faults.clear()
-            HistoryStore.rowUpgradeEnabled = true
-            val (s2, next) = relaunch(s, library)
-            assertEquals(182f, next.saved["a"])
-            assertEquals("18.0", debitOf(s2, "new"))
-            val (_, last) = relaunch(s2, next)
-            assertEquals(182f, last.bags["a"])
+            HistoryRowUpgrade.batch = 5
+            for (end in ends) {
+                stores.forEach { it.closeForTest() }
+                HistoryStore(app, coreJson, 7).also { stores += it }.run { erase(); closeForTest() }
+                SafeFile.openAllForTest()
+                FlatHistoryFixture.plant(app.filesDir)
+                HistoryStore.rowUpgradeEnabled = false
+                val library = Library()
+                val s = open(library)
+                s.oweDebit(BagDebitLine("aborted", "b", 18f))
+                s.flush()
+                assertEquals(82f, library.saved["b"], "$end")
+                HistoryStore.faults += MigrationFault.DISK_FULL
+                s.save(FlatHistoryFixture.shots() + shot("new"))
+                HistoryStore.faults.clear()
+                s.closeForTest()
+
+                HistoryStore.rowUpgradeEnabled = true
+                end?.let { HistoryRowUpgrade.FAULTS += it }
+                val during = library.relaunched()
+                val s2 = HistoryStore(app, coreJson, 7).also { it.bagLibrary = during; stores += it }
+                val died = runCatching { s2.loadAll() }.exceptionOrNull() is SimulatedCrash
+                assertEquals(end != null && end != UpgradeFault.DERIVED, died, "$end")
+                HistoryRowUpgrade.FAULTS.clear()
+                SafeFile.openAllForTest()
+                if (end == UpgradeFault.DERIVED) assertEquals(182f, during.saved["a"], "on the old file")
+
+                val (s3, next) = relaunch(s2, during)
+                assertEquals(mapOf("a" to 182f, "b" to 82f), next.saved, "$end")
+                assertEquals("18.0", debitOf(s3, "new"), "$end")
+                assertEquals(library.savedId, next.savedId, "$end: the same weights, so the same id")
+                s3.save(s3.rows().map { it.light() } + shot("aborted", bag = "b"))
+                assertEquals(82f, next.saved["b"], "$end: its receipt came along, so the Undo takes nothing more")
+            }
         } finally {
             HistoryStore.rowUpgradeEnabled = HistoryStore.ROW_UPGRADE_IN_BUILD
+            HistoryRowUpgrade.FAULTS.clear()
+            HistoryRowUpgrade.batch = HistoryRowUpgrade.BATCH
         }
     }
 
