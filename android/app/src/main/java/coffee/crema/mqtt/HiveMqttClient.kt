@@ -5,6 +5,7 @@ import com.hivemq.client.mqtt.datatypes.MqttQos
 import com.hivemq.client.mqtt.lifecycle.MqttDisconnectSource
 import com.hivemq.client.mqtt.mqtt5.Mqtt5AsyncClient
 import com.hivemq.client.mqtt.mqtt5.exceptions.Mqtt5ConnAckException
+import com.hivemq.client.mqtt.mqtt5.exceptions.Mqtt5DisconnectException
 import com.hivemq.client.mqtt.mqtt5.message.connect.connack.Mqtt5ConnAckReasonCode
 import com.hivemq.client.mqtt.mqtt5.message.disconnect.Mqtt5DisconnectReasonCode
 import com.hivemq.client.mqtt.mqtt5.message.subscribe.Mqtt5RetainHandling
@@ -59,7 +60,7 @@ internal class HiveMqttClient(
         .applyTransportConfig()
         .addDisconnectedListener { ctx ->
             // A drop of a session that was up, not one this side ended.
-            if (ctx.source != MqttDisconnectSource.USER && !ended.get() && up.getAndSet(false)) events.onLost()
+            if (ctx.source != MqttDisconnectSource.USER && !ended.get() && up.getAndSet(false)) events.onLost(reasonOf(ctx.source, ctx.cause))
         }
         .buildAsync()
 
@@ -155,6 +156,10 @@ internal class HiveMqttClient(
 
     internal companion object {
         fun qosOf(p: Publication): MqttQos = if (p.qos.toInt() == 0) MqttQos.AT_MOST_ONCE else MqttQos.AT_LEAST_ONCE
+
+        /** The code of the DISCONNECT the broker sent, if it sent one: the client's own are no word from the broker. */
+        fun reasonOf(source: MqttDisconnectSource, cause: Throwable): Int? =
+            (cause as? Mqtt5DisconnectException)?.takeIf { source == MqttDisconnectSource.SERVER }?.mqttMessage?.reasonCode?.code
 
         /** A refused sign-in is the password; anything else is the broker not reached. */
         fun failureOf(e: Throwable): MqttConnectException {

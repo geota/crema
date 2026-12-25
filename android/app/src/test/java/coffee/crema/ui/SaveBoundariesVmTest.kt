@@ -567,6 +567,7 @@ class SaveBoundariesVmTest {
         }
         apply(vm, bridge.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), (1_000 + 250 * 49).toULong()))
         VmHarness.idleUntil("the shot to be recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
+        VmHarness.settleBags(vm)
         val shot = VmHarness.whole(vm, VmHarness.rows(vm).first().id)
         assertEquals("a", shot.bean?.beanId, "the bag at the start")
         assertEquals("Bag a", shot.bean?.name)

@@ -51,28 +51,9 @@ function pageEvents(): PageEvents {
 	};
 }
 
-/** How often a tab told of the flip looks again for a moment it may reload. */
-const FLIP_RELOAD_RETRY_MS = 5_000;
-
-/**
- * Reloads once `canReload` allows (not mid-shot, not mid-flash), looking again
- * every few seconds. For the flip (SPEC §11, N4): until the reload, a shot this
- * tab still records goes to the P3 store, which the flipped build imports as a
- * late row (step 8), so nothing is lost by waiting.
- */
-export function reloadWhenIdle(canReload: () => boolean, reload: () => void = () => location.reload()): void {
-	const tryNow = () => {
-		if (canReload()) reload();
-		else setTimeout(tryNow, FLIP_RELOAD_RETRY_MS);
-	};
-	tryNow();
-}
-
 export interface StartOptions {
 	/** Attributed recovery must not trigger a legacy-to-stage-2 flip. */
 	existingAuthorityOnly?: boolean;
-	/** May the page reload now? (the shell's PWA update gate). */
-	canReload?: () => boolean;
 }
 
 const makeWorker = (): WorkerLike =>
@@ -84,10 +65,8 @@ const makeWorker = (): WorkerLike =>
 const channel = (name: string) => new BroadcastChannel(name) as unknown as ChannelLike;
 
 /** A client of `choice`'s stage and file. */
-function clientFor(choice: Pick<StageChoice, 'stage' | 'target' | 'expect'>, opts: StartOptions): HistoryDbClient {
+function clientFor(choice: Pick<StageChoice, 'stage' | 'target' | 'expect'>): HistoryDbClient {
 	return new HistoryDbClient({
-		// A stage-1 tab that hears the flip reloads into the new build's view (N4).
-		onFlipped: () => reloadWhenIdle(opts.canReload ?? (() => true)),
 		stage: choice.stage,
 		expect: choice.expect,
 		target: choice.target,
@@ -107,14 +86,11 @@ export function startHistoryDb(opts: StartOptions = {}): HistoryDbClient | null 
 		return client;
 	}
 	if (client || !supported()) return client;
-	client = clientFor(
-		{
-			stage: 1,
-			expect: { role: 'index', file: INDEX_FILE },
-			target: { pool: 'index', generation: 0, file: INDEX_FILE, role: 'index', create: true, journal: HISTORY_JOURNAL }
-		},
-		opts
-	);
+	client = clientFor({
+		stage: 1,
+		expect: { role: 'index', file: INDEX_FILE },
+		target: { pool: 'index', generation: 0, file: INDEX_FILE, role: 'index', create: true, journal: HISTORY_JOURNAL }
+	});
 	client.start();
 	return client;
 }
@@ -150,7 +126,7 @@ export function bootHistoryDb(opts: StartOptions = {}): Promise<{ client: Histor
 		});
 		// The truth couldn't be told this boot: no client, the store is unavailable (REVIEW-473).
 		if (choice.unavailable) return { client: null, choice };
-		client = clientFor(choice, opts);
+		client = clientFor(choice);
 		client.start();
 		return { client, choice };
 	})();
@@ -197,7 +173,7 @@ export async function restageHistoryDb(generation: number): Promise<Stage2> {
 		expect: { role: 'authority', file: dbFileName(generation), generation: poolGeneration }
 	};
 	await client?.stop();
-	client = clientFor(choice, {});
+	client = clientFor(choice);
 	client.start();
 	booting = Promise.resolve({ client, choice });
 	return {

@@ -322,8 +322,8 @@ export async function factoryResetLocalData(deps: FactoryResetDeps = {}): Promis
 	const keep = sqliteStayed.length > 0 ? isSqliteHistoryKey : undefined;
 
 	const storageKeysRemoved = clearPrefixed(local, keep) + clearPrefixed(session, keep);
-	// Keys outside the sweep, by name: the shots a frozen tab kept, not a
-	// `crema.` key, so a freeze can't drop them.
+	// Keys outside the sweep, by name: the shots an older build kept,
+	// not a `crema.` key.
 	for (const [storage, kind] of [
 		[local, 'localStorage'],
 		[session, 'sessionStorage']

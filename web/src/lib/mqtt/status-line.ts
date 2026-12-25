@@ -4,6 +4,7 @@
  * and a tone, from the link's status and what the runtime waits for.
  */
 import { brokerUrlVerdict } from './broker-url.ts';
+import { mqttLink } from './link-constants.ts';
 import type { MqttLastCommand, MqttLinkStatus } from './link.svelte.ts';
 import type { MqttWaiting } from './runtime.svelte.ts';
 
@@ -44,6 +45,8 @@ export function mqttStatusLine(
 			return { title: 'Not connected', detail: 'Choose how Crema signs in to the broker below.', tone: 'bad' };
 		case 'de1':
 			return { title: `Waiting for the DE1`, detail: 'Crema connects to the broker once the DE1 is connected.', tone: 'idle' };
+		case 'takenOver':
+			return { title: mqttLink().anotherPublishes, detail: mqttLink().anotherPublishesHint, tone: 'idle' };
 	}
 	switch (status.kind) {
 		case 'off':

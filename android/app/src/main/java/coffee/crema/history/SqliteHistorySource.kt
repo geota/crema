@@ -147,6 +147,9 @@ internal class SqliteHistorySource private constructor(
                 rows
             }
 
+            override fun exportBags(): List<coffee.crema.beans.BagWeightSet>? =
+                if (!portable) null else db.now { it.portableExportBags(token) }?.map { it.toSet() }
+
             override fun next(n: Int): List<WalkRow> =
                 db.now { it.exportNext(token, n.toUInt()) }.map { row ->
                     val native = runCatching { isNativeRow(row.rowJson) }.getOrDefault(false)

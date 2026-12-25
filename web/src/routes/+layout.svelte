@@ -24,17 +24,7 @@
 	import ReconnectStrip from '#lib/shell/ReconnectStrip.svelte';
 	import RefusedStoresStrip from '#lib/shell/RefusedStoresStrip.svelte';
 	import HistoryStorageStrip from '#lib/shell/HistoryStorageStrip.svelte';
-	import RestoreFreezeOverlay from '#lib/shell/RestoreFreezeOverlay.svelte';
-	import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
-	import {
-		getMachineBusy,
-		installRestoreListener,
-		onShotFinished,
-		reloadBlocked,
-		restoreFrozen,
-		shotIsOpen,
-		type RestoreListener
-	} from '#lib/restore/tab-safety.js';
+	import { getMachineBusy } from '#lib/restore/tab-safety.js';
 	import { FLASH_HANDOVER, FLASH_RUNNING } from '#lib/firmware/firmware-update.svelte.js';
 	import { commitFrozenShots } from '#lib/history/shot-persistence.js';
 	import { checkRestoreMarker } from '#lib/restore/boot.js';
@@ -53,12 +43,10 @@
 	import { describeError } from '#lib/utils/error.js';
 	import { installStorageNotices } from '#lib/shell/storage-notices.js';
 	import { installVisualizerNotices } from '#lib/shell/visualizer-notices.js';
-	import { startHistoryDb, stopHistoryDb } from '#lib/history-db/start.js';
-	import { recipeChangesHeld, recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
+	import { startHistoryDb } from '#lib/history-db/start.js';
+	import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 	import { useStage2Seam } from '#lib/history-source/stage2.js';
 	import {
-		freezeCremaWrites,
-		installResetListener,
 		resetReportMessage,
 		takeResetReport
 	} from '#lib/security/reset-coordinator.js';
@@ -133,8 +121,6 @@
 	// Unreadable stores kept aside / failed saves -> toasts (see storage-notices).
 	let stopStorageNotices: (() => void) | null = null;
 	let stopVisualizerNotices: (() => void) | null = null;
-	// A factory reset in another tab freezes this one and reloads it.
-	let stopResetListener: (() => void) | null = null;
 	// The service worker (offline app shell + wasm precache) and its update
 	// offer. Production only: the PWA plugin is build-only, so `vite dev` has
 	// no sw.js to register.
@@ -162,21 +148,10 @@
 		return (app?.firmware.running ?? false) || (app?.firmware.holdsLink ?? false);
 	}
 
-	/** Whether a frozen tab's reload would interrupt the machine or lose a shot. */
-	function machineRunning(): boolean {
-		// What the inbox holds is written after the reload; only what this page
-		// alone has would be lost, and a restore elsewhere mustn't wait on history.
-		return reloadBlocked({ inputs: { ...reloadInputs(), recipeUnsaved: recipeChangesHeld() }, flash: flashRunning(), shotOpen: shotIsOpen() });
-	}
-	let stopShotFinished: (() => void) | null = null;
-
-	// A restore in another tab freezes this one (see `#lib/restore/tab-safety`).
-	let restoreListener: RestoreListener | null = null;
-
 	onMount(async () => {
 		if (data.coreError !== null) {
 			// The writer admission or core load failed (see +layout.ts). Do
-			// not start restore/reset listeners or construct local writers.
+			// not construct local writers.
 			loadState = 'failed';
 			loadError = data.coreError;
 			return;
@@ -185,24 +160,6 @@
 			elsewhere = true;
 			return;
 		}
-		// Another tab's reset: freeze, and the history store lets its pools go
-		// before that tab removes them (S10).
-		stopResetListener = installResetListener({
-			freeze: () => {
-				freezeCremaWrites();
-				void stopHistoryDb();
-			}
-		});
-		restoreListener = installRestoreListener({
-			busy: machineRunning,
-			onFrozen: () => freezeOverlay.show(),
-			holdReload: () => freezeOverlay.unsaved !== null,
-			onStuck: () => freezeOverlay.stuck()
-		});
-		stopShotFinished = onShotFinished(() => restoreListener?.idle());
-		// Whether a restore runs elsewhere, before the shots a frozen tab kept
-		// are recorded: a frozen boot would drop them.
-		const bootChecked = restoreListener.checkAtBoot();
 		// What a factory reset in this tab could not finish, told after its reload.
 		const resetReport = takeResetReport();
 		const resetNotice = resetReport && resetReportMessage(resetReport);
@@ -248,26 +205,21 @@
 		// and publish it via context (D-04): components call `services.*` instead
 		// of crossing the Effect boundary by hand.
 		services = createCremaServices(runtime);
-		// Shots a frozen tab finished before it reloaded: recorded once this
-		// boot knows it isn't frozen too.
+		// Shots an older build kept for this start. On the recipe boot the
+		// library is admitted only once the app is up (#1063 review 3): they
+		// wait for it, or for the next boot.
 		const bootRuntime = runtime;
-		// On the recipe boot the library is admitted only once the app is up
-		// (#1063 review 3): the frozen shots wait for it, or for the next boot.
 		let appBooted: () => void = () => {};
-		const booted = data.admission === 'recipes' ? new Promise<void>((resolve) => { appBooted = resolve; }) : null;
-		void bootChecked.then(() => {
-			if (restoreFrozen()) return;
-			if (booted) void booted.then(() => commitFrozenShots(bootRuntime));
-			else void commitFrozenShots(bootRuntime);
-			// A restore this browser didn't finish, or deletes one still owes.
-			void checkRestoreMarker();
-			// Temporary backup files a closed tab left (#310 P2w).
-			void sweepBackupTemp();
-			// The SQLite history's owner and client (#310 W1): its stage, the
-			// flip when it may run (W5), and on stage 2 the backup seam on it.
-			startHistoryDb({ canReload: () => canReloadNow(reloadInputs()) });
-			void useStage2Seam().catch(() => {});
-		});
+		const booted = data.admission === 'recipes' ? new Promise<void>((resolve) => { appBooted = resolve; }) : Promise.resolve();
+		void booted.then(() => commitFrozenShots(bootRuntime));
+		// A restore this browser didn't finish, or deletes one still owes.
+		void checkRestoreMarker();
+		// Temporary backup files a closed tab left (#310 P2w).
+		void sweepBackupTemp();
+		// The SQLite history's owner and client (#310 W1): its stage, the
+		// flip when it may run (W5), and on stage 2 the backup seam on it.
+		startHistoryDb();
+		void useStage2Seam().catch(() => {});
 		// Keep the cached Visualizer Premium flag (it gates the edit sync's
 		// Premium-only PATCH fields) fresh: re-probe at most once per 24 h.
 		// Fire-and-forget; a no-op when signed out, and it never rejects.
@@ -447,8 +399,7 @@
 	});
 
 	// This tab's shared hold on the machine, for a shot or a flash: a restore
-	// in any tab refuses while it's held. And a frozen tab's reload, once
-	// neither runs.
+	// refuses while it's held.
 	$effect(() => {
 		if (data.coreError !== null) return;
 		const busy = getMachineBusy();
@@ -456,7 +407,6 @@
 		busy.set(FLASH_RUNNING, flash);
 		// The flash shows as running: the controller's hand-over hold can go.
 		if (flash) busy.release(FLASH_HANDOVER);
-		if (!machineRunning()) restoreListener?.idle();
 	});
 
 	// Tear the runtime's fibers + finalizers down when the shell unmounts
@@ -465,9 +415,6 @@
 		displayClock.dispose();
 		stopStorageNotices?.();
 		stopVisualizerNotices?.();
-		stopResetListener?.();
-		restoreListener?.stop();
-		stopShotFinished?.();
 		serviceWorker?.dispose();
 		if (onOnline) window.removeEventListener('online', onOnline);
 		if (onVisibility) document.removeEventListener('visibilitychange', onVisibility);
@@ -545,7 +492,6 @@
 	<!-- The firmware-update flow (alpha) — app-wide so a running flash or its
 	     power-cycle step stays visible on every page. -->
 	<FirmwareUpdateHost {app} />
-	<RestoreFreezeOverlay onSaved={() => restoreListener?.idle()} />
 	{#if saver.visible && saver.shownAt !== null}
 		<Screensaver
 			prefs={saverPrefs.current}

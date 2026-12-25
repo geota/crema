@@ -351,6 +351,29 @@ fn an_ordinary_save_keeps_what_the_store_recorded() {
     assert_eq!(debit(&mut s, "shot:other"), Some(4.0));
 }
 
+/// Android's rows moved from its old store keep that store's shape until the
+/// row upgrade, with other names for the dose and what the shot took.
+#[test]
+fn a_flat_android_rows_record_counts() {
+    let flat = json!({
+        "id": SHOT, "completedAtMs": 1_000, "durationMs": 28_000, "doseG": 18.0, "bagDebitG": 10.0,
+        "bean": {"beanId": A, "name": "Example bean"},
+    });
+    let (_d, mut s) = store(100.0, 100.0);
+    put(&mut s, &flat);
+    put(&mut s, &plain(SHOT, Some(A), Some(18.0)));
+    assert_eq!(debit(&mut s, SHOT), Some(10.0), "a rating keeps it");
+
+    let (_d, mut s) = store(100.0, 100.0);
+    put(&mut s, &flat);
+    put(&mut s, &edit(SHOT, None, Some(18.0)));
+    assert_eq!(
+        weights(&mut s),
+        (110.0, 100.0),
+        "a move gives back what it took"
+    );
+}
+
 #[test]
 fn a_restore_replaces_rows_whole_and_leaves_the_bags() {
     let (_d, mut s) = store(100.0, 100.0);

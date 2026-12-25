@@ -23,7 +23,7 @@ const LIBRARY_KEY = 'crema.beans.v1';
 const library = getBeanStore();
 
 function deps(): RestoreDeps {
-	return { singletons: webSingletons().sink, locks: undefined, machineWaitMs: 200, progressMs: 5 };
+	return { singletons: webSingletons().sink, locks: undefined, machineWaitMs: 200 };
 }
 
 /** Restore `jsonl` as the user confirming the plan they were shown. */

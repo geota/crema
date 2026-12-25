@@ -107,6 +107,15 @@ class HiveMqttClientTest {
             )
         }
 
+        /** The broker's MQTT 5 DISCONNECT, then the socket closed (3.1.1's encoder has no reason to write). */
+        fun disconnectClient(reason: Int) {
+            val ch = channels.last()
+            ch.pipeline().context(MqttEncoder.INSTANCE.javaClass)
+                .writeAndFlush(Unpooled.wrappedBuffer(byteArrayOf(0xE0.toByte(), 2, reason.toByte(), 0)))
+                .sync()
+            ch.close().sync()
+        }
+
         fun dropClient() = channels.last().close().sync()
 
         fun stop() {
@@ -117,12 +126,13 @@ class HiveMqttClientTest {
 
     private class Events : MqttClientEvents {
         val messages = LinkedBlockingQueue<Triple<String, String, Boolean>>()
-        val lost = LinkedBlockingQueue<Unit>()
+        /** Each loss's reason; -1: none given. */
+        val lost = LinkedBlockingQueue<Int>()
         override fun onMessage(topic: String, payload: ByteArray, retained: Boolean) {
             messages += Triple(topic, String(payload, Charsets.UTF_8), retained)
         }
-        override fun onLost() {
-            lost += Unit
+        override fun onLost(reason: Int?) {
+            lost += reason ?: -1
         }
     }
 
@@ -232,9 +242,21 @@ class HiveMqttClientTest {
         val c = HiveMqttClient(options(), events)
         c.connect()
         broker.dropClient()
-        assertNotNull(events.lost.poll(5, TimeUnit.SECONDS))
+        assertEquals(-1, events.lost.poll(5, TimeUnit.SECONDS))
         assertNull(events.lost.poll(500, TimeUnit.MILLISECONDS))
         c.close()
+    }
+
+    @Test
+    fun `a loss carries the reason the broker gave (#1351)`() = runBlocking {
+        for (reason in listOf(0x8E, 0x8B)) {
+            val c = HiveMqttClient(options(), events)
+            c.connect()
+            broker.disconnectClient(reason)
+            assertEquals(reason, events.lost.poll(5, TimeUnit.SECONDS))
+            assertNull(events.lost.poll(300, TimeUnit.MILLISECONDS))
+            c.close()
+        }
     }
 
     @Test

@@ -67,14 +67,9 @@ import type { StoredShot } from './model';
 import { readCaptureKeep } from '#lib/capture/limit.js';
 import { pruneCaptures } from '#lib/capture/prune.js';
 import {
-	FROZEN_SHOTS_KEY,
 	dropFrozenShots,
-	peekFrozenShots,
-	restoreFrozen,
-	stashFrozenShot,
-	type LockManagerLike
+	peekFrozenShots
 } from '#lib/restore/tab-safety.js';
-import { freezeOverlay } from '#lib/restore/freeze-overlay.svelte.js';
 import { isBrewLog } from './model';
 import type { UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { DiscardUndo, KeptCapture, RecipeCaptureCoordinator, RecipePresenter, RecipeRefusal } from './recipe-capture.js';
@@ -210,13 +205,6 @@ export function commitShotCompletion(
 	if (!effects.record && !effects.offerUndo) {
 		// Not kept (a cleaning run): its grind is the next shot's.
 		if (capturedId) ctx.shotGrind?.release(capturedId);
-		clearActive();
-		return;
-	}
-	if (restoreFrozen()) {
-		// A restore runs in another tab, and every write here is being dropped:
-		// keep the shot for after the reload, which records it the normal way.
-		if (captured && effects.record) keepFrozenShot(captured, effects, dose);
 		clearActive();
 		return;
 	}
@@ -449,53 +437,26 @@ function recordedBeanId(captured: Record<string, unknown> | null): string | null
 	return bean?.beanId || null;
 }
 
-/** Keep a shot finished in a frozen tab; if that fails, the overlay offers it. */
-function keepFrozenShot(captured: Record<string, unknown>, effects: ShotEffects, dose: number | null): void {
-	// `live`: the reload debits and auto-saves it (a replay does neither).
-	const kept = stashFrozenShot({ captured, beanId: recordedBeanId(captured), dose, live: effects.debit });
-	if (!kept) freezeOverlay.keep(captured);
-}
-
 /**
- * Record the shots a frozen tab finished before it reloaded: the row, its
+ * Record the shots an older build kept when a restore in another tab had
+ * frozen the one that finished them (v0.11.0 to v0.13.0): the row, its
  * series, the bag debit and the uploads, as {@link commitShotCompletion}
- * would have. The raw capture is lost: IndexedDB was closed during the freeze.
- * The webhook isn't sent: it would arrive late, out of the shot's moment.
- * Not while this tab is frozen, as every write would be dropped: the shots
- * wait for a boot that isn't. Each is recorded before it's forgotten, and an
- * id history already has (a duplicated tab, a boot that stopped part-way) is
- * only forgotten.
+ * would have. The webhook isn't sent: it would arrive late, out of the shot's
+ * moment. Each is recorded before it's forgotten, and an id history already
+ * has (a boot that stopped part-way) is only forgotten. Nothing writes them
+ * now: delete this once those builds are two releases old.
  */
-export async function commitFrozenShots(
-	runtime: AppRuntime | null,
-	locks: LockManagerLike | undefined = typeof navigator === 'undefined' ? undefined : navigator.locks
-): Promise<void> {
+export async function commitFrozenShots(runtime: AppRuntime | null): Promise<void> {
 	// Not loaded is not empty: an id the history holds would look new, and its
 	// shot would be recorded, and its bag debited, twice. The stash waits.
 	if (!(await getHistoryStore().readyWithin())) return;
-	// Tabs reloading together each see the same stash: one at a time, so a
-	// kept shot is recorded and uploaded once. Without Web Locks, as before.
 	// Fenced (the recipe app is writing a capture): asked again each time the
 	// library is admitted, in this session (#1063 review 2.3).
-	for (;;) {
-		let fenced = false;
-		if (!locks) fenced = !(await commitFrozenShotsNow(runtime));
-		else {
-			try {
-				fenced = !(await locks.request(FROZEN_SHOTS_KEY, { mode: 'exclusive' }, () => commitFrozenShotsNow(runtime)));
-			} catch {
-				// The lock was refused (an opaque origin): the stash stays for a later boot.
-				return;
-			}
-		}
-		if (!fenced) return;
-		await whenOrdinaryLibraryWritable();
-	}
+	while (!(await commitFrozenShotsNow(runtime))) await whenOrdinaryLibraryWritable();
 }
 
 /** False when the library was fenced and the stash waits. */
 async function commitFrozenShotsNow(runtime: AppRuntime | null): Promise<boolean> {
-	if (restoreFrozen()) return true;
 	if (!peekFrozenShots().length) return true;
 	// Each row and its bag debit together, or neither (#1063 review 3): while
 	// a recipe capture fences the library, the stash waits. All of it but the
