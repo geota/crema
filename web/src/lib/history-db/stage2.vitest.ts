@@ -495,7 +495,7 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		for (const landed of [false, true]) {
 			freshStorage();
 			disk = flipDisk();
-			done = { text: null };
+			done = new FakeRecords();
 			env = flipEnv(disk, done);
 			lastPage = null;
 			const { t } = await flipped(3);
