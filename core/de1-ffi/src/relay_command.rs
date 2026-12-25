@@ -149,6 +149,8 @@ pub enum RelayCommand {
         copy_name: Option<String>,
         /// Save as new.
         as_new: bool,
+        /// To the profile, also with a recipe armed.
+        to_profile: bool,
     },
 }
 
@@ -426,7 +428,15 @@ impl From<RelayCommand> for app::RelayCommand {
             F::ResetCup { field } => Self::ResetCup {
                 field: field.map(Into::into),
             },
-            F::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
+            F::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            } => Self::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            },
         }
     }
 }
@@ -486,7 +496,15 @@ impl From<app::RelayCommand> for RelayCommand {
             A::ResetCup { field } => Self::ResetCup {
                 field: field.map(Into::into),
             },
-            A::QuickSave { copy_name, as_new } => Self::QuickSave { copy_name, as_new },
+            A::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            } => Self::QuickSave {
+                copy_name,
+                as_new,
+                to_profile,
+            },
         }
     }
 }

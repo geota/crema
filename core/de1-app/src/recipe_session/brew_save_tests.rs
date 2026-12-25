@@ -677,6 +677,23 @@ fn a_built_in_recipe_takes_no_save() {
     assert_eq!(core.recipe_quick_save(&stored), None);
 }
 
+/// A remote's Save button names the recipe while there is something to save.
+#[test]
+fn a_remote_hears_where_save_writes() {
+    let (mut core, stored) = one_shot();
+    let library = |doc: &RecipeDoc| [serde_json::to_value(doc).unwrap()];
+    let names = |core: &mut CremaCore, doc| core.recipe_relay_fields(&library(doc)).recipe_save;
+    assert_eq!(names(&mut core, &stored), None);
+    set(&mut core, CupField::Yield, 40.0);
+    let target = de1_domain::RecipeSaveTarget {
+        name: stored.name.clone(),
+        changed: true,
+    };
+    assert_eq!(names(&mut core, &stored), Some(target));
+    let (recipe, ..) = save(&mut core, &stored);
+    assert_eq!(names(&mut core, &recipe), None);
+}
+
 /// Parked and armed again it is the same cup, and it runs on as saved.
 #[test]
 fn a_parked_cup_armed_again_keeps_the_values() {

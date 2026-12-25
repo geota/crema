@@ -67,6 +67,8 @@ data class RecipeRunUi(
     val shotRunId: String? = null,
     /** Why the core's gate refuses every pick now ([gatePickLock]), or null. */
     val pickLock: coffee.crema.core.BrewPickLock? = null,
+    /** The armed recipe Brew's Save writes to (#1390), read with `resolvedCup`. */
+    val save: coffee.crema.core.RecipeSaveTarget? = null,
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
 ) {
@@ -366,7 +368,7 @@ internal class RecipeRunController(
         pendingReading.set(null)
         lastFedWeight = null
         armedOverFed = 0
-        update { it.copy(view = null, holdsScreen = false, pickLock = null) }
+        update { it.copy(view = null, holdsScreen = false, pickLock = null, save = null) }
         applyHolds()
     }
 
@@ -617,6 +619,44 @@ internal class RecipeRunController(
             is RelaySteamStepSet.SteamS -> buildJsonObject { put("steamS", set.seconds.toInt()) }
         }
         applyOrRefuse(library.recipeSetSteamStep(runId, stepId, to, mono(), wallClock()))
+    }
+
+    // ── Brew's Save (#1390) ──────────────────────────────────────────────
+
+    /** [block] in its turn with the taps on the run. */
+    suspend fun <T> inTurn(block: suspend () -> T): T = ops.withLock { block() }
+
+    /** The armed recipe as stored, with this cup's values in it; null when
+     *  Save has nothing for a recipe. On the lane, with the cup it is read with. */
+    fun recipeToSave(): coffee.crema.core.QuickSaveRecipe? {
+        if (!ready()) return null
+        val doc = state().view?.recipeId?.let(recipeDocJson) ?: return null
+        return runCatching {
+            val request = buildJsonObject { put("recipe", coreJson.parseToJsonElement(doc)) }
+            coreJson.decodeFromString(coffee.crema.core.QuickSaveRecipe.serializer().nullable, bridge.recipeQuickSaveJson(request.toString()))
+        }.getOrElse { e -> log("Reading what Save writes failed: ${e.message}"); null }
+    }
+
+    /** The library holds [doc] now, by a Save planned with [cup] or by its
+     *  Undo: this cup runs on as it is, the next one is [doc]. [inTurn]. */
+    suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) {
+        try {
+            val request = buildJsonObject {
+                put("recipe", coreJson.parseToJsonElement(doc))
+                putJsonObject("validation") {}
+                put("shotProfiles", shotProfiles(doc))
+                put("cup", cup)
+                put("undo", undo)
+            }
+            applyOrRefuse(library.recipeSaved(request, mono(), wallClock()))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failed(e, notify)
+        } finally {
+            refresh()
+            runChanged()
+        }
     }
 
     /** Start the step's machine flow (§3.7): the core's own start, as the Coffee button. */

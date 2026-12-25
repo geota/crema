@@ -398,7 +398,7 @@ val SNAPSHOT_META: Set<String> = setOf(
     "retention",
     // The hub's recipes, run, last run and pick lock (#859): readouts of the
     // hub, never adopted. A pick is a command, not a setting.
-    "recipeMenu", "recipeRun", "lastRun", "pickLock",
+    "recipeMenu", "recipeRun", "lastRun", "pickLock", "recipeSave",
     // Whether the hub's DE1 starts from the app (#860): a readout of it.
     "startPolicy",
     // The hub takes a remote's taps on its run (#860).

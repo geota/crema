@@ -155,6 +155,9 @@ pub enum RelayCommand {
         copy_name: Option<String>,
         /// Save as new rather than a built-in's copy.
         as_new: bool,
+        /// To the profile, also with a recipe armed ("Save to profile
+        /// instead…"). Always so with a `copy_name`.
+        to_profile: bool,
     },
 }
 
@@ -291,6 +294,7 @@ const SET_QC_GRIND: &str = "setQcGrind";
 const GRINDER_NAME: char = '\n';
 const SAVE_COPY: &str = "copy:";
 const SAVE_AS_NEW: &str = "new:";
+const SAVE_TO_PROFILE: &str = "profile";
 
 /// Every method a hub accepts.
 pub const METHODS: [&str; 19] = [
@@ -428,10 +432,16 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
                 (Some(id), Some(name)) => format!("{id}{GRINDER_NAME}{name}"),
             },
         ),
-        // `` = Save; `copy:<name>` = a built-in's copy; `new:<name>` = Save as new.
-        RelayCommand::QuickSave { copy_name, as_new } => wire(
+        // `` = Save; `profile` = to the profile; `copy:<name>` = a built-in's
+        // copy; `new:<name>` = Save as new.
+        RelayCommand::QuickSave {
+            copy_name,
+            as_new,
+            to_profile,
+        } => wire(
             QUICK_SAVE,
             match copy_name {
+                None if *to_profile => SAVE_TO_PROFILE.to_owned(),
                 None => String::new(),
                 Some(name) if *as_new => format!("{SAVE_AS_NEW}{name}"),
                 Some(name) => format!("{SAVE_COPY}{name}"),
@@ -522,7 +532,7 @@ fn parse_refusal(method: &str, args: &str) -> String {
         SET_STEAM_STEP => {
             "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>".to_owned()
         }
-        QUICK_SAVE => "quickSave takes nothing, copy:<name> or new:<name>".to_owned(),
+        QUICK_SAVE => "quickSave takes nothing, profile, copy:<name> or new:<name>".to_owned(),
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
     }
@@ -609,16 +619,20 @@ fn grinder_pick(args: &str) -> RelayCommand {
     }
 }
 
-/// `` = Save, `copy:<name>` = a named copy, `new:<name>` = Save as new.
+/// `` = Save, `profile` = to the profile, `copy:<name>` = a named copy, `new:<name>` = Save as new.
 fn quick_save(args: &str) -> Option<RelayCommand> {
-    let (copy_name, as_new) = if args.is_empty() {
+    let (copy_name, as_new) = if args.is_empty() || args == SAVE_TO_PROFILE {
         (None, false)
     } else if let Some(name) = args.strip_prefix(SAVE_COPY) {
         (Some(name.to_owned()), false)
     } else {
         (Some(args.strip_prefix(SAVE_AS_NEW)?.to_owned()), true)
     };
-    Some(RelayCommand::QuickSave { copy_name, as_new })
+    Some(RelayCommand::QuickSave {
+        to_profile: !args.is_empty(),
+        copy_name,
+        as_new,
+    })
 }
 
 /// A `CupChanges` JSON object; unknown keys are an older or newer field.
@@ -705,7 +719,9 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::SetQc { field, value } => qc_refusal(*field, *value),
         RelayCommand::SetGrind { grind } => grind_refusal(grind),
         RelayCommand::AdjustCup { changes } => cup_refusal(changes),
-        RelayCommand::QuickSave { copy_name, as_new } => match copy_name {
+        RelayCommand::QuickSave {
+            copy_name, as_new, ..
+        } => match copy_name {
             None => as_new.then(|| "Save as new needs a name".to_owned()),
             Some(name) if jvm::is_blank(name) => Some("a copy needs a name".to_owned()),
             Some(name) if too_long_or_control(name, MAX_NAME_LENGTH) => {

@@ -132,8 +132,11 @@ fn command() -> impl Strategy<Value = C> {
             de1_domain::CupField::Preinf,
         ])
         .prop_map(|f| C::ResetCup { field: Some(f) }),
-        (opt_text(), any::<bool>())
-            .prop_map(|(copy_name, as_new)| C::QuickSave { copy_name, as_new }),
+        (opt_text(), any::<bool>()).prop_map(|(copy_name, as_new)| C::QuickSave {
+            to_profile: copy_name.is_some(),
+            copy_name,
+            as_new
+        }),
     ]
 }
 

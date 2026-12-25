@@ -67,9 +67,10 @@ internal class SteamMilkController(
     /** Read the recipe's next Steam step again: a tap on the run or its end sends no event for it (#1207). */
     fun runChanged() {
         if (remote()) return
-        val step = runCatching { coreJson.decodeFromString(SteamMilkView.serializer(), bridge.steamFromMilkViewJson()).step }
+        val view = runCatching { coreJson.decodeFromString(SteamMilkView.serializer(), bridge.steamFromMilkViewJson()) }
             .getOrElse { return log("Steam step read failed: ${it.message}") }
-        if (step != uiState().steamMilk.view?.step) update { it.copy(view = it.view?.copy(step = step)) }
+        // With no event from the core yet (an idle DE1, no scale), this is the first view.
+        if (view.step != uiState().steamMilk.view?.step) update { it.copy(view = it.view?.copy(step = view.step) ?: view) }
     }
 
     /** The stored calibration into the core, at startup. */

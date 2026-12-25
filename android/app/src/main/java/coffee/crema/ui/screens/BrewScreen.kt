@@ -377,7 +377,7 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
-            if (manualRecipe == null && runnerRecipe == null && hubPage == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
@@ -734,7 +734,8 @@ fun BrewScreen(
                     onResetCup = vm::resetQuickControls,
                     onYieldMode = vm::setCupYieldMode,
                     quickSave = ui.quickSavePlan(),
-                    onQuickSave = vm::quickSave,
+                    onQuickSave = { name, asNew -> vm.quickSave(name, asNew) },
+                    onSaveToProfile = { vm.quickSave(toProfile = true) },
                     onAutoTare = vm::setAutoTare,
                     onStopOnWeight = vm::setStopOnWeight,
                     onSteamEco = vm::setSteamEco,

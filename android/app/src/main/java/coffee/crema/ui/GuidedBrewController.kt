@@ -248,6 +248,7 @@ internal class GuidedBrewController(
                 unusableRecipes = recipes.unusable().map { UnusableRecipe(it.id.orEmpty(), it.name.orEmpty(), it.unusable.orEmpty()) },
             ))
         }
+        onLibraryChange()
     }
 
     /**
@@ -256,6 +257,12 @@ internal class GuidedBrewController(
      * or a row this build keeps opaque (it never runs).
      */
     fun recipeDocJson(id: String): String? = recipes.docJson(id)
+
+    /** Store recipe [doc] whole (Brew's Save, #1390); false when it wasn't. */
+    fun putRecipeDoc(doc: String): Boolean = recipes.putDoc(doc).also { if (it) syncLibrary() }
+
+    /** A recipe changed here: what Save would write may have too. */
+    var onLibraryChange: () -> Unit = {}
 
     /** Hide the migration notice ("Your guided brews are recipes now") everywhere it shows. */
     fun dismissMigrationNotice() {

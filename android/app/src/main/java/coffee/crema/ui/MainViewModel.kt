@@ -346,6 +346,7 @@ class MainViewModel @JvmOverloads constructor(
                     .onFailure { appendLog("Warm-up model save failed: ${it.message}") }
             }
         },
+        recipeToSave = { recipeRun.recipeToSave() },
         persistCup = {
             val blob = bridge.cupJson()
             viewModelScope.launch {
@@ -893,8 +894,15 @@ class MainViewModel @JvmOverloads constructor(
             }
         },
         pushActiveProfile = { session.pushStopTargets(effectiveState()) },
-        cupSaved = { saved -> session.cupSaved(saved) },
-        resolvedCupNow = { session.resolvedCupNow() },
+        cupSaved = { saved, wrote -> session.cupSaved(saved, wrote) },
+        brewSave = object : BrewSaveCore {
+            override suspend fun <T> inTurn(block: suspend () -> T): T = recipeRun.inTurn(block)
+            override suspend fun read(): BrewSaveCup = session.cupToSave()
+            override fun recipe(id: String): String? = guided.recipeDocJson(id)
+            override fun putRecipe(doc: String): Boolean = guided.putRecipeDoc(doc)
+            override suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) =
+                recipeRun.recipeSaved(doc, cup, undo)
+        },
         undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
         onProfileCleared = {
             persistPrefs()
@@ -1292,7 +1300,11 @@ class MainViewModel @JvmOverloads constructor(
         },
         cue = { guided.playBrewCue(it) },
         notify = { notifyUser(it) },
-        runChanged = { steamMilk.runChanged() },
+        runChanged = {
+            steamMilk.runChanged()
+            // What Save would write to it too.
+            session.refreshCup()
+        },
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
@@ -1301,6 +1313,7 @@ class MainViewModel @JvmOverloads constructor(
         lane.on<coffee.crema.core.Event.CupChanged> { run.checkpointSoon() }
         lane.on<coffee.crema.core.Event.CupEnded> { run.checkpointSoon() }
         library.afterRecipeRound = { run.refresh() }
+        guided.onLibraryChange = { session.refreshCup() }
     }
 
     /** Tests: the run's keep-alive leg and its wake-lock end. */
@@ -1544,7 +1557,20 @@ class MainViewModel @JvmOverloads constructor(
         // remote's grind dial is refused, not silently reverted.
         override fun grindFollowedBy(): String? = _ui.value.takeIf { it.grinderFollow.status.collarSetsGrind() }
             ?.let { s -> s.grinders.firstOrNull { it.id == s.grinderFollow.grinder_id }?.name ?: grinderModelName(s.connectedGrinder.model) }
-        override fun applyQuickSave(copyName: String?, asNew: Boolean): CommandOutcome = library.quickSave(copyName, asNew)
+        override fun applyQuickSave(save: MachineCommand.QuickSave, done: (CommandOutcome) -> Unit) {
+            viewModelScope.launch {
+                done(
+                    try {
+                        library.quickSave(save.copyName, save.asNew, save.toProfile)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        appendLog("Save failed: ${e.message}")
+                        CommandOutcome.Refused("Save failed")
+                    },
+                )
+            }
+        }
         // Someone is using Crema on a mirror: that's presence at the machine.
         override fun notePeerActivity() = presence.idleActivity(coffee.crema.core.IdleActivity.Mirror)
         override fun configReady(): Boolean = settings.loaded
@@ -3412,12 +3438,15 @@ class MainViewModel @JvmOverloads constructor(
     /** Toggle a profile's Favorites star (custom JSON patch / pinned-ids set). */
     fun togglePinProfile(id: String) = library.togglePinProfile(id)
 
-    /** Quick Controls' Save: each changed part to its owner ([LibraryController.quickSave]). */
-    /** Quick Controls' Save: here, or on a remote sent to the hub, which saves to its own bag and profile (#488, review F8). */
-    fun quickSave(copyName: String? = null, asNew: Boolean = false) = machine.execute(MachineCommand.QuickSave(copyName, asNew))
+    /** Quick Controls' Save, each changed part to its owner ([LibraryController.quickSave]): here, or on a remote
+     *  sent to the hub, which saves to its own bag, recipe and profile (#488, review F8). [toProfile]: "Save to profile instead…". */
+    fun quickSave(copyName: String? = null, asNew: Boolean = false, toProfile: Boolean = copyName != null) =
+        machine.execute(MachineCommand.QuickSave(copyName, asNew, toProfile))
 
     /** Undo the in-place Quick Controls Save [seq]. */
-    fun undoQuickSave(seq: Long) = library.undoQuickSave(seq)
+    fun undoQuickSave(seq: Long) {
+        viewModelScope.launch { library.undoQuickSave(seq) }
+    }
 
     // ── Grinders and bag grinds (#488) ────────────────────────────────────────
 

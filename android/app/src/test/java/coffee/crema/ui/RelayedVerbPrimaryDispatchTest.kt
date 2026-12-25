@@ -107,6 +107,7 @@ class RelayedVerbPrimaryDispatchTest {
         "setActiveBean" to "That bean isn\u2019t on",
         // Nothing dialled yet: the primary has nothing to save.
         "quickSave" to "Nothing to save",
+        "quickSave.profile" to "Nothing to save",
         // This hub is on the facade, which runs no recipes; one that does is
         // HubRecipePickTest's (#859).
         "setActiveRecipe" to "can\u2019t take a recipe from a remote",

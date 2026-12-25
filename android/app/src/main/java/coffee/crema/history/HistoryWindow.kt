@@ -474,9 +474,11 @@ class IndexWindow(
     private fun wanted(): IntRange {
         val c = count ?: return IntRange.EMPTY
         if (c == 0) return IntRange.EMPTY
-        val (first, last) = shown
+        // A place past the end of a list that got shorter is its last row, as in [drawable].
+        val first = shown.first.coerceIn(0, c - 1)
+        val last = shown.second
         val lastPage = (c - 1) / pageSize
-        return (first.coerceAtLeast(0) / pageSize - 1).coerceAtLeast(0)..(last.coerceAtLeast(first).coerceAtLeast(0) / pageSize + 1).coerceAtMost(lastPage)
+        return (first / pageSize - 1).coerceAtLeast(0)..(last.coerceAtLeast(first) / pageSize + 1).coerceAtMost(lastPage)
     }
 
     /**

@@ -82,6 +82,7 @@ import coffee.crema.ui.brewGrindView
 import coffee.crema.ui.stepperBlank
 import coffee.crema.ui.unsavedGrindExplanation
 import coffee.crema.ui.effectiveBrew
+import coffee.crema.ui.profileNeedsName
 import coffee.crema.ui.quickSavePlan
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.CremaEdge
@@ -482,6 +483,14 @@ fun PhoneQuickSheet(
             // Foot: Reset + Save. The dial is a per-shot override (baked into
             // the next shot) that never touches the saved profile — Reset
             // clears it. Save is the header's: each changed part to its owner.
+            if (quickSave.offersSaveToProfile == true) {
+                CremaButton(
+                    modifier = Modifier.align(Alignment.End),
+                    onClick = { if (quickSave.profileNeedsName) savePrompt = QuickSavePrompt.Copy else vm.quickSave(toProfile = true) },
+                    variant = CremaButtonVariant.Text,
+                    label = "Save to profile instead…",
+                )
+            }
             Row(
                 Modifier.fillMaxWidth().padding(top = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -146,7 +146,7 @@ class RelayCommandCoreParityTest {
                     random.nextLong().toULong(),
                 )
                 9 -> MachineCommand.EndRecipe(text(), text(140), random.nextLong().toULong())
-                6 -> MachineCommand.QuickSave(if (random.nextBoolean()) text(140) else null, random.nextBoolean())
+                6 -> (if (random.nextBoolean()) text(140) else null).let { MachineCommand.QuickSave(it, random.nextBoolean(), it != null || random.nextBoolean()) }
                 else -> listOf(MachineCommand.SetStopOnWeight(random.nextBoolean()), MachineCommand.SetAutoTare(random.nextBoolean()), MachineCommand.Wake).random(random)
             }
             assertEquals(Oracle.refusal(cmd), cmd.refusal(), "refusal of $cmd")
@@ -228,7 +228,7 @@ class RelayCommandCoreParityTest {
             is MachineCommand.QuickSave -> MachineCommandCodec.Wire(
                 QUICK_SAVE,
                 when {
-                    cmd.copyName == null -> ""
+                    cmd.copyName == null -> if (cmd.toProfile) "profile" else ""
                     cmd.asNew -> "$SAVE_AS_NEW${cmd.copyName}"
                     else -> "$SAVE_COPY${cmd.copyName}"
                 },
@@ -390,6 +390,7 @@ class RelayCommandCoreParityTest {
             SET_QC_GRIND -> MachineCommand.SetGrind(args)
             QUICK_SAVE -> when {
                 args.isEmpty() -> MachineCommand.QuickSave(copyName = null, asNew = false)
+                args == "profile" -> MachineCommand.QuickSave(copyName = null, asNew = false, toProfile = true)
                 args.startsWith(SAVE_COPY) -> MachineCommand.QuickSave(args.removePrefix(SAVE_COPY), asNew = false)
                 args.startsWith(SAVE_AS_NEW) -> MachineCommand.QuickSave(args.removePrefix(SAVE_AS_NEW), asNew = true)
                 else -> null
@@ -411,7 +412,7 @@ class RelayCommandCoreParityTest {
             method == RECIPE_STEP -> "recipeStep takes <run>,<step>,<action>,<tapped ms>"
             method == END_RECIPE -> "endRecipe takes <run>,<step>,<tapped ms>"
             method == SET_STEAM_STEP -> "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>"
-            method == QUICK_SAVE -> "quickSave takes nothing, copy:<name> or new:<name>"
+            method == QUICK_SAVE -> "quickSave takes nothing, profile, copy:<name> or new:<name>"
             method in METHODS -> "$method takes no arguments"
             else -> "unknown relayed control: ${method.take(32)}"
         }

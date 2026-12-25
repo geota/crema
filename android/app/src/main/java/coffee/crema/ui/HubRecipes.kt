@@ -98,7 +98,7 @@ internal fun relayedTapSaid(tap: MachineCommand.Control, run: RecipeRunView?): S
 
 /** [cfg]'s recipe fields as the core reads them, or null from a hub that sends none. */
 internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
-    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock)
+    val sent = listOf("recipeMenu" to cfg.recipeMenu, "recipeRun" to cfg.recipeRun, "lastRun" to cfg.lastRun, "pickLock" to cfg.pickLock, "recipeSave" to cfg.recipeSave)
         .mapNotNull { (key, value) -> value?.let { key to it } }.toMap()
     if (sent.isEmpty()) return null
     return coreJson.decodeFromString(RecipeRelayFields.serializer(), recipeCall("recipe_relay_read", JsonObject(sent).toString()))

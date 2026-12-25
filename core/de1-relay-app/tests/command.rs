@@ -210,26 +210,37 @@ fn quick_save() {
         ok("quickSave", ""),
         C::QuickSave {
             copy_name: None,
-            as_new: false
+            as_new: false,
+            to_profile: false,
+        }
+    );
+    assert_eq!(
+        ok("quickSave", "profile"),
+        C::QuickSave {
+            copy_name: None,
+            as_new: false,
+            to_profile: true,
         }
     );
     assert_eq!(
         ok("quickSave", "copy:Blooming 2"),
         C::QuickSave {
             copy_name: s("Blooming 2"),
-            as_new: false
+            as_new: false,
+            to_profile: true,
         }
     );
     assert_eq!(
         ok("quickSave", "new:Blooming 2"),
         C::QuickSave {
             copy_name: s("Blooming 2"),
-            as_new: true
+            as_new: true,
+            to_profile: true,
         }
     );
     assert_eq!(
         refused("quickSave", "x"),
-        "quickSave takes nothing, copy:<name> or new:<name>"
+        "quickSave takes nothing, profile, copy:<name> or new:<name>"
     );
     assert_eq!(refused("quickSave", "new: "), "a copy needs a name");
     assert_eq!(
@@ -239,7 +250,8 @@ fn quick_save() {
     assert_eq!(
         refusal(&C::QuickSave {
             copy_name: None,
-            as_new: true
+            as_new: true,
+            to_profile: true,
         })
         .as_deref(),
         Some("Save as new needs a name")

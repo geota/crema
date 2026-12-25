@@ -181,9 +181,11 @@ sealed interface MachineCommand {
      * its owner ([coffee.crema.ui.quickSavePlan]). A remote sends it rather
      * than writing its own library, which the hub never reads, and shows
      * nothing until the hub's snapshot and message arrive. [copyName] names a
-     * copy (a built-in's, or "Save as new…" when [asNew]).
+     * copy (a built-in's, or "Save as new…" when [asNew]). With a recipe armed
+     * the cup goes to it, unless [toProfile] ("Save to profile instead…", and
+     * always with a [copyName]).
      */
-    data class QuickSave(val copyName: String?, val asNew: Boolean) : Control
+    data class QuickSave(val copyName: String?, val asNew: Boolean, val toProfile: Boolean = copyName != null) : Control
 
     /** The debug panel's raw Espresso request: skips the start sequence, so it
      *  never leaves the device holding the machine. */

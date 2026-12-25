@@ -31,6 +31,7 @@ class MachineCommandCodecTest {
         MachineCommand.EndRecipe("run:r", "s_a", 42uL),
         MachineCommand.SetSteamStep("run:r", "s_a", null, 42uL),
         MachineCommand.QuickSave(null, asNew = false),
+        MachineCommand.QuickSave(null, asNew = false, toProfile = true),
         MachineCommand.QuickSave("Blooming 2", asNew = false),
         MachineCommand.QuickSave("Blooming 2", asNew = true),
         MachineCommand.SetStopOnWeight(true),

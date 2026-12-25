@@ -707,6 +707,20 @@ internal fun rememberRecipeShot(vm: MainViewModel, ui: MainUiState, recipe: coff
     recipe?.let { ui.recipeShot { remember(it.id, ui.brewLibrary) { vm.recipePreviewSteps(it.id) } } }
 
 /**
+ * Whether Brew shows the "This cup" chip: its changes are an espresso shot's,
+ * so not with a recipe that has no Shot step, picked here ([manual], [recipe])
+ * or run by the [hub] (#1215).
+ */
+@Composable
+internal fun cupChipShown(vm: MainViewModel, ui: MainUiState, manual: Boolean, recipe: coffee.crema.ui.DocRecipe?, hub: RecipeRunView?): Boolean {
+    if (!manual && hub == null) return true
+    val steps = hub?.steps
+        ?: ui.recipeRun.view?.takeIf { ui.recipeRun.armedOrLive }?.steps
+        ?: recipe?.let { remember(it.id, ui.brewLibrary) { vm.recipePreviewSteps(it.id) } }
+    return steps.orEmpty().any { it.kind == StepKindName.Shot }
+}
+
+/**
  * The recipe's steps beside its shot (#856, X56), in the Phase card's place on
  * the espresso page; the list follows the current step. On a phone each step
  * is one line and two show, so the whole chart fits under them.

@@ -85,6 +85,7 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     RelayedVerbSample("setActiveGrinder.none", "setActiveGrinder", "") { it.setActiveGrinder(null) },
     // #488 (review F8): Quick Controls' Save, which the hub runs on its own bag and profile.
     RelayedVerbSample("quickSave", "quickSave", "") { it.quickSave() },
+    RelayedVerbSample("quickSave.profile", "quickSave", "profile") { it.quickSave(toProfile = true) },
     RelayedVerbSample("quickSave.copy", "quickSave", "copy:Blooming 2") { it.quickSave("Blooming 2") },
     RelayedVerbSample("quickSave.asNew", "quickSave", "new:Blooming 2") { it.quickSave("Blooming 2", asNew = true) },
     RelayedVerbSample("setStopOnWeight", "setStopOnWeight", "true") { it.setStopOnWeight(true) },

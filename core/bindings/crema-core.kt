@@ -10651,6 +10651,16 @@ data class RecipeSummary (
 	val needs: List<DeviceRole>? = null
 )
 
+/// The armed recipe as Brew's Save button needs it: what a
+/// [`crate::QuickSaveRecipe`] says, without the recipe.
+@Serializable
+data class RecipeSaveTarget (
+	/// The recipe's name.
+	val name: String,
+	/// Save would change it.
+	val changed: Boolean
+)
+
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
 @Serializable
@@ -10665,7 +10675,10 @@ data class RecipeRelayFields (
 	/// that was away still gets it.
 	val lastRun: RecipeLastRun? = null,
 	/// Why the hub refuses every pick now.
-	val pickLock: PickLock? = null
+	val pickLock: PickLock? = null,
+	/// The recipe Brew's Save on the hub writes to now (#1390); `None` =
+	/// Save is the profile's.
+	val recipeSave: RecipeSaveTarget? = null
 )
 
 /// What one row of "In the file" is, for its icon.
