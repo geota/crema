@@ -694,6 +694,41 @@ fn switch_off_suggests_and_turn_on_applies_the_waiting_batch() {
     assert_eq!(control(&core).machine_default, Some(1000));
 }
 
+/// #865: a suggestion a recipe's own shot makes waits for the run to end;
+/// one that was there before stays.
+#[test]
+fn a_suggestion_waits_for_the_recipe_to_end() {
+    let mut core = hub(1352, 1000);
+    batch(&mut core, "a", 1.0, 1.12, 1352, "s");
+    let suggested = |core: &CremaCore, id: &str| {
+        let view = core.flow_cal_view();
+        let p = view.profiles.iter().find(|p| p.profile_id == id);
+        p.is_some_and(|p| {
+            p.suggestion.is_some() && matches!(p.status, FlowCalStatus::Suggests { .. })
+        })
+    };
+    let recipe = r#"{
+        "id": "recipe:test", "name": "Test V60", "method": "pourover",
+        "doseG": 15.0, "waterG": 250.0,
+        "steps": [{"kind": "wait", "durationS": 30, "advance": "manual"}],
+        "favourite": false, "createdAt": 0, "updatedAt": 0
+    }"#;
+    let _ = core.brew_session_arm(recipe, false);
+    let _ = core.brew_session_begin(3_000);
+    batch(&mut core, "b", 1.0, 1.12, 1352, "t");
+    activate(&mut core, "b");
+    assert!(suggested(&core, "a"), "it was there before the run");
+    assert!(!suggested(&core, "b"));
+    let _ = core.on_tick(4_000);
+    let _ = core.brew_session_finish(5_000);
+    assert!(suggested(&core, "b"));
+    assert!(
+        changed(&core.on_tick(6_000)),
+        "the shells read the view again"
+    );
+    assert!(!changed(&core.on_tick(7_000)));
+}
+
 #[test]
 fn seed_is_the_median_of_two_learned_espresso_profiles() {
     let mut core = auto_hub(1352, 1000);
