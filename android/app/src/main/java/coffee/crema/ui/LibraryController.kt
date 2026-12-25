@@ -4790,6 +4790,9 @@ class LibraryController(
                     // A pick onto the followed grinder: "set the collar to …" (§5.3).
                     followedGrinderId = followedGrinderId(),
                 ),
+                // The running core, as the change is applied: an armed recipe
+                // may keep its own profile (#1307).
+                bridge::resolveBagSelectionJson,
             )
         }.getOrElse {
             appendLog("Bag selection failed: ${it.message}")

@@ -21,6 +21,8 @@ import { mqttMachineId } from '#lib/wasm/de1_wasm.js';
 import type { CremaApp } from '#lib/state/index.js';
 import { waterTankMl, waterTankPercent } from '#lib/state/ui-state.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
+import { pickProfileForHub } from '#lib/brew/load-verdict.js';
+import { getProfileStore } from '#lib/profiles/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
 import { decentModelName } from '#lib/decent/shot-record.js';
 import { brokerUrlVerdict } from './broker-url.ts';
@@ -264,12 +266,20 @@ export class MqttRuntime {
 				};
 				return this.#machine;
 			},
+			pinned: () =>
+				getProfileStore()
+					.all.filter((p) => p.pinned)
+					.map((p) => ({ id: p.id, name: p.name, custom: p.source === 'custom' })),
 			run: async (command) => {
 				const app = this.#app;
 				if (!app) return "Crema isn't ready";
 				// Never drive a DE1 other than the one these topics name.
 				if (!this.#bound(app)) return "The DE1 isn't connected";
-				return runHubCommand(command, app, this.#authority(app));
+				return runHubCommand(
+					command,
+					{ hubPower: (wake, authorized) => app.hubPower(wake, authorized), pickProfile: pickProfileForHub },
+					this.#authority(app)
+				);
 			},
 			log: (line) => this.#app?.state.log(line),
 			localNetworkDenied: async () => {

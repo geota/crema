@@ -37,6 +37,7 @@ import type {
 	MqttInputs,
 	MqttMachine,
 	MqttMemory,
+	MqttPinnedProfile,
 	MqttPublished,
 	MqttSettings,
 	Publication
@@ -80,6 +81,8 @@ export interface MqttLinkHost {
 	inputs(nowMs: number): MqttInputs;
 	/** The device's model, firmware and Crema's version. */
 	machine(): MqttMachine;
+	/** The pinned profiles, in the order Brew lists them: the only ones a hub can pick. */
+	pinned(): MqttPinnedProfile[];
 	/**
 	 * Run a command the core let through.
 	 * `null` when it ran, or why it was refused.
@@ -384,8 +387,7 @@ export class MqttLink {
 			settings: config.settings,
 			machineId: config.machineId,
 			machine: this.#host.machine(),
-			// Picks aren't offered (`./commands`), so there is no select to fill.
-			pinned: []
+			pinned: this.#host.pinned()
 		};
 		this.#discoveryKey = JSON.stringify(request);
 		const set = config.settings.discovery
@@ -402,9 +404,9 @@ export class MqttLink {
 					settings: config.settings,
 					machineId: config.machineId,
 					machine: this.#host.machine(),
-					pinned: []
+					pinned: this.#host.pinned()
 				});
-				// The DE1's model or firmware changed: the device's facts move.
+				// The DE1's model or firmware changed, or the pinned profiles did.
 				if (key !== this.#discoveryKey) {
 					const entities = this.#publishDiscovery(client, config);
 					if (this.status.kind === 'connected') this.status = { kind: 'connected', entities };
@@ -434,7 +436,7 @@ export class MqttLink {
 				settings: config.settings,
 				machineId: config.machineId,
 				inputs: this.#host.inputs(this.#clock.now()),
-				pinned: [],
+				pinned: this.#host.pinned(),
 				topic,
 				payload: bytes,
 				retained

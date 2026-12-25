@@ -1,3 +1,5 @@
+import type { BagDebit, BagMoves } from './protocol.js';
+
 /** Local-only wire contracts: row bodies and capture plans are produced by Rust. */
 export interface CaptureAuthority { generation: number; epoch: string }
 export interface CaptureRevision { authority: CaptureAuthority; lineage: string; revision: number }
@@ -7,15 +9,17 @@ export interface BagWeight { remaining: number; bagSize: number }
 export interface CaptureBag { beanId: string; weight: BagWeight }
 export interface BagUpdate { beanId: string; before: BagWeight; remaining: number; emptied: boolean }
 export interface LibraryFacts { marker: CaptureMarker | null; bags: CaptureBag[] }
+/** What a commit's shot takes from its bag, worked out against `bag`. */
+export interface DebitPlan { rowId?: string; bag?: CaptureBag | null; doseG?: number | null; debit?: { remaining?: number | null } }
 export interface CaptureCommit {
 	checkpoint: CaptureCheckpoint;
 	rows: { row_json: string }[];
 	closed_run_json?: string | null;
 	replaced_shots?: unknown[];
 	released_shots?: { owner: { id: string } }[];
-	brew_debit?: unknown;
-	component_debit?: { doseG?: number | null } | null;
-	aborted_ground?: unknown;
+	brew_debit?: DebitPlan | null;
+	component_debit?: DebitPlan | null;
+	aborted_ground?: { plan: DebitPlan; shotJson?: string } | null;
 	prior_abort?: unknown;
 	session_only?: boolean;
 }
@@ -36,7 +40,9 @@ export interface UnownedDebit { beanId: string; before: number; remaining: numbe
  * refused capture's other shots (#1187), delivered one by one after it.
  */
 export interface UnownedDelivery extends PlainPart { present: Record<string, unknown>; then?: PlainPart[] }
-export interface PlainPart { rowJson: string | null; debit: UnownedDebit | null }
+/** `debit`: an older version's, charged by the reconcile. `take`: what a shot
+ * with no row takes; a row says so itself (`debitNow`). */
+export interface PlainPart { rowJson: string | null; debit: UnownedDebit | null; take?: BagDebit }
 export interface UnownedItem { tab: string; seq: number; atMs: number; unowned: UnownedDelivery }
 /** The journal holds one envelope of either kind. */
 export type RecipeJournalItem = CaptureItem | UnownedItem;
@@ -48,6 +54,11 @@ export function isUnownedItem(item: RecipeJournalItem): item is UnownedItem {
  * and `discarded` are verdicts, `notYet` a retry. */
 export type EntryWrite = { state: 'written' | 'alreadyWritten' | 'discarded' } | { state: 'notYet'; reason: string } |
 	{ state: 'setAside'; reason: string; plain: PlainCapture };
+/** The answer where history.db holds the bags (X70): the entry took from them
+ * in its own transaction. `planAgain`: its plan was worked out from another
+ * weight; nothing was written. `ground`: an aborted pull's proof, for its Undo. */
+export type EntryTaken = { state: 'done'; write: EntryWrite; ground: CaptureMarker | null; bags: BagMoves } |
+	{ state: 'planAgain'; bags: CaptureBag[] };
 /** A capture's shots with no recipe, and why any was left out. */
 /** `shotLost`: one of its new shots could not be kept. */
 export interface PlainCapture { parts: PlainPart[]; leftOut: string[]; shotLost?: boolean }

@@ -1188,6 +1188,7 @@ class MainActivity : ComponentActivity() {
                 settingsSection = coffee.crema.MachineNotices.MAINTENANCE_SECTION
                 viewModel.requestNav("settings")
             }
+            is coffee.crema.MachineNotices.Destination.Page -> viewModel.requestNav(destination.route)
             null -> Unit
         }
     }

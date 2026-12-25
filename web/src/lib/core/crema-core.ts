@@ -8126,17 +8126,10 @@ export interface MqttSettings {
 	/** `…/live` during a shot, steam, water and flush: opt-in. */
 	live: boolean;
 	/**
-	 * Commands from the broker (power, and profile picks where the shell
-	 * offers them): off until the user turns them on (B5).
+	 * Commands from the broker (power and profile picks): off until the
+	 * user turns them on (B5).
 	 */
 	commands: boolean;
-	/**
-	 * Whether this shell offers profile picks from the broker: the select
-	 * and its `profile/set` topic. Not a user's choice. Off until a shell can
-	 * keep a pick's authority up to the profile's write, so a deferred or
-	 * retried upload can't outlive the commands switch (#828).
-	 */
-	profilePicks: boolean;
 	/** Bean and profile names in what Crema publishes. */
 	includeNames: boolean;
 }
@@ -8374,6 +8367,8 @@ export interface MqttInputs {
 export interface MqttPinnedProfile {
 	id: string;
 	name: string;
+	/** The user's own, not a built-in. */
+	custom: boolean;
 }
 
 /** [`parse_mqtt_command_json`]'s request. */
@@ -8435,8 +8430,6 @@ export interface MqttLinkConstants {
 	commandsOff: string;
 	/** [`BUSY`]. */
 	busy: string;
-	/** [`NO_PICKS`]. */
-	noPicks: string;
 }
 
 /** [`mqtt_machine_id_json`]'s request. */
@@ -13117,6 +13110,165 @@ export interface WeightChipView {
 	shows: WeightChipShows;
 }
 
+/** What a button or a tap does. All of them open Crema. */
+export enum WidgetAction {
+	OpenBrew = "openBrew",
+	OpenHistory = "openHistory",
+	/** The last shot, to rate it. */
+	RateShot = "rateShot",
+}
+
+/** One button. */
+export interface WidgetButton {
+	label: string;
+	action: WidgetAction;
+	/** The filled one. */
+	primary: boolean;
+}
+
+/** The clock times of a snapshot, in the device's locale. */
+export interface WidgetClock {
+	/** The last shot's end: "8:04", "yesterday 8:04". */
+	lastShot?: string;
+	/** When it should be ready: "7:42". */
+	ready?: string;
+}
+
+/** What one size shows, top to bottom. Empty fields aren't drawn. */
+export interface WidgetPanel {
+	/** The small capitals over a readout: "Heating · ready in". */
+	eyebrow: string;
+	/** The state word: "Ready". */
+	title: string;
+	/** Beside the title at the right: "group 92.0 °C". */
+	corner: string;
+	/** The profile, in the serif face. */
+	name: string;
+	/** The running clock, from [`WidgetView::started_at_ms`]. */
+	timer: boolean;
+	/** The big readout, and its unit: "~3" "min". */
+	value: string;
+	unit: string;
+	/** The amount in the cup, and what it is against: "31.2" "/ 40.0 g". */
+	amount: string;
+	amountUnit: string;
+	/** Whether [`WidgetView::progress`] shows. */
+	bar: boolean;
+	lines: string[];
+	buttons: WidgetButton[];
+}
+
+/** What runs now: a shot, steam, hot water or a flush. */
+export interface WidgetRun {
+	/** Unix ms. */
+	startedAtMs: number;
+	/** The scale's weight; none without a scale. */
+	weightG?: number;
+	volumeMl?: number;
+	targetG?: number;
+	targetMl?: number;
+	targetS?: number;
+	bar?: number;
+	flow?: number;
+}
+
+/** The last finished shot, as history has it. */
+export interface WidgetShot {
+	id: string;
+	/** Unix ms. */
+	endedAtMs: number;
+	doseG?: number;
+	yieldG?: number;
+	durationS: number;
+	peakBar?: number;
+	profile?: string;
+	bean?: string;
+	grind?: string;
+	/** 1 to 5; none or 0 when not rated yet. */
+	rating?: number;
+}
+
+/** The device's display units, as its settings store them. */
+export interface WidgetUnits {
+	/** `"F"`, else Celsius. */
+	temp: string;
+	/** `"oz"`, else grams. */
+	weight: string;
+	/** `"psi"`, else bar. */
+	pressure: string;
+	/** `"floz"`, else ml. */
+	volume: string;
+}
+
+/** All the widget knows of Crema. */
+export interface WidgetSnapshot {
+	/** When the app wrote it, Unix ms. */
+	capturedAtMs: number;
+	/** When the DE1 was last connected, Unix ms ([`widget_record`] keeps it). */
+	seenAtMs?: number;
+	/** The DE1's link is ready, or the hub's on a remote. */
+	connected: boolean;
+	state?: MachineState;
+	substate?: SubState;
+	/** The fault the core surfaces. */
+	machineError?: string;
+	firmwareUpdate: boolean;
+	groupC?: number;
+	steamC?: number;
+	tankMl?: number;
+	timeToReady?: TimeToReadyView;
+	/** When it should be ready, Unix ms. */
+	readyAtMs?: number;
+	/** The usual warm-up from the temperature now, seconds. */
+	warmupS?: number;
+	/** The next shot. */
+	profile?: string;
+	bean?: string;
+	/** Days off roast. */
+	beanDays?: number;
+	grind?: string;
+	doseG?: number;
+	yieldG?: number;
+	run?: WidgetRun;
+	lastShot?: WidgetShot;
+	units: WidgetUnits;
+	/** The app's theme setting: `"light"`, `"dark"`, else the system's. */
+	theme: string;
+}
+
+/** A colour role. */
+export enum WidgetTone {
+	Normal = "normal",
+	/** Ready. */
+	Good = "good",
+	/** Heating. */
+	Warm = "warm",
+	Warning = "warning",
+	/** Out of date. */
+	Muted = "muted",
+}
+
+/** The widget, ready to draw. */
+export interface WidgetView {
+	tone: WidgetTone;
+	/** The snapshot is too old to show live values from. */
+	stale: boolean;
+	/** 0 to 1. */
+	progress?: number;
+	/** The running clock's start, Unix ms. */
+	startedAtMs?: number;
+	/** What a tap outside the buttons does. */
+	tap: WidgetAction;
+	/** 2×1. */
+	small: WidgetPanel;
+	/** 2×2. */
+	medium: WidgetPanel;
+	/** 4×2. */
+	large: WidgetPanel;
+	/** When to draw it again with no new snapshot, Unix ms. */
+	redrawAtMs?: number;
+}
+
 /**
  * The bean / grinder journal fields Visualizer's native detail flattens
  * onto the shot row (`bean_brand`, `bean_type`, …). All optional — the
@@ -14326,8 +14478,9 @@ export type MqttCommand =
 	 */
 	| { type: "SleepIfIdle", content?: undefined }
 	/**
-	 * Select this pinned profile, through the LAN remote's request path
-	 * and its gates.
+	 * Select this pinned profile, once `CremaCore::commit_pick` allows it
+	 * (`PickOrigin::Headless`). Also the one already active: Brew may show a
+	 * recipe instead of it.
 	 */
 	| { type: "SelectProfile", content: {
 	id: string;
@@ -14340,8 +14493,8 @@ export type MqttInbound =
 	command: MqttCommand;
 }}
 	/**
-	 * Already so (power ON on an awake DE1, OFF on a sleeping one, the
-	 * active profile): nothing to do and nothing to say.
+	 * Already so (power ON on an awake DE1, OFF on a sleeping one):
+	 * nothing to do and nothing to say.
 	 */
 	| { type: "Unchanged", content?: undefined }
 	/** Refused: publish `publication` and change nothing. */

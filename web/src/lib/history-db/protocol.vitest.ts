@@ -58,7 +58,7 @@ describe('a newer client and an older-build owner', () => {
 		expect(old.got.filter((r) => r.op === 'write')).toEqual([]);
 	});
 
-	test.each([3, PROTOCOL_VERSION + 1])('a client refuses an owner of protocol version %d, whatever it answers', async (v) => {
+	test.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1])('a client refuses an owner of protocol version %d, whatever it answers', async (v) => {
 		const env = new Env();
 		foreignOwner(env, { v, stage: 1 });
 		void env.locks.forCtx('old-tab').request('crema-history-db', {}, () => new Promise(() => {}));
@@ -113,7 +113,8 @@ describe('an owner and a client of another stage', () => {
 		expect(f.log).toEqual([]);
 	});
 
-	test('an owner refuses a request of another protocol version', async () => {
+	// An older build's tab, still open, holds no app lock: it can't write a file whose bags are history's (X70).
+	test.each([PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1])('an owner refuses a write of protocol version %d', async (v) => {
 		const env = new Env();
 		const f = env.disk.plant('db', 0, 'history.db', 'authority');
 		openTab(env, STAGE2);
@@ -124,7 +125,7 @@ describe('an owner and a client of another stage', () => {
 			if ((e.data as Reply).t === 'reply') replies.push(e.data as Reply);
 		};
 		ch.postMessage({
-			t: 'req', v: PROTOCOL_VERSION + 1, build: 'new', stage: 2, tab: 'raw', seq: 1, id: 'raw:1', expect: STAGE2.expect,
+			t: 'req', v, build: 'other', stage: 2, tab: 'raw', seq: 1, id: 'raw:1', expect: STAGE2.expect,
 			op: 'write', wseq: 1, atMs: 0, write: { kind: 'delete', ids: ['a'] }
 		} satisfies Request);
 		await settle();

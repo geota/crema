@@ -22,6 +22,8 @@
 
 import { exportBackupBundle, guardRestoredVisualizerPrefs, webhookRestoreHoldJson } from '#lib/wasm/de1_wasm.js';
 import { getBeanStore } from '#lib/bean/index.js';
+import { beansWeighing } from '#lib/bean/store.svelte.js';
+import { BAG_NOT_SET } from '#lib/history/history-bags.js';
 import { refusedNoSamples } from '#lib/history/model.js';
 import { ShotsMoved, getHistorySource, type ExportShots } from '#lib/history-source/source.js';
 import {
@@ -328,6 +330,12 @@ interface BackupParts {
 	roasters: readonly Roaster[];
 }
 
+/** Why a backup stops: `waiting` shots (0: not known how many) are in neither the rows nor the weights. */
+function stillSaving(waiting: number): string {
+	if (waiting === 0) return BAG_NOT_SET.waiting;
+	return `${waiting === 1 ? '1 shot is' : `${waiting} shots are`} still being saved and would be missing from the backup. Try again in a moment.`;
+}
+
 /**
  * Snapshot what a backup carries, or null when there's nothing to back up.
  * Waits for the stored series, so no shot goes out without its curve, and
@@ -347,6 +355,11 @@ async function backupParts(): Promise<BackupParts | null> {
 		// same side of every local recipe capture. None may be pending, and
 		// none may land between the bags' snapshot and the walk's.
 		const before = await captureMark(history);
+		// Where history.db holds the bags (X70) their weights come from the walk's
+		// own cut, so shots and bags match whatever lands. One that hasn't landed
+		// would be missing from both.
+		const inHistory = beanStore.historyHoldsBags;
+		if (inHistory && !(await getHistoryStore().landTakes())) throw new Error(stillSaving(getHistoryStore().waitingTakes));
 		// The same for an ordinary shot (#1015): its row and its bag's debit
 		// land together, in this tab's memory. The bags are taken first, then
 		// the rows recorded so far reach the store the walk reads, so every
@@ -355,7 +368,7 @@ async function backupParts(): Promise<BackupParts | null> {
 		// again: it would otherwise carry that shot beside its bag's balance
 		// from before it, and a restore would put the dose back in the bag.
 		// Tombstones too (#488 review S5): a restore keeps a bag deleted here deleted.
-		const beans = beanStore.allBeans;
+		let beans = beanStore.allBeans;
 		await getHistoryStore().queuedWritesLanded();
 		const customProfiles = storedCustomProfiles();
 		// Tombstones too (#488 review SF1): a roaster deleted here stays deleted.
@@ -367,7 +380,11 @@ async function backupParts(): Promise<BackupParts | null> {
 			if ((await captureMark(history)) !== before) throw new Error(CAPTURE_PENDING);
 			// A shot moves its bag's balance. Any other edit (a photo, a note)
 			// doesn't touch what the shots have to match, so it starts nothing over.
-			if (bagBalances(beanStore.allBeans) !== bagBalances(beans)) {
+			if (inHistory) {
+				const bags = await shots.bags?.();
+				if (!bags) throw new Error('The bags can’t be read from the history. Try again in a moment.');
+				beans = beansWeighing(beans, new Map(bags.map((b) => [b.beanId, b.weight])));
+			} else if (bagBalances(beanStore.allBeans) !== bagBalances(beans)) {
 				if (attempt >= BAG_CHANGE_TRIES) throw new Error(SHOT_LANDED);
 				await shots.close();
 				continue;

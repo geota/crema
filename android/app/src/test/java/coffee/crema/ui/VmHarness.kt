@@ -273,7 +273,10 @@ internal object VmHarness {
      * OK inside a lost store's rebuild, before memory's newer rows merge in and
      * are written, so a wait on the health let the test read halfway (#881).
      */
-    fun awaitJob(what: String, job: kotlinx.coroutines.Job) = idleUntil(what) { job.isCompleted }
+    fun awaitJob(what: String, job: kotlinx.coroutines.Job) {
+        idleUntil(what) { job.isCompleted }
+        idle() // what it posted to Main as it ended, see [onMain]
+    }
 
     /**
      * Run the suspend call [block] to completion with the main looper running
@@ -282,6 +285,11 @@ internal object VmHarness {
      * `LibraryController.awaitRows` (a backup, a restore's plan): a
      * `runBlocking` on the Robolectric main thread deadlocks there whenever
      * that work hasn't run yet (FLAKY.md, #417).
+     *
+     * [block] can end on a background thread, just after the looper was idled:
+     * what it said is then in the VM's own state, but the screens' copy
+     * (`MainViewModel.ui`, collected on Main) still waits for the looper. So
+     * the looper idles once more after it.
      */
     @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun <T> onMain(what: String, timeoutMs: Long = 60_000, block: suspend () -> T): T {
@@ -290,6 +298,7 @@ internal object VmHarness {
             start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED,
         ) { block() }
         idleUntil(what, timeoutMs) { job.isCompleted }
+        idle()
         return job.getCompleted()
     }
 
