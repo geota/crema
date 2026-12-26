@@ -442,6 +442,7 @@ data class MainUiState(
     val historyLost get() = storedData.historyLost
     val historyError get() = storedData.historyError
     val historyFlipError get() = storedData.historyFlipError
+    val historyTooNew get() = storedData.historyTooNew
     val historyUnsaved get() = storedData.historyUnsaved
     val storageLevel get() = storedData.storageLevel
     val storageNoticeDismissed get() = storedData.storageNoticeDismissed

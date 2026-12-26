@@ -4889,9 +4889,9 @@ impl BridgeState {
     }
     fn new() -> Self {
         let mut core = CremaCore::new();
-        // The page's GATT queue: every wake and sleep is checked as it
-        // leaves it ([`CremaBridge::accept_power`]).
-        core.set_power_transport_admission(true);
+        // The page's GATT queue: every prepared request is checked as it
+        // leaves it ([`CremaBridge::accept_request`]).
+        core.set_transport_admission(true);
         Self {
             core,
             stashed: None,
@@ -5058,7 +5058,8 @@ impl CremaBridge {
         if state.stashed.is_some() {
             return Err("already in replay mode".to_owned());
         }
-        let live = std::mem::replace(&mut state.core, CremaCore::new());
+        let mut live = std::mem::replace(&mut state.core, CremaCore::new());
+        live.drop_prepared_request();
         state.stashed = Some(live);
         Ok(())
     }
@@ -6596,12 +6597,13 @@ impl CremaBridge {
         headless_json(self.state().core.request_wake())
     }
 
-    /// The final admission, as a wake or sleep the core prepared leaves the
-    /// GATT queue (`PowerAdmission`'s `token`): false, and it isn't written.
+    /// The final admission, as a request the core prepared (a wake, a sleep,
+    /// the water after a shot) leaves the GATT queue (its write's
+    /// `admission`): false, and it isn't written.
     /// `latest_state`: the state byte the link last reported, which can be
-    /// ahead of the core's. See `CremaCore::accept_power_at`.
-    pub fn accept_power(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {
-        self.state().core.accept_power_at(
+    /// ahead of the core's. See `CremaCore::accept_request`.
+    pub fn accept_request(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {
+        self.state().core.accept_request(
             token,
             std::time::Duration::from_millis(monotonic_ms(now_ms)),
             latest_state,

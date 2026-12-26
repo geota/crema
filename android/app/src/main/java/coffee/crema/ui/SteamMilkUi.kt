@@ -118,5 +118,12 @@ fun MainUiState.flowRunning(): Boolean = shotInProgress || machineStateName in s
     MachineState.Espresso, MachineState.Steam, MachineState.SteamRinse, MachineState.HotWater, MachineState.HotWaterRinse,
 )
 
+/**
+ * [flowRunning], or a descale, clean or air purge, or a shot or another flow
+ * asked for and not started yet. (Old firmware reports Idle while a descale preheats.)
+ */
+fun MainUiState.machineTaken(): Boolean = flowRunning() || shotStarting || flowStarting || maintenanceRun != null ||
+    machineStateName in setOf(MachineState.Descale, MachineState.Clean, MachineState.AirPurge)
+
 /** The steam time Quick Controls shows: the one set from milk, else the user's own. */
 fun MainUiState.steamTimeShownS(): Float = steamMilk.view?.appliedS ?: qcSteamTimeS

@@ -1003,7 +1003,7 @@ fn desired_qc(core: &CremaCore) -> CupChanges {
 fn land(core: &mut CremaCore, writes: &CoreOutput, at: u64) {
     let mut acked = 0;
     for c in &writes.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,

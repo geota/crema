@@ -272,6 +272,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrWrite,
                     data,
+                    ..
                 } => {
                     let addr = u32::from_be_bytes([0, data[1], data[2], data[3]]);
                     let value = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
@@ -370,6 +371,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings,
                     data,
+                    ..
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
             })
@@ -402,6 +404,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
+                    ..
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
             })
@@ -422,6 +425,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
+                    ..
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
             })
@@ -781,6 +785,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1WaterLevels,
                     data,
+                    ..
                 } => de1_protocol::WaterLevels::decode(data).ok(),
                 _ => None,
             })

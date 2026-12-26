@@ -22,6 +22,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -48,7 +49,7 @@ import java.util.concurrent.atomic.AtomicReference
 data class RecipeRunUi(
     /** Startup has loaded: the route opens, or [off] says why not. */
     val booted: Boolean = false,
-    /** Why no recipe can start in this session ([recipesOffLine]), or null. */
+    /** Why no recipe can start now ([recipesOffLine]), or null. */
     val off: RecipesOff? = null,
     /** The core's `RecipeRunView`, or null with no run. */
     val view: RecipeRunView? = null,
@@ -275,10 +276,36 @@ internal class RecipeRunController(
         replayedAtBoot = uiFlow.value.multiDevice.replayPrimary
         val off = library.recipesOff
         update { it.copy(booted = true, off = off) }
-        if (off != null) {
-            log("Recipes are off: $off")
-            return
+        if (off != null) log("Recipes are off: $off") else followRoles()
+    }
+
+    /**
+     * The history was tried again, or recovered: recipes come back in place
+     * once it can hold them, in the order of a start. First what waits in the
+     * inbox is written; if that fails, recipes stay off and the next try does
+     * it. Then the route opens, once nothing runs on the machine.
+     */
+    suspend fun historyOpened() {
+        if (!state().booted || state().off == null || returning?.isActive == true) return
+        // A remote's or a replay's own runs are opened, and recovered, when they are its own again.
+        val off = library.recipesOff ?: RecipesOff.ShotWaits.takeIf { uiFlow.value.ownsRuns && !library.recoverRecipeCaptures() }
+        if (off != null) return update { it.copy(off = off) }
+        returning = scope.launch {
+            if (uiFlow.value.machineTaken()) {
+                update { it.copy(off = RecipesOff.MachineBusy) }
+                uiFlow.first { !it.machineTaken() }
+            }
+            // It may have closed meanwhile.
+            val now = library.recipesOff
+            update { it.copy(off = now) }
+            if (now == null) followRoles()
         }
+    }
+
+    /** [historyOpened]'s wait for the machine. */
+    private var returning: Job? = null
+
+    private fun followRoles() {
         // Posted, not immediate: a mode switch sets the role, the mirror and
         // the core's read-only flag in one turn of the main thread, and the
         // route opens only on a core that is no mirror any more.

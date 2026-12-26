@@ -167,6 +167,7 @@ fn targets(out: &CoreOutput) -> Vec<u32> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1MmrWrite,
                 data,
+                ..
             } if data[1..4] == [0x80, 0x38, 0xA8] => {
                 Some(u32::from_le_bytes([data[4], data[5], data[6], data[7]]))
             }
@@ -183,6 +184,7 @@ fn timeouts(out: &CoreOutput) -> Vec<f32> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                 data,
+                ..
             } => ShotSettings::decode(data).ok().map(|p| p.steam_timeout_s),
             _ => None,
         })
@@ -1424,6 +1426,7 @@ fn a_time_in_doubt_never_takes_the_probes_stop() {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettingsWhenIdle,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })

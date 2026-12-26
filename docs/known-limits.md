@@ -138,6 +138,12 @@ that issue and in #965, #1015 and #1017.
 - **Steam that ends while the DE1 is disconnected** gets no automatic flush
   (X82).
 
+## Hot water
+
+- **The scale drops out, and the DE1 misses the smaller limit Crema then sends**
+  (the retry too) while it stays connected: water started at the group head can
+  run to the 250 ml set before. Crema doesn't stop it, so stop it by hand (#864).
+
 ## Sleep, wake and remote commands
 
 - **A killed app, or a disconnect longer than the window's timeout,** loses

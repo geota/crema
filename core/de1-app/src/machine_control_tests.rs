@@ -738,6 +738,7 @@ fn q1_eco_leaves_a_disabled_steam_heater_off() {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })
@@ -861,7 +862,7 @@ fn r1_lost_flush_ends_the_start_and_leaves_steam_alone() {
     // finish the sync upload
     let mut t = 3;
     for c in &r.output.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             match target {
                 WriteTarget::De1ProfileHeader => {
                     core.on_notification(Source::De1HeaderAck, data, t);

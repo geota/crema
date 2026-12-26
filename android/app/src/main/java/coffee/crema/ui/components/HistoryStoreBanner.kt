@@ -62,12 +62,14 @@ fun HistoryStoreBanner(
     onOldCopy: () -> Unit,
     onStartEmpty: () -> Unit,
     modifier: Modifier = Modifier,
+    /** A newer Crema wrote it: only an update helps. */
+    tooNew: Boolean = false,
     /** A shot that couldn't be saved whole: share the newest such shot, as a file (#310 P6a). */
     onShareUnsaved: (() -> Unit)? = null,
     /** A shot that couldn't be saved whole: open Free up space (#310 P6a). */
     onFreeUp: (() -> Unit)? = null,
 ) {
-    val text = historyBannerText(health, lost, error, unsaved) ?: return
+    val text = historyBannerText(health, lost, error, unsaved, tooNew) ?: return
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         contentColor = MaterialTheme.colorScheme.onErrorContainer,
@@ -83,7 +85,7 @@ fun HistoryStoreBanner(
                         if (lost?.oldCopyRows != null) TextButton(onClick = onOldCopy, enabled = !busy) { Text("Recover the old copy") }
                         TextButton(onClick = onStartEmpty, enabled = !busy) { Text("Start empty") }
                     }
-                    HistoryHealth.UNAVAILABLE -> TextButton(onClick = onTryAgain, enabled = !busy) { Text("Try again") }
+                    HistoryHealth.UNAVAILABLE -> if (!tooNew) TextButton(onClick = onTryAgain, enabled = !busy) { Text("Try again") }
                     else -> if (unsaved > 0) {
                         onShareUnsaved?.let { TextButton(onClick = it) { Text(if (unsaved == 1) "Share this shot" else "Share the newest") } }
                         onFreeUp?.let { TextButton(onClick = it) { Text("Free up space") } }
@@ -95,7 +97,7 @@ fun HistoryStoreBanner(
 }
 
 /** The banner's words, or null when there's nothing to say. */
-internal fun historyBannerText(health: HistoryHealth, lost: LostChoices?, error: String?, unsaved: Int): String? {
+internal fun historyBannerText(health: HistoryHealth, lost: LostChoices?, error: String?, unsaved: Int, tooNew: Boolean = false): String? {
     fun date(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
     return when (health) {
         HistoryHealth.LOST -> buildString {
@@ -105,9 +107,14 @@ internal fun historyBannerText(health: HistoryHealth, lost: LostChoices?, error:
             append(" To restore a backup instead, start empty, then restore it from Settings.")
             if (unsaved > 0) append(" $unsaved new shot${if (unsaved == 1) " is" else "s are"} kept aside and will be added.")
         }
-        HistoryHealth.UNAVAILABLE ->
-            "Couldn't open your shot history${error?.let { " ($it)" }.orEmpty()}. Nothing is lost: new shots are kept aside and added once it opens."
-        else -> if (unsaved > 0) {
+        HistoryHealth.UNAVAILABLE -> if (tooNew) {
+            "A newer version of Crema wrote your shot history. Update Crema to open it. Nothing is lost: new shots are kept aside and added then."
+        } else {
+            "Couldn't open your shot history${error?.let { " ($it)" }.orEmpty()}. Nothing is lost: new shots are kept aside and added once it opens. Crema keeps trying."
+        }
+        else -> if (tooNew) {
+            "A newer version of Crema wrote your shot history, so this one can only show it. Update Crema to change it or add shots. New shots are kept aside until then."
+        } else if (unsaved > 0) {
             "$unsaved shot${if (unsaved == 1) "" else "s"} couldn't be fully saved, likely for lack of space. Crema holds what didn’t save and tries again with each save. Share ${if (unsaved == 1) "it" else "the newest"} to keep a copy, or free up space."
         } else {
             null

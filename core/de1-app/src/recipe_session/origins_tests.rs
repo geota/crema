@@ -89,6 +89,7 @@ fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) 
         if let Command::WriteCharacteristic {
             target: WriteTarget::De1ShotSettingsWhenIdle,
             data,
+            ..
         } = c
         {
             times.push(data[2]);
@@ -102,7 +103,7 @@ fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) 
 
 fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) {
     for c in &out.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
@@ -1021,7 +1022,7 @@ fn a_start_that_cant_go_sends_nothing() {
 fn ack_out(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) -> Vec<CoreOutput> {
     let mut outs = Vec::new();
     for c in &out.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
