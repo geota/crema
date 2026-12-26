@@ -516,6 +516,20 @@ class HistoryStore(
         upgraded(first)
     }
 
+    /**
+     * Try again, the second half: move the rows on from `shots.db` into
+     * `history.db` now, whatever the last try's backoff says. The rows after
+     * the move, or null when it isn't due or didn't pass ([flipError] says
+     * why). As at a start, a shot saved or edited meanwhile goes along, and a
+     * delete makes the move fail.
+     */
+    suspend fun finishMove(): HistoryLoad? = withContext(Dispatchers.IO) {
+        if (!lock.withLock { flipTried = false; flipDue(force = true) }) return@withContext null
+        runFlip()
+        val moved = lock.withLock { if (mode == Mode.SQL) null else guarded { loadOpened() }.also { refreshReads() } }
+        moved?.let { upgraded(it) }
+    }
+
     /** Open for a save or a delete that came before any load (tests plant rows this way). */
     private fun ensureOpenLocked() {
         if (mode == Mode.UNOPENED) openLocked(force = false)
@@ -724,6 +738,7 @@ class HistoryStore(
     private fun lost(why: String?) {
         mode = Mode.BLOCKED
         health = HistoryHealth.LOST
+        replaced = true
         val m = (readMarkerOutcome() as? MarkerRead.Found)?.marker
         lastError = why ?: m?.lastError
         if (m?.state != STATE_LOST) runCatching { writeMarker(HistoryMarker(STATE_LOST, lastError = lastError, atMs = now())) }
@@ -1084,10 +1099,18 @@ class HistoryStore(
      * the old copy after a loss), is the newer: it goes in again, as an edit
      * that waits. Decided here, under the lock of the load, so no save can
      * land in between. A row with an edit waiting keeps that edit. The summary
-     * isn't compared, and the write keeps the stored one.
+     * isn't compared, and the write keeps the stored one. After a move or a row
+     * upgrade of this same history ([rewritten]) the versions aren't compared
+     * at all: it holds what memory does, written another way (the core works
+     * out the peaks again, say), so each row would look edited.
      */
     private fun replaceRows(next: Map<String, ShotRow>) = synchronized(edits) {
-        val newer = stored.values.filter { m -> m.id !in deleting && !latest.containsKey(m.id) && next[m.id].let { it == null || it != m.copy(summary = it.summary) } }
+        val compare = replaced || !rewritten
+        replaced = false
+        rewritten = false
+        val newer = stored.values.filter { m ->
+            m.id !in deleting && !latest.containsKey(m.id) && next[m.id].let { it == null || compare && it != m.copy(summary = it.summary) }
+        }
         for (id in stored.keys) if (id !in next) heldBefore += id
         stored.putAll(next)
         stored.keys.retainAll(next.keys)
@@ -1096,9 +1119,19 @@ class HistoryStore(
         bumpVersion()
     }
 
+    /** Since the last load: the rows moved to `history.db`, or into the core's shape. */
+    private var rewritten = false
+
+    /** Since the last load: the history was lost, so what loads next may be older than memory. */
+    private var replaced = false
+
     /** Whether a load left rows of memory's to write again ([replaceRows]), once. */
     fun takeKeptNewer(): Boolean = keptNewer.also { keptNewer = false }
     @Volatile private var keptNewer = false
+
+    /** Test seam: the rows with an edit that waits to be written. */
+    @androidx.annotation.VisibleForTesting
+    internal fun waitingForTest(): Set<String> = latest.keys.toSet()
 
     /** Rows a history that this one replaced held: what they took from a bag, they took there. */
     private val heldBefore: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1124,9 +1157,9 @@ class HistoryStore(
      * Whether this open runs the flip: stage 2 is on in this build, it hasn't
      * run in this store, the rows are in `shots.db` and it opened `ok`, none
      * waits in P3a's journal, and a failed flip's backoff has passed (the
-     * next two launches, then at most daily).
+     * next two launches, then at most daily) or the person asks ([force]).
      */
-    private fun flipDue(): Boolean {
+    private fun flipDue(force: Boolean = false): Boolean {
         if (!stage2Enabled || flipTried || mode != Mode.SQL || health != HistoryHealth.OK) return false
         flipTried = true
         if (journaled.isNotEmpty() || File(context.filesDir, PENDING_NAME).exists()) {
@@ -1142,7 +1175,10 @@ class HistoryStore(
             stage2Marker = m
             runCatching { stage2.writeMarker(m) }
         }
-        return !(m?.state == STAGE2_FAILED && now() < m.nextTryAtMs)
+        if (force || m?.state != STAGE2_FAILED || now() >= m.nextTryAtMs) return true
+        // It waits: Settings says why, and offers to do it now.
+        flipError = m.lastError ?: "The last try didn't finish."
+        return false
     }
 
     /** [HistoryFlip]'s way into this store: `shots.db` under the lock, the index's diff, and the switch. */
@@ -1226,6 +1262,7 @@ class HistoryStore(
         // From the marker on, nothing writes shots.db again (rule 3): whatever fails here leaves the
         // store on stage 2, unavailable at worst, never back on shots.db.
         onStage2 = true
+        rewritten = true
         stage2Marker = null
         try {
             if (captured.isNotEmpty()) {
@@ -1347,6 +1384,7 @@ class HistoryStore(
      */
     private suspend fun runRowUpgrade(): HistoryLoad {
         fun load(): HistoryLoad {
+            rewritten = true
             beforeUpgradedLoadForTest?.invoke()
             return guarded { loadOpened() }.also { refreshReads() }
         }
@@ -1775,6 +1813,7 @@ class HistoryStore(
         closeAuth()
         mode = Mode.BLOCKED
         health = HistoryHealth.LOST
+        replaced = true
         lastError = why
         lostChoices = authChoices()
     }

@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -2569,11 +2570,51 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    /** Try the history's store again: Settings' Try again after a failed move, or the unavailable banner's. */
+    /** One attempt at the history at a time. */
+    private val historyWork = kotlinx.coroutines.sync.Mutex()
+
+    /** Test seam: an attempt runs, or what follows it. */
+    @androidx.annotation.VisibleForTesting
+    internal val historyWorkForTest: Boolean get() = historyWork.isLocked || historyTry?.isActive == true
+    private var historyTry: Job? = null
+
+    /** Test seam: how many attempts have started. */
+    @androidx.annotation.VisibleForTesting
+    internal var historyTriesForTest = 0
+        private set
+
+    /** Try the history's store again: Settings' Try again after a failed move, the
+     *  unavailable banner's, the timer's or a return to the front. An attempt that
+     *  runs already is everyone's. */
     fun retryHistory() = viewModelScope.launch {
-        library.retryHistory()
+        if (!historyWork.tryLock()) return@launch
+        historyTriesForTest++
+        historyTry = coroutineContext[Job]
+        try {
+            library.retryHistory()
+            recipeRun.historyOpened()
+        } finally {
+            historyWork.unlock()
+        }
         library.syncHistoryIndex()
     }
+
+    /** While trying again can help and Crema is in front: after 15 s, after 30 s,
+     *  then every minute. A turn that falls in a shot or another flow is skipped. */
+    private suspend fun retryHistoryByItself() {
+        combine(_ui.state.map { it.historyRetries() }, inFront) { retries, front -> retries && front }
+            .distinctUntilChanged()
+            .collectLatest { on ->
+                var wait = 15_000L
+                while (on) {
+                    delay(wait)
+                    wait = if (wait < 30_000L) 30_000L else 60_000L
+                    if (!_ui.value.machineTaken()) retryHistory().join()
+                }
+            }
+    }
+
+    private val inFront = MutableStateFlow(startMode == coffee.crema.SessionMode.Activity)
 
     /** Free up space's preview (#310 P6a): what deleting the unpinned shots before [beforeMs] would take. Null until it may run. */
     suspend fun planFreeUp(beforeMs: Long): coffee.crema.history.FreeUpPlan? = library.planFreeUp(beforeMs)
@@ -2676,7 +2717,10 @@ class MainViewModel @JvmOverloads constructor(
             notifyUser("History recovery waits for the recipe capture")
             return@launch
         }
-        library.resolveLostHistory(choice)
+        historyWork.withLock {
+            library.resolveLostHistory(choice)
+            recipeRun.historyOpened()
+        }
         library.syncHistoryIndex()
     }
 
@@ -3156,7 +3200,7 @@ class MainViewModel @JvmOverloads constructor(
                 // A local recipe capture a kill left in its journal or inbox is
                 // delivered now, whatever the route, once this load lets go of
                 // the store lock (#1040 review 2).
-                recipeBootRecovery = viewModelScope.launch { library.recoverRecipeCapturesAtBoot() }
+                recipeBootRecovery = viewModelScope.launch { library.recoverRecipeCaptures() }
                 // A finished restore's deletes a waiting capture held back go
                 // after that capture, never before it (#1047 review 2).
                 finishOwedRestoreDeletes()
@@ -3190,6 +3234,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             startupLoad.join()
             recipeRun.boot()
+            retryHistoryByItself()
         }
         presence.startScreensaverClock(_ui.state)
         // Mirror the Visualizer controller's state into the UI snapshot.
@@ -5975,9 +6020,8 @@ class MainViewModel @JvmOverloads constructor(
         // core's own "Sleep after" holds; no backstop (B1-4 review 4).
         if (foreground) viewModelScope.launch(Dispatchers.IO) { coffee.crema.headless.WakeAlarms.cancelBackstop(getApplication()) }
         // A history store that wouldn't open is tried again on each return (#310 P3a).
-        if (foreground && historyLoad.isCompleted && _ui.value.historyHealth == coffee.crema.history.HistoryHealth.UNAVAILABLE) {
-            retryHistory()
-        }
+        if (foreground && historyLoad.isCompleted && _ui.value.historyRetries() && !_ui.value.machineTaken()) retryHistory()
+        inFront.value = foreground
         // The space may have gone, or come back, while Crema was away (#310 P6a).
         if (foreground && historyLoad.isCompleted) library.checkStorage()
         // The Visualizer retry queue's tick and network trigger run only in
