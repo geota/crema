@@ -224,8 +224,16 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
-        // Any of them, also one refused below, ends a water to come (#864).
-        self.cancel_water_follow();
+        // Any of them, also one refused below, ends a water to come (#864);
+        // one already let out too, unless the tap asks for it again.
+        if matches!(
+            action.action,
+            RunActionKind::StartMachine | RunActionKind::Start
+        ) {
+            self.cancel_water_follow();
+        } else {
+            self.withdraw_water_follow();
+        }
         // Only this device's own tap counts as now when the clock moved on
         // while it waited for the store. A remote's was made on what the
         // remote showed, so a late one is refused.
@@ -319,6 +327,9 @@ impl CremaCore {
         }
         let now = self.clock.max(ms_to_duration(at.mono_ms));
         self.clock = now;
+        // A valid start of the user's own ends the wait for a water that
+        // never came, and with it the hold on the steam time's packet (#864).
+        self.follow_gives_way();
         match kind {
             MachineSession::Shot => {
                 // The step's frozen profile with its values, which the core

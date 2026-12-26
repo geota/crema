@@ -68,7 +68,12 @@ internal class RecordingMachineActions(
         startTaps += tappedMs
         return startRefusal
     }
-    override fun applyMachineState(request: MachineRequest) = ran("machineState($request)")
+    /** Why the core refuses a machine request, if it does. */
+    var stateRefusal: String? = null
+    override fun applyMachineState(request: MachineRequest): String? {
+        ran("machineState($request)")
+        return stateRefusal
+    }
 
     /** Whether [applyWake] finds the DE1 asleep. */
     var asleep = true

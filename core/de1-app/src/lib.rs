@@ -2567,9 +2567,15 @@ impl CremaCore {
     pub fn request_machine_state(&mut self, state: MachineState) -> CoreOutput {
         // The water after a shot (#864): any request ends it. Once it is let
         // out, another start waits for it; a Stop never does.
-        self.cancel_water_follow();
-        if state.is_flow_state() && !self.follow_gives_way() {
-            return CoreOutput::default();
+        if !state.is_flow_state() {
+            self.withdraw_water_follow();
+        } else if !self.follow_gives_way() {
+            let mut out = CoreOutput::default();
+            out.events.push(Event::MachineRequestRefused {
+                state,
+                reason: MachineRequestRefusal::AlreadyStarting,
+            });
+            return out;
         }
         self.invalidate_prepared_state();
         if let Some(out) = self.refuse_if_firmware_locked("request_machine_state") {
@@ -8117,6 +8123,10 @@ impl CremaCore {
                     }
                 }
                 out.events.push(Event::WaterSessionStarted { kind });
+                // The water after a shot, started after the user ended it.
+                if kind == de1_domain::WaterSessionKind::HotWater && self.follow_is_withdrawn() {
+                    self.user_stop(now, out);
+                }
                 if kind == de1_domain::WaterSessionKind::Flush {
                     self.start_on_flush_started();
                 }

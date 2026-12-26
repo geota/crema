@@ -1832,7 +1832,7 @@ impl CremaCore {
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
         if matches!(input, RecipeHandInput::Action(_)) {
-            self.cancel_water_follow();
+            self.withdraw_water_follow();
         }
         if group_evidence.is_some_and(|g| {
             self.user_session
@@ -1902,7 +1902,7 @@ impl CremaCore {
         ) {
             return Err("Not a recipe runner navigation or recovery action".into());
         }
-        self.cancel_water_follow();
+        self.withdraw_water_follow();
         self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());

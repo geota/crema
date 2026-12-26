@@ -92,6 +92,15 @@ class InputBehindTest {
         t.deliver(De1Uuids.SHOT_SAMPLE, 0)
         assertFalse(m.stateBehind, "a sample is not a state report")
 
+        // The DE1's settings may say that the water's limit is another's.
+        gate.hold = true
+        gate.permits.drainPermits()
+        t.deliver(De1Uuids.SHOT_SETTINGS, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        assertTrue(m.stateBehind, "settings the core hasn't read")
+        gate.hold = false
+        gate.permits.release(100)
+        ready("the settings handled") { !m.stateBehind }
+
         // One that went with an old link's buffer is no longer waited for.
         t.lose(De1Uuids.STATE_INFO)
         assertTrue(m.stateBehind)

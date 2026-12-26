@@ -17,6 +17,8 @@ export function machineRequestRefusalText(state: MachineState, reason: MachineRe
 			return `${state} needs the DE1 idle or asleep (it is in ${reason.details.state}).`;
 		case 'MachineStateUnknown':
 			return `Wait for the DE1 to report its state, then start ${state} again.`;
+		case 'AlreadyStarting':
+			return 'The DE1 is already starting hot water.';
 		default:
 			return `${state} was not started.`;
 	}

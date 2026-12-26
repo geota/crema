@@ -62,8 +62,9 @@ interface MachineActions {
      *  run now (X61: the core's `hub_relay_start_refusal`), or null. */
     fun relayStartRefusal(tappedMs: ULong): String?
 
-    /** A user's machine-state request: cancels a pending shot start, then writes. */
-    fun applyMachineState(request: MachineRequest)
+    /** A user's machine-state request: cancels a pending shot start, then writes.
+     *  Why the core refused it, already told to this device's user, or null. */
+    fun applyMachineState(request: MachineRequest): String?
 
     /** The core's one-way wake (`CremaCore::request_wake`): written only to a
      *  DE1 still asleep at the write, stopping nothing. False when it is
@@ -184,7 +185,7 @@ class LocalMachine(
     /** Run [cmd] for this device's UI ([origin] null) or for a peer. */
     fun run(cmd: MachineCommand, origin: CommandOrigin?): CommandOutcome = when (cmd) {
         MachineCommand.StartShot -> actions.applyStartShot(tappedHere = origin == null)
-        is MachineCommand.StateRequest -> accepted { actions.applyMachineState(cmd.request) }
+        is MachineCommand.StateRequest -> machineState(cmd.request, origin)
         // Here an awake DE1 is what was wanted; a peer hears its tap did nothing.
         MachineCommand.Wake ->
             if (actions.applyWake() || origin == null) CommandOutcome.Accepted else CommandOutcome.Refused(NOT_ASLEEP)
@@ -222,7 +223,7 @@ class LocalMachine(
                 }
             }
         }
-        MachineCommand.RawEspresso -> accepted { actions.applyMachineState(MachineRequest.ESPRESSO) }
+        MachineCommand.RawEspresso -> machineState(MachineRequest.ESPRESSO, origin)
         is MachineCommand.SetHotWaterDose -> accepted { actions.applyHotWaterDose(cmd.dose) }
     }
 
@@ -279,6 +280,12 @@ class LocalMachine(
 
     /** A peer's command is about to run here. */
     fun notePeerActivity() = actions.notePeerActivity()
+
+    /** A refusal has been shown here by its event; a peer is told in its answer. */
+    private fun machineState(request: MachineRequest, origin: CommandOrigin?): CommandOutcome {
+        val refusal = actions.applyMachineState(request)
+        return if (refusal == null || origin == null) CommandOutcome.Accepted else CommandOutcome.Refused(refusal)
+    }
 
     private inline fun accepted(block: () -> Unit): CommandOutcome {
         block()

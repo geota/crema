@@ -1470,8 +1470,9 @@ internal class MachineSessionController(
 
     /** A user's machine request (a control, or one relayed from a peer). The
      *  core cancels a pending shot start with it (05 F2, F16): a Stop, or
-     *  another mode, during the sync or the pre-flush never ends in Espresso. */
-    fun applyMachineState(state: MachineRequest) {
+     *  another mode, during the sync or the pre-flush never ends in Espresso.
+     *  Why the core refused it, or null; its event says so here. */
+    fun applyMachineState(state: MachineRequest): String? {
         if (state == MachineRequest.SLEEP) markAppSleepRequest()
         val flow = when (state) {
             MachineRequest.STEAM -> MachineState.Steam
@@ -1481,7 +1482,9 @@ internal class MachineSessionController(
         }
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
-        writeMachineState(state)
+        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), writeMachineState(state) ?: return null) }
+            .getOrNull()?.events?.firstNotNullOfOrNull { it as? Event.MachineRequestRefused }?.content
+        return refused?.let { machineRequestRefusalText(it.state, it.reason) }
     }
 
     /** A user's Wake, here or from a peer: the core's one-way wake (#1301).
@@ -1503,12 +1506,13 @@ internal class MachineSessionController(
      *  Never relayed: an automated write on a mirror is not a user's intent,
      *  and the primary would run it as one (a relayed Flush cancels its
      *  pending start). A mirror's read-only core drops the write. */
-    private fun writeMachineState(state: MachineRequest) {
+    private fun writeMachineState(state: MachineRequest): String? {
         val raw = runCatching { bridge.requestMachineState(state) }.getOrElse {
             appendLog("requestMachineState failed: ${it.message}")
-            return
+            return null
         }
         lane.deliver(raw)
+        return raw
     }
 
     /**

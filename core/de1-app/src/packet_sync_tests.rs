@@ -1937,22 +1937,31 @@ fn a_confirmed_retry_ends_the_doubt() {
     }
 }
 
-/// #1098 review 4: two idle-only packets land out of order (Android's
-/// sweep packet waited behind its MMR writes). Each outcome drains its own;
-/// an older packet landing last is followed by the wanted one again.
+/// #1098 review 4, #864: two idle-only packets on their way. The shells never
+/// let an older one land on a newer one, so the newer one's delivery retires
+/// the older: its late outcome, whatever it says, changes nothing, neither the
+/// steam time on the DE1 nor what the water's limit knows of it.
 #[test]
-fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
-    let mut core = connected(ratio(3.0));
-    let sweep = core.set_steam_time(30.0);
-    let stepper = core.set_steam_time(45.0);
-    let (old, new) = (
-        idle_only_bytes(&sweep)[0].clone(),
-        idle_only_bytes(&stepper)[0].clone(),
-    );
-    let first = core.packet_result(&new, true);
-    assert!(idle_only_bytes(&first).is_empty());
-    let last = core.packet_result(&old, true);
-    assert_eq!(idle_only_timeouts(&last), [45.0], "the DE1 holds 30 s");
+fn a_delivered_packet_retires_the_older_ones() {
+    for late in [Some(true), Some(false), None] {
+        let mut core = connected(ratio(3.0));
+        let sweep = core.set_steam_time(30.0);
+        let stepper = core.set_steam_time(45.0);
+        let old = core.packet_token_of(&idle_only_bytes(&sweep)[0]);
+        let first = core.packet_result(&idle_only_bytes(&stepper)[0], true);
+        assert!(idle_only_bytes(&first).is_empty());
+        assert_eq!(core.known_steam_timeout(), Some(45.0), "known at once");
+        let last = match late {
+            Some(delivered) => core.shot_settings_write_result(&old, delivered),
+            None => core.shot_settings_write_unknown(&old),
+        };
+        assert_eq!(core.known_steam_timeout(), Some(45.0), "{late:?}");
+        assert!(idle_only_bytes(&last).is_empty(), "{late:?}");
+        assert!(
+            idle_only_bytes(&core.on_tick(1_000)).is_empty(),
+            "nothing goes again: {late:?}"
+        );
+    }
     // In order, nothing more.
     let mut core = connected(ratio(3.0));
     let sweep = core.set_steam_time(30.0);
@@ -1960,25 +1969,4 @@ fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
     let a = core.packet_result(&idle_only_bytes(&sweep)[0], true);
     let b = core.packet_result(&idle_only_bytes(&stepper)[0], true);
     assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
-}
-
-/// #1143: Android skips an older packet once a newer one landed, and reports
-/// it as unknown. The core then sends the wanted packet once more, never the
-/// skipped one's values. "Not delivered" would put the steam time back to
-/// what the DE1 held before.
-#[test]
-fn a_packet_skipped_for_a_newer_one_is_not_sent_again() {
-    let mut core = connected(ratio(3.0));
-    let sweep = core.set_steam_time(30.0);
-    let stepper = core.set_steam_time(45.0);
-    let first = core.packet_result(&idle_only_bytes(&stepper)[0], true);
-    assert!(idle_only_bytes(&first).is_empty());
-    let mut again = core.packet_unknown(&idle_only_bytes(&sweep)[0]);
-    if idle_only_bytes(&again).is_empty() {
-        again = core.on_tick(1_000);
-    }
-    assert_eq!(idle_only_timeouts(&again), [45.0], "the wanted time");
-    let settled = core.packet_result(&idle_only_bytes(&again)[0], true);
-    assert!(idle_only_bytes(&settled).is_empty());
-    assert!(idle_only_bytes(&core.on_tick(2_000)).is_empty(), "once");
 }

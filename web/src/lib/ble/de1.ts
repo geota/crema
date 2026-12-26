@@ -37,6 +37,7 @@ import {
 	STATE_SEED_STEP
 } from '#lib/services/de1-orchestrator.js';
 import { De1Liveness } from './de1-liveness';
+import { handledOnce } from './handled-once';
 import { HOLLOW_LINK_STATUS, stuckLinkHint } from './stuck-link';
 import type { BleConnectionState } from './connection-state';
 import { De1Uuids, de1ModelSubscriptions, de1NotificationSource } from './de1-uuids';
@@ -178,8 +179,8 @@ export class De1Manager {
 	 * as it arrives, before the core has read it, with the link it came on.
 	 */
 	private latestState: { device: unknown; byte: number } | null = null;
-	/** State reports given to the core and not handled by it yet. */
-	private statesWaiting = 0;
+	/** Reports of the state and the settings given to the core and not handled by it yet. */
+	private reportsWaiting = 0;
 
 	/** The mid-session dead-link check while the link is ready (`de1-liveness`). */
 	private liveness: De1Liveness | null = null;
@@ -619,21 +620,24 @@ export class De1Manager {
 		}
 	}
 
-	/** The core's input can wait behind others: a state report is counted
-	 * until the core has handled it. */
+	/** The core's input can wait behind others: a report of the state or the
+	 * settings is counted until the core has handled it. */
 	private feed(source: NotificationSource, data: Uint8Array, atMs: number): Promise<CoreOutput> {
-		const input = this.core.onNotification(source, data, atMs);
-		if (source !== 'De1State') return input;
-		this.statesWaiting += 1;
-		return input.finally(() => {
-			this.statesWaiting -= 1;
-		});
+		if (source !== 'De1State' && source !== 'De1ShotSettings') {
+			return this.core.onNotification(source, data, atMs);
+		}
+		this.reportsWaiting += 1;
+		return handledOnce(
+			(handled) => this.core.onNotification(source, data, atMs, handled),
+			() => (this.reportsWaiting -= 1)
+		);
 	}
 
-	/** A state report has arrived and the core hasn't handled it yet. The
-	 * water after a shot asks as its write leaves the queue (#864). */
+	/** A report of the DE1's state or its settings has arrived and the core
+	 * hasn't handled it yet: the DE1 may be busy, or hold another water limit.
+	 * The water after a shot asks as its write leaves the queue (#864). */
 	get stateBehind(): boolean {
-		return this.statesWaiting > 0;
+		return this.reportsWaiting > 0;
 	}
 
 	/** Feed a StateInfo read to the core, as its notification would be. */

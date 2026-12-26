@@ -16,7 +16,7 @@ use super::origins::tests::{ack, arm_local, naming, now, profile, synced};
 use crate::scale_trust_tests::{bookoo, sample, stop_reasons};
 use crate::shot_start::StartOrigin;
 use crate::{
-    Command, CoreOutput, CremaCore, Source, SteamHotWaterTargets, StopReason, WriteTarget,
+    Command, CoreOutput, CremaCore, Event, Source, SteamHotWaterTargets, StopReason, WriteTarget,
     mmr_reply,
 };
 
@@ -604,6 +604,40 @@ fn a_volume_stop_leads_on_but_not_from_a_discarded_shot() {
     }
 }
 
+/// A shot stopped by its volume, with a scale that saw no coffee or whose zero
+/// moved, says nothing of a cup.
+#[test]
+fn without_coffee_on_a_zeroed_scale_there_is_no_cup() {
+    let latte = CremaProfile {
+        max_total_volume_ml: 30,
+        ..profile("profile:latte")
+    };
+    let by_volume = || {
+        Rig::with_profile(&americano(), &latte, |core| {
+            facts(core, 0, 1333, 1);
+            core.set_volume_stop_with_scale(true);
+        })
+    };
+    for (rate, waters) in [(2.5, 1), (0.0, 0), (0.1, 0)] {
+        let mut rig = by_volume();
+        rig.rate = rate;
+        assert_eq!(rig.pull(), [StopReason::Volume]);
+        rig.idle();
+        assert_eq!(rig.waters(), waters, "{rate} g/s");
+    }
+    // Something landed on the scale and left as the water began.
+    let mut rig = by_volume();
+    rig.rate = 0.0;
+    rig.heat();
+    assert!(rig.pour(1_000).is_empty());
+    rig.grams = Some(60.0);
+    rig.run(500);
+    rig.rate = 2.5;
+    assert_eq!(rig.pour(20_000), [StopReason::Volume]);
+    rig.idle();
+    assert_eq!(rig.waters(), 0, "a zero that moved");
+}
+
 /// A save or the packet's confirmation may come late, inside the window. It
 /// never moves it.
 #[test]
@@ -835,6 +869,142 @@ fn a_request_that_starts_nothing() {
     rig.request(MachineState::HotWater);
     assert_eq!(rig.log.last(), Some(&hot_water), "Start by hand works");
     assert_eq!(rig.waters(), 1);
+}
+
+/// Let out, and the DE1 starts it late, within its 5 s or after them. It stops
+/// at the amounts it was let out for; or at once, if the user ended it
+/// meanwhile, wherever they did it.
+#[test]
+fn a_late_start_is_the_water_that_was_let_out_or_is_stopped() {
+    type Ends = fn(&mut Rig);
+    let button = |rig: &mut Rig, start_stop: bool| {
+        let mut out = CoreOutput::default();
+        let pressed = if start_stop {
+            rig.core.button_start_stop(&mut out)
+        } else {
+            rig.core.button_stop_running(&mut out)
+        };
+        assert!(pressed.is_ok(), "{pressed:?}");
+        assert!(out.commands.contains(&Command::Stop), "a press sends Stop");
+        rig.take(&out);
+    };
+    let ends: [(&str, Option<Ends>); 8] = [
+        ("nothing", None),
+        ("the scale goes", Some(|rig| rig.core.disconnect_scale())),
+        (
+            "Start again",
+            Some(|rig| rig.act(RunActionKind::StartMachine)),
+        ),
+        ("Stop", Some(|rig| rig.request(MachineState::Idle))),
+        ("start/stop", Some(|_| {})),
+        ("stop what runs", Some(|_| {})),
+        ("End", Some(|rig| rig.act(RunActionKind::End))),
+        ("Skip", Some(|rig| rig.act(RunActionKind::Skip))),
+    ];
+    for (i, (name, end)) in ends.into_iter().enumerate() {
+        for late in [500, 9_000] {
+            // By then, Start is a new request of the user's own.
+            if name == "Start again" && late > 5_000 {
+                continue;
+            }
+            let mut rig = Rig::new();
+            rig.shot();
+            rig.run(4_000);
+            assert_eq!(rig.let_out.len(), 1);
+            if let Some(end) = end {
+                end(&mut rig);
+            }
+            if name == "start/stop" || name == "stop what runs" {
+                button(&mut rig, name == "start/stop");
+            }
+            rig.run(late);
+            rig.log.clear();
+            rig.state(HOT_WATER, 5);
+            if i < 3 {
+                assert!(!rig.log.contains(&"Stop".to_owned()), "{name} {late}");
+                assert_eq!(
+                    rig.core.hot_water_stop_target_g(),
+                    Some(109.0),
+                    "{name} {late}"
+                );
+            } else {
+                assert!(rig.log.contains(&"Stop".to_owned()), "{name} {late}");
+            }
+        }
+    }
+}
+
+/// The start that is ignored while the DE1 has the request says so, whatever
+/// it is for.
+#[test]
+fn a_start_ignored_for_the_water_on_its_way_says_so() {
+    let mut rig = Rig::new();
+    rig.shot();
+    rig.run(4_000);
+    for state in [
+        MachineState::HotWater,
+        MachineState::Steam,
+        MachineState::HotWaterRinse,
+    ] {
+        let out = rig.core.request_machine_state(state);
+        assert!(out.commands.is_empty());
+        assert_eq!(
+            out.events,
+            [Event::MachineRequestRefused {
+                state,
+                reason: crate::MachineRequestRefusal::AlreadyStarting,
+            }]
+        );
+    }
+}
+
+/// The water never came, and the user goes on to a Steam step with another
+/// steam time than the DE1 has: its Start lets that packet go, and works once it
+/// is confirmed.
+#[test]
+fn a_steam_after_a_water_that_never_came_gets_its_time() {
+    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130});
+    let mut rig = Rig::with(
+        &json!([shot(), water("s_water001", 109.0), steam]),
+        |core| facts(core, 0, 1333, 1),
+    );
+    rig.shot();
+    rig.run(4_000);
+    assert_eq!(rig.let_out.len(), 1);
+    rig.run(6_000);
+    rig.act(RunActionKind::Skip);
+    assert_eq!(rig.step().as_deref(), Some("s_milk0001"));
+    rig.shell.packets = false;
+    let _ = rig.core.set_steam_time(41.0);
+    rig.run(3_000);
+    let steams = |rig: &Rig| {
+        let steam = format!(
+            "De1RequestedState {:?}",
+            [requested_state(MachineState::Steam)]
+        );
+        rig.log.iter().filter(|l| **l == steam).count()
+    };
+    let start = |rig: &mut Rig| {
+        let action = naming(&rig.core, RunActionKind::StartMachine);
+        let at = now(rig.t);
+        match rig
+            .core
+            .recipe_action(action, &ActionOrigin::LocalTap, at, None, None)
+        {
+            Ok(crate::RecipeHandChange::Machine(out)) => rig.take(&out),
+            other => assert!(other.is_err(), "{other:?}"),
+        }
+    };
+    assert!(rig.packets.is_empty(), "held until then");
+    start(&mut rig);
+    assert_eq!(steams(&rig), 0, "not before the time is on the DE1");
+    rig.run(300);
+    assert_eq!(rig.packets.len(), 1, "the time goes out");
+    start(&mut rig);
+    assert_eq!(steams(&rig), 0, "nor before it is confirmed");
+    rig.deliver();
+    start(&mut rig);
+    assert_eq!(steams(&rig), 1);
 }
 
 /// The pour itself is a hand-started one: the same tares and timer

@@ -15753,6 +15753,11 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
+	/// The hot water after a shot was asked for a moment ago and may still
+	/// start (#864).
+	@Serializable
+	@SerialName("AlreadyStarting")
+	object AlreadyStarting: MachineRequestRefusal()
 }
 
 /// The machine session that ends a machine step.

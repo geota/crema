@@ -14855,7 +14855,12 @@ export type MachineRequestRefusal =
 	state: MachineState;
 }}
 	/** No machine state has been reported yet (fail closed). */
-	| { kind: "MachineStateUnknown", details?: undefined };
+	| { kind: "MachineStateUnknown", details?: undefined }
+	/**
+	 * The hot water after a shot was asked for a moment ago and may still
+	 * start (#864).
+	 */
+	| { kind: "AlreadyStarting", details?: undefined };
 
 /** The machine session that ends a machine step. */
 export enum MachineSession {

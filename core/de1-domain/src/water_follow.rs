@@ -84,6 +84,10 @@ pub fn follow_offered(class: FollowClass, may_try: bool) -> bool {
     may_try || FOLLOW_CLASSES_PASSED.contains(&class)
 }
 
+/// The least coffee, in grams over the shot's own zero, that shows a cup under
+/// the spout. A shot that ended near 0 g ran past the cup, or past the scale.
+pub const CUP_PROOF_G: f32 = 5.0;
+
 /// Whether the cup stayed on the scale from the automatic stop on. It reads
 /// the scale's own weight: the weight filter hides lifts on purpose.
 ///

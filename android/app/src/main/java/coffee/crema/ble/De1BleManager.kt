@@ -522,7 +522,7 @@ class De1BleManager(
         observeJob?.cancel()
         endModelSubscriptions()
         // What an earlier collection left in its buffer is gone for good.
-        handledStates.set(transport.delivered(device, De1Uuids.STATE_INFO))
+        handledInputs.set(deliveredInputs(device))
         val flows = De1Uuids.SUBSCRIPTIONS.map { sub ->
             val flow = transport.observe(device, De1Uuids.SERVICE, UUID.fromString(sub.characteristic))
             if (sub.required) {
@@ -536,7 +536,7 @@ class De1BleManager(
                 try {
                     handleNotification(it)
                 } finally {
-                    if (it.characteristic == De1Uuids.STATE_INFO) handledStates.incrementAndGet()
+                    if (it.characteristic in WATCHED_INPUTS) handledInputs.incrementAndGet()
                 }
             }
             .launchIn(scope)
@@ -859,15 +859,19 @@ class De1BleManager(
      */
     val latestStateByte: Int? get() = reportedStates.value
 
-    /** The state reports the core has handled, as [BleTransport.delivered] counts them. */
-    private val handledStates = java.util.concurrent.atomic.AtomicLong()
+    /** The [WATCHED_INPUTS] the core has handled, as [BleTransport.delivered] counts them. */
+    private val handledInputs = java.util.concurrent.atomic.AtomicLong()
+
+    private fun deliveredInputs(device: BleTransport.DeviceHandle): Long =
+        WATCHED_INPUTS.sumOf { transport.delivered(device, it) }
 
     /**
-     * A state report has arrived and the core hasn't handled it yet. The
-     * water after a shot asks as its write leaves the queue (#864).
+     * A report of the DE1's state or its settings has arrived and the core
+     * hasn't handled it yet: the DE1 may be busy, or hold another water limit.
+     * The water after a shot asks as its write leaves the queue (#864).
      */
     val stateBehind: Boolean
-        get() = device?.let { transport.delivered(it, De1Uuids.STATE_INFO) != handledStates.get() } ?: false
+        get() = device?.let { deliveredInputs(it) != handledInputs.get() } ?: false
 
     private fun noteState(bytes: ByteArray) {
         bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }
@@ -1235,6 +1239,9 @@ class De1BleManager(
     }
 
     companion object {
+        /** What [stateBehind] waits for. */
+        private val WATCHED_INPUTS = listOf(De1Uuids.STATE_INFO, De1Uuids.SHOT_SETTINGS)
+
         private const val TAG = "De1BleManager"
 
         /** StateInfo's Idle state byte. */

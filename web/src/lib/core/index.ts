@@ -354,9 +354,15 @@ export interface CremaCore {
 	/**
 	 * Feed a raw GATT notification — `source` identifies the characteristic,
 	 * `data` is the payload, `nowMs` is a `performance.now()` timestamp.
-	 * Resolves to the parsed `CoreOutput`.
+	 * Resolves to the parsed `CoreOutput`. `handled` runs once the core has
+	 * read it, before its output goes anywhere.
 	 */
-	onNotification(source: NotificationSource, data: Uint8Array, nowMs: number): Promise<CoreOutput>;
+	onNotification(
+		source: NotificationSource,
+		data: Uint8Array,
+		nowMs: number,
+		handled?: () => void
+	): Promise<CoreOutput>;
 	/**
 	 * The synthesised ack for a profile write of upload `uploadId` (its
 	 * `ProfileUploadStarted` number); the core ignores it unless that upload is
@@ -1564,9 +1570,13 @@ async function createCore(): Promise<CremaCore> {
 	let lastNotificationAtMs: number | null = null;
 	return {
 		recipeCore: bridge,
-		async onNotification(source, data, nowMs) {
+		async onNotification(source, data, nowMs, handled) {
 			lastNotificationAtMs = nowMs;
-			return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
+			try {
+				return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
+			} finally {
+				handled?.();
+			}
 		},
 		async onProfileWriteAck(source, data, nowMs, uploadId) {
 			return parseOutput(

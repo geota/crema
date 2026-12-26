@@ -29,6 +29,7 @@ import { describeError } from '#lib/utils/error.js';
 import { isCoreStopped } from '#lib/core/stopped-guard.js';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import { scaleConnectProgram } from '#lib/services/scale-orchestrator.js';
+import { handledOnce } from './handled-once';
 import type { BleConnectionState } from './connection-state';
 import {
 	BleDevice,
@@ -536,11 +537,11 @@ export class ScaleManager {
 						}
 						// The core's `onNotification` captures the raw bytes itself.
 						this.inputsWaiting += 1;
-						void this.core
-							.onNotification(source, notification.data, notification.atMs)
-							.finally(() => {
-								this.inputsWaiting -= 1;
-							})
+						void handledOnce(
+							(handled) =>
+								this.core.onNotification(source, notification.data, notification.atMs, handled),
+							() => (this.inputsWaiting -= 1)
+						)
 							.then(this.callbacks.onCoreOutput)
 							.catch((error: unknown) => {
 								// Logged once when the core stopped (V2 P3-2).

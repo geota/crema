@@ -1373,10 +1373,10 @@ export class CremaApp {
 			this.#orderedRecipeInput(perform, (output) => output, at, { ...opts, device: true });
 		const now = () => this.#recipeNow();
 		return Object.assign(Object.create(raw) as CremaCore, {
-			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number) => {
+			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number, handled?: () => void) => {
 				// The BLE sink can reuse the original buffer while this input waits.
 				const bytes = data.slice();
-				return device(() => raw.onNotification(source, bytes, monoMs), this.#recipeNow(monoMs));
+				return device(() => raw.onNotification(source, bytes, monoMs, handled), this.#recipeNow(monoMs));
 			},
 			onTick: (monoMs: number) => device(() => raw.onTick(monoMs), this.#recipeNow(monoMs), { tick: true }),
 			de1LinkLost: () => device(() => raw.de1LinkLost(), now(), { discrete: true }),
@@ -1856,6 +1856,7 @@ export class CremaApp {
 				this.wake.arm(event.content.at_ms);
 			}
 			if (event.type === 'MachineRequestRefused') {
+				this.#setFlowAsked(false);
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
 			}
 			if (event.type === 'StartHint') {

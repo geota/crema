@@ -12,6 +12,7 @@ internal fun machineRequestRefusalText(state: MachineState, reason: MachineReque
             "${state.string} needs the DE1 idle or asleep (it is in ${reason.details.state.string})."
         MachineRequestRefusal.MachineStateUnknown ->
             "Wait for the DE1 to report its state, then start ${state.string} again."
+        MachineRequestRefusal.AlreadyStarting -> "The DE1 is already starting hot water."
     }
 
 /** Whether the Settings "Run now" buttons may start a cycle: the core's rule

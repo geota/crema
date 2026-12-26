@@ -133,6 +133,8 @@ that issue and in #965, #1015 and #1017.
 - **The scale drops out, and the DE1 misses the smaller limit Crema then sends**
   (the retry too) while it stays connected: water started at the group head can
   run to the 250 ml set before. Crema doesn't stop it, so stop it by hand (#864).
+- **Another app that changes the DE1's settings while a water step waits,** more
+  than the water amount: Crema can send its own settings again each time (#864).
 
 ## Sleep, wake and remote commands
 

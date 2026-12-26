@@ -26,13 +26,14 @@ const nothing = () => undefined;
 
 /** A core whose inputs wait until the test handles them. */
 function slowCore() {
-	const waiting: { ok: () => void; fail: () => void }[] = [];
+	const waiting: { ok: () => void; fail: () => void; handled?: () => void }[] = [];
 	const core = {
-		onNotification: () =>
+		onNotification: (_source: string, _data: Uint8Array, _atMs: number, handled?: () => void) =>
 			new Promise((resolve, reject) =>
 				waiting.push({
 					ok: () => resolve({ events: [], commands: [] }),
-					fail: () => reject(new Error('bad packet'))
+					fail: () => reject(new Error('bad packet')),
+					handled
 				})
 			),
 		de1LinkLost: async () => ({ events: [], commands: [] }),
@@ -86,6 +87,17 @@ describe('an input the core has not handled', () => {
 		waiting[2].fail();
 		await settle();
 		expect(manager.stateBehind).toBe(false);
+		// The DE1's settings may say that the water's limit is another's.
+		send(De1Uuids.SHOT_SETTINGS, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+		expect(manager.stateBehind, 'settings').toBe(true);
+		// The core is done with it, its output not dispatched yet.
+		waiting[3].handled?.();
+		expect(manager.stateBehind).toBe(false);
+		waiting[3].ok();
+		await settle();
+		expect(manager.stateBehind, 'counted once').toBe(false);
+		send(De1Uuids.STATE_INFO, 2, 0);
+		expect(manager.stateBehind).toBe(true);
 	});
 
 	it('is a reading of the scale', async () => {
