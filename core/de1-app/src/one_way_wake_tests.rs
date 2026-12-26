@@ -342,7 +342,7 @@ fn two_taps_behind_a_blocked_link_write_once() {
     assert_eq!(tokens.len(), 2);
     let went = tokens
         .iter()
-        .filter(|t| core.accept_request(t, ms(2_000), Some(SLEEP)))
+        .filter(|t| core.accept_request(t, ms(2_000), Some(SLEEP), false))
         .count();
     assert_eq!(went, 1);
 }
@@ -354,9 +354,9 @@ fn a_wake_refused_on_an_unknown_state_goes_out_once_it_is_known() {
     let mut core = linked(SLEEP);
     core.set_transport_admission(true);
     let token = admission(&core.request_wake().out).expect("a token");
-    assert!(!core.accept_request(&token, ms(2_000), None));
+    assert!(!core.accept_request(&token, ms(2_000), None, false));
     let token = admission(&core.on_tick(2_100)).expect("asked again");
-    assert!(core.accept_request(&token, ms(2_100), Some(SLEEP)));
+    assert!(core.accept_request(&token, ms(2_100), Some(SLEEP), false));
 }
 
 /// Admission by the state the link knows, ahead of the core's.
@@ -373,8 +373,11 @@ fn the_links_latest_state_refuses_a_queued_wake() {
         core.set_transport_admission(true);
         let out = core.request_wake().out;
         let token = admission(&out).expect("a token");
-        assert_eq!(core.accept_request(&token, ms(2_000), latest), goes);
-        assert!(!core.accept_request(&token, ms(2_000), Some(SLEEP)), "once");
+        assert_eq!(core.accept_request(&token, ms(2_000), latest, false), goes);
+        assert!(
+            !core.accept_request(&token, ms(2_000), Some(SLEEP), false),
+            "once"
+        );
     }
 }
 
@@ -488,7 +491,7 @@ impl Rig {
         };
         if self
             .core
-            .accept_request(&token, ms(self.now), Some(self.machine))
+            .accept_request(&token, ms(self.now), Some(self.machine), false)
         {
             if byte == IDLE {
                 self.wrote_wake(trace);

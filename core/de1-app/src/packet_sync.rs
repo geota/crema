@@ -105,9 +105,22 @@ const IDLE_RESULT_DEADLINE: Duration = Duration::from_secs(30);
 /// Start steam says it didn't. A write is confirmed well within a second.
 const STEAM_TIME_WAIT: Duration = Duration::from_secs(10);
 
+/// The token of the idle-only packet with this number.
+fn packet_token(id: u32) -> String {
+    format!("{PACKET_TOKEN}{id}")
+}
+
+fn packet_number(token: &str) -> Option<u32> {
+    token.strip_prefix(PACKET_TOKEN)?.parse().ok()
+}
+
+const PACKET_TOKEN: &str = "packet-";
+
 /// An idle-only packet waiting for its outcome.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct IdlePending {
+    /// Its write's token number.
+    id: u32,
     bytes: [u8; 9],
     /// When it was written.
     at: Duration,
@@ -529,6 +542,10 @@ impl CremaCore {
         if self.read_only || !self.link.settled || self.firmware_locks_writes() {
             return false;
         }
+        // The DE1 may still start the water it was asked for (#864).
+        if self.follow_on_its_way() {
+            return false;
+        }
         let Some(mut packet) = self.desired_shot_settings() else {
             return false;
         };
@@ -579,8 +596,10 @@ impl CremaCore {
             self.settings_deferred = Some(self.settings_deferred.unwrap_or(false) || flush);
             return false;
         }
-        let target = if idle_only {
+        let id = idle_only.then(|| self.next_token_number());
+        let target = if let Some(id) = id {
             self.idle_settings_pending.push_back(IdlePending {
+                id,
                 bytes,
                 at: self.clock,
                 raced: false,
@@ -604,7 +623,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target,
             data: bytes.to_vec(),
-            admission: None,
+            token: id.map(packet_token),
         });
         if let Some(event) = self.shot_settings_projection() {
             out.events.push(event);
@@ -612,7 +631,7 @@ impl CremaCore {
         let lower = self
             .hot_water_target()
             .is_some_and(|t| self.is_lower_limit(&t));
-        self.water_limit.wrote(bytes, lower, idle_only);
+        self.water_limit.wrote(bytes, lower, id);
         self.shot_settings_written = Some(bytes);
         self.steam_hotwater_settings = Some(packet);
         true
@@ -787,43 +806,70 @@ impl CremaCore {
         }
     }
 
-    /// The shell's outcome for a [`WriteTarget::De1ShotSettingsWhenIdle`]
-    /// write: `delivered` when it reached the DE1, false when it surely
-    /// didn't (its guard held it: the DE1 wasn't idle, or the connection
-    /// changed). A write that failed or timed out is
+    /// The shell's outcome for the [`WriteTarget::De1ShotSettingsWhenIdle`]
+    /// write that carried `token`: `delivered` when it reached the DE1, false
+    /// when it surely didn't (its guard held it: the DE1 wasn't idle, or the
+    /// connection changed). A write that failed or timed out is
     /// [`shot_settings_write_unknown`](Self::shot_settings_write_unknown).
     /// Delivered, the DE1 holds its steam timeout; not, the next drive on
-    /// an idle DE1 writes it again. Other bytes are ignored.
-    pub fn shot_settings_write_result(&mut self, data: &[u8], delivered: bool) -> CoreOutput {
-        self.idle_settings_outcome(data, Some(delivered))
+    /// an idle DE1 writes it again. Another token is ignored.
+    pub fn shot_settings_write_result(&mut self, token: &str, delivered: bool) -> CoreOutput {
+        self.idle_settings_outcome(token, Some(delivered))
     }
 
     /// The shell's outcome for a [`WriteTarget::De1ShotSettingsWhenIdle`]
     /// write that failed or timed out: the DE1 may hold it or not, so its
     /// timeout is in doubt until an idle DE1 is sent the wanted packet
     /// again, or a read-back shows it (#1095).
-    pub fn shot_settings_write_unknown(&mut self, data: &[u8]) -> CoreOutput {
-        self.idle_settings_outcome(data, None)
+    pub fn shot_settings_write_unknown(&mut self, token: &str) -> CoreOutput {
+        self.idle_settings_outcome(token, None)
     }
 
-    fn idle_settings_outcome(&mut self, data: &[u8], delivered: Option<bool>) -> CoreOutput {
+    /// The token of the oldest packet with these bytes still on its way
+    /// (tests only: they name a packet by its bytes).
+    #[cfg(test)]
+    pub(crate) fn packet_token_of(&self, bytes: &[u8]) -> String {
+        let pending = self.idle_settings_pending.iter();
+        self.water_limit
+            .oldest_with(bytes)
+            .or_else(|| pending.filter(|p| p.bytes == bytes).map(|p| p.id).next())
+            .map_or_else(String::new, packet_token)
+    }
+
+    /// [`shot_settings_write_result`](Self::shot_settings_write_result) for
+    /// [`packet_token_of`](Self::packet_token_of) these bytes.
+    #[cfg(test)]
+    pub(crate) fn packet_result(&mut self, bytes: &[u8], delivered: bool) -> CoreOutput {
+        let token = self.packet_token_of(bytes);
+        self.shot_settings_write_result(&token, delivered)
+    }
+
+    /// The same for a write that may have landed.
+    #[cfg(test)]
+    pub(crate) fn packet_unknown(&mut self, bytes: &[u8]) -> CoreOutput {
+        let token = self.packet_token_of(bytes);
+        self.shot_settings_write_unknown(&token)
+    }
+
+    fn idle_settings_outcome(&mut self, token: &str, delivered: Option<bool>) -> CoreOutput {
         let mut out = CoreOutput::default();
-        let Ok(bytes) = <[u8; 9]>::try_from(data) else {
+        let Some(id) = packet_number(token) else {
             return out;
         };
-        self.water_limit.outcome(bytes, delivered);
+        self.water_limit.outcome(id, delivered);
         // Each outcome is its own packet's: the shell may report them out
         // of order (#1095).
-        let Some(i) = self
-            .idle_settings_pending
-            .iter()
-            .position(|p| p.bytes == bytes)
-        else {
+        let Some(i) = self.idle_settings_pending.iter().position(|p| p.id == id) else {
             return out;
         };
-        let Some(pending) = self.idle_settings_pending.remove(i) else {
+        // Writes land in order, so a delivered packet replaced every older
+        // one: their outcomes say nothing any more, as in
+        // [`WaterLimit::outcome`](crate::water_limit).
+        let first = if delivered == Some(true) { 0 } else { i };
+        let Some(pending) = self.idle_settings_pending.drain(first..=i).next_back() else {
             return out;
         };
+        let bytes = pending.bytes;
         if pending.raced && delivered != Some(false) {
             // A pour's packet went after it: which the DE1 took last is
             // unknown.

@@ -3781,6 +3781,20 @@ data class EventMachineRequestDroppedInner (
 	val reason: MachineRequestDrop
 )
 
+/// Generated type representing the anonymous struct variant `CancelledWaterStopped` of the `Event` Rust enum
+@Serializable
+data class EventCancelledWaterStoppedInner (
+	/// What to tell the user.
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `ShotStopTimed` of the `Event` Rust enum
+@Serializable
+data class EventShotStopTimedInner (
+	/// The stop's lead over the report.
+	val ahead_ms: Int
+)
+
 /// Generated type representing the anonymous struct variant `MachineRequestRefused` of the `Event` Rust enum
 @Serializable
 data class EventMachineRequestRefusedInner (
@@ -4498,6 +4512,17 @@ sealed class Event {
 	@Serializable
 	@SerialName("MachineRequestDropped")
 	data class MachineRequestDropped(val content: EventMachineRequestDroppedInner): Event()
+	/// The DE1 started the hot water after a shot late, after the user had
+	/// ended it, and Crema stopped it (#864).
+	@Serializable
+	@SerialName("CancelledWaterStopped")
+	data class CancelledWaterStopped(val content: EventCancelledWaterStoppedInner): Event()
+	/// How far ahead of the DE1's first report of the shot's end it
+	/// acknowledged Crema's own stop, in milliseconds; zero or less, it
+	/// didn't come first (#864). Once a shot, for the log.
+	@Serializable
+	@SerialName("ShotStopTimed")
+	data class ShotStopTimed(val content: EventShotStopTimedInner): Event()
 	/// A machine state request was refused before anything was written: a
 	/// maintenance cycle needs the machine in Idle or Sleep.
 	@Serializable
@@ -4667,14 +4692,21 @@ data class CommandWriteCharacteristicInner (
 	val target: WriteTarget,
 	/// The bytes to write.
 	val data: List<UByte>,
-	/// Set on a requested-state write the core only prepared (a wake, a
-	/// sleep, the water after a shot): this write, and no other of its
+	/// The core's name for this one write, where it matters which one it
+	/// was; the shell hands it back.
+	/// 
+	/// - On a requested-state write: the core only prepared it (a wake, a
+	/// sleep, the water after a shot). This write, and no other of its
 	/// output, goes out only if
 	/// [`CremaCore::accept_request`](crate::CremaCore::accept_request)
-	/// accepts this token just before it, and is never sent twice (only
+	/// accepts the token just before it, and is never sent twice (only
 	/// for a shell that turned on
 	/// [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
-	val admission: String? = null
+	/// - On a [`WriteTarget::De1ShotSettingsWhenIdle`] write: its outcome
+	/// is reported with it. It is `packet-N`, and N grows with each: the
+	/// packet with the higher N is the newer one, whatever order the
+	/// outputs are applied in. Never let an older one land last.
+	val token: String? = null
 )
 
 /// Generated type representing the anonymous struct variant `WriteScale` of the `Command` Rust enum
@@ -15652,6 +15684,11 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
+	/// The hot water after a shot was asked for a moment ago and may still
+	/// start (#864).
+	@Serializable
+	@SerialName("AlreadyStarting")
+	object AlreadyStarting: MachineRequestRefusal()
 }
 
 /// The machine session that ends a machine step.

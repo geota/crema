@@ -79,13 +79,13 @@ internal class CoreLane(
      *  wake-schedule push lands once all its writes did). */
     private val mmrWriteResult: ((ByteArray, Boolean) -> String)? = null,
     /** Report a `De1ShotSettingsWhenIdle` write's outcome to the core
-     *  (`shot_settings_write_result`, #847): false when its idle guard held
+     *  (`shot_settings_write_result`, #847), by the write's token: false when its idle guard held
      *  it, so the core writes it again on the next idle DE1; null when the
      *  write failed or was skipped, and the DE1 may hold it
      *  (`shot_settings_write_unknown`, #1095). */
-    private val shotSettingsWriteResult: ((ByteArray, Boolean?) -> String)? = null,
+    private val shotSettingsWriteResult: ((String, Boolean?) -> String)? = null,
     /** The core's final admission of a prepared request at transport entry
-     *  (`accept_request`): a write that names a token (its `admission`) goes
+     *  (`accept_request`): a machine-state write that carries a token goes
      *  out only if this accepts it, just before the write, and is never
      *  retried (B1-4 review 2). */
     private val acceptRequest: ((String) -> Boolean)? = null,
@@ -430,7 +430,7 @@ internal class CoreLane(
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
-        val places = batch.map { settingOrder.place(it.content.target, it.content.data, link) }
+        val places = batch.map { settingOrder.place(it.content.target, it.content.data, link, it.content.token) }
         // The Stops so far: a machine-state write of this batch goes only if
         // none comes before it leaves the queue (X60).
         val stops = stopGeneration.get()
@@ -448,7 +448,7 @@ internal class CoreLane(
                     val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
                     // The idle guard held it: surely not written.
                     var held = false
-                    val admission = c.content.admission
+                    val admission = c.content.token.takeIf { c.content.target == WriteTarget.De1RequestedState }
                     val inner = if (admission != null) {
                         // A request the core prepared (a wake, a sleep, the
                         // water after a shot): this write's own token, last.
@@ -487,14 +487,13 @@ internal class CoreLane(
                     // With its link, the core forgot this packet; the same one
                     // may be waiting for its outcome on the next.
                     if (idleOnly && !link.lost) {
-                        val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer packet: null, so the core sends
                         // the settings it wants now once more, never these.
                         // Refused by the BLE layer (its link has ended, or it
                         // heard the DE1 leave Idle first): surely not written.
                         val unwritten = held || place?.dropped == Drop.REFUSED
                         val outcome = if (delivered || unwritten) delivered else null
-                        shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
+                        c.content.token?.let { token -> shotSettingsWriteResult?.let { deliver(it(token, outcome)) } }
                     }
                     return@executeInOrder
                 }

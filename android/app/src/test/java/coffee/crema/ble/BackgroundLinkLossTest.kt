@@ -333,6 +333,7 @@ open class BackgroundLinkLossTest {
             val waiting = listOf<suspend () -> Unit>(
                 { transport.read(handle, device.service, data) },
                 { transport.write(handle, device.service, command, byteArrayOf(1)) },
+                { transport.writeStamped(handle, device.service, command, byteArrayOf(1)) },
                 { transport.enableNotifications(handle, device.service, data) },
             ).map { async(start = CoroutineStart.UNDISPATCHED) { runCatching { it() } } }
             assertTrue(waiting.all { it.isActive })
@@ -355,15 +356,17 @@ open class BackgroundLinkLossTest {
             val caller = Gate(StandardTestDispatcher(testScheduler))
             val write = async(caller) { runCatching { send(2) } }
             val read = async(caller) { runCatching { transport.read(handle, device.service, data) } }
+            // A Stop, whose acknowledgement the core is told.
+            val stop = async(caller) { runCatching { transport.writeStamped(handle, device.service, command, byteArrayOf(4)) } }
             delay(1)
-            assertTrue(listOf(underWay, write, read).all { it.isActive }, "nothing waits")
+            assertTrue(listOf(underWay, write, read, stop).all { it.isActive }, "nothing waits")
             caller.hold()
             device.spec.simulateDisconnection()
             lossIsSeen()
             received.clear() // the one under way may have arrived on its own link
             withTimeout(60_000) { again() } // or an operation still waits
             caller.release()
-            for (it in listOf(underWay, write, read)) {
+            for (it in listOf(underWay, write, read, stop)) {
                 assertTrue(assertIs<LinkEndedException>(it.await().exceptionOrNull()).mayHaveArrived)
             }
             send(3)
@@ -505,6 +508,22 @@ open class BackgroundLinkLossTest {
         delay(10_000)
         assertEquals(emptyList(), states)
         send(1)
+    }
+
+    /** #864: only a write that the device answers proves anything. */
+    @Test fun `a stamped write says when the device acknowledged it, if it does`() {
+        val silent = uuid16("fff3")
+        val both = SimulatedDevice(
+            "CA:FE:00:00:00:03", "Both", uuid16("fff0"),
+            mapOf(command to setOf(WRITE, SimulatedDevice.WRITE_NO_RESPONSE), silent to setOf(SimulatedDevice.WRITE_NO_RESPONSE)),
+        )
+        link(both) {
+            transport.connect(handle)
+            val before = android.os.SystemClock.elapsedRealtime()
+            val at = transport.writeStamped(handle, both.service, command, byteArrayOf(2))
+            assertTrue(at != null && at in before..android.os.SystemClock.elapsedRealtime(), "$at")
+            assertEquals(null, transport.writeStamped(handle, both.service, silent, byteArrayOf(2)))
+        }
     }
 
     @Test fun `an old link's late loss doesn't touch its replacement`() = link {

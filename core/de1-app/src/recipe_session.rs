@@ -20,6 +20,8 @@ mod scale_next_tests;
 mod shot_prepare;
 mod steam_one_off;
 #[cfg(test)]
+mod water_follow_tests;
+#[cfg(test)]
 mod water_limit_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod write_behind_tests;
@@ -838,6 +840,10 @@ impl CremaCore {
         let mut events = self
             .change_recipe_run(|run| run.flow_ended_claimed(&claim, &end, at))
             .unwrap_or_default();
+        let counted = events
+            .iter()
+            .any(|e| matches!(e, RunEvent::FlowCounted { flow_id, .. } if *flow_id == id));
+        self.follow_shot_recorded(&claim, &id, counted);
         let replaced_shots = replaced_shots(before, &events, &id);
         let brew_summary = live_brew_summary(
             &mut events,
@@ -928,6 +934,13 @@ impl CremaCore {
     #[must_use]
     pub fn recipe_write_behind(&self) -> bool {
         self.recipe_write_behind.is_some()
+    }
+
+    /// The shell hasn't stored shot `id` yet.
+    pub(crate) fn recipe_shot_waits(&self, id: &str) -> bool {
+        self.pending_recipe_handoffs
+            .iter()
+            .any(|p| matches!(p, PendingRecipeHandoff::Shot(shot) if shot.id == id))
     }
 
     /// How many entries wait in the core's queue (X66). The shell adds its
@@ -1818,6 +1831,9 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        if matches!(input, RecipeHandInput::Action(_)) {
+            self.withdraw_water_follow();
+        }
         if group_evidence.is_some_and(|g| {
             self.user_session
                 .recipe_run
@@ -1886,6 +1902,7 @@ impl CremaCore {
         ) {
             return Err("Not a recipe runner navigation or recovery action".into());
         }
+        self.withdraw_water_follow();
         self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());

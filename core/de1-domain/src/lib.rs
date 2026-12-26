@@ -212,6 +212,7 @@ pub mod volume;
 pub mod wake_schedule;
 pub mod warmup;
 pub mod water;
+pub mod water_follow;
 pub mod webhook;
 pub mod weight_chip;
 pub mod weight_gate;

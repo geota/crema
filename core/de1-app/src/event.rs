@@ -1015,6 +1015,19 @@ pub enum Event {
         /// Why.
         reason: crate::MachineRequestDrop,
     },
+    /// The DE1 started the hot water after a shot late, after the user had
+    /// ended it, and Crema stopped it (#864).
+    CancelledWaterStopped {
+        /// What to tell the user.
+        message: String,
+    },
+    /// How far ahead of the DE1's first report of the shot's end it
+    /// acknowledged Crema's own stop, in milliseconds; zero or less, it
+    /// didn't come first (#864). Once a shot, for the log.
+    ShotStopTimed {
+        /// The stop's lead over the report.
+        ahead_ms: i32,
+    },
     /// A machine state request was refused before anything was written: a
     /// maintenance cycle needs the machine in Idle or Sleep.
     MachineRequestRefused {
@@ -1419,15 +1432,22 @@ pub enum Command {
         target: WriteTarget,
         /// The bytes to write.
         data: Vec<u8>,
-        /// Set on a requested-state write the core only prepared (a wake, a
-        /// sleep, the water after a shot): this write, and no other of its
-        /// output, goes out only if
-        /// [`CremaCore::accept_request`](crate::CremaCore::accept_request)
-        /// accepts this token just before it, and is never sent twice (only
-        /// for a shell that turned on
-        /// [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
+        /// The core's name for this one write, where it matters which one it
+        /// was; the shell hands it back.
+        ///
+        /// - On a requested-state write: the core only prepared it (a wake, a
+        ///   sleep, the water after a shot). This write, and no other of its
+        ///   output, goes out only if
+        ///   [`CremaCore::accept_request`](crate::CremaCore::accept_request)
+        ///   accepts the token just before it, and is never sent twice (only
+        ///   for a shell that turned on
+        ///   [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
+        /// - On a [`WriteTarget::De1ShotSettingsWhenIdle`] write: its outcome
+        ///   is reported with it. It is `packet-N`, and N grows with each: the
+        ///   packet with the higher N is the newer one, whatever order the
+        ///   outputs are applied in. Never let an older one land last.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        admission: Option<String>,
+        token: Option<String>,
     },
     /// Write `data` to the connected scale's command characteristic.
     WriteScale {
@@ -1515,7 +1535,11 @@ impl CoreOutput {
     /// The token this output's prepared write names (tests only).
     pub(crate) fn admission(&self) -> Option<String> {
         self.commands.iter().find_map(|c| match c {
-            Command::WriteCharacteristic { admission, .. } => admission.clone(),
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1RequestedState,
+                token,
+                ..
+            } => token.clone(),
             _ => None,
         })
     }

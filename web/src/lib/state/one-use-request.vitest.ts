@@ -19,7 +19,7 @@ const steam: Command = {
 };
 const water: Command = {
 	type: 'WriteCharacteristic',
-	content: { target: WriteTarget.De1RequestedState, data: [HOT_WATER], admission: 'water-1' }
+	content: { target: WriteTarget.De1RequestedState, data: [HOT_WATER], token: 'water-1' }
 };
 
 beforeEach(() => {
@@ -72,7 +72,17 @@ describe('a request the core prepared', () => {
 		const t = await setup(true);
 		await t.release();
 		expect(t.requests).toEqual([HOT_WATER]);
-		expect(t.accept).toHaveBeenCalledExactlyOnceWith('water-1', expect.any(Number), IDLE);
+		expect(t.accept).toHaveBeenCalledExactlyOnceWith('water-1', expect.any(Number), IDLE, false);
+	});
+
+	// #864: the cup may be coming off in what the core hasn't handled yet.
+	it.each(['stateBehind', 'inputBehind'] as const)('says when the core is behind: %s', async (which) => {
+		const { De1Manager, ScaleManager } = await import('#lib/ble/index.js');
+		const t = await setup(true);
+		if (which === 'stateBehind') vi.spyOn(De1Manager.prototype, 'stateBehind', 'get').mockReturnValue(true);
+		else vi.spyOn(ScaleManager.prototype, 'inputBehind', 'get').mockReturnValue(true);
+		await t.release();
+		expect(t.accept).toHaveBeenCalledExactlyOnceWith('water-1', expect.any(Number), IDLE, true);
 	});
 
 	it('is dropped on a no', async () => {
@@ -108,6 +118,6 @@ describe('a request the core prepared', () => {
 		const t = await setup(yes, true, order);
 		await t.release();
 		expect(t.requests).toEqual(sent);
-		expect(t.accept).toHaveBeenCalledExactlyOnceWith('water-1', expect.any(Number), IDLE);
+		expect(t.accept).toHaveBeenCalledExactlyOnceWith('water-1', expect.any(Number), IDLE, false);
 	});
 });

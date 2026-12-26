@@ -26,6 +26,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use de1_app::shot_start::StartOrigin;
 use de1_app::{CoreOutput, CremaCore, DeviceKind, Source};
 use de1_domain::Profile;
 use de1_protocol::{CalTarget, MachineState, MmrRegister};
@@ -5605,6 +5606,17 @@ impl CremaBridge {
         self.emit(self.core().on_tick(now_ms))
     }
 
+    /// The DE1 acknowledged a `Command::Stop` write at `at_ms`, on the link it
+    /// has now. Only for one that was written: not cancelled, failed or timed
+    /// out. `at_ms` is taken where the platform reports the write, on the
+    /// clock of the notifications' stamps. See `CremaCore::stop_written`.
+    pub fn stop_written(&self, at_ms: u64) -> String {
+        self.emit(
+            self.core()
+                .stop_written(std::time::Duration::from_millis(at_ms)),
+        )
+    }
+
     /// Report how one scale write the shell sent went (`ok` = it landed).
     /// Returns a JSON-encoded [`CoreOutput`] that may carry
     /// `Event::ScaleLinkDead`. See `CremaCore::on_scale_write_result`.
@@ -6272,15 +6284,15 @@ impl CremaBridge {
     /// as the core emitted it, `delivered` = it reached the DE1; false when
     /// its idle guard held it), #847. A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_result`.
-    pub fn shot_settings_write_result(&self, data: Vec<u8>, delivered: bool) -> String {
-        self.emit(self.core().shot_settings_write_result(&data, delivered))
+    pub fn shot_settings_write_result(&self, token: String, delivered: bool) -> String {
+        self.emit(self.core().shot_settings_write_result(&token, delivered))
     }
 
     /// The same for a write that failed or timed out: the DE1 may hold it
     /// (#1095). A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_unknown`.
-    pub fn shot_settings_write_unknown(&self, data: Vec<u8>) -> String {
-        self.emit(self.core().shot_settings_write_unknown(&data))
+    pub fn shot_settings_write_unknown(&self, token: String) -> String {
+        self.emit(self.core().shot_settings_write_unknown(&token))
     }
 
     /// Turn "Steam from milk weight" on or off (#847; on by default, inert
@@ -7124,13 +7136,21 @@ impl CremaBridge {
 
     /// The final admission of a prepared request (a wake, a sleep, the water
     /// after a shot) at transport entry. `latest_state`: the state byte the
-    /// link last reported, which can be ahead of the core's. See
-    /// `CremaCore::accept_request`.
-    pub fn accept_request(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
+    /// link last reported, which can be ahead of the core's. `behind`: a
+    /// state report or a cup-scale reading was received and hasn't reached
+    /// the core. See `CremaCore::accept_request`.
+    pub fn accept_request(
+        &self,
+        token: String,
+        now_ms: u64,
+        latest_state: Option<u8>,
+        behind: bool,
+    ) -> bool {
         self.core().accept_request(
             &token,
             std::time::Duration::from_millis(now_ms),
             latest_state,
+            behind,
         )
     }
 
@@ -7919,9 +7939,13 @@ impl CremaBridge {
     /// with this cup's changes (the core's own cup, #662) — the core runs the
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
-    /// JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: String, now_ms: u64) -> String {
-        let mut result = self.core().start_shot_json(&profile_json, None, now_ms);
+    /// JSON `StartShotResult`. `tapped_here`: false for a remote's start,
+    /// which never leads to the water after a shot (#864).
+    pub fn start_shot(&self, profile_json: String, now_ms: u64, tapped_here: bool) -> String {
+        let origin = StartOrigin::tapped_here(tapped_here);
+        let mut result = self
+            .core()
+            .start_shot_json(&profile_json, None, now_ms, origin);
         if self.read_only.load(Ordering::Relaxed) {
             result.output.commands.clear();
         }

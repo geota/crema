@@ -57,12 +57,23 @@ internal class RecordingMachineActions(
         threads += Thread.currentThread().name.substringBefore(" @")
     }
 
-    override fun applyStartShot(): CommandOutcome = startShot.also { ran("startShot") }
+    /** Whether each start was tapped here. */
+    val startsTappedHere = mutableListOf<Boolean>()
+
+    override fun applyStartShot(tappedHere: Boolean): CommandOutcome = startShot.also {
+        startsTappedHere += tappedHere
+        ran("startShot")
+    }
     override fun relayStartRefusal(tappedMs: ULong): String? {
         startTaps += tappedMs
         return startRefusal
     }
-    override fun applyMachineState(request: MachineRequest) = ran("machineState($request)")
+    /** Why the core refuses a machine request, if it does. */
+    var stateRefusal: String? = null
+    override fun applyMachineState(request: MachineRequest): String? {
+        ran("machineState($request)")
+        return stateRefusal
+    }
 
     /** Whether [applyWake] finds the DE1 asleep. */
     var asleep = true

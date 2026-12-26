@@ -87,7 +87,7 @@ fn ready() -> CremaCore {
 /// The shell's outcome for each idle-only packet in `out`, merged into it.
 fn report(core: &mut CremaCore, out: &mut CoreOutput, delivered: bool) {
     for data in idle_only(out) {
-        let o = core.shot_settings_write_result(&data, delivered);
+        let o = core.packet_result(&data, delivered);
         out.events.extend(o.events);
         out.commands.extend(o.commands);
     }
@@ -327,7 +327,7 @@ fn a_timeout_change_held_in_the_queue_is_written_on_the_next_idle() {
     );
     let _ = state(&mut core, 5, 7, 6_000);
     for data in &held {
-        let o = core.shot_settings_write_result(data, false);
+        let o = core.packet_result(data, false);
         assert!(packets(&o).is_empty(), "nothing mid-steam");
     }
     assert_eq!(status(&core), SteamMilkStatus::Waiting);
@@ -339,7 +339,7 @@ fn a_timeout_change_held_in_the_queue_is_written_on_the_next_idle() {
     report(&mut core, &mut idle, true);
     assert_eq!(status(&core), SteamMilkStatus::Set);
     // A stale outcome changes nothing.
-    let _ = core.shot_settings_write_result(&held[0], false);
+    let _ = core.packet_result(&held[0], false);
     assert_eq!(status(&core), SteamMilkStatus::Set);
 }
 
@@ -353,7 +353,7 @@ fn a_held_time_is_not_retried_once_the_jug_is_gone() {
     assert_eq!(timeouts(&queued), [32.0]);
     let _ = state(&mut core, 6, 7, 6_000);
     for data in idle_only(&queued) {
-        let _ = core.shot_settings_write_result(&data, false);
+        let _ = core.packet_result(&data, false);
     }
     let _ = hold(&mut core, 0.0, 6_100, 9_000);
     let idle = state(&mut core, 2, 0, 18_000);
@@ -377,7 +377,7 @@ fn a_held_eco_lift_still_restores_the_steam_target() {
     let _ = state(&mut core, 5, 7, 606_000);
     let mut out = CoreOutput::default();
     for data in idle_only(&queued) {
-        out = core.shot_settings_write_result(&data, false);
+        out = core.packet_result(&data, false);
     }
     assert_eq!(
         packets(&out)
@@ -397,7 +397,7 @@ fn a_packet_built_asleep_keeps_the_de1s_timeout() {
     let queued = weigh_queued(&mut core, 142.0, 1_000);
     let _ = state(&mut core, 0, 0, 6_000);
     for data in idle_only(&queued) {
-        let _ = core.shot_settings_write_result(&data, false);
+        let _ = core.packet_result(&data, false);
     }
     // The jug stays on the scale while the DE1 sleeps.
     let _ = hold(&mut core, JUG_G + 142.3, 6_100, 6_900);
@@ -923,7 +923,7 @@ fn a_time_is_not_shown_set_while_the_de1s_is_unknown() {
     assert_eq!(timeouts(&queued).last(), Some(&32.0));
     assert_eq!(status(&core), SteamMilkStatus::Waiting);
     for data in idle_only(&queued) {
-        let _ = core.shot_settings_write_result(&data, true);
+        let _ = core.packet_result(&data, true);
     }
     assert_eq!(status(&core), SteamMilkStatus::Set);
 }
@@ -943,7 +943,7 @@ fn a_held_time_queued_behind_a_read_is_not_set_later() {
     sent.extend(idle_only(&read));
     let _ = state(&mut core, 5, 7, 6_000);
     for data in &sent {
-        let _ = core.shot_settings_write_result(data, false);
+        let _ = core.packet_result(data, false);
     }
     let _ = hold(&mut core, 0.0, 6_100, 9_000);
     let idle = state(&mut core, 2, 0, 40_000);
@@ -962,7 +962,7 @@ fn an_eco_lift_held_by_sleep_reaches_the_next_idle_de1() {
     let _ = state(&mut core, 0, 0, 606_000);
     let mut after = Vec::new();
     for data in idle_only(&queued) {
-        after.extend(packets(&core.shot_settings_write_result(&data, false)));
+        after.extend(packets(&core.packet_result(&data, false)));
     }
     let _ = hold(&mut core, 0.0, 606_100, 609_000);
     after.extend(packets(&state(&mut core, 2, 0, 700_000)));
@@ -1891,7 +1891,7 @@ fn a_refused_backstop_keeps_the_time_the_de1_holds() {
     let queued = idle_only(&stretched);
     assert_eq!(queued.len(), 1, "the backstop");
     let _ = state(&mut core, 5, 7, 6_100);
-    let _ = core.shot_settings_write_result(&queued[0], false);
+    let _ = core.packet_result(&queued[0], false);
     assert_eq!(core.steam_milk.override_s(), Some(32.0));
 }
 

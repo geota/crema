@@ -67,7 +67,7 @@ fn settle(core: &mut CremaCore, ghc: Option<u32>) {
     // The DE1 takes it.
     for c in &out.commands {
         if let Command::WriteCharacteristic { data, .. } = c {
-            let _ = core.shot_settings_write_result(data, true);
+            let _ = core.packet_result(data, true);
         }
     }
     let _ = mmr(core, MmrRegister::SerialNumber, SERIAL, 0);
@@ -1432,13 +1432,13 @@ fn a_time_in_doubt_never_takes_the_probes_stop() {
             })
         };
         if let Some(data) = written(&core.set_steam_time(before)) {
-            let _ = core.shot_settings_write_result(&data, true);
+            let _ = core.packet_result(&data, true);
         }
         let data = written(&core.set_steam_time(after)).expect("a write");
-        let again = written(&core.shot_settings_write_unknown(&data));
+        let again = written(&core.packet_unknown(&data));
         let at = steam_to_stop(&mut core, ble);
         if let Some(data) = again {
-            let _ = core.shot_settings_write_unknown(&data);
+            let _ = core.packet_unknown(&data);
         }
         assert!(at > 22_000, "past 20 s of steam: {at}");
         let mut out = state(&mut core, IDLE, at + 500);

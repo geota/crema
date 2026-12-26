@@ -1143,6 +1143,8 @@ pub struct Write {
     /// A `De1ShotSettingsWhenIdle` packet: the shell's guard drops it unless
     /// the DE1 is idle when it leaves the queue, and reports the outcome.
     pub idle_only: bool,
+    /// Its write's token, reported with the outcome.
+    pub token: Option<String>,
     /// Reordered, or a hot-water pour's packet built behind an unreported
     /// idle-only one: it may land on a DE1 holding what its builder didn't
     /// know (#847, #1192).
