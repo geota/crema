@@ -943,6 +943,93 @@ fn a_cancelled_countdown_keeps_the_limit_while_the_step_waits() {
     assert_eq!(rig.limits().last(), Some(&250.0));
 }
 
+/// The run left the Water step and came back to it with no tap that this
+/// core saw: over all the same.
+#[test]
+fn a_run_that_moved_and_came_back_leads_nowhere() {
+    let steps = json!([
+        shot(),
+        water("s_water001", 109.0),
+        water("s_water002", 109.0)
+    ]);
+    let mut rig = Rig::with(&steps, |core| facts(core, 0, 1333, 1));
+    rig.shot();
+    rig.run(2_000);
+    for (kind, step) in [
+        (RunActionKind::Skip, "s_water001"),
+        (RunActionKind::Back, "s_water002"),
+    ] {
+        let mut action = naming(&rig.core, kind);
+        action.step_id = Some(step.into());
+        let at = now(rig.t);
+        let _ = rig.core.change_recipe_run(|run| run.action(&action, at));
+    }
+    assert_eq!(rig.step().as_deref(), Some("s_water001"));
+    assert_eq!(rig.waters(), 0);
+}
+
+/// The core asks to be woken for the start of the window, its end, and the
+/// end of the wait for the DE1.
+#[test]
+fn it_asks_for_a_tick_at_each_of_its_times() {
+    let mut rig = Rig::new();
+    rig.shell.saves = false;
+    let idle = rig.shot();
+    let next = |rig: &Rig| rig.core.follow_deadline();
+    assert_eq!(next(&rig), Some(ms(idle + 4_000)));
+    rig.run(4_000);
+    assert_eq!(next(&rig), Some(ms(idle + 5_001)));
+    rig.shell.saves = true;
+    rig.save();
+    rig.run(300);
+    assert_eq!(rig.let_out, [idle + 4_100]);
+    assert_eq!(next(&rig), Some(ms(idle + 9_100)));
+    assert!(
+        rig.core
+            .next_deadline()
+            .is_some_and(|at| at <= ms(idle + 9_100))
+    );
+    rig.run(5_000);
+    assert_eq!(next(&rig), None);
+}
+
+/// Switched off in the countdown: no water, and the user's own limit is back
+/// though the step still waits.
+#[test]
+fn switching_it_off_ends_it_and_gives_the_limit_back() {
+    let mut rig = Rig::new();
+    rig.shot();
+    rig.run(3_000);
+    assert_eq!(rig.limits().last(), Some(&164.0));
+    rig.core.set_water_follow(false);
+    assert_eq!(rig.waters(), 0);
+    assert_eq!(rig.step().as_deref(), Some("s_water001"));
+    assert_eq!(rig.limits().last(), Some(&250.0));
+}
+
+/// The setting, and what this build may try, outlive a reset of the core.
+/// What the DE1 said doesn't.
+#[test]
+fn a_reset_keeps_the_setting_and_asks_the_machine_again() {
+    for (read_again, waters) in [(true, 1), (false, 0)] {
+        let mut rig = Rig::with(&americano(), |core| {
+            facts(core, 0, 1333, 1);
+            let _ = core.reset();
+            let _ = core.on_notification(Source::De1State, &[IDLE, 0], 50);
+            core.connect_scale("BOOKOO_SC", &[]);
+            let _ = core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 60);
+            if read_again {
+                facts(core, 0, 1333, 1);
+            } else {
+                let _ = core.idle_sleep(IdleSleepInput::Link { ready: true }, 70);
+            }
+        });
+        rig.run(1_000);
+        rig.shot();
+        assert_eq!(rig.waters(), waters, "{read_again}");
+    }
+}
+
 /// A small generator, so a failing run is named by its seed.
 struct Dice(u64);
 

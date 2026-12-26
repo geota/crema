@@ -237,11 +237,15 @@ mod tests {
     fn a_cup_that_moved_never_counts_as_still_again() {
         let at = Duration::from_millis;
         assert!(watch(&[(35.0, 200), (36.5, 400), (36.2, 1_400)]).still(at(2_400)));
+        // The last of the pour, at 10 g/s between two slow readings.
+        assert!(watch(&[(34.0, 200), (42.0, 1_000)]).still(at(1_000)));
         for (what, readings) in [
             ("lifted", &[(36.0, 200), (-80.0, 400), (36.0, 600)][..]),
             ("lifted a little", &[(36.0, 200), (32.9, 400), (36.0, 600)]),
             ("in small steps", &[(36.0, 200), (34.0, 400), (32.9, 600)]),
             ("set down", &[(36.0, 200), (60.0, 400), (36.0, 600)]),
+            ("set down and left", &[(36.0, 200), (60.0, 400)]),
+            ("more than a drip in 0.8 s", &[(36.0, 200), (46.0, 1_000)]),
             ("silent", &[(36.0, 200), (36.0, 1_201)]),
             ("nonsense", &[(f32::NAN, 200), (36.0, 400)]),
         ] {

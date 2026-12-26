@@ -769,7 +769,7 @@ impl CremaCore {
     }
 
     /// The earliest time the core needs a tick for.
-    fn next_deadline(&self) -> Option<Duration> {
+    pub(crate) fn next_deadline(&self) -> Option<Duration> {
         let waiting = self.request_guard.held.is_some() || self.maintenance_waits_for_guard();
         let guard = match (waiting, self.guard()) {
             (true, Guard::Until(at)) => Some(at),
