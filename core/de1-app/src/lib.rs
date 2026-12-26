@@ -1096,7 +1096,8 @@ pub struct CremaCore {
     /// The software zero latched by the untared-cup guard, grams — every
     /// later reading this shot is netted against it, exactly what the tare
     /// would have done (the same concept as the Smartchef's software tare).
-    /// `0.0` = none. Cleared on the next `ShotEvent::Started`.
+    /// `0.0` = none. Cleared once the shot's final weight has settled, and
+    /// on the next `ShotEvent::Started`.
     saw_zero_offset_g: f32,
     /// In-flight settle window after a heavy early reading: waiting to see
     /// whether it stabilises into a cup baseline (→ virtual zero) or keeps
@@ -2103,8 +2104,9 @@ impl CremaCore {
         // a different scale (or the same one re-taring on reconnect) must
         // start clean (review #26). Mid-session they stay until it closes,
         // so a scale returning to a virtual-zero shot nets the same and the
-        // returning check compares like with like (§3.5).
-        if self.session.is_none() {
+        // returning check compares like with like (§3.5), and through the
+        // drip settle, whose readings are still the shot's.
+        if self.session.is_none() && self.post_shot_settle.is_none() {
             self.untared_cup_tripped = false;
             self.saw_zero_offset_g = 0.0;
         }
@@ -7552,6 +7554,7 @@ impl CremaCore {
         };
         // The pre-shot zero correction belongs to the shot just finalized.
         self.pre_shot_zero_offset_g = 0.0;
+        self.drop_software_zero();
         // The flow estimate, only for a shot no scale weighed and seen from
         // its start.
         // The blind bound is this shot's too: a session no `Started` opens
@@ -7668,6 +7671,21 @@ impl CremaCore {
         }
         // Brew's weight tile: the cup's result, until it comes off.
         self.weight_chip.shot_ended(duration_to_ms(now));
+    }
+
+    /// The software zero ends with its shot's final weight (review #26): left
+    /// latched it netted every later reading (hot-water pours overpoured by
+    /// the cup's weight; the scale page read negative until the next
+    /// espresso). The next reading is the scale's own again, so the step is
+    /// neither a flow nor a load set down.
+    fn drop_software_zero(&mut self) {
+        let zero = std::mem::take(&mut self.saw_zero_offset_g);
+        if zero != 0.0 {
+            self.flow.reset();
+            if let Some(net) = self.weight_gate.last_accepted() {
+                self.weight_gate.rebase(net + zero);
+            }
+        }
     }
 
     /// Lock a deferred completion once the post-stop drip has settled — the
@@ -7971,13 +7989,10 @@ impl CremaCore {
                 self.last_frame = None;
                 self.samples_without_state = false;
                 self.reported_stop_targets = None;
-                // End-of-shot latch reset (review #26): the untared-cup
-                // guard's virtual zero is a PER-SHOT correction — left
-                // latched it kept netting every later reading (hot-water
-                // pours overpoured by the cup's weight; the scale page
-                // read negative until the next espresso).
+                // End-of-shot latch reset (review #26). The software zero
+                // stays until the drip settles: the readings in the settle
+                // are this shot's (`finalize_shot_completed` drops it).
                 self.untared_cup_tripped = false;
-                self.saw_zero_offset_g = 0.0;
                 self.untared_settle = None;
                 // Harvest the weight-stop capture before dropping the
                 // controller — it feeds the drip-learning sample below.
@@ -12483,9 +12498,16 @@ mod tests {
         );
         // Shot ends.
         core.on_notification(Source::De1State, &[2, 0], 8_000);
-        // A 100 g raw reading after the shot must report ~100 g, not
-        // 100 − 300 = −200 g.
+        // The drip settle is the shot's: a 100 g raw reading shows the cup
+        // gone, which ends it.
         let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(10_000), 9_000);
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::ShotCompleted { .. }))
+        );
+        // After it 100 g must report ~100 g, not 100 − 300 = −200 g.
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(10_000), 9_100);
         let weight = out
             .events
             .iter()
@@ -12494,15 +12516,18 @@ mod tests {
                 _ => None,
             })
             .expect("a scale reading");
-        assert!(weight > 0.0, "offset must not survive the shot: {weight}");
+        assert!(
+            (weight - 100.0).abs() < 0.1,
+            "offset must not survive the shot: {weight}"
+        );
     }
 
     #[test]
     fn the_virtual_zero_survives_a_reconnect_mid_shot_and_dies_with_the_shot() {
         // `DESIGN.md` §3.5: the zero offsets stay until the session closes,
-        // so a scale returning to a virtual-zero shot nets the same. Review
-        // #26's second leg still holds between sessions: a disconnect then
-        // clears the latches, so a replacement scale starts clean.
+        // and its drip has settled, so a scale returning to a virtual-zero
+        // shot nets the same. Review #26's second leg still holds after it: a
+        // replacement scale starts clean.
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
         core.set_test_profile_yield(Some(30.0));
@@ -12532,11 +12557,18 @@ mod tests {
         let weight = reading(&out);
         assert!(weight.abs() < 1.0, "the shot's zero nets the cup: {weight}");
         core.on_notification(Source::De1State, &[2, 0], 6_000);
+        // The settle ends on its deadline, with no scale.
         core.disconnect_scale();
+        core.on_tick(6_500);
+        core.on_tick(9_600);
+        assert!(core.post_shot_settle.is_none());
         core.connect_scale("BOOKOO_SC", &[]);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(10_000), 9_000);
+        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(10_000), 9_700);
         let weight = reading(&out);
-        assert!(weight > 0.0, "offset must not survive the scale: {weight}");
+        assert!(
+            (weight - 100.0).abs() < 0.1,
+            "offset must not survive the scale: {weight}"
+        );
     }
 
     #[test]
