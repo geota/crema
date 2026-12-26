@@ -1,8 +1,8 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, decode_command,
-    encode_command, jvm, refusal,
+    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet,
+    decode_command, encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
 
@@ -151,10 +151,12 @@ fn command() -> impl Strategy<Value = C> {
             de1_domain::CupField::Preinf,
         ])
         .prop_map(|f| C::ResetCup { field: Some(f) }),
-        (opt_text(), any::<bool>(), any::<bool>()).prop_map(|(copy_name, as_new, to)| C::QuickSave {
-            to_profile: copy_name.is_some() && (as_new || to),
-            copy_name,
-            as_new
+        (opt_text(), any::<bool>(), any::<bool>()).prop_map(|(copy_name, as_new, to)| {
+            C::QuickSave {
+                to_profile: copy_name.is_some() && (as_new || to),
+                copy_name,
+                as_new,
+            }
         }),
     ]
 }
