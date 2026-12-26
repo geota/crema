@@ -362,9 +362,20 @@ impl Session {
         session
     }
 
+    /// Whether the stop this session owes may be for a flow found heating.
+    fn owes_what_heats(&self) -> bool {
+        let StopState::Owed { cause, .. } = self.stop else {
+            return false;
+        };
+        !self.flowed || (self.mode == ActiveMode::Steam && cause == crate::stop::StopCause::User)
+    }
+
     /// The session after a state report. A report in the same mode keeps the
     /// session, whatever the link did meanwhile, except a pre-flow substate on
-    /// a link's first state: flow can't go backwards, so that's a new pour.
+    /// a link's first state: flow can't go backwards, so that's a new pour. A
+    /// session whose owed stop may be for what heats now stays, and must not
+    /// start to flow (X82): one that never flowed, or steam a person stopped,
+    /// since steam heats again in the middle.
     /// Any other mode closes it, and a report in a new mode opens that mode's.
     /// `first_on_link` is true for the first state on this link generation.
     #[must_use]
@@ -383,7 +394,10 @@ impl Session {
         };
         match current {
             Some(session)
-                if session.mode == mode && first_on_link && is_pre_flow(info.substate) =>
+                if session.mode == mode
+                    && first_on_link
+                    && is_pre_flow(info.substate)
+                    && !session.owes_what_heats() =>
             {
                 (
                     Some(Session::open(mode, Observed::FromStart)),

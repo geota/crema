@@ -1403,6 +1403,10 @@ export class CremaApp {
 			// teardown clears the slot's readings: a discrete checkpoint.
 			connectScale: (...args: Parameters<CremaCore['connectScale']>) => this.#orderedRecipeInput(() => raw.connectScale(...args), noOutput, now(), { device: true }),
 			disconnectScale: () => this.#orderedRecipeInput(() => raw.disconnectScale(), noOutput, now(), { discrete: true, device: true }),
+			// A lost link and its return too: no reading runs on the wrong side.
+			scaleLinkLost: () => this.#orderedRecipeInput(() => raw.scaleLinkLost(), noOutput, now(), { device: true }),
+			scaleLinkReady: () => this.#orderedRecipeInput(() => raw.scaleLinkReady(), noOutput, now(), { device: true }),
+			doseScaleLinkLost: () => this.#orderedRecipeInput(() => raw.doseScaleLinkLost(), noOutput, now(), { device: true }),
 			connectDoseScale: (...args: Parameters<CremaCore['connectDoseScale']>) => this.#orderedRecipeInput(() => raw.connectDoseScale(...args), noOutput, now(), { device: true }),
 			disconnectDoseScale: () => device(() => raw.disconnectDoseScale(), now(), { discrete: true }),
 			// No app path swaps roles (#991); a direct swap would skip the ordered lane.

@@ -88,12 +88,18 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 		const gate = new Promise<void>((resolve) => { open = resolve; });
 		const notify = raw.onNotification.bind(raw);
 		const disconnect = raw.disconnectScale.bind(raw);
+		const linkLost = raw.scaleLinkLost.bind(raw);
+		const linkReady = raw.scaleLinkReady.bind(raw);
 		const spies = [
 			vi.spyOn(raw, 'onNotification').mockImplementationOnce(async (...args) => { order.push('reading'); await gate; return notify(...args); }),
+			vi.spyOn(raw, 'scaleLinkLost').mockImplementation(() => { order.push('lost'); return linkLost(); }),
+			vi.spyOn(raw, 'scaleLinkReady').mockImplementation(() => { order.push('ready'); return linkReady(); }),
 			vi.spyOn(raw, 'disconnectScale').mockImplementation(() => { order.push('disconnect'); return disconnect(); })
 		];
 		try {
 			const reading = core.onNotification('ScaleWeight', bookoo(1), await advance(100));
+			void core.scaleLinkLost();
+			void core.scaleLinkReady();
 			const dropped = core.disconnectScale();
 			// Until the reading is inside the lane, then well past it: the
 			// disconnect does not reach the core while the reading holds it.
@@ -103,7 +109,7 @@ test('actual dormant app boot recovers the prior journal, orders live core input
 			open();
 			expect((await drive(reading)).events.some((event) => event.type === 'ScaleReading')).toBe(true);
 			await drive(dropped);
-			expect(order.slice(0, 2)).toEqual(['reading', 'disconnect']);
+			expect(order).toEqual(['reading', 'lost', 'ready', 'disconnect']);
 		} finally { for (const spy of spies) spy.mockRestore(); }
 		expect(() => core.swapScaleRoles()).toThrow('ordered local recipe input');
 
