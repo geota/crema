@@ -62,7 +62,6 @@ class DocRecipeBrewScreenTest {
 
     /** A recipe-boot session with a recipe of two shots stored, or of two pours by hand, on a profile the library holds: its id. */
     private fun session(byHand: Boolean = false): Pair<MainViewModel, String> {
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }

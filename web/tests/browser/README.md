@@ -51,6 +51,8 @@ W0_KILLS=20 pnpm test:browser durability --project webkit
   the space. A test lists only its own generations' directories (`listFiles`): in a
   shared OPFS, other tests write their files while it reads, and WebKit fails a read
   of a file written after `getFile()` with `NotFoundError`.
+  The app's Worker takes the highest folder that a record names, so the W1 and R1w
+  pages start it through `gen-worker.ts`, which shows it only its own test's records.
 
 ## Android Chrome
 

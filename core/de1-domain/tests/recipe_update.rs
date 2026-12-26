@@ -483,12 +483,17 @@ fn v60(water: Value) -> RecipeDoc {
 /// A hand brew run by the real runner with a 16.5 g dose, 4 g over on every
 /// pour and 109 s of drawdown, as its close records it.
 fn brewed(recipe: &RecipeDoc, dose_from: CupDoseFrom) -> RunRecord {
+    let cup = ResolveCup {
+        dose_g: Some(16.5),
+        dose_from,
+        ..Default::default()
+    };
+    brewed_with(recipe, cup)
+}
+
+fn brewed_with(recipe: &RecipeDoc, cup: ResolveCup) -> RunRecord {
     let arm = RunArm {
-        cup: ResolveCup {
-            dose_g: Some(16.5),
-            dose_from,
-            ..Default::default()
-        },
+        cup,
         ..Default::default()
     };
     let mut run = RecipeRun::arm(recipe.clone(), arm, "run:1".into(), at(0));
@@ -556,9 +561,10 @@ fn a_hand_brews_typed_dose_is_ticked_and_a_weighed_one_is_not() {
 }
 
 /// The recipe with the dose taken asks for what this cup was asked for: its
-/// totals move with the dose, a ticked one too. In grams mode they don't.
+/// totals move with the dose, a ticked one too. A weighed dose in grams mode,
+/// or a typed one with the water kept, moves none.
 #[test]
-fn a_new_dose_takes_the_pours_with_it_in_ratio_mode() {
+fn a_new_dose_takes_the_pours_with_it_when_they_followed_it() {
     let totals = |d: &RecipeDoc| -> Vec<f32> {
         resolve_steps(d, &ResolveCup::default())
             .steps
@@ -575,15 +581,30 @@ fn a_new_dose_takes_the_pours_with_it_in_ratio_mode() {
     let only = apply(&recipe, &d, &[false, true, false, false, false]);
     assert_eq!(totals(&only.doc), [49.0, 150.0, 240.0]);
 
-    let recipe = v60(grams(240.0));
-    let d = diff(&recipe, &brewed(&recipe, CupDoseFrom::Typed), &[]);
-    assert_eq!(rows(&d)[1], ("Bloom", "45 g", "54 g", false));
-    let mut ticks = vec![false; d.rows.len()];
-    ticks[0] = true;
-    assert_eq!(
-        totals(&apply(&recipe, &d, &ticks).doc),
-        [45.0, 150.0, 240.0]
-    );
+    let brew = |water: Value, dose_from, keep_water| {
+        let recipe = v60(water);
+        let cup = ResolveCup {
+            dose_g: Some(16.5),
+            dose_from,
+            keep_water,
+            ..Default::default()
+        };
+        let d = diff(&recipe, &brewed_with(&recipe, cup.clone()), &[]);
+        let mut ticks = vec![false; d.rows.len()];
+        ticks[0] = true;
+        let next = apply(&recipe, &d, &ticks).doc;
+        let water = |d: &RecipeDoc, cup: &ResolveCup| resolve_steps(d, cup).brew.unwrap().water_g;
+        let same = water(&next, &ResolveCup::default());
+        assert_eq!(same, water(&recipe, &cup), "the water this cup had");
+        (d.rows[1].to.clone(), totals(&next), same)
+    };
+    let typed = CupDoseFrom::Typed;
+    let stays = || ("54 g".to_owned(), vec![45.0, 150.0, 240.0], 240.0);
+    let follows = brew(grams(240.0), typed, false);
+    assert_eq!(follows, ("49 g".into(), vec![50.0, 165.0, 264.0], 264.0));
+    assert_eq!(brew(grams(240.0), typed, true), stays());
+    assert_eq!(brew(ratio(16.0), typed, true), stays());
+    assert_eq!(brew(grams(240.0), CupDoseFrom::Scale, false), stays());
 }
 
 /// An older record with no dose can't place totals that follow it.

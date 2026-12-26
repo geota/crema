@@ -185,11 +185,7 @@ impl<'a> Frozen<'a> {
         let cup = run
             .resolved_brew
             .as_ref()
-            .map_or_else(ResolveCup::default, |b| ResolveCup {
-                dose_g: Some(b.dose_g),
-                dose_from: b.dose_from,
-                ..ResolveCup::default()
-            });
+            .map_or_else(ResolveCup::default, ResolveCup::of_brew);
         let resolved = resolve_steps(doc, &cup);
         let views = step_views(doc, &resolved, &[], units);
         let by_ratio = resolved.brew.as_ref().is_some_and(|b| b.ratio.is_some());
@@ -476,14 +472,12 @@ impl Writer<'_> {
             .into_iter()
             .collect();
         // This cup's target; a total that follows an unknown dose isn't known.
-        if let (Some(t), Some((m, _, r))) = (target, step) {
-            let follows = t.mode == TargetMode::Total
-                && matches!(m.kind, ManualKind::Bloom | ManualKind::Pour);
-            if !(follows && dose_unknown) {
-                let g = r.target.map_or(t.g, |x| x.g);
-                let word = if adds { "add" } else { "target" };
-                grams.push(quiet(format!("({word} {})", self.w(g))));
-            }
+        if let (Some(t), Some((m, _, r))) = (target, step)
+            && !(crate::recipe_rules::is_pour(m.kind) && dose_unknown)
+        {
+            let g = r.target.map_or(t.g, |x| x.g);
+            let word = if adds { "add" } else { "target" };
+            grams.push(quiet(format!("({word} {})", self.w(g))));
         }
         let took = seconds(took_s);
         let mut time: Vec<RunDetailText> = took.map(|s| said(mmss(s))).into_iter().collect();

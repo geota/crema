@@ -470,20 +470,6 @@ class RecipeLibraryStoreTest {
         }
     }
 
-    @Test
-    fun `a first recipe of a method with no built-in becomes its default on save, a later one doesn't`() {
-        withStore { s ->
-            s.load()
-            s.saveEdit(sample("recipe:e1", "espresso"))
-            assertEquals("recipe:e1", s.defaultFor("espresso")?.id)
-            s.saveEdit(sample("recipe:e2", "espresso"))
-            assertEquals("recipe:e1", s.defaultFor("espresso")?.id)
-            // A built-in handed to the editor is saved as a copy.
-            val copy = s.saveEdit(s.builtins.first())!!
-            assertFalse(s.isBuiltin(copy.id))
-        }
-    }
-
     // ── Restore (§7.2) ───────────────────────────────────────────────
 
     @Test

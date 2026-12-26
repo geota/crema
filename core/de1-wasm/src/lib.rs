@@ -6281,6 +6281,21 @@ impl CremaBridge {
         ))
     }
 
+    /// Type this cup's dose for the picked recipe's hand brew (#1215):
+    /// `{ recipeId, g?, keepWater? }` JSON in; no `g` ends it. Returns a
+    /// `CoreOutput` JSON string, or the words why it can't.
+    pub fn set_brew_dose(
+        &self,
+        request: &str,
+        now_ms: f64,
+        wall_ms: f64,
+    ) -> Result<String, String> {
+        self.state()
+            .core
+            .set_brew_dose_json(request, now_ms as u64, wall_ms as u64)
+            .map(json)
+    }
+
     /// The dose scale weighed `g` grams for this cup (#664 calls it).
     /// Returns a `CoreOutput` JSON string.
     /// `wall_ms` is the wall clock (Unix ms), persisted with the reading.

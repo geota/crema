@@ -280,7 +280,7 @@ enum class Store(
     ),
     RECIPE_INBOX(dirs("recipe-inbox"), erase = Eraser.RECIPE_CAPTURES, why = "recipe shots on their way in: a backup waits for them"),
     RECIPE_REFUSED(files("recipeCaptureRefused.json"), erase = Eraser.RECIPE_CAPTURES, why = "recipe shots the history refused, for the report"),
-    RECIPE_RESERVE(files("recipeCaptureReserve.bin"), erase = null, why = "free space held for a recipe shot; it holds no data"),
+    RECIPE_RESERVE(listOf(StorePath(StoreRoot.NO_BACKUP, "recipeCaptureReserve.bin")), erase = null, why = "free space held for a recipe shot; it holds no data"),
     PROFILE_USE(prefs("crema.profileUse"), erase = Eraser.PROFILE_USE, why = "when each profile was last used, on this device"),
     SHOT_DIAG(files("last-shot.txt"), erase = Eraser.SHOT_DIAG, why = "the last shot's diagnostic"),
     SHOT_CAPTURES(dirs("shot-captures"), erase = Eraser.SHOT_CAPTURES, why = "each shot's replayable capture, on this device"),

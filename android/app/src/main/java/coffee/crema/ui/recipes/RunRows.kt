@@ -102,12 +102,7 @@ object RunRows {
 fun rememberRunRows(vm: MainViewModel, list: ShotList, state: LazyListState, ui: MainUiState, toRow: (Int) -> Int = { it }): Map<String, RunRowView> {
     val map by rememberUpdatedState(toRow)
     var views by remember { mutableStateOf(emptyMap<String, RunRowView>()) }
-    val on = ui.recipeRun.onRecipes
-    LaunchedEffect(list, state, ui.history.version, ui.brewLibrary, ui.weightUnit, ui.tempUnit, on) {
-        if (!on) {
-            views = emptyMap()
-            return@LaunchedEffect
-        }
+    LaunchedEffect(list, state, ui.history.version, ui.brewLibrary, ui.weightUnit, ui.tempUnit) {
         snapshotFlow {
             val items = state.layoutInfo.visibleItemsInfo
             val first = map(items.firstOrNull()?.index ?: state.firstVisibleItemIndex)
@@ -198,8 +193,7 @@ private val LINE = 16.sp
  * before and after its run is read: the steps' line and the quiet line of a
  * row in a run, the quiet line of a brew from before recipes.
  */
-internal fun linesKept(row: ShotRow, on: Boolean): Int = when {
-    !on -> 0
+internal fun linesKept(row: ShotRow): Int = when {
     row.run != null -> 2
     RunRows.mayHave(row) -> 1
     else -> 0

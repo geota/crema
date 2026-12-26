@@ -47,8 +47,6 @@ export interface Engine {
 	pausePool(pool: Pool): void;
 	resumePool(pool: Pool): Promise<void>;
 	open(opts: OpenOptions): Promise<EngineDb>;
-	/** The `.repair-done` report of a repair generation (REVIEW-444 notes 2, 3), or null when it has none. */
-	readRepairDone(pool: Pool, generation: number): Promise<{ copied: string[] } | null>;
 	/**
 	 * How a copy names its destination (`copyTo`, `flipCopyTo`): `{place:
 	 * pool, file}` on OPFS, which is the default; the tests' engines keep both

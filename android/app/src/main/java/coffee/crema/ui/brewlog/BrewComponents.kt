@@ -104,12 +104,6 @@ fun BrewSparkChart(series: BrewSeries, modifier: Modifier = Modifier) {
  * alternating stage bands at the recorded boundaries. The brew sibling of
  * `CanvasShotChart` for rows whose telemetry is a `BrewSeries`.
  *
- * The live session reuses it (issue #10 Phase 2): [minSpanMs] grows the
- * x-axis with the session clock (so bands draw before any weight arrives —
- * a scale-less session still shows its stages), [nowMs] draws the playhead,
- * and [targetG] the current step's cumulative pour target, dashed (only
- * when the marks carry no snapshotted targets — the staircase covers it).
- *
  * "Planned vs poured": when the stage marks carry the recipe's snapshotted
  * water targets, a dashed staircase ([plannedStaircase]) sits under the
  * solid weight curve, with a small in-chart legend unless [showLegend] is
@@ -119,31 +113,27 @@ fun BrewSparkChart(series: BrewSeries, modifier: Modifier = Modifier) {
 fun BrewSessionCanvas(
     series: BrewSeries,
     modifier: Modifier = Modifier,
-    minSpanMs: Long? = null,
-    nowMs: Long? = null,
-    targetG: Float? = null,
     showLegend: Boolean = true,
 ) {
     val hasPlan = series.stageMarks.any { it.targetWaterG != null }
     if (!(hasPlan && showLegend)) {
-        BrewSessionPlot(series, modifier, minSpanMs, nowMs, targetG)
+        BrewSessionPlot(series, modifier)
         return
     }
     // The legend gets its own strip above the plot: drawn over it, it sat
-    // on the flow line (which tops out at the plot's upper edge) and, early
-    // in a live brew, on the weight curve.
+    // on the flow line (which tops out at the plot's upper edge).
     Column(modifier) {
         Row(
             Modifier.padding(start = 8.dp, top = 2.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             PlannedLegend()
-            // A scale-less live session has no poured curve to label.
+            // A brew without a scale has no poured curve to label.
             if (series.samples.isNotEmpty()) {
                 LegendEntry("poured", dashed = false, color = CremaTheme.telemetry.weight)
             }
         }
-        BrewSessionPlot(series, Modifier.fillMaxWidth().weight(1f), minSpanMs, nowMs, targetG)
+        BrewSessionPlot(series, Modifier.fillMaxWidth().weight(1f))
     }
 }
 
@@ -181,9 +171,6 @@ private fun LegendEntry(label: String, dashed: Boolean, color: Color) {
 private fun BrewSessionPlot(
     series: BrewSeries,
     modifier: Modifier,
-    minSpanMs: Long?,
-    nowMs: Long?,
-    targetG: Float?,
 ) {
     val weightColor = CremaTheme.telemetry.weight
     val flowColor = CremaTheme.telemetry.flow
@@ -191,18 +178,15 @@ private fun BrewSessionPlot(
     val bandColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
     val boundColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
     val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-    val cursorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
     Canvas(modifier) {
         val samples = series.samples
-        val live = minSpanMs != null
-        if (samples.size < 2 && !live) return@Canvas
-        val span = max(1L, max(samples.lastOrNull()?.elapsedMs ?: 0L, minSpanMs ?: 0L)).toFloat()
-        // Where the series ends: the live clock, else the last sample.
-        val endMs = nowMs ?: samples.lastOrNull()?.elapsedMs ?: 0L
+        if (samples.size < 2) return@Canvas
+        val endMs = samples.last().elapsedMs
+        val span = max(1L, endMs).toFloat()
         val stairs = plannedStaircase(series.stageMarks, endMs)
         // Keep the planned line in view (with headroom) even on a short pour.
         val planMax = maxPlannedTarget(series.stageMarks) * 1.04f
-        val maxW = max(50f, maxOf(samples.maxOfOrNull { it.weightG } ?: 0f, (targetG ?: 0f) * 1.1f, planMax))
+        val maxW = max(50f, maxOf(samples.maxOf { it.weightG }, planMax))
         val maxF = max(4f, samples.mapNotNull { it.flowGS }.maxOrNull() ?: 0f)
         val inset = 8.dp.toPx()
         val plotW = (size.width - inset * 2f).coerceAtLeast(1f)
@@ -213,7 +197,7 @@ private fun BrewSessionPlot(
         val marks = series.stageMarks.sortedBy { it.elapsedMs }
         marks.forEachIndexed { i, m ->
             val from = x(m.elapsedMs)
-            val to = if (i + 1 < marks.size) x(marks[i + 1].elapsedMs) else if (nowMs != null) x(nowMs) else inset + plotW
+            val to = if (i + 1 < marks.size) x(marks[i + 1].elapsedMs) else inset + plotW
             if (i % 2 == 1) {
                 drawRect(
                     bandColor,
@@ -253,22 +237,6 @@ private fun BrewSessionPlot(
                 ),
             )
         }
-        // The current step's pour target (live, pre-snapshot fallback).
-        if (stairs.isEmpty() && targetG != null && targetG > 0f) {
-            val y = yW(targetG)
-            drawLine(
-                weightColor.copy(alpha = 0.45f),
-                androidx.compose.ui.geometry.Offset(inset, y),
-                androidx.compose.ui.geometry.Offset(inset + plotW, y),
-                strokeWidth = 1.2.dp.toPx(),
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)),
-            )
-        }
-        if (nowMs != null) {
-            val px = x(nowMs)
-            drawLine(cursorColor, androidx.compose.ui.geometry.Offset(px, inset), androidx.compose.ui.geometry.Offset(px, inset + plotH), 1.5f)
-        }
-        if (samples.size < 2) return@Canvas
         // Pour rate (secondary) beneath the weight curve.
         run {
             val path = Path()
@@ -297,7 +265,7 @@ private fun BrewSessionPlot(
  * The Log-brew form's "Bean" field (issue #10): a pill with the chosen bag and its grams left, opening the
  * [BeanPickerDialog], plus the quiet "more than the N g left in this bag" note
  * when [doseG] exceeds the chosen bag. Picking never changes the app's active
- * bag. [onPick] gets a bean id or [GuidedBeanRules.NO_BEAN]. [allowArchived]
+ * bag. [onPick] gets a bean id or [BrewBeanRules.NO_BEAN]. [allowArchived]
  * false keeps archived bags out of the picker.
  */
 @Composable
@@ -324,8 +292,8 @@ fun BeanPickField(
             modifier = Modifier.testTag("bean-pick"),
         )
         below()
-        if (bean != null && GuidedBeanRules.overdraws(bean, doseG)) {
-            BeanOverdrawNote(GuidedBeanRules.overdrawNote(bean))
+        if (bean != null && BrewBeanRules.overdraws(bean, doseG)) {
+            BeanOverdrawNote(BrewBeanRules.overdrawNote(bean))
         }
     }
     if (picking) {
@@ -333,7 +301,7 @@ fun BeanPickField(
             beans = beans,
             roasters = roasters,
             currentBeanId = selectedId,
-            onSelect = { id -> onPick(id ?: GuidedBeanRules.NO_BEAN); picking = false },
+            onSelect = { id -> onPick(id ?: BrewBeanRules.NO_BEAN); picking = false },
             onDismiss = { picking = false },
             noBeanLabel = NO_BEAN_LABEL,
             allowArchived = allowArchived,

@@ -394,9 +394,9 @@ class LibraryController internal constructor(
         }
     }
 
-    // The local recipe route (recipes-unified R12): opened by the stage-2
-    // boot ([AppBoot]), closed on teardown and erase. Every recipe input,
-    // capture and transition runs through it; the facade boot never opens it.
+    // The local recipe route (recipes-unified R12): opened once
+    // startup has loaded, closed on teardown and erase. Every recipe input,
+    // capture and transition runs through it.
     @Volatile private var recipeRouteOpen = false
     // Every completion the core queues is stored here before the core lets
     // it go, so a blocked delivery never leaves one only in memory.
@@ -582,7 +582,7 @@ class LibraryController internal constructor(
         }
     }
 
-    /** Open the route once startup has loaded (the stage-2 boot, [AppBoot]):
+    /** Open the route once startup has loaded ([RecipeRunController.boot]):
      * everything the inbox holds is written first, then the core opens the
      * write-behind route from the store's identity and last checkpoint and
      * resumes the run as the store has it (X66). A recovered process cannot
@@ -5893,8 +5893,6 @@ class LibraryController internal constructor(
         val rating: Int?,
         val notes: String?,
         val nextPlan: String?,
-        val recipeName: String? = null,
-        val brewSeries: coffee.crema.core.BrewSeries? = null,
         /** The custom method's label, snapshotted on the row (`custom:` methods only). */
         val methodLabel: String? = null,
         /** The active grinder the brew is stamped with; null = no grinder. */
@@ -5940,10 +5938,8 @@ class LibraryController internal constructor(
             nextPlan = input.nextPlan?.ifBlank { null },
             brewMethod = input.method,
             brewMethodLabel = input.methodLabel?.ifBlank { null },
-            recipeName = input.recipeName?.ifBlank { null },
             waterG = input.waterG,
             brewTempC = input.brewTempC,
-            brewSeries = input.brewSeries?.let { coffee.crema.history.downsampleBrewSeries(it) },
             barista = uiState().baristaName.trim().ifEmpty { null },
             // No machine stamp (issue #10): a logged brew involves no DE1, so
             // machineSerial / Firmware / Model stay null — the #84 record-time

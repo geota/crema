@@ -78,6 +78,9 @@ pub struct CupEnded {
     pub reason: CupEndReason,
     /// The changes it cleared.
     pub ended: CupChanges,
+    /// The hand brew's typed dose it cleared, grams.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew_g: Option<f32>,
 }
 
 /// An ended set, kept for Undo.
@@ -106,6 +109,38 @@ pub struct EndedCup {
     /// on a set saved before #662.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<CupEndReason>,
+    /// The dose typed for a hand brew.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brew: Option<BrewTyped>,
+}
+
+/// A dose typed for a hand brew (#1215): this cup's, for one recipe. It isn't
+/// the espresso cup's typed dose ([`CupChanges::dose`]), which belongs to a
+/// profile.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrewTyped {
+    /// The dose, grams.
+    pub g: f32,
+    /// Its place in this cup's dose order ([`CupState::seq`]): a newer weigh
+    /// for the brew wins.
+    #[typeshare(serialized_as = "U64")]
+    pub seq: u64,
+    /// The recipe it was typed for.
+    pub recipe_id: String,
+    /// The recipe's own dose, grams.
+    pub recipe_g: f32,
+    /// The water stays as the recipe has it.
+    #[serde(default)]
+    pub keep_water: bool,
+    /// The recipe has this dose now (a Save wrote it): no change any more,
+    /// unless an Undo puts the recipe's own back.
+    #[serde(default)]
+    pub saved: bool,
+    /// When it was typed, Unix ms.
+    #[typeshare(serialized_as = "U64")]
+    pub at_ms: u64,
 }
 
 /// Beans weighed for a hand brew that takes more than a shot's dose (#1216).
@@ -164,6 +199,9 @@ pub struct CupState {
     /// brew. A slot of its own: nothing that reads this cup's dose sees it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brew_reading: Option<BrewReading>,
+    /// The dose typed for a recipe's hand brew (#1215).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brew_typed: Option<BrewTyped>,
     /// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,8 +253,28 @@ pub enum CupEvent {
         /// `seq`: it was never a dose.
         replaces: Option<u64>,
     },
-    /// The recipe the brew's weigh was for is no longer picked.
+    /// The recipe the brew's weigh or typed dose was for is no longer picked.
     BrewLeft,
+    /// A dose typed for the hand brew of `recipe_id` (#1215); `None` ends it.
+    TypeBrew {
+        /// The dose, grams.
+        g: Option<f32>,
+        /// The recipe it is for.
+        recipe_id: String,
+        /// That recipe's own dose, grams.
+        recipe_g: f32,
+        /// Keep the recipe's water.
+        keep_water: bool,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// The recipe `recipe_id` is stored with a dose of `recipe_g` now.
+    BrewRecipeDose {
+        /// The recipe.
+        recipe_id: String,
+        /// Its own dose, grams.
+        recipe_g: f32,
+    },
     /// The dose scale weighed `g` grams during a shot: held for the next
     /// one, its place in the dose order taken now.
     WeighHeld {
@@ -310,9 +368,14 @@ impl CupState {
             dose_typed_seq: self.dose_typed_seq.take(),
             changed_at_ms: self.changed_at_ms.take(),
             reason: Some(reason),
+            brew: None,
         });
         self.changes = CupChanges::default();
-        Some(CupEnded { reason, ended })
+        Some(CupEnded {
+            reason,
+            ended,
+            brew_g: None,
+        })
     }
 
     /// A kept shot ran `ran` (the changes at its stop), or Save wrote it: end
@@ -354,6 +417,7 @@ impl CupState {
             dose_typed_seq: self.dose_typed_seq,
             changed_at_ms: self.changed_at_ms,
             reason: Some(reason),
+            brew: None,
         });
         self.changes = next;
         if next.dose.is_none() {
@@ -364,7 +428,11 @@ impl CupState {
             self.profile_id = None;
             self.changed_at_ms = None;
         }
-        Some(CupEnded { reason, ended })
+        Some(CupEnded {
+            reason,
+            ended,
+            brew_g: None,
+        })
     }
 
     /// Apply one event; the end it caused, if any.
@@ -410,6 +478,60 @@ impl CupState {
             }
             CupEvent::BrewLeft => {
                 self.brew_reading = None;
+                self.end_brew(CupEndReason::ProfileChanged)
+            }
+            CupEvent::TypeBrew {
+                g: None, recipe_id, ..
+            } => {
+                let theirs = |b: &BrewTyped| b.recipe_id == *recipe_id;
+                if self.brew_typed.as_ref().is_some_and(theirs) {
+                    self.end_brew(CupEndReason::Reset)
+                } else {
+                    None
+                }
+            }
+            CupEvent::TypeBrew {
+                g: Some(g),
+                recipe_id,
+                recipe_g,
+                keep_water,
+                now_ms,
+            } => {
+                if g.is_finite() && *g > 0.0 {
+                    self.last_ended = None;
+                    self.seq += 1;
+                    self.brew_typed = Some(BrewTyped {
+                        g: *g,
+                        seq: self.seq,
+                        recipe_id: recipe_id.clone(),
+                        recipe_g: *recipe_g,
+                        keep_water: *keep_water,
+                        saved: false,
+                        at_ms: *now_ms,
+                    });
+                }
+                None
+            }
+            CupEvent::BrewRecipeDose {
+                recipe_id,
+                recipe_g,
+            } => {
+                let same = |a: f32, b: f32| (a - b).abs() < 0.05;
+                self.brew_typed.take_if(|b| {
+                    if b.recipe_id != *recipe_id {
+                        return false;
+                    }
+                    let (is_typed, is_own) = (same(*recipe_g, b.g), same(*recipe_g, b.recipe_g));
+                    if b.saved && !is_typed && !is_own {
+                        // Edited since the Save: the recipe's own dose stands.
+                        return true;
+                    }
+                    b.saved = is_typed && !is_own;
+                    if !b.saved {
+                        b.recipe_g = *recipe_g;
+                    }
+                    false
+                });
                 None
             }
             CupEvent::WeighHeld { g, now_ms } => {
@@ -486,22 +608,63 @@ impl CupState {
                     reading.spent = true;
                 }
                 self.brew_reading.take_if(|b| Some(b.seq) == *reading_seq);
-                self.end_as_were(CupEndReason::Done, *at_end)
+                // It can't be typed while its brew runs, so it was this one's.
+                let brew = self.brew_typed.take().filter(|b| !b.saved);
+                let ended = self.end_as_were(CupEndReason::Done, *at_end);
+                self.with_brew(CupEndReason::Done, ended, brew)
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),
             CupEvent::SavedToStep { wrote } => self.end_as_were(CupEndReason::Saved, *wrote),
-            CupEvent::Reset => self.end(CupEndReason::Reset),
+            CupEvent::Reset => {
+                let brew = self.brew_typed.take().filter(|b| !b.saved);
+                let ended = self.end(CupEndReason::Reset);
+                self.with_brew(CupEndReason::Reset, ended, brew)
+            }
             CupEvent::Undo => {
                 if let Some(e) = self.last_ended.take() {
-                    self.changes = e.changes;
-                    self.profile_id = e.profile_id;
-                    self.dose_typed_at_ms = e.dose_typed_at_ms;
-                    self.dose_typed_seq = e.dose_typed_seq;
-                    self.changed_at_ms = e.changed_at_ms;
+                    // A hand brew's dose alone leaves the espresso cup as it is.
+                    if e.brew.is_none() || !e.changes.is_empty() {
+                        self.changes = e.changes;
+                        self.profile_id = e.profile_id;
+                        self.dose_typed_at_ms = e.dose_typed_at_ms;
+                        self.dose_typed_seq = e.dose_typed_seq;
+                        self.changed_at_ms = e.changed_at_ms;
+                    }
+                    if e.brew.is_some() {
+                        self.brew_typed = e.brew;
+                    }
                 }
                 None
             }
         }
+    }
+
+    /// End the hand brew's typed dose for `reason`, with Undo.
+    fn end_brew(&mut self, reason: CupEndReason) -> Option<CupEnded> {
+        let brew = self.brew_typed.take().filter(|b| !b.saved)?;
+        self.with_brew(reason, None, Some(brew))
+    }
+
+    /// `ended` with the hand brew's typed dose that ended with it.
+    fn with_brew(
+        &mut self,
+        reason: CupEndReason,
+        ended: Option<CupEnded>,
+        brew: Option<BrewTyped>,
+    ) -> Option<CupEnded> {
+        let Some(brew) = brew else { return ended };
+        // With no other value ended, an older set is no longer the last one.
+        let last = self.last_ended.take().filter(|_| ended.is_some());
+        self.last_ended = Some(EndedCup {
+            reason: Some(reason),
+            brew: Some(brew.clone()),
+            ..last.unwrap_or_default()
+        });
+        Some(CupEnded {
+            reason,
+            ended: ended.map(|e| e.ended).unwrap_or_default(),
+            brew_g: Some(brew.g),
+        })
     }
 
     fn set_value(

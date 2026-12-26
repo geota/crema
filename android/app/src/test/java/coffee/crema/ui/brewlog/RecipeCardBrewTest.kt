@@ -10,7 +10,6 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import coffee.crema.brew.newRecipeFor
 import coffee.crema.ui.theme.CremaTheme
 import org.junit.Rule
 import org.junit.Test
@@ -29,8 +28,13 @@ import kotlin.test.assertEquals
 class RecipeCardBrewTest {
     @get:Rule val compose = createComposeRule()
 
+    private val handBrew = coffee.crema.core.BrewRecipe(
+        id = "recipe:example", name = "Example pour-over", method = "pourover", doseG = 15f, waterG = 250f,
+        steps = emptyList(), createdAt = 1, updatedAt = 1,
+    )
+
     private fun card(builtin: Boolean, onBrew: () -> Unit, onEdit: () -> Unit = {}) {
-        val recipe = newRecipeFor("pourover", 1_700_000_000_000).copy(name = "Example pour-over")
+        val recipe = handBrew
         compose.setContent {
             CremaTheme {
                 BrewRecipeCard(
@@ -78,7 +82,7 @@ class RecipeCardBrewTest {
         var onShare by mutableStateOf<(() -> Unit)?>(null)
         compose.setContent {
             CremaTheme {
-                BrewRecipeCard(newRecipeFor("pourover", 1), false, {}, {}, {}, {}, isBuiltin = true, onShare = onShare)
+                BrewRecipeCard(handBrew, false, {}, {}, {}, {}, isBuiltin = true, onShare = onShare)
             }
         }
         compose.onNodeWithTag("recipe-menu").performClick()

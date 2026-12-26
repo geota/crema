@@ -15,10 +15,12 @@ use serde_json::Value;
 use typeshare::typeshare;
 
 use crate::brew_builtin::is_builtin_recipe;
+use crate::brew_dose::{BrewDose, brew_dose_edits};
 use crate::crema_profile::CremaProfile;
 use crate::effective_profile::{CupChanges, brew_temp_anchor};
 use crate::recipe::{ProfileChoice, RecipeDoc, ShotStep, StepKind};
 use crate::recipe_edit::{RecipeEditOp, StepField, recipe_dirty, recipe_edits};
+use crate::recipe_rules::CupDoseFrom;
 use crate::recipe_run::RecipeRun;
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::ViewUnits;
@@ -38,6 +40,9 @@ pub struct QuickSaveRecipe {
     pub doc: Value,
     /// It differs from the stored one; else there is nothing to write.
     pub changed: bool,
+    /// The stored one is a built-in: Save asks for a name and stores
+    /// [`Self::doc`] as the person's own copy (#1215).
+    pub copy: bool,
     /// What the core is told once it is stored, and once it is undone: a
     /// [`RecipeCupSave`], passed back as it is.
     #[typeshare(serialized_as = "Json")]
@@ -53,6 +58,7 @@ pub struct RecipeCupSave {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot: Option<(String, CupChanges)>,
     /// The Steam steps set for this cup.
+    #[serde(default)]
     pub steam: Vec<SavedSteam>,
 }
 
@@ -101,24 +107,30 @@ fn shot_fields(changes: &CupChanges, profile: &CremaProfile) -> Vec<StepField> {
     .collect()
 }
 
-/// What Save writes to `stored`, the recipe `run` runs, as it is in the
-/// library now. `None` when this cup has nothing for it, or it is a built-in:
-/// Save then does what it does with no recipe armed.
+/// What Save writes to `stored`, the recipe picked on Brew, as it is in the
+/// library now. `run` is its run, if one is armed; `brew` the dose typed for
+/// its hand brew. `None` when this cup has nothing for it: Save then does what
+/// it does with no recipe armed. A built-in takes only the typed dose, and as
+/// a copy.
 #[must_use]
 pub fn recipe_quick_save(
     stored: &RecipeDoc,
-    run: &RecipeRun,
+    run: Option<&RecipeRun>,
     shot: Option<&ShotOneOffs<'_>>,
+    brew: Option<&BrewDose>,
 ) -> Option<QuickSaveRecipe> {
-    if stored.id != run.doc().id || is_builtin_recipe(&stored.id) {
+    let copy = is_builtin_recipe(&stored.id);
+    let brew = brew.filter(|b| b.from == CupDoseFrom::Typed && !b.saved && stored.brew.is_some());
+    if copy && brew.is_none() {
         return None;
     }
+    let run = run.filter(|r| r.doc().id == stored.id);
     let step = |doc: &RecipeDoc, id: &str| {
         let found = doc.steps.iter().find(|s| s.id == id);
         found.map(|s| s.kind.clone())
     };
     let mut cup = RecipeCupSave {
-        run_id: run.run_id().to_owned(),
+        run_id: run.map(|r| r.run_id().to_owned()).unwrap_or_default(),
         ..RecipeCupSave::default()
     };
     let mut ops = Vec::new();
@@ -129,6 +141,7 @@ pub fn recipe_quick_save(
         });
     };
     if let Some(shot) = shot
+        && let Some(run) = run
         && let Some(StepKind::Shot(had)) = step(run.doc(), shot.step_id)
         && let Some(StepKind::Shot(now)) = step(stored, shot.step_id)
         && same_profile(&had, &now)
@@ -139,9 +152,9 @@ pub fn recipe_quick_save(
         }
         cup.shot = Some((shot.step_id.to_owned(), shot.changes));
     }
-    for (id, set) in run.steam_set() {
+    for (doc, (id, set)) in run.iter().flat_map(|r| r.steam_set().map(|s| (r.doc(), s))) {
         let (Some(StepKind::Steam(had)), Some(StepKind::Steam(now))) =
-            (step(run.doc(), id), step(stored, id))
+            (step(doc, id), step(stored, id))
         else {
             continue;
         };
@@ -159,6 +172,9 @@ pub fn recipe_quick_save(
             step_id: id.to_owned(),
             set,
         });
+    }
+    if let Some(brew) = brew {
+        ops.extend(brew_dose_edits(stored, brew.g, brew.keep_water));
     }
     if ops.is_empty() {
         return None;
@@ -184,6 +200,7 @@ pub fn recipe_quick_save(
         name: stored.name.trim().to_owned(),
         doc,
         changed,
+        copy,
         cup: serde_json::to_value(&cup).ok()?,
     })
 }

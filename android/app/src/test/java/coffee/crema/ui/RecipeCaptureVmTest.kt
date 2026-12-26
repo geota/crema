@@ -76,7 +76,7 @@ class RecipeCaptureVmTest {
         val core = VmHarness.bridge(vm)
         core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), 0uL)
         core.setWallClock(0uL, 100_000uL)
-        VmHarness.onMain("enable explicit recipe test route") { controller.enableRecipeRoute() }
+        waitWork(controller)
         if (!arm) {
             core.setShotSelections("""{"bean":{"beanId":"$bagId","name":"Example bag"}}""")
             core.setCupDoseReading(18f, 1uL, 100_001uL)
@@ -743,6 +743,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
+        waitWork(fresh)
         // Boot recovery delivers the staged capture, whatever the route (#1040 review 2).
         assertFalse(fresh.recipeWaits)
         assertFalse(pending())
@@ -823,6 +824,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
+        waitWork(fresh)
         // Boot recovery delivers the staged unowned shot, whatever the route (#1040 review 2).
         assertFalse(fresh.recipeWaits)
         assertFalse(pending())
@@ -954,7 +956,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
-        VmHarness.onMain("recover the stored completions") { fresh.enableRecipeRoute(0, 140_000) }
+        waitWork(fresh)
         assertFalse(fresh.recipeWaits)
         assertFalse(pending())
         assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
@@ -1548,8 +1550,8 @@ class RecipeCaptureVmTest {
 
     /** #1040 review 2: a completion only the inbox holds (a kill before its
      * journal item was staged) holds the history's writers, and the next start
-     * delivers it without the route. */
-    @Test fun `an inbox-only backlog holds the history and is delivered at startup without the route`() {
+     * delivers it. */
+    @Test fun `an inbox-only backlog holds the history and is delivered at startup`() {
         val vm = setup()
         val controller = VmHarness.library(vm)
         SafeFile.beforeRename = { if (recording(it)) throw IOException("synthetic journal rename failure") }
@@ -1561,6 +1563,7 @@ class RecipeCaptureVmTest {
         val rebuilt = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(rebuilt)
         val fresh = VmHarness.library(rebuilt)
+        waitWork(fresh)
         assertFalse(fresh.recipeWaits)
         assertTrue(fresh.recipeInboxKindsForTest.isEmpty())
         assertFalse(pending())

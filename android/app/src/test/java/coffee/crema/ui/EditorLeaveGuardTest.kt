@@ -29,9 +29,9 @@ import coffee.crema.ui.brewlog.LogBrewSheet
 import coffee.crema.ui.brewlog.MethodEditScreen
 import coffee.crema.ui.brewlog.MethodEditSheet
 import coffee.crema.ui.brewlog.MethodEditTarget
-import coffee.crema.ui.brewlog.RecipeEditOwner
-import coffee.crema.ui.brewlog.RecipeEditorScreen
-import coffee.crema.ui.brewlog.RecipeEditorSheet
+import coffee.crema.ui.recipes.RecipeDocEditorScreen
+import coffee.crema.ui.recipes.RecipeDocEditorSheet
+import coffee.crema.ui.recipes.RecipeDocOwner
 import coffee.crema.ui.components.LeaveGuard
 import coffee.crema.ui.components.LocalLeaveGuard
 import coffee.crema.ui.phone.PhoneBeanEditScreen
@@ -410,13 +410,13 @@ class EditorLeaveGuardTest {
     // ── Recipe ───────────────────────────────────────────────────────────
 
     private fun openRecipe(vm: MainViewModel): List<coffee.crema.core.BrewRecipe> {
-        vm.openRecipeEdit(RecipeEditOwner.PROFILES, VmHarness.ownState(vm).builtinRecipes.first())
+        vm.editRecipeDoc(RecipeDocOwner.PROFILES, vm.duplicateBrewRecipe(VmHarness.ownState(vm).builtinRecipes.first().id)!!.id)
         VmHarness.idle()
         return VmHarness.ownState(vm).brewRecipes
     }
 
     private fun recipeUnchanged(vm: MainViewModel, before: List<coffee.crema.core.BrewRecipe>) {
-        assertNull(vm.recipeEdit.value, "Discard closes the editor")
+        assertNull(vm.recipeDocEdit.value, "Discard closes the editor")
         assertEquals(before, VmHarness.ownState(vm).brewRecipes)
     }
 
@@ -424,21 +424,16 @@ class EditorLeaveGuardTest {
     fun `tablet recipe sheet asks before dropping edits`() {
         val vm = vm()
         val before = openRecipe(vm)
-        show { RecipeEditorSheet(vm, owner = RecipeEditOwner.PROFILES) }
+        show { RecipeDocEditorSheet(vm, owner = RecipeDocOwner.PROFILES) }
         editEverything()
-        // A tap on the scrim doesn't drop a dirty recipe, nor ask.
-        compose.onNodeWithTag("recipe-editor-scrim").performClick()
-        compose.waitForIdle()
-        assertAsking(false)
-        compose.onNodeWithTag("recipe-editor-sheet").assertExists()
-        dirtyLeave(cancel = { compose.onNodeWithContentDescription("Close").performClick() }) { recipeUnchanged(vm, before) }
+        dirtyLeave(cancel = ::clickCancel) { recipeUnchanged(vm, before) }
 
         openRecipe(vm)
         compose.waitForIdle()
-        compose.onNodeWithTag("recipe-editor-scrim").performClick()
+        clickCancel()
         compose.waitForIdle()
         assertAsking(false)
-        assertNull(vm.recipeEdit.value, "an unchanged recipe closes on a scrim tap")
+        assertNull(vm.recipeDocEdit.value, "an unchanged recipe closes at once")
     }
 
     // ── Brewing method (#684) ────────────────────────────────────────────
@@ -538,13 +533,13 @@ class EditorLeaveGuardTest {
     fun `phone recipe editor asks before dropping edits`() {
         val vm = vm()
         val before = openRecipe(vm)
-        show { RecipeEditorScreen(vm, onBack = it) }
+        show { RecipeDocEditorScreen(vm, onBack = it) }
         dirtyLeave(cancel = ::clickCancel) { recipeUnchanged(vm, before) }
 
         openRecipe(vm)
         reopen()
         back()
         assertAsking(false)
-        assertNull(vm.recipeEdit.value, "an unchanged recipe closes at once")
+        assertNull(vm.recipeDocEdit.value, "an unchanged recipe closes at once")
     }
 }

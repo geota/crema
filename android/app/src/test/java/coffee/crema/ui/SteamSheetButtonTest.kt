@@ -201,8 +201,7 @@ class SteamSheetButtonTest {
             { copy(shotStarting = true) },
             { copy(shotInProgress = true) },
             { copy(maintenanceRun = EventMaintenanceProgressInner(MachineState.Descale, MaintenancePhase.WaitingForPreheat, 0u, 5u, 0f, 0u, 1u, true)) },
-            { copy(guidedBrew = guidedBrew.copy(phase = "running")) },
-            { copy(recipeRun = RecipeRunUi(boot = AppBootKind.Recipes, view = liveRun)) },
+            { copy(recipeRun = RecipeRunUi(booted = true, view = liveRun)) },
         )) {
             over = { busy(link()) }
             settle(vm)

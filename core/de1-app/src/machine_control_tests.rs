@@ -184,7 +184,7 @@ fn an_unseen_shot_never_stops_on_weight() {
 
 /// The bytes of the scale timer's start, stop and reset, on a Bookoo (its
 /// reset is a stop then the reset, #654).
-fn timer_commands(core: &CremaCore) -> Vec<Command> {
+fn timer_commands(core: &mut CremaCore) -> Vec<Command> {
     [core.start_timer(), core.stop_timer(), core.reset_timer()]
         .into_iter()
         .flat_map(|o| o.commands)
