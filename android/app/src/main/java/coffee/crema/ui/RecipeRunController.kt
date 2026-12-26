@@ -74,6 +74,8 @@ data class RecipeRunUi(
     val save: coffee.crema.core.RecipeSaveTarget? = null,
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
+    /** The run's latest cue, for its step card to flash on, whatever the sound and vibration settings. */
+    val stepCue: StepCue? = null,
 ) {
     val live: Boolean get() = runLive(view)
     val armedOrLive: Boolean get() = runArmedOrLive(view)
@@ -81,6 +83,9 @@ data class RecipeRunUi(
     val pullsShot: Boolean get() = view?.steps.orEmpty().any { it.kind == StepKindName.Shot }
     val current: StepView? get() = view?.current?.let { id -> view.steps.firstOrNull { it.id == id } }
 }
+
+/** A cue of the run in progress: `approach`, `boundary` or `step`, and when ([SystemClock.elapsedRealtime]). */
+data class StepCue(val kind: String, val atMs: Long)
 
 /** Who arms a recipe with nobody at the app, and why it may not any more ([refusal], asked in the turn of the arm). */
 internal class HeadlessArm(val source: coffee.crema.core.HeadlessSource, val refusal: () -> String?)
@@ -238,7 +243,7 @@ internal class RecipeRunController(
     private val scaleConnected: (DeviceRole) -> Boolean,
     /** The keep-alive leg and its wake-lock end (monotonic ms; null: none). Main thread. */
     private val keepAlive: (active: Boolean, lockUntil: Long?) -> Unit,
-    /** Play a cue: `approach` or `boundary`. */
+    /** Play a cue: `approach`, `boundary`, `step` or `done`. */
     private val cue: (String) -> Unit,
     private val notify: (String) -> Unit,
     /** The run changed: what is read beside it (its next Steam step) may have too. */
@@ -374,6 +379,12 @@ internal class RecipeRunController(
     private var lastKeep: Pair<Boolean, Long?>? = null
     private var screenJob: Job? = null
 
+    /** The live run and its step as last read, an input or not; null when none is live. */
+    private var cuedRun: Pair<String, String?>? = null
+
+    /** The cue still to play: the core's approach or boundary, or what the view read since says. */
+    private val dueCue = AtomicReference<String?>(null)
+
     /** After a core output (the lane) or a delivery round: the view may have changed. */
     fun afterCoreOutput() {
         if (state().booted && library.recipeRouteReadyNow) refresh()
@@ -384,7 +395,8 @@ internal class RecipeRunController(
     private fun release() {
         reopening?.cancel()
         released = library.recipeRouteReadyNow
-        synchronized(viewLock) { lastViewRaw = null }
+        synchronized(viewLock) { lastViewRaw = null; cuedRun = null }
+        dueCue.set(null)
         pendingReading.set(null)
         lastFedWeight = null
         armedOverFed = 0
@@ -398,10 +410,38 @@ internal class RecipeRunController(
     /** Re-read the core's view, and map its holds. Any thread. */
     fun refresh() {
         if (!uiFlow.value.runsRecipes || released) return
-        if (!publishView()) return
+        val changed = publishView()
+        playDueCue()
+        if (!changed) return
         runChanged()
         applyHolds()
         wake.trySend(Unit)
+    }
+
+    /**
+     * What moving to [view] cues, as web's `#cueRecipe` and v0.13.0's guided
+     * brew: `done` when the run completes, `step` when it moves to a later
+     * step, in place of the core's own cue for the same input (a boundary is
+     * a step that holds). A run ended early, one just armed and one restored
+     * at a start cue nothing. Under [viewLock].
+     */
+    private fun cueMove(view: RecipeRunView?) {
+        val was = cuedRun
+        cuedRun = view?.takeIf(::runLive)?.let { it.runId!! to it.current }
+        if (was == null) return
+        when {
+            view?.done?.runId == was.first -> dueCue.set("done")
+            cuedRun?.first != was.first -> dueCue.set(null)
+            view?.current != was.second && view?.current != view?.steps?.firstOrNull()?.id -> dueCue.set("step")
+        }
+    }
+
+    /** One cue for each input: heard, felt and shown from here, whatever page is open. */
+    private fun playDueCue() {
+        val kind = dueCue.getAndSet(null) ?: return
+        cue(kind)
+        // A finished run has its Done card.
+        if (kind != "done") update { it.copy(stepCue = StepCue(kind, SystemClock.elapsedRealtime())) }
     }
 
     /** Read and published under one lock, so a view read earlier never lands
@@ -417,6 +457,7 @@ internal class RecipeRunController(
         lastStopped = stopped
         val view = runCatching { coreJson.decodeFromString(RecipeRunView.serializer().nullable, raw) }
             .getOrElse { e -> log("Recipe view unreadable: ${e.message}"); return false }
+        cueMove(view)
         val before = lastLive
         if (runLive(view)) lastLive = view
         val finished = finishedAfter(state().finished, before, view, wallClock(), closedRun)
@@ -812,7 +853,7 @@ internal class RecipeRunController(
         return true
     }
 
-    /** A transition's ordinary output goes to the core lane; its cues play. */
+    /** A transition's ordinary output goes to the core lane; its cue plays with the view read next ([refresh]). */
     private fun applyResult(result: JsonObject) {
         (result["output"] as? JsonObject)?.let { out ->
             val events = out["events"] as? JsonArray
@@ -821,7 +862,7 @@ internal class RecipeRunController(
         }
         (result["events"] as? JsonArray).orEmpty().forEach { e ->
             val o = e as? JsonObject ?: return@forEach
-            if (o["kind"]?.jsonPrimitive?.content == "cue") o["cue"]?.jsonPrimitive?.content?.let(cue)
+            if (o["kind"]?.jsonPrimitive?.content == "cue") o["cue"]?.jsonPrimitive?.content?.let(dueCue::set)
         }
     }
 
