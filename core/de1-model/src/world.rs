@@ -3858,7 +3858,7 @@ impl World {
             self.violate(Invariant::MirrorNeverWrites, format!("{:?}", out.commands));
         }
         let pours_water = out.commands.iter().any(|c| {
-            matches!(c, Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data }
+            matches!(c, Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data, .. }
                 if data.first() == Some(&requested_state(MachineState::HotWater)))
         });
         for event in &out.events {
@@ -3872,6 +3872,7 @@ impl World {
                 if let Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
+                    ..
                 } = command
                     && let Some(&byte) = data.first()
                     && let Some(flow) = [
@@ -3897,7 +3898,7 @@ impl World {
         for command in out.commands {
             self.watch_command(&command, who);
             match command {
-                Command::WriteCharacteristic { target, data } => {
+                Command::WriteCharacteristic { target, data, .. } => {
                     let write = match target {
                         WriteTarget::De1RequestedState
                             if !data.first().is_some_and(|b| {
@@ -4381,7 +4382,7 @@ impl World {
     }
 
     fn watch_command(&mut self, command: &Command, who: Who) {
-        let Command::WriteCharacteristic { target, data } = command else {
+        let Command::WriteCharacteristic { target, data, .. } = command else {
             return;
         };
         match target {

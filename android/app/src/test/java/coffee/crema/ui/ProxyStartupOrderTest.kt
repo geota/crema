@@ -3,10 +3,9 @@ package coffee.crema.ui
 import android.app.Application
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.os.Looper
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
+import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -30,9 +29,10 @@ class ProxyStartupOrderTest {
 
     private val app: Application = ApplicationProvider.getApplicationContext()
 
-    /** A fresh factory: `getInstance` caches an earlier test's Application. */
-    private fun build(store: ViewModelStore): MainViewModel =
-        ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+    private val store = ViewModelStore()
+
+    @After
+    fun tearDown() = VmHarness.end(store)
 
     /** The VM's [ProxyController], found by type rather than by field name. */
     private fun controllerOf(vm: MainViewModel): ProxyController {
@@ -44,8 +44,7 @@ class ProxyStartupOrderTest {
     @Test
     fun aPersistedPrimaryStartsItsRelayAndAdvertisesItAtLaunch() {
         File(app.filesDir, "prefs.json").writeText("""{"proxyRole":"primary"}""")
-        val store = ViewModelStore()
-        val vm = build(store)
+        val vm = VmHarness.build(store)
         val listening = Regex("LAN relay listening on :(\\d+)")
         try {
             VmHarness.idleUntil("the relay to listen") { vm.liveStore.value.eventLog.any { listening.containsMatchIn(it) } }
@@ -65,8 +64,5 @@ class ProxyStartupOrderTest {
         val advertised = assertNotNull(nsd.getRegisteredServiceInfo(nsd.getRegistrationListener(key)), "nothing advertised")
         assertEquals(port, advertised.port)
         assertEquals("primary", advertised.attributes["role"]?.decodeToString())
-
-        store.clear()
-        shadowOf(Looper.getMainLooper()).idle()
     }
 }
