@@ -4009,7 +4009,7 @@ impl World {
                     self.coverage.read_states += 1;
                     self.read_requested = true;
                 }
-                Command::WriteScale { data, .. } => {
+                Command::WriteScale { data } => {
                     if weight_is_tare(&data) && self.unseen {
                         self.violate(
                             Invariant::UnseenShotNeverWeighed,

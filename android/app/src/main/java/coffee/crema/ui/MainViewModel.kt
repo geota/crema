@@ -233,8 +233,7 @@ class MainViewModel @JvmOverloads constructor(
         // The link can know the DE1 pours before the core has read it.
         acceptRequest = { token -> bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
-        commandLost = { notifyUser(it) },
-        de1LinkUp = { ble.linkUp },
+        currentLinks = { OutputLinks(ble.currentLink(), scale.currentLink(), doseScale.currentLink(), grinder.currentLink()) },
         afterOutputApplied = {
             library.afterCoreOutputApplied()
             recipeRun.afterCoreOutput()
@@ -342,6 +341,7 @@ class MainViewModel @JvmOverloads constructor(
         de1Ready = { ble.state.value == De1BleManager.State.READY },
         de1Address = { ble.connectedAddress },
         writeDe1 = { target, bytes -> ble.writeCharacteristic(target, bytes) },
+        currentDe1Link = { ble.currentLink() },
         persistWarmupModel = {
             val blob = bridge.warmupModelJson()
             viewModelScope.launch {
@@ -2211,7 +2211,6 @@ class MainViewModel @JvmOverloads constructor(
             session.sweepRunner.onDropped()
             presence.linkIdleSleep(false)
             // A steam-timeout packet still queued was for this link (#847).
-            lane.de1LinkLost()
             steamMilk.onDe1Dropped()
             // The last state the DE1 reported is history once the link is
             // gone. Until the next connect's StateInfo seed read lands, the

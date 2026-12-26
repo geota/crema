@@ -64,8 +64,7 @@ class TappingBleTransport(
         }
     }
 
-    override suspend fun <T> onCurrentLink(device: BleTransport.DeviceHandle, block: suspend () -> T): T =
-        delegate.onCurrentLink(device, block)
+    override fun currentLink(device: BleTransport.DeviceHandle): coffee.crema.ble.BleLink = delegate.currentLink(device)
 
     override suspend fun disconnect(device: BleTransport.DeviceHandle) = delegate.disconnect(device)
 

@@ -261,6 +261,11 @@ class ThermometerBleManager(
     private suspend fun linkAndSubscribe(device: BleTransport.DeviceHandle, pending: Boolean) {
         val onLinkUp: () -> Unit = { _state.value = State.DISCOVERING }
         if (pending) transport.connectWhenAvailable(device, onLinkUp) else transport.connect(device, onLinkUp)
+        transport.currentLink(device).carry { subscribe(device) }
+    }
+
+    /** Linked and discovered: identify the thermometer with the core and subscribe. */
+    private suspend fun subscribe(device: BleTransport.DeviceHandle) {
         _state.value = State.DISCOVERING
 
         // The old link's streams end before the core gets a new driver, so a
@@ -302,7 +307,7 @@ class ThermometerBleManager(
         transport.enableNotifications(device, service, notify)
         bridge.thermometerSubscribed(nowMs().toULong())
         u.battery?.let { char ->
-            linkScope.launch { followBattery(linkScope, device, service, UUID.fromString(char)) }
+            linkScope.launch(transport.currentLink(device)) { followBattery(linkScope, device, service, UUID.fromString(char)) }
         }
     }
 
@@ -369,7 +374,7 @@ class ThermometerBleManager(
         leaveRecording()
         // Told even when [close] ends the scope right after.
         if (d != null) {
-            scope.launch(start = CoroutineStart.ATOMIC) {
+            scope.launch(transport.currentLink(d), CoroutineStart.ATOMIC) {
                 withContext(NonCancellable) { withTimeoutOrNull(DISCONNECT_TIMEOUT_MS) { transport.disconnect(d) } }
             }
         }
@@ -391,9 +396,10 @@ class ThermometerBleManager(
      *  supervisor reconnects. No-op when not connected. */
     suspend fun presumeDead(reason: String) {
         val d = device ?: return
+        val link = transport.linkFor(d)
         Log.w(TAG, "Thermometer link presumed dead ($reason) — forcing teardown")
         onStatus("Thermometer stopped answering — reconnecting…")
-        runCatching { transport.disconnect(d) }
+        runCatching { withContext(link) { transport.disconnect(d) } }
     }
 
     private fun feedCore(source: NotificationSource, data: ByteArray, atMs: Long) {

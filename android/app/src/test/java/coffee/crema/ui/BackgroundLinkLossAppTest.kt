@@ -248,7 +248,7 @@ class BackgroundLinkLossAppTest {
     }
 
     // A command and its link (owner, 2026-12-25): one the link was lost under
-    // is dropped, its retry too, and the person is told.
+    // is dropped, its retry too.
 
     private fun openDe1() {
         open(de1, """{"de1Address":"${de1.address}"}""")
@@ -257,12 +257,11 @@ class BackgroundLinkLossAppTest {
         requested.clear()
     }
 
-    private fun told(what: String) = vm.ui.value.userMessages.count { what in it && "lost its connection" in it }
-
     /** This DE1 names no model, so each profile upload waits for it, then
      *  fails: just after that, nothing holds a request back. */
     private fun untilNothingHoldsRequests() {
         logged.clear()
+        step(20) // the lines the app still keeps
         val failed = { logged.count { "Profile upload failed: MachineModelUnknown" in it } }
         val before = failed()
         runUntil("an upload fails", 200_000) { failed() > before }
@@ -276,7 +275,6 @@ class BackgroundLinkLossAppTest {
         runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
         run(20_000)
         assertTrue(STEAM !in requested, "$requested")
-        assertEquals(1, told("Steam"), "${vm.ui.value.userMessages}")
     }
 
     @Test fun `a steam asked for as the DE1's link drops never starts later`() {
@@ -310,14 +308,12 @@ class BackgroundLinkLossAppTest {
         runUntil("the scale is ready after the drop", 30_000) { ready() }
         run(20_000)
         assertEquals(emptyList(), taresAndTimers())
-        assertEquals(listOf(1, 1), listOf(told("Tare"), told("timer")), "${vm.ui.value.userMessages}")
         vm.tareScale()
         run(1_000)
         assertEquals(1, taresAndTimers().size, "$scaleCommands")
     }
 
-    /** A shot pours, the link drops, and Stop is pressed before it is back. */
-    private fun stopDuringADrop(meanwhile: () -> Unit) {
+    @Test fun `a stop pressed during a drop goes out if the same shot still runs`() {
         openDe1()
         setState(4, 4)
         run(2_000)
@@ -329,26 +325,40 @@ class BackgroundLinkLossAppTest {
         runUntil("the drop is noticed", 2_000) { !de1Ready() }
         vm.stopShot()
         run(500)
-        assertEquals(1, told("Stop"), "${vm.ui.value.userMessages}")
-        meanwhile()
         de1.comeBack()
         runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
-    }
-
-    @Test fun `a stop pressed during a drop goes out if the same shot still runs`() {
-        stopDuringADrop {}
         runUntil("the stop", 2_000) { !pouring }
         assertEquals(IDLE, requested.first())
     }
 
-    @Test fun `a stop pressed during a drop never stops another shot`() {
-        stopDuringADrop {
-            poured = 0.0
-            frame = 1
+    /** A link that holds: the owner's rule changes nothing sent on it. */
+    @Test fun `a direct and a background link carry the same commands at the same times`() {
+        val sent = mutableListOf<Triple<Long, String, String>>()
+        for (uuid in listOf("a002", "a006", "a00b", "a00f", "a010", "a011")) devices.launch {
+            de1.characteristic(uuid16(uuid)).writes.collect { w ->
+                sent += Triple(scheduler.currentTime, uuid, w.value.joinToString(" ") { "%02x".format(it) })
+            }
         }
-        run(3_000)
-        assertTrue(pouring)
-        assertTrue(IDLE !in requested, "$requested")
+        fun use(steamTempC: Float): List<String> {
+            runUntil("the DE1 is ready", 40_000) { de1Ready() }
+            untilNothingHoldsRequests()
+            val from = scheduler.currentTime
+            sent.clear()
+            vm.steam()
+            run(1_000)
+            setState(5, 5)
+            run(1_000)
+            vm.stopShot()
+            vm.setQcSteamTemp(steamTempC)
+            run(1_000)
+            return sent.map { (at, uuid, bytes) -> "${at - from} $uuid $bytes" }
+        }
+        open(de1, """{"de1Address":"${de1.address}"}""")
+        val direct = use(150f)
+        offAndOn(de1)
+        val background = use(140f)
+        assertEquals(listOf("0 a002 05", "2000 a002 02", "2020 a00b 00 96 0c 50 69 3c c8 5a 00"), direct)
+        assertEquals(listOf("0 a002 05", "2000 a002 02", "2020 a00b 00 8c 0c 50 69 3c c8 5a 00"), background)
     }
 
     private companion object {

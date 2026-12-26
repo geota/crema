@@ -310,7 +310,7 @@ class De1SubscriptionTest {
 
     /** A write of [bytes] as the core lane issues it: numbered now, sent when called. */
     private fun De1BleManager.issue(target: WriteTarget, bytes: ByteArray, guard: (() -> Boolean)? = null): suspend () -> Boolean {
-        val place = order.place(target, bytes.map { it.toUByte() })
+        val place = order.place(target, bytes.map { it.toUByte() }, BleLink.Always)
         return { writeCharacteristic(target, bytes, beforeWrite = guard, order = place) }
     }
 
@@ -451,17 +451,6 @@ class De1SubscriptionTest {
             }
             assertEquals(listOf(new.toList(), new.toList()), t.settingsWrites.toList())
         } finally { m.close() }
-    }
-
-    /** #1148 review 2: the transport's handle lives on over a reconnect, so a
-     *  retry would reach the next link. */
-    @Test
-    fun `a setting write's retry is dropped once its link has gone`() {
-        val status = CopyOnWriteArrayList<String>()
-        val (written, t) = failedWrite(WriteTarget.De1ShotSettings, status) { _, _ -> order.linkLost() }
-        assertFalse(written)
-        assertEquals(listOf(old.toList()), t.settingsWrites.toList())
-        assertTrue(status.any { "retry dropped — its connection ended" in it }, "$status")
     }
 
     /** #1143: both wait for the link, the newer one first. The older one is

@@ -7,6 +7,7 @@ import coffee.crema.ble.SimulatedDevice.Companion.WRITE
 import coffee.crema.ble.SimulatedDevice.Companion.uuid16
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Delay
@@ -24,6 +25,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Test
@@ -31,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import java.util.UUID
@@ -72,20 +75,23 @@ open class BackgroundLinkLossTest {
 
     @After fun tearDown() = SimulatedDevice.reset()
 
-    /** Runs like [next], but keeps what is dispatched while [hold]ing: the
-     *  other threads' turn comes only at [release]. */
+    /** Runs like [next], but keeps what is dispatched while [hold]ing, of
+     *  [only] that name if given: its threads' turn comes only at [release]. */
     @OptIn(InternalCoroutinesApi::class)
     private class Gate(private val next: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (next as Delay) {
         private var held: MutableList<Pair<CoroutineContext, Runnable>>? = null
+        private var only: String? = null
 
-        fun hold() {
+        fun hold(only: String? = null) {
             held = mutableListOf()
+            this.only = only
         }
 
         fun release() = held.orEmpty().also { held = null }.forEach { (context, block) -> next.dispatch(context, block) }
 
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            held?.add(context to block) ?: next.dispatch(context, block)
+            held?.takeIf { only == null || context[CoroutineName]?.name == only }?.add(context to block)
+                ?: next.dispatch(context, block)
         }
     }
 
@@ -181,6 +187,36 @@ open class BackgroundLinkLossTest {
         assertEquals(1, states.count { it == ConnState.FAILED })
     }
 
+    @Test fun `a link its connect saw up before its watch did, then lost, fails that connect`() = link {
+        radio.hold(only = "link watch")
+        val up = CompletableDeferred<Unit>()
+        val connect = async { runCatching { linkUp { up.complete(Unit) } } }
+        up.await()
+        assertTrue(ConnState.CONNECTED !in states, "the watch came first: $states")
+        device.spec.simulateDisconnection()
+        delay(50)
+        radio.release()
+        assertIs<BleLinkException>(withTimeout(10_000) { connect.await() }.exceptionOrNull())
+        delay(10_000)
+        assertEquals(ConnState.FAILED, states.last())
+        assertEquals(1, states.count { it == ConnState.FAILED }, "$states")
+        assertFalse(device.spec.isConnected)
+    }
+
+    @Test fun `a disconnect after the close neither closes again nor delays the next connect`() = link {
+        background()
+        device.spec.simulateDisconnection()
+        delay(5_000)
+        val at = testScheduler.currentTime
+        transport.disconnect(handle)
+        assertEquals(at, testScheduler.currentTime)
+        assertEquals(listOf(ConnState.FAILED, ConnState.DISCONNECTED), states)
+        val up = CompletableDeferred<Long>()
+        val connect = launch { linkUp { up.complete(testScheduler.currentTime) } }
+        assertTrue(up.await() - at < 1_000, "the release gap began again")
+        connect.join()
+    }
+
     @Test fun `our own disconnect is not a loss`() = link {
         background()
         transport.disconnect(handle)
@@ -200,8 +236,7 @@ open class BackgroundLinkLossTest {
                 delay(30_000)
                 assertEquals(said, states, "after $after ms, said later")
                 // Lost first, then let go: the second is the answer to our own call.
-                assertTrue(ends() == 1 || said.indexOf(ConnState.FAILED) in 0 until said.indexOf(ConnState.DISCONNECTING), "after $after ms: $said")
-                assertEquals(ConnState.DISCONNECTED, states.last())
+                assertTrue(said in listOf(listOf(ConnState.DISCONNECTING, ConnState.DISCONNECTED), listOf(ConnState.FAILED, ConnState.DISCONNECTED)), "after $after ms: $said")
             }
         }
     }
@@ -229,23 +264,19 @@ open class BackgroundLinkLossTest {
         }
     }
 
-    @Test fun `a connect while the loss is being closed keeps its new link or fails, and never both`() {
-        var kept = 0
+    @Test fun `a connect while the loss is being closed waits for that and keeps its new link`() {
         for (after in listOf(0L, 1, 5, 20, 50)) link {
             background()
             device.spec.simulateDisconnection()
             delay(after)
-            val connect = runCatching { withTimeout(30_000) { linkUp() } }
-            assertEquals(1, ends(), "after $after ms: $states")
+            withTimeout(30_000) { linkUp() }
+            // At 0 the new connect takes the link over before its loss is heard.
+            val end = if (after == 0L) ConnState.DISCONNECTED else ConnState.FAILED
+            assertEquals(listOf(end, ConnState.CONNECTING, ConnState.CONNECTED), states, "after $after ms")
             delay(30_000)
-            val up = transport.connectionState(handle).value == ConnState.CONNECTED
-            assertEquals(connect.isSuccess, up, "after $after ms: $states")
-            if (up) {
-                send(1)
-                kept++
-            }
+            assertEquals(3, states.size, "after $after ms: $states")
+            send(1)
         }
-        assertTrue(kept >= 4, "kept $kept")
     }
 
     /** The next link's drop is noticed: it isn't an old one left unwatched. */
@@ -339,25 +370,41 @@ open class BackgroundLinkLossTest {
 
     @Test fun `what began on a link never reaches the next one, however late it writes`() = link {
         countWrites()
+        assertFailsWith<LinkEndedException> { send(1) } // no link yet: it doesn't wait for one
+        val early = transport.currentLink(handle)
         linkUp()
+        assertFailsWith<LinkEndedException> { withContext(early) { send(1) } }
         states.clear()
+        val first = transport.currentLink(handle)
         val turn = CompletableDeferred<Unit>()
-        val late = async(start = CoroutineStart.UNDISPATCHED) {
+        val late = async(first, CoroutineStart.UNDISPATCHED) {
             runCatching {
-                transport.onCurrentLink(handle) {
-                    turn.await()
-                    send(2)
-                }
+                turn.await()
+                send(2)
             }
         }
+        val subscribe = transport.observe(handle, device.service, data)
         device.spec.simulateDisconnection()
         while (ConnState.FAILED !in states) delay(1)
-        assertFailsWith<LinkEndedException> { transport.onCurrentLink(handle) { send(5) } }
         linkUp()
         turn.complete(Unit)
-        assertFalse(assertIs<LinkEndedException>(late.await().exceptionOrNull()).mayHaveArrived)
-        transport.onCurrentLink(handle) { send(3) }
+        assertIs<LinkEndedException>(late.await().exceptionOrNull())
+        assertFailsWith<LinkEndedException> { subscribe.first() }
+        send(3)
         assertEquals(listOf<Byte>(3), received)
+    }
+
+    @Test fun `a disconnect meant for one link leaves the next one up`() = link {
+        background()
+        val first = transport.currentLink(handle)
+        device.spec.simulateDisconnection()
+        while (ConnState.FAILED !in states) delay(1)
+        linkUp()
+        states.clear()
+        withContext(first) { transport.disconnect(handle) }
+        delay(10_000)
+        assertEquals(emptyList(), states)
+        send(1)
     }
 
     @Test fun `an old link's late loss doesn't touch its replacement`() = link {
@@ -420,6 +467,10 @@ open class BackgroundLinkLossTest {
         repeat(4) { cycle() }
         assertEquals(after1, jobs())
         assertFalse(device.spec.isConnected)
+        // Each link was closed by one disconnect (it follows this line).
+        val closed = ShadowLog.getLogsForTag("NordicBleTransport").mapNotNull { Regex("link (\\d+) ended").find(it.msg)?.groupValues?.get(1)?.toInt() }
+        assertTrue(closed.size >= 20, "$closed")
+        assertEquals(closed.distinct(), closed)
     }
 
     @Test open fun `an absent device is no loss`() = link {

@@ -9,6 +9,7 @@ import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
@@ -52,7 +53,6 @@ import no.nordicsemi.kotlin.ble.client.android.Peripheral
 import no.nordicsemi.kotlin.ble.client.android.ScanMode
 import no.nordicsemi.kotlin.ble.client.android.ScanResult
 import no.nordicsemi.kotlin.ble.client.android.native
-import no.nordicsemi.kotlin.ble.client.exception.InvalidAttributeException
 import no.nordicsemi.kotlin.ble.core.CharacteristicProperty
 import no.nordicsemi.kotlin.ble.core.ConnectionState
 import no.nordicsemi.kotlin.ble.core.Manager
@@ -61,8 +61,6 @@ import no.nordicsemi.kotlin.ble.environment.android.NativeAndroidEnvironment
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
@@ -167,15 +165,18 @@ class NordicBleTransport(context: Context) : BleTransport {
      * but what waited on it went out on the next link: a Start the person
      * had given up on, or a tare once the cup was full.
      */
-    private class Link(val number: Int, val peripheral: Peripheral) {
+    private class Link(val number: Int, val handle: NordicDeviceHandle, val peripheral: Peripheral) : BleLink() {
         /** It has been up: only then can it be lost. */
         @Volatile var up = false
 
         /** Mirrors [Peripheral.state] into [states] while this link is current. */
         @Volatile var mirror: Job? = null
 
+        /** Set by the record as it lets go of the link. */
+        @Volatile override var ended = false
+
         /** Completed once, as the link ends: what waits on it ends. */
-        val ended = CompletableDeferred<LinkEnd>()
+        val over = CompletableDeferred<LinkEnd>()
     }
 
     /**
@@ -192,12 +193,6 @@ class NordicBleTransport(context: Context) : BleTransport {
         @get:Synchronized var closing: Job? = null
             private set
 
-        /** A link ended and no later one is ready yet. Meanwhile reads,
-         *  writes and subscribes fail instead of waiting for that later link:
-         *  they were meant for the ended one, a manager's retry of a stop
-         *  included. */
-        private var barred = false
-
         /** [link] is the device's link now. False while an earlier one must
          *  still end or close. */
         @Synchronized fun take(link: Link): Boolean {
@@ -213,21 +208,8 @@ class NordicBleTransport(context: Context) : BleTransport {
             if (current !== link) return false
             current = null
             closing = close
-            barred = true
+            link.ended = true
             return true
-        }
-
-        /** [link]'s services are discovered. False if it has ended. */
-        @Synchronized fun ready(link: Link): Boolean {
-            if (current !== link) return false
-            barred = false
-            return true
-        }
-
-        /** The link an operation starting now is for; null before the first. */
-        @Synchronized fun admit(): Link? {
-            if (barred) throw LinkEndedException("no link: the last one ended")
-            return current
         }
 
         /** Report [value] for [link], or for no link at all if null; nothing
@@ -293,7 +275,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             "${handle.address} is advertising while believed connected and has been " +
                 "quiet ≥${ADVERT_QUIET_MS / 1000}s — presuming a dead link, forcing teardown",
         )
-        scope.launch { runCatching { disconnect(handle) } }
+        scope.launch(currentLink(handle)) { runCatching { disconnect(handle) } }
     }
 
     /** What the [linkScheduler] asks of the shared scan: paused, and fast. */
@@ -469,7 +451,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         linkScheduler.lastSighting(handle.address)?.let { peripherals[handle] = it }
         val peripheral = peripherals[handle]
             ?: error("connect() for an unknown device handle ${handle.address}")
-        val link = Link(linkNumbers.incrementAndGet(), peripheral)
+        val link = Link(linkNumbers.incrementAndGet(), handle, peripheral)
         take(handle, link, releaseGap = true)
         val role = currentCoroutineContext()[AdmittedLink]?.role
         // Direct connection; Nordic applies its own connect timeout + retries
@@ -537,7 +519,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             ?: peripherals[handle]
             ?: error("connectWhenAvailable() could not resolve ${handle.address}")
         peripherals[handle] = peripheral
-        val link = Link(linkNumbers.incrementAndGet(), peripheral)
+        val link = Link(linkNumbers.incrementAndGet(), handle, peripheral)
         take(handle, link, releaseGap = false)
         try {
             centralManager.connect(
@@ -552,7 +534,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             // A link lost as it came up is closed, and never gets there.
             val linked = peripheral.state
                 .dropWhile { it !is ConnectionState.Connecting && it !is ConnectionState.Connected }
-            val end = merge(linked, link.ended::await.asFlow())
+            val end = merge(linked, link.over::await.asFlow())
                 .first {
                     it is LinkEnd || it is ConnectionState.Connected ||
                         (it is ConnectionState.Disconnected && it.toConnState() == BleTransport.ConnState.FAILED)
@@ -605,7 +587,7 @@ class NordicBleTransport(context: Context) : BleTransport {
      * Connecting → Connected can be skipped.
      */
     private fun watch(handle: NordicDeviceHandle, record: LinkRecord, link: Link): Job =
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        scope.launch(CoroutineName("link watch"), CoroutineStart.UNDISPATCHED) {
             launch(start = CoroutineStart.UNDISPATCHED) {
                 link.peripheral.disconnections.collect { if (link.up) retire(handle, link, LinkEnd.LOST) }
             }
@@ -641,68 +623,50 @@ class NordicBleTransport(context: Context) : BleTransport {
         }
         Log.i(TAG, "${handle.address}: link ${link.number} ended ($end); closing it")
         link.mirror?.cancel()
-        link.ended.complete(end)
+        link.over.complete(end)
         close.start()
         return close
     }
 
-    /** The [link] that was current as an [onCurrentLink] block began. */
-    private class OnLink(val link: Link) : AbstractCoroutineContextElement(OnLink) {
-        companion object Key : CoroutineContext.Key<OnLink>
-    }
+    /** The device's link, once it is up: a connect still waiting for the
+     *  device (for hours, in the background) is none. */
+    override fun currentLink(device: BleTransport.DeviceHandle): BleLink =
+        records[device as? NordicDeviceHandle ?: return BleLink.None]?.current?.takeIf { it.up } ?: BleLink.None
 
-    override suspend fun <T> onCurrentLink(device: BleTransport.DeviceHandle, block: suspend () -> T): T {
-        val link = record(device as NordicDeviceHandle).admit() ?: return block()
-        return withContext(OnLink(link)) { block() }
-    }
+    /** The link the caller's operation on [device] is for ([onLink]). */
+    private suspend fun linkFor(device: BleTransport.DeviceHandle): Link =
+        ownLink(device, currentCoroutineContext()[BleLink] ?: currentLink(device))
+
+    private fun ownLink(device: BleTransport.DeviceHandle, link: BleLink): Link =
+        (link as? Link)?.takeIf { !it.ended && it.handle == device }
+            ?: throw LinkEndedException("${device.address}: its connection ended")
 
     /**
-     * Run [op] on [characteristic] once the services are discovered, on the
-     * link this is for: the caller's ([onCurrentLink]), else the current one.
-     * If that link ends meanwhile, or had ended already, this throws
-     * [LinkEndedException]: neither Android's own reconnect nor the managers'
-     * next link may get what was meant for it.
+     * Run [op] on [characteristic] once [link]'s services are discovered. If
+     * the link ends first, this throws [LinkEndedException]: neither Android's
+     * own reconnect nor the managers' next link may get what was meant for it.
+     * [op] itself runs on this link's GATT client, closed with it.
      */
     private suspend fun <T> onCharacteristic(
-        device: BleTransport.DeviceHandle,
+        link: Link,
         service: UUID,
         characteristic: UUID,
-        caller: String,
         op: suspend (RemoteCharacteristic) -> T,
     ): T {
-        val handle = device as NordicDeviceHandle
-        val peripheral = peripherals[handle]
-            ?: error("$caller() for an unknown device handle ${handle.address}")
         val serviceUuid = service.toKotlinUuid()
         val charUuid = characteristic.toKotlinUuid()
-        val record = record(handle)
-        val link = currentCoroutineContext()[OnLink]?.link ?: record.admit()
-        val discovered = (link?.peripheral ?: peripheral).services()
-            .mapNotNull { (it as? RemoteServices.Discovered)?.services }
-        val services = if (link == null) {
-            discovered.first()
-        } else {
-            merge(discovered, link.ended::await.asFlow().map { null }).first()
-        }
-        if (services == null || (link != null && record.current !== link)) {
-            throw LinkEndedException("${handle.address} lost its link before the $caller")
-        }
+        val services = merge(
+            link.peripheral.services().mapNotNull { (it as? RemoteServices.Discovered)?.services },
+            link.over::await.asFlow().map { null },
+        ).first()
+        // The same peripheral may already serve the next link.
+        if (services == null || link.ended) throw LinkEndedException("${link.handle.address}: its connection ended")
         val remote = services
             .firstOrNull { it.uuid == serviceUuid }
             ?.characteristics
             ?.firstOrNull { it.uuid == charUuid }
             ?: error("Characteristic $characteristic not found in service $service")
-        try {
-            return op(remote)
-        } catch (c: CancellationException) {
-            throw c
-        } catch (e: Exception) {
-            // Its characteristic is gone: the services changed, or the link
-            // dropped and the watch is about to hear of it.
-            if (link != null && e is InvalidAttributeException) withTimeoutOrNull(LINK_END_NOTICE_MS) { link.ended.await() }
-            if (link == null || record.current === link) throw e
-            throw LinkEndedException("${handle.address} lost its link during the $caller", mayHaveArrived = true, e)
-        }
+        return op(remote)
     }
 
     /**
@@ -721,7 +685,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             merge(
                 peripheral.services().filter { it is RemoteServices.Discovered || it is RemoteServices.Failed },
                 peripheral.state.filter { it is ConnectionState.Disconnected },
-                link.ended::await.asFlow(),
+                link.over::await.asFlow(),
             ).first()
         }
         if (outcome !is RemoteServices) {
@@ -738,7 +702,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         when (val resolved: RemoteServices = outcome) {
             is RemoteServices.Failed -> error("Service discovery failed: ${resolved.reason}")
             is RemoteServices.Discovered -> {
-                if (!record(handle).ready(link)) throw BleLinkException("${handle.address} dropped during service discovery")
+                if (link.ended) throw BleLinkException("${handle.address} dropped during service discovery")
                 // Capture the discovered service UUIDs for scale identification
                 // (a distinctive service names the codec when the advertised
                 // name can't — Acaia generation, rebrand, mixed-case).
@@ -802,8 +766,7 @@ class NordicBleTransport(context: Context) : BleTransport {
     }
 
     override suspend fun requestConnectionPriority(device: BleTransport.DeviceHandle, high: Boolean) {
-        val handle = device as NordicDeviceHandle
-        val peripheral = peripherals[handle] ?: return
+        val peripheral = runCatching { linkFor(device) }.getOrNull()?.peripheral ?: return
         val priority = if (high) ConnectionPriority.HIGH else ConnectionPriority.BALANCED
         // Best-effort: the request can be refused (stack policy) or the
         // parameter-change event can simply never arrive (many stacks don't
@@ -811,23 +774,22 @@ class NordicBleTransport(context: Context) : BleTransport {
         runCatching {
             withTimeout(5_000) { peripheral.requestConnectionPriority(priority) }
         }.onSuccess {
-            Log.i(TAG, "Connection priority $priority accepted for ${handle.address}: $it")
+            Log.i(TAG, "Connection priority $priority accepted for ${device.address}: $it")
         }.onFailure {
-            Log.i(TAG, "Connection priority $priority not applied for ${handle.address}: ${it.message}")
+            Log.i(TAG, "Connection priority $priority not applied for ${device.address}: ${it.message}")
         }
     }
 
     override suspend fun requestLargeMtu(device: BleTransport.DeviceHandle): Int? {
-        val handle = device as NordicDeviceHandle
-        val peripheral = peripherals[handle] ?: return null
+        val peripheral = runCatching { linkFor(device) }.getOrNull()?.peripheral ?: return null
         // Nordic's public MTU call asks for the highest (517), like decaid.
         return runCatching {
             withTimeout(5_000) { peripheral.requestHighestValueLength() }
             peripheral.mtu.value
         }.onSuccess {
-            Log.i(TAG, "MTU for ${handle.address}: $it")
+            Log.i(TAG, "MTU for ${device.address}: $it")
         }.onFailure {
-            Log.i(TAG, "MTU request not applied for ${handle.address}: ${it.message}")
+            Log.i(TAG, "MTU request not applied for ${device.address}: ${it.message}")
         }.getOrNull()
     }
 
@@ -838,7 +800,7 @@ class NordicBleTransport(context: Context) : BleTransport {
     ) {
         // Awaits the CCCD write on Nordic's GATT queue; a no-op once the
         // running subscribe() collection has turned notifications on.
-        onCharacteristic(device, service, characteristic, "enableNotifications") { it.setNotifying(true) }
+        onCharacteristic(linkFor(device), service, characteristic) { it.setNotifying(true) }
     }
 
     override suspend fun rearmNotifications(
@@ -851,7 +813,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         // off first: two awaited CCCD writes, in order, on Nordic's GATT queue.
         // The running subscribe() collection survives (it only ends on a
         // service-invalidated event).
-        onCharacteristic(device, service, characteristic, "rearmNotifications") {
+        onCharacteristic(linkFor(device), service, characteristic) {
             it.setNotifying(false)
             it.setNotifying(true)
         }
@@ -859,21 +821,21 @@ class NordicBleTransport(context: Context) : BleTransport {
 
     override suspend fun disconnect(device: BleTransport.DeviceHandle) {
         val handle = device as NordicDeviceHandle
-        val peripheral = peripherals[handle] ?: return
         val record = record(handle)
+        val own = currentCoroutineContext()[BleLink]
         val link = record.current
-        if (link != null) {
-            record.report(link, BleTransport.ConnState.DISCONNECTING)
-            retire(handle, link, LinkEnd.OURS)?.join()
-            return
+        when {
+            // Asked for a link that has ended: a newer one isn't ours to close.
+            own != null && own !== link -> record.closing?.join()
+            link != null -> {
+                record.report(link, BleTransport.ConnState.DISCONNECTING)
+                retire(handle, link, LinkEnd.OURS)?.join()
+            }
+            else -> {
+                record.closing?.join()
+                record.report(null, BleTransport.ConnState.DISCONNECTED)
+            }
         }
-        record.closing?.join()
-        if (record.current != null) return // a new link meanwhile: not the one we were to close
-        states[handle]?.value = BleTransport.ConnState.DISCONNECTING
-        runCatching { peripheral.disconnect() }
-            .onFailure { Log.w(TAG, "disconnect(${handle.address}) failed", it) }
-        states[handle]?.value = BleTransport.ConnState.DISCONNECTED
-        noteReleased(handle.address)
     }
 
     /** When each address's GATT client was last let go (`elapsedRealtime()`). */
@@ -910,13 +872,15 @@ class NordicBleTransport(context: Context) : BleTransport {
         characteristic: UUID,
     ): Flow<BleTransport.Notification> {
         val handle = device as NordicDeviceHandle
+        // The link it is asked for, not the one it is first collected on.
+        val link = currentLink(device)
         // callbackFlow with an unbounded SUSPEND buffer: a lossless,
         // non-conflating, ordered stream. If the consumer is briefly slow the
         // producer back-pressures rather than dropping a sample.
         return callbackFlow {
             // Resolve the characteristic from the discovered services. connect()
             // has already awaited discovery, so Discovered is expected here.
-            val remote = onCharacteristic(device, service, characteristic, "observe") { it }
+            val remote = onCharacteristic(ownLink(device, link), service, characteristic) { it }
 
             // subscribe() is cold and returns a Flow<ByteArray>; collecting it
             // enables the CCCD. Stamp at delivery — the same elapsedRealtime()
@@ -958,7 +922,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         // drops (Skale, Decenza b0c25e3e). Otherwise keep the default write
         // type — Nordic picks it from the characteristic's declared
         // properties, matching the legacy WRITE_TYPE_DEFAULT behaviour.
-        onCharacteristic(device, service, characteristic, "write") { remote ->
+        onCharacteristic(linkFor(device), service, characteristic) { remote ->
             when (writeTypeFor(withoutResponse)) {
                 BleWriteType.DEFAULT -> remote.write(data)
                 BleWriteType.WITHOUT_RESPONSE -> remote.write(data, WriteType.WITHOUT_RESPONSE)
@@ -972,7 +936,11 @@ class NordicBleTransport(context: Context) : BleTransport {
         device: BleTransport.DeviceHandle,
         service: UUID,
         characteristic: UUID,
-    ): ByteArray = onCharacteristic(device, service, characteristic, "read") { it.read() }
+    ): ByteArray {
+        val link = linkFor(device)
+        // What an ended link answered says nothing of the device now.
+        return onCharacteristic(link, service, characteristic) { it.read() }.also { link.checkUp() }
+    }
 
     // ---- Lifecycle --------------------------------------------------------
 
@@ -986,7 +954,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         // Closing the radio under a link is not its loss, and closes its client.
         for (record in records.values) {
             val link = record.current ?: continue
-            if (record.claim(link, close = null)) link.ended.complete(LinkEnd.OURS)
+            if (record.claim(link, close = null)) link.over.complete(LinkEnd.OURS)
             link.mirror?.cancel()
         }
         runCatching { centralManager.close() }
@@ -1027,10 +995,6 @@ class NordicBleTransport(context: Context) : BleTransport {
          *  wait between them. */
         const val CONNECT_RETRIES = 2
         const val CONNECT_RETRY_DELAY_S = 1
-
-        /** How long after an operation found its characteristic gone the
-         *  transport may still hear that the link dropped. */
-        const val LINK_END_NOTICE_MS = 250L
 
         /** Least time between a device's release and its next connect. */
         const val RELEASE_GAP_MS = 1_000L

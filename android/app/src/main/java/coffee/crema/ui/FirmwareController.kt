@@ -54,6 +54,7 @@ internal class FirmwareController(
     /** The DE1 link surface for the flash: its own writes pass the exclusive
      *  gate; the gate waits for ordinary writes already on the air (audit M1). */
     private val firmwareIo = object : coffee.crema.firmware.FlashIoPort {
+        override fun link() = ble.currentLink()
         override suspend fun write(target: WriteTarget, data: ByteArray) = ble.firmwareWrite(target, data)
         override suspend fun readFwMap(): ByteArray = ble.firmwareReadFwMap()
         override suspend fun subscribeFwMap(onFrame: (ByteArray) -> Unit) = ble.firmwareSubscribeFwMap(onFrame)

@@ -120,6 +120,7 @@ internal class MachineSessionController(
     private val de1Address: () -> String?,
     /** One direct DE1 write, outside the lane (sleep-on-quit). */
     private val writeDe1: suspend (WriteTarget, ByteArray) -> Boolean,
+    private val currentDe1Link: () -> coffee.crema.ble.BleLink,
     /** Save the core's learned warm-ups (#671; device-local, not in backups). */
     private val persistWarmupModel: () -> Unit = {},
     /** Save this cup (#662; device-local, not in backups) on each `CupChanged`. */
@@ -1483,7 +1484,7 @@ internal class MachineSessionController(
             emptyList()
         }
         if (de1Address() == null) return CompletableDeferred(false)
-        return ProcessScope.main.async {
+        return ProcessScope.main.async(currentDe1Link()) {
             sendQuitWrites(
                 writes.map { cmd ->
                     suspend {

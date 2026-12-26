@@ -34,8 +34,6 @@ export function machineRequestDropText(state: MachineState, reason: MachineReque
 				: `${state} cancelled: the machine moved on (it is in ${reason.details.to})`;
 		case 'TookTooLong':
 			return `${state} cancelled: the profile is still loading — try again`;
-		case 'LinkLost':
-			return `${state} wasn't sent: the DE1 lost its connection`;
 		default:
 			return `${state} cancelled.`;
 	}

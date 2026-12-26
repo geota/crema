@@ -17,9 +17,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 
 /*
  * The Android I/O half of a DE1 firmware flash — the twin of the web's
@@ -77,6 +80,9 @@ interface FlashCorePort {
 
 /** The DE1 link surface the driver needs ([coffee.crema.ble.De1BleManager]). */
 interface FlashIoPort {
+    /** The DE1's link now: an action goes out on the one it was queued for. */
+    fun link(): CoroutineContext = EmptyCoroutineContext
+
     /** One flash write with response, allowed through the lock; throws on failure. */
     suspend fun write(target: WriteTarget, data: ByteArray)
 
@@ -142,7 +148,7 @@ internal val RUNNING_PHASES = setOf(
     FlashPhase.Verifying,
 )
 
-private data class Queued(val action: FlashAction, val gen: Int)
+private data class Queued(val action: FlashAction, val gen: Int, val link: CoroutineContext)
 
 class FirmwareFlashDriver(
     private val core: FlashCorePort,
@@ -343,7 +349,8 @@ class FirmwareFlashDriver(
             )
         }
         if (step.actions.isNotEmpty()) {
-            step.actions.forEach { queue.addLast(Queued(it, gen)) }
+            val link = io.link()
+            step.actions.forEach { queue.addLast(Queued(it, gen, link)) }
             if (pumpJob?.isActive != true) pumpJob = scope.launch { pump() }
         }
     }
@@ -367,7 +374,7 @@ class FirmwareFlashDriver(
         while (true) {
             val next = lock.withLock { queue.removeFirstOrNull() } ?: return
             try {
-                perform(next)
+                withContext(next.link) { perform(next) }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {

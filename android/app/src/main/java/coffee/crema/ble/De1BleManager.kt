@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,9 +108,8 @@ class De1BleManager(
     @Volatile
     private var device: BleTransport.DeviceHandle? = null
 
-    /** Whether the DE1's link is up now, by the transport's word. */
-    val linkUp: Boolean
-        get() = device?.let { transport.connectionState(it).value } == BleTransport.ConnState.CONNECTED
+    /** The link work submitted now belongs to ([BleLink]). */
+    fun currentLink(): BleLink = device?.let(transport::currentLink) ?: BleLink.None
 
     /** The connected DE1's Bluetooth address (for the Settings "BLE" row), or null. */
     val connectedAddress: String? get() = device?.address
@@ -359,7 +359,7 @@ class De1BleManager(
                 _state.value = State.DISCOVERING
                 timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.DISCOVER)
             }
-            afterLinked(device)
+            transport.currentLink(device).carry { afterLinked(device) }
         }
         // An attempt that fails or is cut off after it started (the slot's
         // cap can land mid-subscribe) closes its half-open link before the
@@ -425,7 +425,7 @@ class De1BleManager(
                 transport.admit(LinkRequest(LinkRole.DE1, device, Admission.Direct(LinkScheduler.ATTEMPT_MS)), release, linked)
             }
         }
-        seedReads(device)
+        transport.currentLink(device).carry { seedReads(device) }
     }
 
     /**
@@ -443,8 +443,10 @@ class De1BleManager(
             _state.value = State.DISCOVERING
             timeline?.mark(TIMELINE_DEVICE, ReconnectPhase.DISCOVER)
         }
-        afterLinked(device)
-        seedReads(device)
+        transport.currentLink(device).carry {
+            afterLinked(device)
+            seedReads(device)
+        }
     }
 
     /** Linked + discovered: join the recording and (re)subscribe, awaited. */
@@ -485,7 +487,7 @@ class De1BleManager(
         device = null
         reportedState = null
         if (d != null) {
-            scope.launch { transport.disconnect(d) }
+            scope.launch(transport.currentLink(d)) { transport.disconnect(d) }
         }
         sessionAddress = null
         resetCore()
@@ -590,7 +592,7 @@ class De1BleManager(
         if (subs.isEmpty()) return
         synchronized(modelLock) {
             if (modelJob?.isActive == true) return
-            modelJob = scope.launch { for (sub in subs) launch { observeForModel(d, sub) } }
+            modelJob = scope.launch(currentLink()) { for (sub in subs) launch { observeForModel(d, sub) } }
         }
     }
 
@@ -710,12 +712,15 @@ class De1BleManager(
     suspend fun readState() {
         val d = device ?: return
         if (firmwareExclusive) return
-        val bytes = laned {
-            kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
-                transport.read(d, De1Uuids.SERVICE, De1Uuids.STATE_INFO)
-            }?.also(::noteState)
+        val link = transport.linkFor(d)
+        val bytes = link.carry {
+            laned {
+                kotlinx.coroutines.withTimeoutOrNull(SEED_READ_TIMEOUT_MS) {
+                    transport.read(d, De1Uuids.SERVICE, De1Uuids.STATE_INFO)
+                }?.also(::noteState)
+            }
         } ?: error("state read timed out")
-        if (device != d) return
+        if (device != d || link.ended) return
         feedState(bytes)
     }
 
@@ -834,7 +839,11 @@ class De1BleManager(
      */
     private val gattLane = kotlinx.coroutines.sync.Mutex()
 
-    private suspend fun <T> laned(block: suspend () -> T): T = gattLane.withLock { block() }
+    private suspend fun <T> laned(block: suspend () -> T): T = gattLane.withLock {
+        // Its link may have ended while it waited.
+        currentCoroutineContext()[BleLink]?.checkUp()
+        block()
+    }
 
     /**
      * The state byte of the DE1's last StateInfo on this link, read or
@@ -906,10 +915,11 @@ class De1BleManager(
      */
     suspend fun firmwareSubscribeFwMap(onFrame: (ByteArray) -> Unit) {
         val d = device ?: error("DE1 not connected")
-        val sub = fwMap?.takeIf { it.device == d } ?: run {
+        val link = transport.linkFor(d)
+        val sub = fwMap?.takeIf { it.link === link } ?: run {
             fwMap?.cancel()
             FwMapSubscription(
-                device = d,
+                link = link,
                 scope = scope,
                 observe = { transport.observe(d, De1Uuids.SERVICE, De1Uuids.FW_MAP_REQUEST).map { it.data } },
                 rearm = { transport.rearmNotifications(d, De1Uuids.SERVICE, De1Uuids.FW_MAP_REQUEST) },
@@ -941,10 +951,8 @@ class De1BleManager(
      * lock, or a setting write's place says so: [SettingWriteOrder]); a failed, timed-out or preempted write throws
      * [De1WriteFailedException] or the transport's exception.
      *
-     * The write is for the link the DE1 has now: once that ends, waiting for
-     * its turn or its retry, it throws [LinkEndedException] and never reaches
-     * the next link. That says nothing about the next link, so it isn't
-     * counted as a failure ([onWriteFailure]).
+     * The write is for the link it was submitted on ([BleLink]). Once that
+     * ends, waiting for its turn or its retry, it throws [LinkEndedException].
      */
     suspend fun writeCharacteristic(
         target: WriteTarget,
@@ -986,10 +994,11 @@ class De1BleManager(
             return false
         }
         var sent = true
+        val link = transport.linkFor(d)
         try {
-            transport.onCurrentLink(d) { asDe1WriteFailure(
+            link.carry { asDe1WriteFailure(
                 "$target write",
-                onTimeout = { onWriteFailure(d) },
+                onTimeout = { onWriteFailure(d, link) },
                 // Dropped, not failed: deliberately NOT re-queued (see
                 // UrgentWriteGate's header) — say so where a field report
                 // can see it. Only this write was cancelled; the batch goes on.
@@ -1033,15 +1042,16 @@ class De1BleManager(
                 }
             } }
             if (!sent) return false
-            consecutiveWriteFailures = 0
+            if (!link.ended) consecutiveWriteFailures = 0
         } catch (e: De1WriteFailedException) {
             throw e // already counted (timeout) or not a failure (preempted)
         } catch (c: CancellationException) {
             throw c // the caller's scope is going away — never swallow
         } catch (e: LinkEndedException) {
+            order?.refused()
             throw e
         } catch (e: Exception) {
-            onWriteFailure(d)
+            onWriteFailure(d, link)
             throw e
         } finally {
             nonFlashWritesInFlight.decrementAndGet()
@@ -1082,13 +1092,14 @@ class De1BleManager(
     @Volatile // writes complete on any caller thread
     private var consecutiveWriteFailures = 0
 
-    private suspend fun onWriteFailure(d: BleTransport.DeviceHandle) {
+    private suspend fun onWriteFailure(d: BleTransport.DeviceHandle, link: BleLink) {
+        if (link.ended) return // it says nothing of the DE1's link now
         consecutiveWriteFailures++
         if (consecutiveWriteFailures < MAX_CONSECUTIVE_WRITE_FAILURES) return
         consecutiveWriteFailures = 0
         Log.w(TAG, "DE1 link unresponsive ($MAX_CONSECUTIVE_WRITE_FAILURES consecutive write failures) — forcing teardown")
         onStatus("DE1 link unresponsive — reconnecting…")
-        runCatching { transport.disconnect(d) }
+        runCatching { withContext(link) { transport.disconnect(d) } }
             .onFailure { Log.w(TAG, "Forced DE1 teardown failed", it) }
     }
 
@@ -1097,7 +1108,7 @@ class De1BleManager(
     private fun startLivenessLoop(device: BleTransport.DeviceHandle) {
         livenessJob?.cancel()
         lastInboundMs = SystemClock.elapsedRealtime()
-        livenessJob = scope.launch { livenessLoop(device) }
+        livenessJob = scope.launch(transport.currentLink(device)) { livenessLoop(device) }
     }
 
     private fun stopLivenessLoop() {
@@ -1168,8 +1179,7 @@ class De1BleManager(
      * A setting write, or its retry, is skipped once a newer write of that
      * setting was delivered ([SettingWriteOrder]): it would put the old
      * setting back, and the core would go on showing the new one (#848,
-     * #1143). So is one whose link is gone. Returns false for both, true once
-     * written.
+     * #1143): returns false, true once written.
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
@@ -1209,10 +1219,10 @@ class De1BleManager(
         // A firmware flash may have taken the link meanwhile (audit M1).
         if (firmwareExclusive) throw IllegalStateException("firmware update in progress — retry dropped")
         if (!inLane) {
-            afterFirstTry { write() }
+            write()
             return true
         }
-        val drop = afterFirstTry { writeInOrder() } ?: return true
+        val drop = writeInOrder() ?: return true
         onStatus("DE1 $target retry dropped — ${drop.why}")
         return false
     }
@@ -1300,7 +1310,7 @@ class De1BleManager(
  * to the latest callback.
  */
 internal class FwMapSubscription(
-    val device: BleTransport.DeviceHandle,
+    val link: BleLink,
     private val scope: CoroutineScope,
     private val observe: () -> kotlinx.coroutines.flow.Flow<ByteArray>,
     private val rearm: suspend () -> Unit,

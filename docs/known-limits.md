@@ -146,6 +146,14 @@ that issue and in #965, #1015 and #1017.
 - **Android, a wake sent just as the connection drops:** with no app open, the
   background service and its notification can stay up to ten minutes longer than
   needed. Nothing is sent to the DE1 in that time (#1352).
+- **Android, a command given as its device's connection drops** isn't sent after
+  the reconnect. So the scale's own timer can keep running or show an old time, a
+  scheduled sleep can be missed, and a shot whose automatic tare was lost isn't
+  stopped at its weight; its volume and time limits still work.
+- **Start, then Stop, then a drop before the machine reports the start:** the Stop
+  isn't sent after the reconnect. The machine's own control stops it.
+- **A Stop lost to a drop, and another pour of the same kind started meanwhile:**
+  if Crema can't tell the two apart after the reconnect, it stops the new one.
 - **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
   run late, once the tab wakes (#1393).
 

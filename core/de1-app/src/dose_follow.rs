@@ -59,7 +59,7 @@ use typeshare::typeshare;
 
 use crate::error::AppError;
 use crate::scale_buttons::{ButtonOutcome, ButtonRefusal};
-use crate::{Command, CoreOutput, CremaCore, Event, ScaleLinkDeadReason, ScaleWriteKind};
+use crate::{Command, CoreOutput, CremaCore, Event, ScaleLinkDeadReason};
 
 use de1_domain::{CupOfferContext, FlowAlgorithm, FlowEstimator, SteadyDetector};
 pub use de1_domain::{DOSE_STEADY_BAND_G, DOSE_STEADY_MIN_READINGS, DOSE_STEADY_MS};
@@ -328,10 +328,9 @@ fn tenth(g: f32) -> f32 {
 /// `out` with each cup-scale write retargeted at the dose scale.
 fn to_dose(mut out: CoreOutput) -> CoreOutput {
     for command in &mut out.commands {
-        if let Command::WriteScale { data, kind } = command {
+        if let Command::WriteScale { data } = command {
             *command = Command::WriteDoseScale {
                 data: std::mem::take(data),
-                kind: *kind,
             };
         }
     }
@@ -339,16 +338,8 @@ fn to_dose(mut out: CoreOutput) -> CoreOutput {
 }
 
 fn push_dose_writes(out: &mut CoreOutput, writes: impl IntoIterator<Item = Vec<u8>>) {
-    push_dose_writes_of(ScaleWriteKind::Other, out, writes);
-}
-
-fn push_dose_writes_of(
-    kind: ScaleWriteKind,
-    out: &mut CoreOutput,
-    writes: impl IntoIterator<Item = Vec<u8>>,
-) {
     for data in writes {
-        out.commands.push(Command::WriteDoseScale { data, kind });
+        out.commands.push(Command::WriteDoseScale { data });
     }
 }
 
@@ -444,7 +435,7 @@ impl CremaCore {
     pub fn tare_dose_scale(&mut self) -> CoreOutput {
         let mut out = CoreOutput::default();
         if let Some(scale) = &mut self.dose_scale.codec {
-            push_dose_writes_of(ScaleWriteKind::Tare, &mut out, scale.tare_writes());
+            push_dose_writes(&mut out, scale.tare_writes());
             if let Some(counter) = scale.decent_tare_counter() {
                 self.dose_scale.decent_tare_counter = counter;
             }
@@ -845,7 +836,6 @@ impl CremaCore {
                 self.dose_scale.last_unit_recovery_write = Some(now);
                 out.commands.push(Command::WriteDoseScale {
                     data: bytes.to_vec(),
-                    kind: ScaleWriteKind::Other,
                 });
             }
             if matches!(recovery, de1_scale::UnitRecovery::Drop { .. }) {

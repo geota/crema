@@ -1,5 +1,7 @@
 package coffee.crema.firmware
 
+import coffee.crema.ble.BleLink
+import coffee.crema.ble.TestLink
 import coffee.crema.core.DecentFirmwareChannel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FlashAction
@@ -14,6 +16,7 @@ import coffee.crema.core.FlashStatus
 import coffee.crema.core.FlashStep
 import coffee.crema.core.WriteTarget
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -99,11 +102,17 @@ class FirmwareFlashDriverTest {
         var maxInFlight = 0
         var frames: ((ByteArray) -> Unit)? = null
 
+        /** The DE1's link now, and the one each write was for. */
+        var link: BleLink = BleLink.Always
+        val links = mutableListOf<BleLink?>()
+        override fun link() = link
+
         /** When set, the next write waits for it (a hung GATT write). */
         var hold: CompletableDeferred<Unit>? = null
 
         override suspend fun write(target: WriteTarget, data: ByteArray) {
             attempts++
+            links += currentCoroutineContext()[BleLink]
             inFlight++
             maxInFlight = maxOf(maxInFlight, inFlight)
             hold?.let {
@@ -129,6 +138,22 @@ class FirmwareFlashDriverTest {
         FirmwareFlashDriver(core, io, backgroundScope, clock = { testScheduler.currentTime }, onStatus = { statuses += it }, keepAlive = { keep += it })
 
     private val ok = FlashShellConditions(connected = true, ready = true, guidedBrewActive = false, powerOk = true)
+
+    /** An action waiting behind a slow write stays the link's it was queued on. */
+    @Test
+    fun `each action goes out on the link it was queued for`() = runTest {
+        fun write(n: Int) = coffee.crema.core.FlashAction.Write(coffee.crema.core.FlashActionWriteInner(WriteTarget.De1MmrWrite, listOf(n.toUByte())))
+        val core = ScriptedCore(mutableMapOf("start" to ArrayDeque(listOf(FlashStep(listOf(write(1), write(2)), null)))))
+        val io = FakeIo()
+        val first = TestLink().also { io.link = it }
+        val slow = CompletableDeferred<Unit>().also { io.hold = it }
+        driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(16), ok)
+        runCurrent()
+        io.link = TestLink()
+        slow.complete(Unit)
+        advanceTimeBy(100); runCurrent()
+        assertEquals(listOf<BleLink?>(first, first), io.links)
+    }
 
     @Test
     fun writesExactlyTheBytesTheCoreEmits() = runTest {

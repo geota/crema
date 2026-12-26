@@ -1,10 +1,13 @@
 package coffee.crema.ble
 
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * Crema's own abstraction over a BLE central stack.
@@ -162,13 +165,12 @@ interface BleTransport {
     }
 
     /**
-     * Run [block] for the link [device] has now: once that link ends, every
-     * operation in it throws [LinkEndedException] rather than reach a later
-     * link, a retry or a wait for its turn included. Throws that at once when
-     * the last link has ended and no new one is ready. The default (no links
-     * of its own to tell apart: replay / LAN proxy) just runs it.
+     * The link [device] has now, or [BleLink.None] while it has none that is
+     * up. Take it where work is first handed off and run the work in it (see
+     * [BleLink]). The default is for a transport with no links to tell apart
+     * (replay / LAN proxy).
      */
-    suspend fun <T> onCurrentLink(device: DeviceHandle, block: suspend () -> T): T = block()
+    fun currentLink(device: DeviceHandle): BleLink = BleLink.Always
 
     /** Disconnect [device] and release its GATT resources. Idempotent. */
     suspend fun disconnect(device: DeviceHandle)
@@ -395,17 +397,47 @@ internal fun writeTypeFor(withoutResponse: Boolean): BleWriteType =
 open class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
 
 /**
- * The link an operation was for has ended; the operation is over and must not
- * be tried again on a later link. [mayHaveArrived]: it was already on its way,
- * so the device may have got it. No sign of a dead link: that one is gone.
+ * One connection to a device, from its link-up until it is lost or let go; the
+ * next connect makes another. The object is the identity: compare with `===`.
+ *
+ * Everything sent to a device belongs to the link it had as the work was
+ * submitted, and ends with it (owner, 2026-12-25). So the link travels as a
+ * coroutine context element: work started with `launch(link)` stays that
+ * link's through every queue, retry and wait, and the transport refuses it
+ * with [LinkEndedException] once the link has ended. It never knows what kind
+ * of command it carries. An operation outside any link is submitted as it
+ * reaches the transport.
  */
-class LinkEndedException(message: String, val mayHaveArrived: Boolean = false, cause: Throwable? = null) :
-    BleLinkException(message, cause)
+abstract class BleLink : AbstractCoroutineContextElement(BleLink) {
+    abstract val ended: Boolean
 
-/** Run a write's retry: its first try may have arrived, so if the link ends
- *  now, say so. */
-internal suspend fun <T> afterFirstTry(retry: suspend () -> T): T = try {
-    retry()
-} catch (e: LinkEndedException) {
-    throw LinkEndedException(e.message.orEmpty(), mayHaveArrived = true, e)
+    /** The device had no link: what is submitted now never waits for one. */
+    object None : BleLink() {
+        override val ended get() = true
+    }
+
+    /** For a transport with no links to tell apart. */
+    object Always : BleLink() {
+        override val ended get() = false
+    }
+
+    companion object Key : CoroutineContext.Key<BleLink>
+}
+
+/** The operation's link has ended, and nothing of it was sent. No failure of
+ *  the link the device has now, and never tried again there. */
+class LinkEndedException(message: String) : BleLinkException(message)
+
+/** The link the caller's work on [device] was submitted on, else the one it has now. */
+internal suspend fun BleTransport.linkFor(device: BleTransport.DeviceHandle): BleLink =
+    currentCoroutineContext()[BleLink] ?: currentLink(device)
+
+internal fun BleLink.checkUp() {
+    if (ended) throw LinkEndedException("its connection ended")
+}
+
+/** Run [block] on this link; throws [LinkEndedException] if it has ended. */
+internal suspend fun <T> BleLink.carry(block: suspend () -> T): T {
+    checkUp()
+    return withContext(this) { block() }
 }

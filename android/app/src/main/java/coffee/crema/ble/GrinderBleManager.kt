@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -252,6 +253,11 @@ class GrinderBleManager(
     private suspend fun linkAndSubscribe(device: BleTransport.DeviceHandle, advertisedName: String, pending: Boolean) {
         val onLinkUp: () -> Unit = { _state.value = State.DISCOVERING }
         if (pending) transport.connectWhenAvailable(device, onLinkUp) else transport.connect(device, onLinkUp)
+        transport.currentLink(device).carry { subscribe(device, advertisedName) }
+    }
+
+    /** Linked and discovered: identify the grinder with the core and subscribe. */
+    private suspend fun subscribe(device: BleTransport.DeviceHandle, advertisedName: String) {
         _state.value = State.DISCOVERING
 
         // Every connect is a new driver in the core: the grinder clears its
@@ -339,7 +345,7 @@ class GrinderBleManager(
         device = null
         uuids = null
         dropCoreGrinder()
-        if (d != null) scope.launch { transport.disconnect(d) }
+        if (d != null) scope.launch(transport.currentLink(d)) { transport.disconnect(d) }
         _state.value = State.DISCONNECTED
     }
 
@@ -353,6 +359,9 @@ class GrinderBleManager(
     fun close() {
         scope.cancel()
     }
+
+    /** The link work submitted now belongs to ([BleLink]). */
+    fun currentLink(): BleLink = device?.let(transport::currentLink) ?: BleLink.None
 
     /**
      * One `Command.WriteGrinder`: a handshake fragment. The lane sends one
@@ -392,9 +401,10 @@ class GrinderBleManager(
      *  supervisor reconnects (a fresh handshake). No-op when not connected. */
     suspend fun presumeDead(reason: String) {
         val d = device ?: return
+        val link = transport.linkFor(d)
         Log.w(TAG, "Grinder link presumed dead ($reason) — forcing teardown")
         onStatus("Grinder stopped answering — reconnecting…")
-        runCatching { transport.disconnect(d) }
+        runCatching { withContext(link) { transport.disconnect(d) } }
     }
 
     private fun feedCore(notification: BleTransport.Notification) {
