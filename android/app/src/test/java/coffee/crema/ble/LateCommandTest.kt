@@ -217,8 +217,8 @@ class LateCommandTest {
 
     @Test
     fun `a scale command is never retried on the next link`() = scale { m ->
-        lostBeforeTheRetry { assertFalse(m.writeCommand(byteArrayOf(3, 10, 1))) }
-        assertTrue(m.writeCommand(byteArrayOf(3, 10, 1)))
+        lostBeforeTheRetry { assertTrue(assertFailsWith<LinkEndedException> { m.writeCommand(byteArrayOf(3, 10, 1)) }.mayHaveArrived) }
+        m.writeCommand(byteArrayOf(3, 10, 1))
         assertEquals(1, radio.written.size)
     }
 
@@ -263,7 +263,7 @@ class LateCommandTest {
             assertEquals(0, radio.disconnects.get())
         }
         scale { m ->
-            repeat(4) { lostBeforeTheRetry { m.writeCommand(byteArrayOf(3, 10, 1)) } }
+            repeat(4) { lostBeforeTheRetry { runCatching { m.writeCommand(byteArrayOf(3, 10, 1)) } } }
             assertTrue(outputs.none { "ScaleLinkDead" in it }, "$outputs")
         }
     }
@@ -283,7 +283,10 @@ class LateCommandTest {
                 assertEquals(0, radio.disconnects.get(), "the next link stays up")
             }
             scale { m ->
-                repeat(3) { lostAtTheRadio(fails) { assertFalse(m.writeCommand(byteArrayOf(3, 10, 1))) } }
+                repeat(3) {
+                    val e = lostAtTheRadio(fails) { m.writeCommand(byteArrayOf(3, 10, 1)) }
+                    assertTrue(assertIs<LinkEndedException>(e).mayHaveArrived)
+                }
                 assertEquals(emptyList(), outputs)
             }
         }
@@ -391,7 +394,7 @@ class LateCommandTest {
         scale { m ->
             val old = m.currentLink()
             radio.newLink()
-            withContext(old) { assertFalse(m.writeCommand(byteArrayOf(3, 10, 1))) }
+            assertFalse(assertFailsWith<LinkEndedException> { withContext(old) { m.writeCommand(byteArrayOf(3, 10, 1)) } }.mayHaveArrived)
             assertEquals(emptyList(), radio.written)
         }
     }

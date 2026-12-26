@@ -4715,8 +4715,8 @@ impl CremaCore {
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();
         self.abandon_maintenance(&mut out);
-        self.abandon_shot_start(&mut out);
-        self.drop_held_request();
+        self.shot_start_lost_link(&mut out);
+        self.held_request_lost_link(&mut out);
         self.forget_steam_rinse();
         self.settle_ghc_read();
         // An upload in flight cannot finish over a dead link: fail it now so

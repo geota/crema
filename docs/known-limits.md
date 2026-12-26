@@ -189,6 +189,9 @@ that issue and in #965, #1015 and #1017.
   isn't sent after the reconnect. The machine's own control stops it.
 - **A Stop lost to a drop, and another pour of the same kind started meanwhile:**
   if Crema can't tell the two apart after the reconnect, it stops the new one.
+- **A scale setting lost to a drop:** Crema says so. For the anti-mistouch setting
+  and the auto-stop of a single mode it then still shows the new value, as the
+  scale can't be asked for those.
 - **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
   run late, once the tab wakes (#1393).
 

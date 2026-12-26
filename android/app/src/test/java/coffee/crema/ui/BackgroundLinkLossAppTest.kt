@@ -120,13 +120,28 @@ class BackgroundLinkLossAppTest {
         laneTurn = null
     }
 
+    /**
+     * Everything due now is done, on Main, the devices and the core lane, and
+     * what each gave the others. The lane is a real thread: a command it had
+     * not made yet when the clock moved went out a step late (CI, 2026-12-26).
+     */
+    private fun settle() {
+        val main = shadowOf(Looper.getMainLooper())
+        var rounds = 0
+        do {
+            check(rounds++ < 1_000) { "work due now never ends" }
+            main.idle()
+            scheduler.runCurrent()
+            if (laneTurn == null) runBlocking(lane) {}
+        } while (rounds < 2 || !main.isIdle)
+    }
+
     private fun step(ms: Long) {
+        settle() // what the test asked for since the last step
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        settle() // before the devices' clock moves too
         scheduler.advanceTimeBy(ms)
-        scheduler.runCurrent()
-        // The core lane runs on a real thread, in order: what this step gave
-        // it is done before the clock moves on.
-        if (laneTurn == null) runBlocking(lane) {}
+        settle()
         val log = VmHarness.log(vm) // the newest first
         val new = log.indices.firstOrNull { n -> lastLog.isNotEmpty() && log.drop(n) == lastLog.take(log.size - n) } ?: log.size
         logged += log.take(new).asReversed()
@@ -311,6 +326,9 @@ class BackgroundLinkLossAppTest {
         runUntil("an upload fails", 200_000) { failed() > before }
     }
 
+    /** What the person was told is lost. */
+    private fun told() = vm.ui.value.userMessages.filter { "lost its connection" in it }
+
     private fun steamAsTheLinkDrops() {
         de1.leave()
         vm.steam()
@@ -319,6 +337,7 @@ class BackgroundLinkLossAppTest {
         runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
         run(20_000)
         assertTrue(STEAM !in requested, "$requested")
+        assertEquals(1, vm.ui.value.userMessages.count { "Steam" in it }, "${vm.ui.value.userMessages}")
     }
 
     @Test fun `a steam asked for as the DE1's link drops never starts later`() {
@@ -364,6 +383,7 @@ class BackgroundLinkLossAppTest {
         releaseLane()
         run(25_000)
         assertTrue(ESPRESSO !in requested, "$requested")
+        assertEquals(1, told().count { "the shot wasn\u2019t sent" in it }, "${vm.ui.value.userMessages}")
         vm.startShot()
         run(1_000)
         assertTrue(ESPRESSO in requested, "$requested; ${logged.takeLast(20)}")
@@ -385,6 +405,7 @@ class BackgroundLinkLossAppTest {
         runUntil("the scale is ready after the drop", 30_000) { ready() }
         run(20_000)
         assertEquals(emptyList(), taresAndTimers())
+        assertEquals(listOf(1, 1), listOf("he tare", "he timer start").map { what -> told().count { what in it } }, "${vm.ui.value.userMessages}")
         vm.tareScale()
         run(1_000)
         assertEquals(1, taresAndTimers().size, "$scaleCommands")
@@ -402,6 +423,7 @@ class BackgroundLinkLossAppTest {
         runUntil("the drop is noticed", 2_000) { !de1Ready() }
         vm.stopShot()
         run(500)
+        assertEquals(1, told().count { "Stop" in it && "on the machine" in it }, "${vm.ui.value.userMessages}")
         de1.comeBack()
         runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
         runUntil("the stop", 2_000) { !pouring }
