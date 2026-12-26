@@ -3863,6 +3863,36 @@ pub fn edit_bag_grind_settings_json(
     )
 }
 
+/// What the person is told of a lost command, or `undefined` for nothing. See
+/// `de1_app::lost_command_text`.
+#[wasm_bindgen(js_name = lostCommandText)]
+#[must_use]
+pub fn lost_command_text(
+    device: &str,
+    what: &str,
+    sent: u32,
+    unsent: u32,
+    unsure: u32,
+    link_lost: bool,
+    stop: bool,
+) -> Option<String> {
+    let writes = de1_app::LostWrites {
+        sent,
+        unsent,
+        unsure,
+        link_lost,
+    };
+    de1_app::lost_command_text(device, what, writes, stop)
+}
+
+/// What a lost machine-state request is called there, by its state byte, or
+/// `undefined` if it isn't told of. See `de1_app::lost_request_name`.
+#[wasm_bindgen(js_name = lostRequestName)]
+#[must_use]
+pub fn lost_request_name(state: u8, asked: bool) -> Option<String> {
+    de1_app::lost_request_name(state, asked).map(str::to_owned)
+}
+
 /// A grinder's advertised name as a log or the screen may show it: the
 /// model prefix only. See `de1_app::grinder_shown_name`.
 #[wasm_bindgen(js_name = grinderShownName)]

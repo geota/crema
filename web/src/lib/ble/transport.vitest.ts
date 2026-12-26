@@ -707,7 +707,7 @@ describe('BleDevice GATT time limits', () => {
 		const disconnects = t.gatt.disconnect.mock.calls.length;
 		failConnect(new GattTimeoutError('late connect timeout'));
 		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.connectMs);
-		expect(await hung).toEqual(new Error('Device was disconnected'));
+		expect(await hung).toMatchObject({ message: 'Device was disconnected' });
 		expect(t.gatt.disconnect.mock.calls.length).toBe(disconnects);
 		expect(t.gatt.connected).toBe(true);
 		expect(next.connectionState).toBe('connected');
@@ -733,7 +733,7 @@ describe('BleDevice GATT time limits', () => {
 		const disconnects = t.gatt.disconnect.mock.calls.length;
 		failDiscovery(new GattTimeoutError('late service discovery timeout'));
 		await vi.advanceTimersByTimeAsync(GATT_TIMEOUTS.operationMs);
-		expect(await hung).toEqual(new Error('Device was disconnected'));
+		expect(await hung).toMatchObject({ message: 'Device was disconnected' });
 		expect(t.gatt.disconnect.mock.calls.length).toBe(disconnects);
 		expect(t.gatt.connected).toBe(true);
 		expect(next.connectionState).toBe('connected');
@@ -826,7 +826,10 @@ describe('BleDevice: an operation ends with the link it was asked for on', () =>
 		t.drop();
 		t.finish();
 		await reconnect(t);
-		for (const result of await Promise.all(waiting)) expect(result).toBeInstanceOf(LinkEndedError);
+		for (const result of await Promise.all(waiting)) {
+			expect(result).toBeInstanceOf(LinkEndedError);
+			expect(result).toMatchObject({ mayHaveArrived: false });
+		}
 		expect(events).toEqual(['settled false']);
 		expect(bytes(t)).toEqual([1]);
 
@@ -878,7 +881,7 @@ describe('BleDevice: an operation ends with the link it was asked for on', () =>
 		t.drop();
 		t.gatt.connected = true; // the browser shares one server: the next link is up
 		found();
-		expect(await write).toBeInstanceOf(LinkEndedError);
+		expect(await write).toMatchObject({ name: 'LinkEndedError', mayHaveArrived: false });
 		expect(guard).not.toHaveBeenCalled();
 		expect(bytes(t)).toEqual([]);
 		t.ble.disconnect();
@@ -917,6 +920,7 @@ describe('BleDevice: an operation ends with the link it was asked for on', () =>
 		t.drop();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(heard.mock.calls).toEqual([[expect.any(LinkEndedError)]]);
+		expect(heard.mock.calls[0][0].mayHaveArrived, 'the browser had it').toBe(!what.startsWith('a subs') && !what.startsWith('an opt'));
 		await reconnect(t); // though the old link's operation still hangs
 		// A subscription that didn't come up on its link isn't replayed.
 		expect(t.characteristic.startNotifications).not.toHaveBeenCalled();
@@ -944,6 +948,26 @@ describe('BleDevice: an operation ends with the link it was asked for on', () =>
 		await vi.advanceTimersByTimeAsync(0);
 		expect(await write).toBeInstanceOf(LinkEndedError);
 		expect(settled.mock.calls).toEqual([[false]]);
+		t.ble.disconnect();
+	});
+
+	it("a write the browser refuses for a drop it hasn't told of ends with the link, one it refuses on a live link doesn't", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		const refuse = (connected: boolean) =>
+			t.characteristic.writeValueWithResponse.mockImplementationOnce(async () => {
+				t.gatt.connected = connected;
+				throw new Error('refused');
+			});
+		refuse(true);
+		expect(await outcome(t.ble.write('a000', 'a00d', new Uint8Array([1])))).not.toBeInstanceOf(LinkEndedError);
+		refuse(false);
+		expect(await outcome(t.ble.write('a000', 'a00d', new Uint8Array([1])))).toMatchObject({
+			name: 'LinkEndedError',
+			message: 'refused',
+			mayHaveArrived: true
+		});
 		t.ble.disconnect();
 	});
 
