@@ -6,7 +6,6 @@
  * it in the recipe editor.
  */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 vi.mock('#lib/shell/phone.svelte.js', () => ({ phoneLayout: { current: false } }));
 
 import '#lib/testing/dom-stubs.js';

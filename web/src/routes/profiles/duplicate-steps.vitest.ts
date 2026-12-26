@@ -1,6 +1,5 @@
 /** Duplicate on a recipe only the step editor shows (#601): a copy of its own, opened for editing. */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 
 import '#lib/testing/dom-stubs.js';
 import { afterEach, expect, it } from 'vitest';

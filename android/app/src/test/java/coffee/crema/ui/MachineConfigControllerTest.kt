@@ -68,6 +68,7 @@ class MachineConfigControllerTest {
     private val controller = MachineConfigController(
         lane = CoreLane(
             scope = scope,
+            currentLinks = { testLinks() },
             json = coreJson,
             log = { logs += it },
             writeDe1 = { _, _, _, _, _, _ -> true },

@@ -8,8 +8,7 @@
  * or with no such marker from the durable records in OPFS the history boot
  * would find stage 2 from too (#1059):
  *
- * - **ordinary**: admission is taken at load, as before. Always, while the
- *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
+ * - **ordinary**: admission is taken at load.
  * - **recipes**: none is taken at load. The recipe boot runs under its own
  *   lock. If the history doesn't open in time, the app starts without recipes
  *   and is admitted then (`takeOrdinaryAdmission`).
@@ -19,7 +18,7 @@ import { findHistory, opfsRecords, type RecordReader } from '#lib/history-db/aut
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
-import { RECIPE_BOOT_ENABLED, withinHistoryWait } from './app-boot.svelte.js';
+import { withinHistoryWait } from './app-boot.svelte.js';
 
 export type BootAdmission = 'recipes' | 'ordinary';
 
@@ -28,14 +27,12 @@ export interface BootAdmissionDeps {
 	/** The durable records in OPFS, read only when the marker doesn't say `done`. */
 	records: RecordReader | null;
 	staged: boolean;
-	/** The recipe boot's build switch ([RECIPE_BOOT_ENABLED]): off, every page is ordinary. */
-	enabled: boolean;
 }
 
 function defaultDeps(): BootAdmissionDeps {
 	let storage: MarkerStorage | null = null;
 	try { storage = globalThis.localStorage ?? null; } catch { storage = null; }
-	return { storage, records: opfsRecords(), staged: stagedBootActive(), enabled: RECIPE_BOOT_ENABLED };
+	return { storage, records: opfsRecords(), staged: stagedBootActive() };
 }
 
 /**
@@ -49,7 +46,7 @@ function defaultDeps(): BootAdmissionDeps {
  * window with no private file system boots stage 1, so it predicts ordinary.
  */
 export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Promise<BootAdmission> {
-	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
+	if (!deps.staged || !deps.storage) return 'ordinary';
 	if (readMarker(deps.storage)?.state === 'done') return 'recipes';
 	const { kind } = await withinHistoryWait(findHistory(deps.storage, deps.records), { kind: 'late' as const });
 	return kind === 'none' || kind === 'noFiles' ? 'ordinary' : 'recipes';

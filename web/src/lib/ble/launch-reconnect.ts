@@ -230,7 +230,7 @@ export class LaunchReconnect {
 		this.#pending[kind] = null;
 	}
 
-	/** Whether a launch wait is pending for `kind` (tests). */
+	/** Whether a launch wait is pending for `kind`. */
 	isPending(kind: DeviceKind): boolean {
 		return this.#pending[kind] !== null;
 	}

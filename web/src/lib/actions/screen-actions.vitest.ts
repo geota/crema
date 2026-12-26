@@ -8,7 +8,6 @@
  * the others, or why it isn't.
  */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 const layout = vi.hoisted(() => ({ current: false }));
 vi.mock('#lib/shell/phone.svelte.js', () => ({ phoneLayout: layout }));
 // Signed in to Visualizer, so nothing is held back for want of an account.

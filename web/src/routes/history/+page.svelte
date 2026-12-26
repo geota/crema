@@ -152,7 +152,6 @@
 	import HiddenByFiltersNote from '#lib/components/history/HiddenByFiltersNote.svelte';
 	import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 	import { COFFEE_FILTER_PREFIX as COFFEE_PREFIX } from '#lib/history/search.js';
-	import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import SaveAsRecipeSheet from '#lib/components/recipes/SaveAsRecipeSheet.svelte';
 	import UpdateRecipeSheet from '#lib/components/recipes/UpdateRecipeSheet.svelte';
 	import { mintRecipeId, recipeFromPlan, runShotIds, saveAsRecipePlan, type RecipeDocJson, type RunRecordJson, type SaveSource } from '#lib/brew/recipe-doc.js';
@@ -1372,7 +1371,7 @@
 	/** Moves when anything in the history changed: the run is read again. */
 	let historyChanges = $state(0);
 	$effect(() => db?.onChange(() => historyChanges++));
-	const selectedRunId = $derived(RECIPE_BOOT_ENABLED ? (selected?.run?.runId ?? null) : null);
+	const selectedRunId = $derived(selected?.run?.runId ?? null);
 	$effect(() => {
 		const runId = selectedRunId;
 		if (!runId) return;
@@ -1393,7 +1392,7 @@
 	/** A guided brew from before recipes (§4.5): its stage marks, once read. */
 	let legacyRow = $state.raw<StoredShot | null>(null);
 	const legacyId = $derived(
-		RECIPE_BOOT_ENABLED && selected && !selected.run && selected.recipeName?.trim() ? selected.id : null
+		selected && !selected.run && selected.recipeName?.trim() ? selected.id : null
 	);
 	$effect(() => {
 		const id = legacyId;
@@ -1822,21 +1821,19 @@
 	const runRange = $derived(runRowsRange(listRange.start, listRange.end, listedItems.count));
 	const runRowsFrom = $derived(runRange.start);
 	const runRowsTo = $derived(runRange.end);
-	const runRows = RECIPE_BOOT_ENABLED
-		? new RunRows({
-				rows: () => {
-					const rows: Row[] = [];
-					for (let i = runRowsFrom; i < runRowsTo; i++) {
-						const it = listedItems.at(i);
-						if (it.kind === 'row') rows.push(current(it.row));
-					}
-					return rows;
-				},
-				library: () => recipes.detailRows,
-				loadRuns: (ids) => store.loadRuns(ids),
-				onChange: db ? (f) => db.onChange(f) : undefined
-			})
-		: null;
+	const runRows = new RunRows({
+		rows: () => {
+			const rows: Row[] = [];
+			for (let i = runRowsFrom; i < runRowsTo; i++) {
+				const it = listedItems.at(i);
+				if (it.kind === 'row') rows.push(current(it.row));
+			}
+			return rows;
+		},
+		library: () => recipes.detailRows,
+		loadRuns: (ids) => store.loadRuns(ids),
+		onChange: db ? (f) => db.onChange(f) : undefined
+	});
 	/**
 	 * Each item kind's height, measured from hidden samples so the rows grow
 	 * with the text size (#423); the default-size heights until then.
@@ -2059,14 +2056,12 @@
 			</button>
 		</div>
 	{:else}
-		{#if RECIPE_BOOT_ENABLED}
-			<!-- The run is the unit (recipes-unified §4.6): All · Shots · Recipes (Q5). -->
-			<div class="hi-kind" class:hi-kind-phone={phoneLayout.current} role="group" aria-label="Show" data-testid="history-chips">
-				{#each CHIPS as c (c.id)}
-					<button type="button" class="hi-kind-chip" aria-pressed={chip === c.id} onclick={() => (chip = c.id)}>{c.label}</button>
-				{/each}
-			</div>
-		{/if}
+		<!-- The run is the unit (recipes-unified §4.6): All · Shots · Recipes (Q5). -->
+		<div class="hi-kind" class:hi-kind-phone={phoneLayout.current} role="group" aria-label="Show" data-testid="history-chips">
+			{#each CHIPS as c (c.id)}
+				<button type="button" class="hi-kind-chip" aria-pressed={chip === c.id} onclick={() => (chip = c.id)}>{c.label}</button>
+			{/each}
+		</div>
 		{#if phoneLayout.current}
 			<!-- Android's phone stack: six tiles 3 × 2, the chip strip with the
 			     compare entry pinned at its end, then the search the bar opens.
@@ -2272,7 +2267,7 @@
 					items={listedItems}
 					keyOf={(it) => it.key}
 					heightOf={(it) =>
-						rowHeight(it, phoneLayout.current, rowHeights, it.kind === 'row' && (!!it.recipe || (!!runRows && it.row.run != null)))}
+						rowHeight(it, phoneLayout.current, rowHeights, it.kind === 'row' && (!!it.recipe || it.row.run != null))}
 					samples={rowSampleItems}
 					onmeasure={(it, h) => setRowHeight(rowHeights, phoneLayout.current, it, h)}
 					ontextwidth={(w) => {
@@ -2299,7 +2294,7 @@
 						{:else}
 							{@const s = current(it.row)}
 							{@const pip = pipFor(s)}
-							{@const recipe = it.recipe ?? runRows?.of(s.id) ?? null}
+							{@const recipe = it.recipe ?? runRows.of(s.id) ?? null}
 							{#if phoneLayout.current}
 								<PhoneShotRow
 									shot={s}
@@ -2391,7 +2386,7 @@
 						uploadTargets={uploadTargetsFor(selected)}
 						onUpload={uploadShotTo}
 						onLogAgain={logAgainById}
-						onSaveAsRecipe={RECIPE_BOOT_ENABLED ? (id) => void saveAsRecipeById(id) : null}
+						onSaveAsRecipe={(id) => void saveAsRecipeById(id)}
 						updateRecipe={updatable && { name: updatable.name, open: () => selected && void openUpdate(selected) }}
 						{recipeRun}
 						onUnsavedChange={(unsaved, id, saveable) => hold.report(unsaved, id, saveable)}

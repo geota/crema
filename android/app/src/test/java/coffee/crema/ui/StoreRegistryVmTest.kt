@@ -59,6 +59,7 @@ class StoreRegistryVmTest {
         StoreRoot.NO_BACKUP -> app.noBackupFilesDir
         StoreRoot.DATABASES -> File(app.filesDir.parentFile, "databases")
         StoreRoot.EXTERNAL -> app.getExternalFilesDir(null)
+        StoreRoot.CACHE -> app.cacheDir
         StoreRoot.SHARED_PREFS -> null
     }
 
@@ -74,7 +75,8 @@ class StoreRegistryVmTest {
         val at = File(root, path.name)
         if (path.dir) {
             at.mkdirs()
-            File(at, "planted").writeText("x")
+            // Named as the screensaver names its inputs: it deletes only those there.
+            File(at, "photo-planted.input").writeText("x")
         } else if (!at.exists()) {
             at.parentFile?.mkdirs()
             at.writeText(if (at.name.endsWith(".json")) "{}" else "x")

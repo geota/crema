@@ -1,9 +1,9 @@
 /**
  * The pick gate on the recipe boot (recipes-unified §3.4): the core's
  * `pick`, which reads its own lock and run, says there what a pick may do
- * (`recipe-picks.ts` makes one). The old
- * facade keeps its rules (`brew_pick_lock`, `profile_load_verdict`), fed by
- * the shell, since its guided brews don't run on the core.
+ * (`recipe-picks.ts` makes one). A page
+ * without recipes (the facade) keeps its rules (`brew_pick_lock`,
+ * `profile_load_verdict`), fed by the shell.
  *
  * Each function answers `undefined` on the facade, so the caller falls back
  * to the old rule. A core that can't answer refuses: nothing changes on a

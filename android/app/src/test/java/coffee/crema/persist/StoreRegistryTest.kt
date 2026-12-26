@@ -45,6 +45,22 @@ class StoreRegistryTest {
         Regex("""(?:filesDir|noBackupFilesDir)\b[^,\n]*,\s*"([^"$]+)""""),
     )
 
+    /** What the code puts in the cache directory: the name in the call, or the constant that holds it. */
+    private val cachePatterns = listOf(
+        Regex("""File\([\w.()<>]*[cC]ache(?:Dir)?, (?:"\$?|)(\w[^"$),]*)"""),
+        Regex("""createTempFile\("?([^"$),]+)"""),
+    )
+    private val constants by lazy {
+        sources.flatMap { (_, text) -> Regex("""const val (\w+)\s*=\s*"([^"$]+)"""").findAll(text).map { it.groupValues[1] to it.groupValues[2] } }.toMap()
+    }
+
+    /** Names [cachePatterns] find that aren't the cache's own, and why. */
+    private val notCached = mapOf(
+        "photo-" to "inside saver/folder-input and saver/picker-input",
+        "crema-drive-restore" to "DriveSync's default, for its tests: the app passes its own",
+        "photo.cacheKey(edge" to "a photo inside saver/folder",
+    )
+
     /** Names those patterns find that aren't a store of their own, and why. */
     private val notStores = mapOf(
         ".jsonl" to "a file extension (shot-captures)",
@@ -75,6 +91,21 @@ class StoreRegistryTest {
         assertEquals(emptyList(), missing, "a store the registry doesn't list: add its Store entry")
         val stale = notStores.keys.filterNot { n -> names.any { it.first == n } }
         assertEquals(emptyList(), stale, "no code names these any more: drop them from notStores")
+    }
+
+    /** A constant's value; a name as it is. One neither knows is reported as it's written. */
+    private fun cacheName(written: String): String = constants.entries.firstOrNull { written.matches(Regex("${it.key}\\b.*")) }?.value ?: written
+
+    @Test
+    fun `every name the code puts in the cache is registered there`() {
+        val names = sources.flatMap { (path, text) -> cachePatterns.flatMap { re -> re.findAll(text).map { cacheName(it.groupValues[1]) to path } } }
+        assertTrue(names.size >= 10, "the patterns find the cache's names: $names")
+        val cached = Store.entries.flatMap { it.paths }.filter { it.root == StoreRoot.CACHE }
+        val missing = names.filterNot { (name, _) ->
+            name in notCached || cached.any { it.name == name.trimEnd('/') || it.name.startsWith(name) || (it.prefix && name.startsWith(it.name)) }
+        }.map { (name, path) -> "$name ($path)" }.distinct()
+        assertEquals(emptyList(), missing, "a cache folder the registry doesn't list: add it to a Store, with the Eraser that clears it")
+        assertEquals(emptyList(), notCached.keys.filterNot { n -> names.any { it.first == n } }, "no code names these any more")
     }
 
     /** [name] is in [code]: whole, or a folder's name beside the name of the one inside it. */

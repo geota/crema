@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * `BeanOverdrawNote` — the quiet "more than the N g left in this bag"
-	 * note, shared by the Log-brew form and the guided Brew setup. Renders
+	 * note of the Log-brew form. Renders
 	 * nothing unless the dose exceeds the bag's remaining grams.
 	 */
 	import type { Bean } from '#lib/bean/index.js';

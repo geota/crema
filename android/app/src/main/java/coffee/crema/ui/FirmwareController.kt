@@ -54,6 +54,7 @@ internal class FirmwareController(
     /** The DE1 link surface for the flash: its own writes pass the exclusive
      *  gate; the gate waits for ordinary writes already on the air (audit M1). */
     private val firmwareIo = object : coffee.crema.firmware.FlashIoPort {
+        override fun link() = ble.currentLink()
         override suspend fun write(target: WriteTarget, data: ByteArray) = ble.firmwareWrite(target, data)
         override suspend fun readFwMap(): ByteArray = ble.firmwareReadFwMap()
         override suspend fun subscribeFwMap(onFrame: (ByteArray) -> Unit) = ble.firmwareSubscribeFwMap(onFrame)
@@ -121,7 +122,7 @@ internal class FirmwareController(
                     // speed limit (~29,000 round trips), so this cuts it from
                     // Android's default ~30-50 ms to ~11-15 ms (Decenza keeps
                     // its DE1 link at HIGH). Back to BALANCED when it ends.
-                    scope.launch { ble.setConnectionPriority(high = active) }
+                    ble.setConnectionPriority(high = active)
                 },
                 transportLabel = {
                     "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}), " +

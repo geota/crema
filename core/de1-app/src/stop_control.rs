@@ -363,8 +363,13 @@ impl CremaCore {
     /// [`request_machine_state`](Self::request_machine_state)): owed from
     /// armed, sent at once while owed, and sent once while the machine winds
     /// down (the second tap of two-tap steam).
+    ///
+    /// Pressed on a link that's back, before the core knows whether the same
+    /// flow runs, it's for the flow running now, whichever that is.
     pub(crate) fn user_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         self.milk_user_stopped();
+        self.stop_for_current |=
+            self.outage_check.is_some() || (self.link.heard && !self.link.state_seen);
         self.owe_stop(StopCause::User, now, out);
     }
 
@@ -427,6 +432,7 @@ impl CremaCore {
             }
             StopState::Owed { cause, .. } if wind_down => {
                 session.stop = StopState::Honoured { cause: Some(cause) };
+                self.stop_for_current = false;
                 out.commands.push(Command::CancelStop);
             }
             StopState::Honoured { cause: Some(cause) } if flowing && !steam => {
@@ -546,35 +552,49 @@ impl CremaCore {
         // A sample at or past the wait is too late to settle it: the same rule
         // as the clock's, so the outcome rests on the sample's time alone.
         if now.saturating_sub(check.returned_at) >= OUTAGE_SAMPLE_WAIT {
+            self.stop_for_current = false;
             self.outage_unsure(now, out);
             return false;
         }
         if check.frame_before.is_some_and(|before| frame < before) {
-            // A stop owed while samples came on a link with no state may be
-            // this flow's: the new session keeps it and sends it, since a
-            // wrong "new" would drop a stop (§3.3). It costs one Idle on a
-            // shot begun during the outage.
-            let owed = self
-                .session
-                .map(|s| s.stop)
-                .filter(|s| self.samples_without_state && matches!(s, StopState::Owed { .. }));
-            let mut session = split_session();
-            if let Some(stop) = owed {
-                session.stop = stop;
-                self.session = Some(session);
+            // The old shot's stop ends with it; the person's Stop for the
+            // shot running now goes on.
+            self.session = Some(split_session());
+            if self.carry_current_stop(now) {
                 self.resume_owed_stop(now, out);
             } else {
-                self.session = Some(session);
                 out.commands.push(Command::CancelStop);
             }
             return true;
         }
+        self.stop_for_current = false;
         if check.outage.is_some_and(|o| o <= ESPRESSO_OUTAGE_LIMIT) {
             self.resume_owed_stop(now, out);
         } else {
             self.outage_unsure(now, out);
         }
         false
+    }
+
+    /// Give the session just opened the person's Stop for whatever runs now
+    /// ([`user_stop`](Self::user_stop)), if there is one. Returns whether the
+    /// session owes it.
+    pub(crate) fn carry_current_stop(&mut self, now: Duration) -> bool {
+        if !std::mem::take(&mut self.stop_for_current) {
+            return false;
+        }
+        let Some(session) = self.session.as_mut() else {
+            return false;
+        };
+        if session.stop != StopState::Armed {
+            return false;
+        }
+        session.stop = StopState::Owed {
+            cause: StopCause::User,
+            last_write: now,
+            attempts: 0,
+        };
+        true
     }
 
     /// No sample came within [`OUTAGE_SAMPLE_WAIT`] of the return: unsure.
@@ -584,6 +604,7 @@ impl CremaCore {
             .is_some_and(|c| now.saturating_sub(c.returned_at) >= OUTAGE_SAMPLE_WAIT)
         {
             self.outage_check = None;
+            self.stop_for_current = false;
             self.outage_unsure(now, out);
         }
     }

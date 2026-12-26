@@ -58,6 +58,12 @@ pub(crate) struct ScaleSlot {
     /// Which link this is: a new number on every [`connect`](Self::connect),
     /// so what was learned on one isn't read into the next.
     pub(crate) link: u32,
+    /// The link dropped and the shell, getting it back with the same codec,
+    /// can't write to it yet (web,
+    /// [`CremaCore::scale_link_lost`](crate::CremaCore::scale_link_lost)).
+    /// What is sent meanwhile goes nowhere, so its silence is no reason to
+    /// send anything more (X82).
+    pub(crate) link_down: bool,
 }
 
 impl Default for ScaleSlot {
@@ -72,11 +78,20 @@ impl Default for ScaleSlot {
             last_unit_recovery_write: None,
             battery_percent: None,
             link: 0,
+            link_down: false,
         }
     }
 }
 
 impl ScaleSlot {
+    /// The link dropped and the shell is getting it back with this codec.
+    pub(crate) fn link_lost(&mut self) {
+        if let Some(scale) = &mut self.codec {
+            scale.link_lost();
+            self.link_down = true;
+        }
+    }
+
     /// Identify the scale from its advertisement and services and start a
     /// new link at `now`: the codec takes this slot's Decent tare counter, a
     /// Decent Scale gets an HDS negotiation, the connect-time queries re-arm,
@@ -85,6 +100,7 @@ impl ScaleSlot {
     /// left as they are, as before the slot existed.
     pub(crate) fn connect(&mut self, advertised_name: &str, services: &[String], now: Duration) {
         self.link = self.link.wrapping_add(1);
+        self.link_down = false;
         self.codec = Scale::identify(advertised_name, services);
         if let Some(scale) = &mut self.codec {
             scale.seed_decent_tare_counter(self.decent_tare_counter);
@@ -116,6 +132,7 @@ impl ScaleSlot {
         self.last_reading_g = None;
         self.battery_percent = None;
         self.hds = None;
+        self.link_down = false;
         self.watch.disconnect();
         self.config_queried = false;
     }
@@ -133,6 +150,7 @@ impl ScaleSlot {
             watch,
             config_queried: self.config_queried,
             link: self.link,
+            link_down: self.link_down,
             ..ScaleSlot::default()
         }
     }

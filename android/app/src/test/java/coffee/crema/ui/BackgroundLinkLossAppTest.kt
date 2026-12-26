@@ -16,6 +16,8 @@ import coffee.crema.ble.SimulatedDevice.Companion.WRITE
 import coffee.crema.ble.SimulatedDevice.Companion.WRITE_NO_RESPONSE
 import coffee.crema.ble.SimulatedDevice.Companion.uuid16
 import coffee.crema.persist.SafeFile
+import kotlin.test.assertFalse
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +37,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -77,17 +80,45 @@ class BackgroundLinkLossAppTest {
     private var poured = 0.0
     private var pouring = false
     private var headTemp = 0x58
+    private var frame = 3
+
+    /** The machine states and the scale commands that reached the devices. */
+    private val requested = mutableListOf<Int>()
+    private val scaleCommands = mutableListOf<List<Int>>()
 
     @Before fun openStoreSaves() = SafeFile.openAllForTest()
 
     @After fun tearDown() {
+        releaseLane()
         devices.cancel()
         VmHarness.end(store)
         SimulatedDevice.reset()
     }
 
-    /** Every line the app logged so far (it keeps only the last ones). */
-    private val logged = LinkedHashSet<String>()
+    /** Every line the app logged so far (it keeps only the last ones), one
+     *  repeated within the same second too. */
+    private val logged = mutableListOf<String>()
+    private var lastLog = emptyList<String>()
+    private var lastStatus = ""
+
+    /** Set while a test keeps the core lane busy. */
+    private var laneTurn: CountDownLatch? = null
+
+    private fun holdLane() {
+        val turn = CountDownLatch(1)
+        val busy = CountDownLatch(1)
+        CoroutineScope(lane).launch {
+            busy.countDown()
+            turn.await()
+        }
+        busy.await()
+        laneTurn = turn
+    }
+
+    private fun releaseLane() {
+        laneTurn?.countDown()
+        laneTurn = null
+    }
 
     private fun step(ms: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
@@ -95,11 +126,14 @@ class BackgroundLinkLossAppTest {
         scheduler.runCurrent()
         // The core lane runs on a real thread, in order: what this step gave
         // it is done before the clock moves on.
-        runBlocking(lane) {}
-        logged += VmHarness.log(vm).asReversed()
+        if (laneTurn == null) runBlocking(lane) {}
+        val log = VmHarness.log(vm) // the newest first
+        val new = log.indices.firstOrNull { n -> lastLog.isNotEmpty() && log.drop(n) == lastLog.take(log.size - n) } ?: log.size
+        logged += log.take(new).asReversed()
+        lastLog = log
         // The DE1's reconnect lines are its status line, not the log; a step
         // may bring two, the later one is kept.
-        logged += vm.ui.value.status
+        vm.ui.value.status.let { if (it != lastStatus) logged += it; lastStatus = it }
     }
 
     private fun run(ms: Long, stepMs: Long = 20) = repeat((ms / stepMs).toInt()) { step(stepMs) }
@@ -125,7 +159,7 @@ class BackgroundLinkLossAppTest {
         val pressure = if (pouring) 0x90 else 0
         return intArrayOf(
             t shr 8, t, pressure, 0, flow shr 8, flow, headTemp, 0, 0x5C, headTemp, 0, 0x5A, 0, 0x5D, 0, 0x60, 0x40,
-            if (pouring) 3 else 0, 0x96,
+            if (pouring) frame else 0, 0x96,
         ).map { it.toByte() }.toByteArray()
     }
 
@@ -137,18 +171,32 @@ class BackgroundLinkLossAppTest {
         return p
     }
 
+    /** Whether the DE1 answers which model it is: without it no profile can
+     *  be uploaded, so no shot starts. */
+    private var namesItsModel = false
+
     private fun startDevices() {
+        val registers = uuid16("a005")
+        devices.launch {
+            de1.characteristic(registers).writes.collect { w ->
+                val asked = w.value.copyOf(4)
+                if (!namesItsModel || !asked.drop(1).toByteArray().contentEquals(MODEL)) return@collect
+                de1.notify(registers, asked + byteArrayOf(1) + ByteArray(15))
+            }
+        }
         de1.characteristic(uuid16("a001")).setValue(ByteArray(18) { 1 })
         de1.characteristic(state).setValue(byteArrayOf(2, 0))
         de1.characteristic(uuid16("a00b")).setValue(byteArrayOf(0, 150.toByte(), 120, 85, 100, 60, 200.toByte(), 0x58, 0))
         devices.launch {
             de1.characteristic(requests).writes.collect {
+                requested += it.value[0].toInt()
                 if (it.value[0].toInt() == IDLE) {
                     pouring = false
                     setState(IDLE, 0)
                 }
             }
         }
+        devices.launch { scale.characteristic(uuid16("ff12")).writes.collect { w -> scaleCommands += w.value.map { it.toInt() and 0xFF } } }
         devices.launch {
             while (true) {
                 delay(200)
@@ -180,6 +228,9 @@ class BackgroundLinkLossAppTest {
             manager.javaClass.getDeclaredField("scope").apply { isAccessible = true }
                 .run { set(manager, CoroutineScope((get(manager) as CoroutineScope).coroutineContext + dispatcher)) }
         }
+        // The load reads on real threads and ends in the connect: on a slow
+        // machine the test's clock ran out before it.
+        VmHarness.awaitStartupLoaded(vm)
     }
 
     /** Off until the direct tries have run out, then on: the background
@@ -240,7 +291,159 @@ class BackgroundLinkLossAppTest {
         runUntil("the new weight", 5_000) { (vm.live.value.scaleWeightG ?: 0f) > 11f }
     }
 
+    // A command and its link (owner, 2026-12-25): one the link was lost under
+    // is dropped, its retry too.
+
+    private fun openDe1() {
+        open(de1, """{"de1Address":"${de1.address}"}""")
+        runUntil("the DE1 is ready", 40_000) { de1Ready() }
+        run(10_000)
+        requested.clear()
+    }
+
+    /** This DE1 names no model, so each profile upload waits for it, then
+     *  fails: just after that, nothing holds a request back. */
+    private fun untilNothingHoldsRequests() {
+        logged.clear()
+        step(20) // the lines the app still keeps
+        val failed = { logged.count { "Profile upload failed: MachineModelUnknown" in it } }
+        val before = failed()
+        runUntil("an upload fails", 200_000) { failed() > before }
+    }
+
+    private fun steamAsTheLinkDrops() {
+        de1.leave()
+        vm.steam()
+        run(100)
+        de1.comeBack()
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+        run(20_000)
+        assertTrue(STEAM !in requested, "$requested")
+    }
+
+    @Test fun `a steam asked for as the DE1's link drops never starts later`() {
+        openDe1()
+        untilNothingHoldsRequests()
+        steamAsTheLinkDrops()
+        runUntil("a later steam goes out", 60_000, stepMs = 500) {
+            vm.steam()
+            STEAM in requested
+        }
+    }
+
+    @Test fun `a steam held for the profile as the DE1's link drops never starts later`() {
+        openDe1()
+        steamAsTheLinkDrops()
+    }
+
+    @Test fun `reading what the DE1 is ends with its link`() {
+        openDe1()
+        val session = MainViewModel::class.java.declaredFields.single { it.type == MachineSessionController::class.java }
+            .apply { isAccessible = true }.get(vm) as MachineSessionController
+        session.readMachineInfo() // the one of the connect may be done
+        fun reading() = (MachineSessionController::class.java.getDeclaredField("machineInfoJob").apply { isAccessible = true }.get(session) as Job).isActive
+        assertTrue(reading())
+        de1.leave()
+        runUntil("the drop is noticed", 2_000) { !de1Ready() }
+        assertFalse(reading())
+    }
+
+    /** Coffee's output is made at the tap and waits for the core lane: the
+     *  DE1 drops and is back before its turn. */
+    @Test fun `a coffee tapped on a lost link never starts on the next one`() {
+        namesItsModel = true
+        openDe1()
+        run(20_000) // the profile is on the DE1, and its guard is over
+        holdLane()
+        vm.startShot()
+        assertEquals(null, vm.ui.value.shotStartError)
+        de1.leave()
+        runUntil("the drop is noticed", 2_000) { !de1Ready() }
+        de1.comeBack()
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+        releaseLane()
+        run(25_000)
+        assertTrue(ESPRESSO !in requested, "$requested")
+        vm.startShot()
+        run(1_000)
+        assertTrue(ESPRESSO in requested, "$requested; ${logged.takeLast(20)}")
+    }
+
+    @Test fun `a tare and a timer start as the scale's link drops never go out later`() {
+        fun ready() = vm.ui.value.scaleState == ScaleBleManager.State.READY
+        fun taresAndTimers() = scaleCommands.filter { it[1] == 0x0A && it[2] in 1..7 }
+        open(scale, """{"scaleAddress":"${scale.address}","scaleName":"${scale.name}"}""")
+        runUntil("the scale is ready", 40_000) { ready() }
+        run(5_000)
+        scaleCommands.clear()
+        scale.leave()
+        vm.tareScale()
+        vm.startScaleTimer()
+        run(100)
+        scale.comeBack()
+        runUntil("the drop is noticed", 5_000) { !ready() }
+        runUntil("the scale is ready after the drop", 30_000) { ready() }
+        run(20_000)
+        assertEquals(emptyList(), taresAndTimers())
+        vm.tareScale()
+        run(1_000)
+        assertEquals(1, taresAndTimers().size, "$scaleCommands")
+    }
+
+    @Test fun `a stop pressed during a drop goes out if the same shot still runs`() {
+        openDe1()
+        setState(4, 4)
+        run(2_000)
+        setState(4, 5)
+        pouring = true
+        run(3_000)
+        requested.clear()
+        de1.leave()
+        runUntil("the drop is noticed", 2_000) { !de1Ready() }
+        vm.stopShot()
+        run(500)
+        de1.comeBack()
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+        runUntil("the stop", 2_000) { !pouring }
+        assertEquals(IDLE, requested.first())
+    }
+
+    /** A link that holds: the owner's rule changes nothing sent on it. */
+    @Test fun `a direct and a background link carry the same commands at the same times`() {
+        val sent = mutableListOf<Triple<Long, String, String>>()
+        for (uuid in listOf("a002", "a006", "a00b", "a00f", "a010", "a011")) devices.launch {
+            de1.characteristic(uuid16(uuid)).writes.collect { w ->
+                sent += Triple(scheduler.currentTime, uuid, w.value.joinToString(" ") { "%02x".format(it) })
+            }
+        }
+        fun use(steamTempC: Float): List<String> {
+            runUntil("the DE1 is ready", 40_000) { de1Ready() }
+            untilNothingHoldsRequests()
+            val from = scheduler.currentTime
+            sent.clear()
+            vm.steam()
+            run(1_000)
+            setState(5, 5)
+            run(1_000)
+            vm.stopShot()
+            vm.setQcSteamTemp(steamTempC)
+            run(1_000)
+            return sent.map { (at, uuid, bytes) -> "${at - from} $uuid $bytes" }
+        }
+        open(de1, """{"de1Address":"${de1.address}"}""")
+        val direct = use(150f)
+        offAndOn(de1)
+        val background = use(140f)
+        assertEquals(listOf("0 a002 05", "2000 a002 02", "2020 a00b 00 96 0c 50 69 3c c8 5a 00"), direct)
+        assertEquals(listOf("0 a002 05", "2000 a002 02", "2020 a00b 00 8c 0c 50 69 3c c8 5a 00"), background)
+    }
+
     private companion object {
+        const val STEAM = 5
+        const val ESPRESSO = 4
+
+        /** The register that names the machine's model. */
+        val MODEL = byteArrayOf(0x80.toByte(), 0, 0x0C)
         const val ML_PER_S = 3
         const val IDLE = 2
 

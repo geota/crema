@@ -18,14 +18,16 @@
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import '../app.css';
 	import { type CremaApp } from '#lib/state/index.js';
-	import { bootedRecipeApp, bootedRecipeView, createBootedApp, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import { bootedRecipeApp, bootedRecipeView, createBootedApp } from '#lib/state/app-boot.svelte.js';
 	import { historyOpening } from '#lib/history/opening.svelte.js';
 	import { CremaSidebar } from '#lib/components/index.js';
 	import DebugPanel from '#lib/shell/DebugPanel.svelte';
 	import ReconnectStrip from '#lib/shell/ReconnectStrip.svelte';
 	import RefusedStoresStrip from '#lib/shell/RefusedStoresStrip.svelte';
 	import HistoryStorageStrip from '#lib/shell/HistoryStorageStrip.svelte';
+	import RecipesReadyStrip from '#lib/shell/RecipesReadyStrip.svelte';
 	import { getMachineBusy } from '#lib/restore/tab-safety.js';
+	import { getHistoryStore } from '#lib/history/index.js';
 	import { FLASH_HANDOVER, FLASH_RUNNING } from '#lib/firmware/firmware-update.svelte.js';
 	import { commitFrozenShots } from '#lib/history/shot-persistence.js';
 	import { checkRestoreMarker, repairRestoredPhotos } from '#lib/restore/boot.js';
@@ -72,7 +74,6 @@
 	import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 	import FirmwareUpdateHost from '#lib/components/settings/FirmwareUpdateHost.svelte';
 	import { retryPendingDecentUploads } from '#lib/decent/upload.js';
-	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
@@ -80,6 +81,7 @@
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
 	import OpenElsewhere from '#lib/shell/OpenElsewhere.svelte';
 	import { OpenElsewhereError } from '#lib/state/boot-admission.js';
+	import { firstVisit, recipesMissing, RecipesReturn, returnHolds, setUp } from '#lib/state/recipes-return.svelte.js';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
@@ -133,17 +135,15 @@
 	let serviceWorker: ServiceWorkerHandle | null = null;
 
 	/**
-	 * What a reload would interrupt right now — a pulling shot, a guided brew
-	 * mid-session, a firmware transfer, or a DE1 that is doing anything but
+	 * What a reload would interrupt right now — a pulling shot, a recipe
+	 * mid-run, a firmware transfer, or a DE1 that is doing anything but
 	 * sitting idle. Read inside an `$effect` so every change re-evaluates a
 	 * parked update offer.
 	 */
 	function reloadInputs(): ReloadInputs {
-		// A recipe run on the core holds a reload as a live guided brew does.
-		const recipeHolds = bootedRecipeView()?.holds;
 		return reloadInputsOf(
 			app?.state.current ?? null,
-			recipeHolds?.reloadWaits ? 'running' : getGuidedBrewStore().phase,
+			bootedRecipeView()?.holds.reloadWaits ?? false,
 			app?.firmware.running ?? false,
 			recipeUnsaved()
 		);
@@ -155,6 +155,26 @@
 		return bootedRecipeApp() !== null && recipeChangesWaiting();
 	}
 
+	/** Recipes this page started without come back with a reload (#1343). */
+	const recipesReturn = new RecipesReturn({
+		ready: () => recipesMissing() && historyOpening().recipesReady,
+		holds: () => returnHolds(app, canReloadNow(reloadInputs())),
+		reload: () => location.reload()
+	});
+	/** A new person's first visit: its setup runs before Crema shows. */
+	let settingUp = $state(untrack(() => firstVisit(data, page.route.id)));
+
+	function reloadForRecipes(): void {
+		if (!recipesReturn.tap()) toast.info('Crema is busy or has unsaved changes. Reload once that is done.', 6000);
+	}
+
+	// What it asks isn't all reactive (whether the page was used), so it looks again each second.
+	$effect(() => {
+		if (loadState !== 'ready' || !recipesMissing()) return;
+		const look = setInterval(() => recipesReturn.check(), 1_000);
+		return () => clearInterval(look);
+	});
+
 	/** A flash runs, or holds the link for its power cycle. */
 	function flashRunning(): boolean {
 		return (app?.firmware.running ?? false) || (app?.firmware.holdsLink ?? false);
@@ -165,6 +185,28 @@
 	function startAgain(to?: string): void {
 		if (to) window.history.replaceState(window.history.state, '', to);
 		location.reload();
+	}
+
+	/** Register the service worker, and offer its updates. */
+	function watchServiceWorker(): ServiceWorkerHandle {
+		return installServiceWorker({
+			canReload: () => canReloadNow(reloadInputs()),
+			// Pinned until acted on: a new build is never applied behind the
+			// user's back, and the next launch picks it up regardless. A newer
+			// build withdraws this toast and offers itself.
+			offer: (apply) => {
+				const id = toast.action(
+					'Crema has been updated. Reload when you are ready.',
+					'Reload',
+					apply,
+					0
+				);
+				return () => dismissToast(id);
+			},
+			// Tapped mid-shot (or mid-steam): not now; offered again once idle.
+			onDeferred: () =>
+				toast.info(reloadDeferredLine('update', recipeUnsaved()), 6000)
+		});
 	}
 
 	onMount(async () => {
@@ -179,6 +221,12 @@
 			elsewhere = true;
 			return;
 		}
+		if (settingUp) {
+			// The move to history.db asks the service worker.
+			if (import.meta.env.PROD) serviceWorker = watchServiceWorker();
+			if (await setUp(historyOpening(), recipesReturn)) return;
+			settingUp = false;
+		}
 		// What a factory reset in this tab could not finish, told after its reload.
 		const resetReport = takeResetReport();
 		const resetNotice = resetReport && resetReportMessage(resetReport);
@@ -186,26 +234,7 @@
 
 		stopStorageNotices = installStorageNotices();
 		stopVisualizerNotices = installVisualizerNotices();
-		if (import.meta.env.PROD) {
-			serviceWorker = installServiceWorker({
-				canReload: () => canReloadNow(reloadInputs()),
-				// Pinned until acted on: a new build is never applied behind the
-				// user's back, and the next launch picks it up regardless. A newer
-				// build withdraws this toast and offers itself.
-				offer: (apply) => {
-					const id = toast.action(
-						'Crema has been updated. Reload when you are ready.',
-						'Reload',
-						apply,
-						0
-					);
-					return () => dismissToast(id);
-				},
-				// Tapped mid-shot (or mid-steam): not now; offered again once idle.
-				onDeferred: () =>
-					toast.info(reloadDeferredLine('update', recipeUnsaved()), 6000)
-			});
-		}
+		if (import.meta.env.PROD) serviceWorker ??= watchServiceWorker();
 		// Web Bluetooth is Chromium-only. The app still loads on Firefox / Safari /
 		// iOS — history, beans, profiles and Visualizer sync all work without a
 		// machine — but connecting to a DE1 or scale won't, so warn once on launch.
@@ -274,7 +303,7 @@
 			// backoff or the 60 s lurk (timers Chrome throttles in a hidden tab)
 			// tries again now. Debounced per device; a no-op when connected.
 			app?.kickReconnect('foreground');
-			if (RECIPE_BOOT_ENABLED) historyOpening().resume();
+			historyOpening().resume();
 		};
 		// Restored from the back/forward cache: no visibilitychange fires.
 		onPageShow = (e) => {
@@ -293,6 +322,7 @@
 			// app without recipes, which the history joins once it opens.
 			app = await createBootedApp(runtime, undefined, data.admission === 'recipes');
 			loadState = 'ready';
+			if (bootedRecipeApp()) recipesReturn.started();
 			retryDecent();
 			// Home automation (#828): publishes to the user's broker while this
 			// tab is open, when it's set up.
@@ -312,8 +342,7 @@
 			displayClock.configure(null, null, false);
 			return;
 		}
-		// The old facade's guided brew, or the core's recipe run (`RunHolds.screen`).
-		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock || (bootedRecipeView()?.holds.screen ?? false);
+		const runHoldsScreen = bootedRecipeView()?.holds.screen ?? false;
 		const prefs = getSettingsStore().current;
 		const snap = a.state.current;
 		displayClock.configure({
@@ -336,12 +365,11 @@
 	});
 
 	/** What keeps the idle saver away: the core's `saver_busy`, with a recipe
-	 *  run's `RunHolds.saver` (hand-only runs included) or a live guided brew. */
+	 *  run's `RunHolds.saver` (hand-only runs included). */
 	function saverIsBusy(a: CremaApp): boolean {
 		return saverBusy(saverBusyInput(
 			a.state.current,
 			bootedRecipeView()?.holds.saver ?? false,
-			getGuidedBrewStore().phase,
 			flashRunning()
 		));
 	}
@@ -446,7 +474,7 @@
 		// The app's own teardown: on the recipe boot its owner goes once its
 		// queued input has finished (#1063 review 2.4).
 		stopMqtt?.();
-		if (RECIPE_BOOT_ENABLED) historyOpening().stop();
+		historyOpening().stop();
 		app?.dispose();
 		void runtime?.dispose();
 	});
@@ -486,6 +514,8 @@
 	<!-- The recipe boot recovers and is admitted before any screen reads the
 	     stores (#1063 review 1): Brew's bean library migrates on first use. -->
 	<p class="t-body-sm boot-wait" role="status">Opening Crema…</p>
+{:else if settingUp}
+	<p class="t-body-sm boot-wait" role="status">Setting up Crema…</p>
 {:else}
 	<CremaSidebar {app} />
 	<!-- Phone width (≤ 600 px) swaps the rail for a top bar + bottom tabs; both
@@ -498,6 +528,7 @@
 		<ReconnectStrip {app} />
 		<RefusedStoresStrip canReload={() => canReloadNow(reloadInputs())} />
 		<HistoryStorageStrip />
+		{#if recipesReturn.offered}<RecipesReadyStrip onReload={reloadForRecipes} />{/if}
 		{@render children?.()}
 	</main>
 	{#if tabBar}

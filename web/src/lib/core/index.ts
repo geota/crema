@@ -434,12 +434,6 @@ export interface CremaCore {
 	 */
 	onCoreStopped?(listener: (reason: string) => void): void;
 	/**
-	 * Arm a guided brew session for a JSON-encoded `BrewRecipe`
-	 * (issue #10). `startOnPour` starts the clock at the first
-	 * sustained pour instead of a Start tap.
-	 */
-	brewSessionArm(recipeJson: string, startOnPour: boolean): Promise<CoreOutput>;
-	/**
 	 * The pick gate (recipes-unified §3.4): a `PickRequest` JSON in, a
 	 * `PickVerdict` JSON out, from the core's own lock and run. Synchronous:
 	 * it reads, never writes. Optional so test fakes needn't carry it.
@@ -452,18 +446,6 @@ export interface CremaCore {
 	 * units? }` JSON in, a `RecipeRunView` JSON out. Synchronous: it only reads.
 	 */
 	recipeReadyView?(requestJson: string): string;
-	/** Start an armed guided session's clock (the Start tap). */
-	brewSessionBegin(nowMs: number): Promise<CoreOutput>;
-	/** Freeze a running guided session's clock. */
-	brewSessionPause(nowMs: number): Promise<CoreOutput>;
-	/** Resume a paused guided session. */
-	brewSessionResume(nowMs: number): Promise<CoreOutput>;
-	/** Advance the guided session to the next recipe step. */
-	brewSessionSkip(nowMs: number): Promise<CoreOutput>;
-	/** End the guided session; the output carries `BrewSessionCompleted`. */
-	brewSessionFinish(nowMs: number): Promise<CoreOutput>;
-	/** Drop the guided session without a summary. */
-	brewSessionCancel(): Promise<CoreOutput>;
 	/**
 	 * Discard all session state — e.g. on disconnect. The output carries a
 	 * scale-timer stop when the DE1 went away mid-shot (Decenza 29878266);
@@ -561,6 +543,17 @@ export interface CremaCore {
 	 * sibling of {@link reset}.
 	 */
 	disconnectScale(): Promise<void>;
+	/**
+	 * The cup scale's link dropped and is being recovered, the scale still
+	 * identified: a tare or timer command sent on it gets no second try on the
+	 * next link. Call it as the link drops, then {@link scaleLinkReady}.
+	 */
+	scaleLinkLost(): Promise<void>;
+	/** The cup scale can be written to again after {@link scaleLinkLost}; its
+	 *  readings can come earlier. */
+	scaleLinkReady(): Promise<void>;
+	/** {@link scaleLinkLost} for the dose scale. */
+	doseScaleLinkLost(): Promise<void>;
 	/**
 	 * Whether a user Disconnect of the DE1 should ask first: the machine is
 	 * pouring and Crema's stops need the link (#320). The core owns the rule.
@@ -1634,27 +1627,6 @@ async function createCore(): Promise<CremaCore> {
 		recipeReadyView(requestJson) {
 			return bridge.recipe_ready_view_json(requestJson);
 		},
-		async brewSessionArm(recipeJson, startOnPour) {
-			return parseOutput(bridge.brew_session_arm(recipeJson, startOnPour));
-		},
-		async brewSessionBegin(nowMs) {
-			return parseOutput(bridge.brew_session_begin(nowMs));
-		},
-		async brewSessionPause(nowMs) {
-			return parseOutput(bridge.brew_session_pause(nowMs));
-		},
-		async brewSessionResume(nowMs) {
-			return parseOutput(bridge.brew_session_resume(nowMs));
-		},
-		async brewSessionSkip(nowMs) {
-			return parseOutput(bridge.brew_session_skip(nowMs));
-		},
-		async brewSessionFinish(nowMs) {
-			return parseOutput(bridge.brew_session_finish(nowMs));
-		},
-		async brewSessionCancel() {
-			return parseOutput(bridge.brew_session_cancel());
-		},
 		async reset() {
 			return parseOutput(bridge.reset());
 		},
@@ -1732,6 +1704,15 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async disconnectScale() {
 			bridge.disconnect_scale();
+		},
+		async scaleLinkLost() {
+			bridge.scale_link_lost();
+		},
+		async scaleLinkReady() {
+			bridge.scale_link_ready();
+		},
+		async doseScaleLinkLost() {
+			bridge.dose_scale_link_lost();
 		},
 		async disconnectNeedsConfirm() {
 			return bridge.disconnect_needs_confirm();

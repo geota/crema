@@ -90,8 +90,6 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 		live = false;
 		await drive(first.app.recipeStopped);
 		save.mockRestore();
-		// Production's switch: the opener opens the store.
-		if (next === 'an ordinary page') vi.stubEnv('VITE_RECIPE_BOOT', '1');
 		vi.resetModules();
 		let library = first.library;
 		if (next === 'the recipe page') {

@@ -164,7 +164,6 @@
 	import MaxStopConditionsCard, { type StopConditionRow } from './MaxStopConditionsCard.svelte';
 	import BrewHeader, { type RecipeHeader } from './BrewHeader.svelte';
 	import { type PickerItem } from './HeaderPicker.svelte';
-	import ManualBrew from './manual/ManualBrew.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
 	import RecipeShotSteps from './manual/RecipeShotSteps.svelte';
 	import type { StepList } from './manual/step-rows.js';
@@ -173,18 +172,13 @@
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, shotProfiles, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName, WaterFollowKind } from '#lib/core/crema-core.js';
-	import PhoneManualBrew from './manual/PhoneManualBrew.svelte';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
-	import LogBrewDialog from '#lib/components/brewlog/LogBrewDialog.svelte';
 	import {
 		brewPickLock,
 		getBrewSelectionStore,
-		guidedBrewRunning,
 		recipeSummary
 	} from '#lib/brew/selection.svelte.js';
-	import { GuidedRun } from '#lib/brew/guided-run.svelte.js';
 	import { recipesOffLine } from '#lib/history/opening.svelte.js';
-	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import {
 		getRecipeStore,
 		type RecipeRow,
@@ -793,12 +787,12 @@
 	 */
 	/**
 	 * What runs, as the pick lock reads it: a shot or its start (Android's
-	 * `shotInProgress || shotStarting`), and a guided brew here. The same facts
-	 * as `currentPickLockInput`, read from this dashboard's snapshot.
+	 * `shotInProgress || shotStarting`), from this dashboard's snapshot. A recipe run's lock is the
+	 * core's own gate (`recipeBootPickLock`).
 	 */
 	const lockInput = $derived({
 		shotRunning: ui.shotInProgress || ui.shotStarting,
-		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase)
+		guidedBrewRunning: false
 	});
 	/**
 	 * What the active grinder is set to now while the connected grinder is
@@ -1640,16 +1634,10 @@
 	// ── Brew modes (spec §2–§4): the selection decides Espresso or Manual ──
 	const selection = getBrewSelectionStore();
 	const recipeStore = getRecipeStore();
-	/** The guided brew Manual runs; one instance for the wide and phone pages. */
-	const run = new GuidedRun({
-		app: () => app,
-		recipe: () => selection.recipe,
-		connected: () => scaleConnected,
-		weightG: () => ui.scaleWeight
-	});
 	/**
-	 * The recipe runner on the core (R10), on the stage-2 boot; the old
-	 * facade boot keeps `run`. `onRecipes` picks which one Manual draws.
+	 * The recipe runner on the core (R10): Manual. In a page that started
+	 * without recipes it shows the recipe, and `recipesOff` says why Start
+	 * is off.
 	 */
 	const recipeRun = new RecipeRun({
 		app: () => app,
@@ -1660,15 +1648,14 @@
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
-	const onRecipes = $derived(recipeRun.enabled);
 	/** Why no recipe can start in this page. */
 	const recipesOff = $derived(recipesOffLine());
 	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
-	const footStops = $derived(onRecipes && (recipeRun.foot === 'stop' || recipeRun.foot === 'purge'));
+	const footStops = $derived(recipeRun.foot === 'stop' || recipeRun.foot === 'purge');
 	/** It ends something: red, with a square. A machine step's Start in a running recipe doesn't. */
 	const footEnds = $derived(footStops || recipeRun.foot === 'end');
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
-	const manual = $derived(selection.manual || !run.idle || recipeRun.armedOrLive);
+	const manual = $derived(selection.manual || recipeRun.armedOrLive);
 	/** The run's steps, or with no run the selected recipe's, none of them current. */
 	const recipeSteps = $derived.by<StepList>(() => {
 		if (recipeRun.armedOrLive && recipeRun.view) return recipeRun.view;
@@ -1682,7 +1669,7 @@
 	 * recipe's. A tap never tares while it starts, as on the step page.
 	 */
 	const recipeShot = $derived(
-		onRecipes && stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+		stoppable && recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
 	);
 	/** This cup's changes are an espresso shot's: a recipe with no Shot step doesn't use them. */
 	const cupChipShown = $derived(!manual || app?.cupView?.brewItem != null || recipeSteps.steps.some((s) => s.kind === StepKindName.Shot));
@@ -1699,7 +1686,7 @@
 	/**
 	 * The picker lock. On the recipe boot, the core's gate: anything being
 	 * made locks every row (§3.4). On the facade, a shot locks the profile
-	 * rows, a guided brew every row.
+	 * rows.
 	 */
 	const pickLock = $derived.by(() => {
 		const gate = recipeBootPickLock();
@@ -1725,7 +1712,7 @@
 
 	/** This cup's own dose for the picked recipe's hand brew, armed or not (#1215). */
 	const headerDose = $derived.by(() => {
-		const r = onRecipes ? selection.runnerRecipe : null;
+		const r = selection.runnerRecipe;
 		if (!r) return null;
 		const view = recipeRun.view?.recipeId === r.id && recipeRun.view.runId != null ? recipeRun.view : recipeRun.ready(r.id);
 		return view?.brewDose ?? null;
@@ -1733,10 +1720,10 @@
 
 	/** The Profile block in Manual. */
 	const recipeHeader = $derived.by<RecipeHeader | null>(() => {
-		const r = manual ? run.recipe : null;
+		const r = manual ? selection.recipe : null;
 		if (!r) {
 			// A recipe only the runner brews: its method, else its steps (Android #1066).
-			const d = manual && onRecipes ? selection.runnerRecipe : null;
+			const d = manual ? selection.runnerRecipe : null;
 			if (!d) return null;
 			return {
 				eyebrow: d.method ? `Recipe · ${methodLabel(d.method)}` : 'Recipe',
@@ -1773,7 +1760,7 @@
 			};
 		});
 		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
-		for (const d of selection.runnableDocRecipes) {
+		for (const d of selection.docRecipes) {
 			const row = docPickerRow(d);
 			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
 		}
@@ -1794,7 +1781,7 @@
 	let docEditing = $state<RecipeDocJson | null>(null);
 
 	function editSelectedRecipe(): void {
-		const r = run.recipe;
+		const r = selection.recipe;
 		if (!r) {
 			const d = selection.runnerRecipe;
 			docEditing = d ? recipeStore.doc(d.id) : null;
@@ -1817,8 +1804,6 @@
 		pickSavedRecipe(saved.id);
 	}
 
-	/** Manual's big button: Start brew, Start now (armed), Finish, Save brew…. */
-	let logOpen = $state(false);
 	/**
 	 * What the big button showed at pointer-down; a pointer click acts on
 	 * that alone. A cancelled or dragged-off press, or a new button, clears
@@ -1827,7 +1812,6 @@
 	let footPressed: FootPress | null = null;
 	/** The big button's identity on the recipe runner. */
 	const footKey = $derived.by(() => {
-		if (!onRecipes) return 'brew';
 		const p = recipeRun.press;
 		return `${p.foot}|${p.runId ?? ''}|${p.stepId ?? ''}`;
 	});
@@ -1840,71 +1824,40 @@
 		const press = footPressed;
 		footPressed = null;
 		if (keyboard) void manualAction();
-		else if (press || !onRecipes) void manualAction(press);
+		else if (press) void manualAction(press);
 	}
 	/** One tap makes the shot and its hot water (#864). */
 	const waterReady = $derived.by(() => {
 		const id = selection.runnerRecipe?.id;
-		if (!onRecipes || id == null || recipeRun.live) return false;
+		if (id == null || recipeRun.live) return false;
 		return recipeRun.ready(id)?.waterFollow?.kind === WaterFollowKind.Ready;
 	});
 	const manualButton = $derived.by(() => {
-		if (onRecipes) {
-			// Android's RunFoot: one Start throughout (#1060): it arms and starts
-			// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
-			switch (recipeRun.foot) {
-				case 'end':
-					return 'End';
-				case 'stop':
-					return 'Stop';
-				case 'purge':
-					return 'Purge';
-				case 'startSteam':
-					return 'Start steam';
-				case 'arm':
-				case 'startMachine':
-					// A tap for both, before the cup starts (#864).
-					return waterReady ? 'Start shot + water' : 'Start';
-				default:
-					return 'Start';
-			}
-		}
-		switch (run.phase) {
-			case 'armed':
-				return 'Start now';
-			case 'running':
-			case 'paused':
-				return 'Finish';
-			case 'done':
-				return 'Save brew…';
+		// Android's RunFoot: one Start throughout (#1060): it arms and starts
+		// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
+		switch (recipeRun.foot) {
+			case 'end':
+				return 'End';
+			case 'stop':
+				return 'Stop';
+			case 'purge':
+				return 'Purge';
+			case 'startSteam':
+				return 'Start steam';
+			case 'arm':
+			case 'startMachine':
+				// A tap for both, before the cup starts (#864).
+				return waterReady ? 'Start shot + water' : 'Start';
 			default:
-				return 'Start brew';
+				return 'Start';
 		}
 	});
 
 	async function manualAction(press: FootPress | null = null): Promise<void> {
-		if (onRecipes) {
-			try {
-				await recipeAction(press ?? recipeRun.press);
-			} catch (e) {
-				toast.error(`The recipe couldn't go on: ${describeError(e)}`);
-			}
-			return;
-		}
-		switch (run.phase) {
-			case 'armed':
-				await run.beginNow();
-				return;
-			case 'running':
-			case 'paused':
-				await run.finish();
-				return;
-			case 'done':
-				logOpen = true;
-				return;
-			default:
-				if (recipesOff) toast.info(recipesOff);
-				else if (!(await run.start())) toast.info('App is still loading — try again in a moment.');
+		try {
+			await recipeAction(press ?? recipeRun.press);
+		} catch (e) {
+			toast.error(`The recipe couldn't go on: ${describeError(e)}`);
 		}
 	}
 
@@ -2241,7 +2194,7 @@
 			})
 			.concat(
 				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
-				selection.runnableDocRecipes.map((d) => {
+				selection.docRecipes.map((d) => {
 					const row = docPickerRow(d);
 					return { id: row.id, name: row.name, meta: row.line, method: row.method, icon: row.icon, search: row.search };
 				})
@@ -2730,7 +2683,7 @@
 	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap || tareRefused);
 	/** Manual's weight tile tares before the brew (never mid-brew: the targets would shift). */
 	function tapTareManual(): void {
-		if (!app || !scaleConnected || !(run.idle || run.phase === 'armed')) return;
+		if (!app || !scaleConnected || recipeRun.live) return;
 		void app.tareScale();
 		tarePulse = true;
 		clearTimeout(tarePulseTimer);
@@ -2940,12 +2893,12 @@
 	<!-- A new button whenever what it does changes (action, run, step): a press
 	     begun on End can never land on a Start (#1057). -->
 	{#key footKey}
-	<!-- Manual's Coffee: Start brew, then Start now / Finish / Save brew…. -->
+	<!-- Manual's Coffee: Start, then End or Stop. -->
 	<button
 		class="crema-bigbtn"
-		class:running={onRecipes ? footEnds : run.phase === 'running' || run.phase === 'paused'}
-		disabled={footStops ? stoppable && !modeReady : onRecipes ? recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe) : run.idle && (!selection.recipe || recipesOff !== null)}
-		onpointerdown={() => (footPressed = onRecipes ? recipeRun.press : null)}
+		class:running={footEnds}
+		disabled={footStops ? stoppable && !modeReady : !recipeRun.enabled || recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe)}
+		onpointerdown={() => (footPressed = recipeRun.press)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {
 			// Dragged off while held; a touch leaves only after its release.
@@ -2953,13 +2906,8 @@
 		}}
 		onclick={footClick}
 	>
-		{#if onRecipes}
-			{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
-			{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
-			{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
-		{:else if run.phase === 'armed'}<PlayIcon weight="fill" aria-hidden="true" />
-		{:else if run.phase === 'running' || run.phase === 'paused'}<StopIcon weight="fill" aria-hidden="true" />
-		{:else if run.phase === 'done'}<CheckIcon weight="bold" aria-hidden="true" />
+		{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
+		{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
 		{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		<span>{manualButton}</span>
 	</button>
@@ -3037,9 +2985,9 @@
 	{#if phoneLayout.current}
 		<div class="pbrew">
 			<PhoneBrewStrip
-				title={manual && run.recipe
-					? `${run.recipe.name} · ${methodLabel(run.recipe.method)}`
-					: manual && onRecipes && selection.runnerRecipe
+				title={manual && selection.recipe
+					? `${selection.recipe.name} · ${methodLabel(selection.recipe.method)}`
+					: manual && selection.runnerRecipe
 						? [selection.runnerRecipe.name, selection.runnerRecipe.method ? methodLabel(selection.runnerRecipe.method) : null].filter(Boolean).join(' · ')
 						: profileName}
 				beanLine={headerBeanName}
@@ -3059,13 +3007,13 @@
 				allProfiles={allStripProfiles}
 				allRecipes={allStripRecipes}
 				allBeans={allStripBeans}
-				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
+				activeRecipeId={manual ? (selection.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				onSelectRecipe={(id) => {
 					if (!pickLock?.recipesLocked) pickBrewRecipe(id, { kind: 'favourite' });
 				}}
 				onAllRecipes={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				recipesCollapsed={stripPicker?.collapsed ?? false}
-				onNewRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
+				onNewRecipe={() => openRecipeEditor(newRecipeFor(selection.recipe?.method ?? 'pourover'), true)}
 				profilesLocked={pickLock ? pickLock.note : null}
 				recipesLocked={pickLock?.recipesLocked ? pickLock.note : null}
 				activeProfileId={profileStore.activeId}
@@ -3081,7 +3029,7 @@
 			{@render cupChip()}
 			{#if manual && !recipeShot}
 				<div class="pbrew-body">
-					{#if onRecipes}
+						{#if recipesOff}<p class="crema-recipes-off is-phone" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
 						<RecipeRunner
 							run={recipeRun}
 							recipe={selection.runnerRecipe}
@@ -3097,10 +3045,6 @@
 							onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 							phone
 						/>
-					{:else}
-						{#if recipesOff}<p class="crema-recipes-off is-phone" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
-						<PhoneManualBrew {run} connected={scaleConnected} weightG={ui.scaleWeight} onTare={tapTareManual} />
-					{/if}
 				</div>
 			{:else}
 			{#if steamRun && !ui.shotInProgress}
@@ -3316,10 +3260,10 @@
 				recipe={recipeHeader}
 				recipeQuick={quickOffered}
 				{recipeItems}
-				activeRecipeId={manual ? (run.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
+				activeRecipeId={manual ? (selection.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
 				{pickLock}
 				onSelectRecipe={(id) => pickBrewRecipe(id)}
-				onAddRecipe={() => openRecipeEditor(newRecipeFor(run.recipe?.method ?? 'pourover'), true)}
+				onAddRecipe={() => openRecipeEditor(newRecipeFor(selection.recipe?.method ?? 'pourover'), true)}
 				onRecipeLibrary={() => void goto(`${resolve('/profiles')}?filter=recipes`)}
 				onEditRecipe={pickLock?.recipesLocked ? undefined : editSelectedRecipe}
 				onAddProfile={() => void goto(resolve('profiles/new'))}
@@ -3335,8 +3279,8 @@
 			{/if}
 
 			{#if manual && !recipeShot}
-				<!-- Manual (brew modes §3): the guided brew in the dashboard's frame. -->
-				{#if onRecipes}
+				<!-- Manual (brew modes §3): the recipe in the dashboard's frame. -->
+				{#if recipesOff}<p class="crema-recipes-off" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
 				<RecipeRunner
 					run={recipeRun}
 					recipe={selection.runnerRecipe}
@@ -3353,17 +3297,6 @@
 					onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 					chart={recipeCurve ? chartPanel : undefined}
 				/>
-				{:else}
-				{#if recipesOff}<p class="crema-recipes-off" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
-				<ManualBrew
-					{run}
-					connected={scaleConnected}
-					weightG={ui.scaleWeight}
-					flowGs={ui.scaleFlow}
-					onTare={tapTareManual}
-					tareFlash={tarePulse}
-				/>
-				{/if}
 			{:else}
 			<!-- Main grid: timer + targets | readouts + chart -->
 			<div class="crema-dash-main">
@@ -3630,18 +3563,6 @@
 		onClose={() => {
 			recipeEditing = null;
 			recipeEditingNew = false;
-		}}
-	/>
-{/if}
-
-<!-- The finished guided brew's log form. -->
-{#if logOpen && run.logPrefill}
-	<LogBrewDialog
-		prefill={run.logPrefill}
-		onClose={() => (logOpen = false)}
-		onSaved={() => {
-			run.discard();
-			toast.success('Guided brew saved to history');
 		}}
 	/>
 {/if}
