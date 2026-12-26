@@ -1333,6 +1333,10 @@ class HistoryStore(
             // inbox's, and an older version's journal.
             !recipeBacklog()
 
+    /** Test seam: the row upgrade's file is attached, and its rows aren't read yet. */
+    @androidx.annotation.VisibleForTesting
+    @Volatile internal var beforeUpgradedLoadForTest: (() -> Unit)? = null
+
     /**
      * The row upgrade (#1262), outside the lock: the store is blocked meanwhile,
      * so a write goes to stage 2's journal. Then, under the lock, the store
@@ -1342,7 +1346,10 @@ class HistoryStore(
      * show or edit. Never throws but a [SimulatedCrash].
      */
     private suspend fun runRowUpgrade(): HistoryLoad {
-        fun load() = guarded { loadOpened() }.also { refreshReads() }
+        fun load(): HistoryLoad {
+            beforeUpgradedLoadForTest?.invoke()
+            return guarded { loadOpened() }.also { refreshReads() }
+        }
         val (generation, db) = lock.withLock { pendingUpgrade } ?: return lock.withLock { load() }
         val upgrade = HistoryRowUpgrade(db, generation, stage2, tables, series, ::freeSpace, ::now)
         val prepared = upgrade.prepare()

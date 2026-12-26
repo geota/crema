@@ -156,31 +156,45 @@ class ClosedHistoryVmTest {
         assertEquals(180f, remaining(restart()))
     }
 
-    /** The edit is saved between the opening and what the app does with the rows it brought. */
-    @Test fun `an edit saved right after the history opens again stands`() {
+    /**
+     * The history opens with its row upgrade, and [edit] runs where its file
+     * is attached and its rows aren't read yet, after a save asked for there.
+     * The save waits for the rows: before, it ran, and dropped the waiting shot.
+     */
+    private fun editAsItOpens(savedAtOnce: Boolean) {
         opened()
         var unblock = {}
         val id = brew(restart { unblock = block(marker) })
         val vm = restart()
         unblock()
         val history = VmHarness.library(vm).historyStoreForTest
-        vm.retryHistory()
-        // Main isn't idled: the store opens on its own thread, and the app doesn't go on yet.
-        val deadline = System.nanoTime() + 10_000_000_000
-        do {
-            check(System.nanoTime() < deadline)
-            Thread.sleep(5) // sleep-ok: the poll interval
-            runBlocking { history.flush() } // once the opening lets go of its lock, its rows are in
-        } while (!history.onHistoryDb)
-        history.update(id) { it.copy(notes = "Example note") }
-        runBlocking { assertTrue(history.flush()) }
-        VmHarness.idleUntil("the rows") { VmHarness.ownState(vm).historyHealth == HistoryHealth.OK }
+        val saves = java.util.concurrent.Executors.newCachedThreadPool()
+        var edited: coffee.crema.history.ShotRow? = null
+        var ran = false
+        history.beforeUpgradedLoadForTest = {
+            history.beforeUpgradedLoadForTest = null
+            ran = true
+            val save = saves.submit { runBlocking { history.flush() } }
+            // With the lock held here it can't end; free, it ends at once.
+            runCatching { save.get(500, java.util.concurrent.TimeUnit.MILLISECONDS) }
+            edited = history.update(id) { it.copy(notes = "Example note") }
+            if (savedAtOnce) saves.submit { runBlocking { history.flush() } }
+        }
+        VmHarness.onMain("try again") { VmHarness.library(vm).retryHistory() }
+        saves.shutdown()
+        VmHarness.idleUntil("the saves") { saves.isTerminated }
         VmHarness.idle()
+        assertTrue(ran, "the row upgrade ran")
+        assertEquals("Example note", edited?.notes, "the shot was there to edit")
         runBlocking { history.flush() }
         assertEquals("Example note", VmHarness.rows(vm).single().notes)
         assertEquals("Example note", VmHarness.rows(restart()).single().notes)
         assertEquals(182f, remaining(restart()))
     }
+
+    @Test fun `an edit made as the history opens stands`() = editAsItOpens(savedAtOnce = false)
+
+    @Test fun `so does one that is saved before the app goes on`() = editAsItOpens(savedAtOnce = true)
 
     private fun bagLater(restarts: Boolean) {
         opened()
