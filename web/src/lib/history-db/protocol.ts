@@ -253,6 +253,8 @@ export interface JournalEntry {
 	row?: string;
 	/** Coffee a shot with no row used (X70), instead of a row. */
 	debit?: BagDebit;
+	/** The shot was deleted while it waited (#1343): delete it, once {@link debit}, if any, is taken. */
+	gone?: { id: string; at: number };
 	tab?: string;
 	wseq?: number;
 	/** The row's edition, from 2: one edited while it waited. It goes over an earlier edition that landed. */

@@ -1,0 +1,250 @@
+package coffee.crema.ui
+
+import android.Manifest
+import android.app.Application
+import android.bluetooth.BluetoothAdapter
+import android.os.Looper
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.BleScanner
+import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.MAX_RECONNECT_ATTEMPTS
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.ble.SimulatedDevice
+import coffee.crema.ble.SimulatedDevice.Companion.NOTIFY
+import coffee.crema.ble.SimulatedDevice.Companion.READ
+import coffee.crema.ble.SimulatedDevice.Companion.WRITE
+import coffee.crema.ble.SimulatedDevice.Companion.WRITE_NO_RESPONSE
+import coffee.crema.ble.SimulatedDevice.Companion.uuid16
+import coffee.crema.persist.SafeFile
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.time.Duration
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+/**
+ * The everyday way to a silent dead link, on the whole app over Nordic's
+ * simulated radio: Crema stays open, a device is off for minutes (the direct
+ * tries run out and the background connect waits), it comes on again, and its
+ * link later drops for a few seconds. Crema went on showing the DE1 as
+ * connected with no data: a shot then wasn't stopped at its volume or saved.
+ *
+ * Minutes of waiting run on test time: the main looper, the transport, the
+ * managers and the simulated devices share one clock ([step]).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [34])
+@OptIn(ExperimentalCoroutinesApi::class)
+class BackgroundLinkLossAppTest {
+    private val scheduler = TestCoroutineScheduler()
+    private val dispatcher = StandardTestDispatcher(scheduler)
+    private val devices = CoroutineScope(SupervisorJob() + dispatcher)
+    private val store = ViewModelStore()
+    private lateinit var vm: MainViewModel
+    private lateinit var lane: CoroutineDispatcher
+
+    private val state = uuid16("a00e")
+    private val samples = uuid16("a00d")
+    private val requests = uuid16("a002")
+    private val de1 = SimulatedDevice(
+        "CA:FE:00:00:00:01", "DE1", uuid16("a000"),
+        listOf("a001", "a002", "a005", "a006", "a009", "a00b", "a00d", "a00e", "a00f", "a010", "a011", "a012")
+            .associate { uuid16(it) to setOf(READ, WRITE, NOTIFY) },
+    )
+    private val weight = uuid16("ff11")
+    private val scale = SimulatedDevice(
+        "CA:FE:00:00:00:02", "BOOKOO_SC 000001", uuid16("0ffe"),
+        mapOf(weight to setOf(NOTIFY), uuid16("ff12") to setOf(WRITE, WRITE_NO_RESPONSE, NOTIFY)),
+    )
+
+    /** The machine: ml poured so far, and whether it pours. */
+    private var poured = 0.0
+    private var pouring = false
+    private var headTemp = 0x58
+
+    @Before fun openStoreSaves() = SafeFile.openAllForTest()
+
+    @After fun tearDown() {
+        devices.cancel()
+        VmHarness.end(store)
+        SimulatedDevice.reset()
+    }
+
+    /** Every line the app logged so far (it keeps only the last ones). */
+    private val logged = LinkedHashSet<String>()
+
+    private fun step(ms: Long) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        scheduler.advanceTimeBy(ms)
+        scheduler.runCurrent()
+        // The core lane runs on a real thread, in order: what this step gave
+        // it is done before the clock moves on.
+        runBlocking(lane) {}
+        logged += VmHarness.log(vm).asReversed()
+        // The DE1's reconnect lines are its status line, not the log; a step
+        // may bring two, the later one is kept.
+        logged += vm.ui.value.status
+    }
+
+    private fun run(ms: Long, stepMs: Long = 20) = repeat((ms / stepMs).toInt()) { step(stepMs) }
+
+    private fun runUntil(what: String, ms: Long, stepMs: Long = 20, done: () -> Boolean) {
+        var left = ms
+        while (!done()) {
+            check(left > 0) { "after $ms ms not yet: $what; DE1 ${vm.ui.value.bleState}, scale ${vm.ui.value.scaleState}\n${logged.toList().takeLast(40).joinToString("\n")}" }
+            step(stepMs)
+            left -= stepMs
+        }
+    }
+
+    private fun setState(state: Int, substate: Int) {
+        val bytes = byteArrayOf(state.toByte(), substate.toByte())
+        de1.characteristic(this.state).setValue(bytes)
+        de1.notify(this.state, bytes)
+    }
+
+    private fun sample(): ByteArray {
+        val t = (scheduler.currentTime / 10).toInt()
+        val flow = if (pouring) ML_PER_S * 4096 else 0
+        val pressure = if (pouring) 0x90 else 0
+        return intArrayOf(
+            t shr 8, t, pressure, 0, flow shr 8, flow, headTemp, 0, 0x5C, headTemp, 0, 0x5A, 0, 0x5D, 0, 0x60, 0x40,
+            if (pouring) 3 else 0, 0x96,
+        ).map { it.toByte() }.toByteArray()
+    }
+
+    private fun bookoo(): ByteArray {
+        val c = (poured * 100).toInt()
+        val p = ByteArray(20)
+        intArrayOf(0x03, 0x0B, 0, 0, 0, 0, '+'.code, c shr 16, c shr 8, c).forEachIndexed { i, b -> p[i] = b.toByte() }
+        p[19] = p.take(19).fold(0) { x, b -> x xor b.toInt() }.toByte()
+        return p
+    }
+
+    private fun startDevices() {
+        de1.characteristic(uuid16("a001")).setValue(ByteArray(18) { 1 })
+        de1.characteristic(state).setValue(byteArrayOf(2, 0))
+        de1.characteristic(uuid16("a00b")).setValue(byteArrayOf(0, 150.toByte(), 120, 85, 100, 60, 200.toByte(), 0x58, 0))
+        devices.launch {
+            de1.characteristic(requests).writes.collect {
+                if (it.value[0].toInt() == IDLE) {
+                    pouring = false
+                    setState(IDLE, 0)
+                }
+            }
+        }
+        devices.launch {
+            while (true) {
+                delay(200)
+                if (pouring) poured += ML_PER_S * 0.2
+                headTemp = 0x50 + (scheduler.currentTime / 200 % 16).toInt()
+                de1.notify(samples, sample())
+            }
+        }
+        devices.launch { while (true) { delay(500); de1.notify(uuid16("a011"), byteArrayOf(0x20, 0, 5, 0)) } }
+        devices.launch { while (true) { delay(100); scale.notify(weight, bookoo()) } }
+    }
+
+    /** The app, with [device] remembered and in reach. */
+    private fun open(device: SimulatedDevice, prefs: String) {
+        val app = VmHarness.app()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
+        shadowOf(BluetoothAdapter.getDefaultAdapter()).setEnabled(true)
+        File(app.filesDir, "prefs.json").writeText(prefs)
+        startDevices()
+        SimulatedDevice.install(dispatcher, device)
+        vm = VmHarness.build(store)
+        lane = (MainViewModel::class.java.declaredFields.single { it.type == CoreLane::class.java }
+            .apply { isAccessible = true }.get(vm) as CoreLane).dispatcher
+        // The managers' waits run on test time too; nothing connects before the
+        // main looper first runs.
+        for (field in MainViewModel::class.java.declaredFields) {
+            if (field.type !in listOf(De1BleManager::class.java, ScaleBleManager::class.java, BleScanner::class.java)) continue
+            val manager = field.apply { isAccessible = true }.get(vm)
+            manager.javaClass.getDeclaredField("scope").apply { isAccessible = true }
+                .run { set(manager, CoroutineScope((get(manager) as CoroutineScope).coroutineContext + dispatcher)) }
+        }
+    }
+
+    /** Off until the direct tries have run out, then on: the background
+     *  connect links it. */
+    private fun offAndOn(device: SimulatedDevice) {
+        run(10_000)
+        device.leave()
+        runUntil("the background connect waits", 600_000, stepMs = 50) { logged.any { "retrying quietly" in it || "attempt $DIRECT_TRIES of" in it } }
+        run(60_000, stepMs = 50)
+        device.comeBack()
+    }
+
+    /** The drop is noticed as it happens, not by the core's watch for a
+     *  silent scale some 5 s later. */
+    private fun dropFor3Seconds(device: SimulatedDevice, ready: () -> Boolean) {
+        device.leave()
+        runUntil("the drop is noticed", 2_000) { !ready() }
+        run(3_000)
+        device.comeBack()
+    }
+
+    private fun de1Ready() = vm.ui.value.bleState == De1BleManager.State.READY
+
+    @Test fun `a DE1 back after minutes off, then dropped for 3 s, sends data, stops at volume and saves the shot`() {
+        open(de1, """{"de1Address":"${de1.address}"}""")
+        runUntil("the DE1 is ready", 40_000) { de1Ready() }
+        offAndOn(de1)
+        runUntil("the DE1 is ready again", 30_000) { de1Ready() }
+        run(5_000)
+        dropFor3Seconds(de1) { de1Ready() }
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+        val before = vm.live.value.headTemp
+        runUntil("live data", 5_000) { vm.live.value.headTemp != before }
+        run(5_000)
+
+        setState(4, 4)
+        run(2_000)
+        setState(4, 5)
+        pouring = true
+        runUntil("the volume stop", 40_000, stepMs = 10) { !pouring }
+        assertTrue(poured in 30.0..45.0, "stopped at $poured ml")
+        run(20_000)
+        // The store writes on IO: no clock moves while it does.
+        VmHarness.idleUntil("the shot is saved") { VmHarness.rows(vm).isNotEmpty() }
+        assertEquals(1, VmHarness.rows(vm).size)
+    }
+
+    @Test fun `a cup scale back after minutes off, then dropped for 3 s, weighs again`() {
+        fun weighs() = vm.ui.value.scaleState == ScaleBleManager.State.READY && vm.live.value.scaleWeightG != null
+        open(scale, """{"scaleAddress":"${scale.address}","scaleName":"${scale.name}"}""")
+        runUntil("the scale weighs", 40_000) { weighs() }
+        offAndOn(scale)
+        runUntil("the scale weighs again", 30_000) { weighs() }
+        run(5_000)
+        dropFor3Seconds(scale) { vm.ui.value.scaleState == ScaleBleManager.State.READY }
+        runUntil("the scale is ready after the drop", 30_000) { weighs() }
+        poured = 12.0
+        runUntil("the new weight", 5_000) { (vm.live.value.scaleWeightG ?: 0f) > 11f }
+    }
+
+    private companion object {
+        const val ML_PER_S = 3
+        const val IDLE = 2
+
+        /** The direct tries before the background connect. */
+        const val DIRECT_TRIES = MAX_RECONNECT_ATTEMPTS
+    }
+}

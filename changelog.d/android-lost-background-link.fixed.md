@@ -1,0 +1,1 @@
+- A DE1 that was off for a few minutes while Crema stayed open, and later lost its connection for a moment, now reconnects. Crema went on showing it as connected without live data, didn't stop a shot at its volume and didn't save it. The scales, grinder and thermometer now also reconnect at once after such a drop. Android.
