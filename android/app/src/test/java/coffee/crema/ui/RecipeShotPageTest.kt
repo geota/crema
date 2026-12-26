@@ -185,6 +185,30 @@ class RecipeShotPageTest {
         assertTrue(!there("recipe-curve"), "the curve goes with the recipe")
     }
 
+    private fun flashes(phone: Boolean) {
+        brew(phone) { _ -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Serve")) }
+        arm()
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("running") { run.live }
+        compose.waitForIdle()
+        assertTrue(there("recipe-run-card") && !there("recipe-step-flash"), "no cue yet")
+        compose.mainClock.autoAdvance = false
+        vm.recipeAct(RunActionKind.Next)
+        VmHarness.idleUntil("the next step") { run.view?.current == "s_two00001" }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue(there("recipe-step-flash"), "the card flashes")
+        compose.mainClock.advanceTimeBy(1_000)
+        assertTrue(there("recipe-run-card") && !there("recipe-step-flash"), "and stops")
+    }
+
+    @Test
+    fun `on the tablet the step card flashes when the step changes`() = flashes(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the step card flashes when the step changes`() = flashes(phone = true)
+
     @Test
     fun `on the tablet a recipe's shot is on the espresso page, and its curve stays until the recipe ends`() = shotThenWater(phone = false)
 

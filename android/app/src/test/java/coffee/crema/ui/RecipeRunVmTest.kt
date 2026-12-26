@@ -221,6 +221,48 @@ class RecipeRunVmTest {
         assertNull(finishedAfter(finished, null, overMqtt, System.currentTimeMillis()), "a recipe a hub armed shows in its place")
     }
 
+    /** The same moments as web's, one cue each (`recipe-run-flash`), with sound and vibration off. */
+    @Test fun `each moment of a run is one cue, and the step card flashes on it`() {
+        val vm = session()
+        val played = java.util.concurrent.CopyOnWriteArrayList<String>()
+        VmHarness.guidedBrew(vm).onCueForTest = { played += it }
+        fun wait(id: String, advance: String) = """{"id":"$id","kind":"wait","durationS":30,"advance":"$advance"}"""
+        val steps = listOf(wait("s_wait0001", "manual"), wait("s_wait0002", "auto"), wait("s_wait0003", "manual")).joinToString(",")
+        val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-waits","name":"Example waits","steps":[$steps],"createdAt":1,"updatedAt":1}"""))
+        VmHarness.idle()
+        /** The one cue since the last look, which the card shows unless the run is done. */
+        fun cue(kind: String, after: () -> Unit) {
+            played.clear()
+            val before = run(vm).stepCue
+            after()
+            VmHarness.idleUntil(kind) { played.isNotEmpty() }
+            VmHarness.idle()
+            assertEquals(listOf(kind), played.toList())
+            if (kind == "done") assertEquals(before, run(vm).stepCue) else {
+                assertNotEquals(before, run(vm).stepCue)
+                assertEquals(kind, run(vm).stepCue?.kind)
+            }
+        }
+        fun pass(ms: Long) = repeat((ms / 250).toInt()) { VmHarness.advance(250); VmHarness.idleUntil("fed") { !vm.recipeRun.inputTakenForTest } }
+
+        assertTrue(VmHarness.onMain("start") { vm.recipeRun.armAndStart(id) })
+        VmHarness.idle()
+        assertEquals(emptyList<String>(), played.toList(), "the start is the person's own tap")
+        cue("approach") { pass(28_000) }
+        cue("boundary") { pass(3_000) }
+        cue("step") { assertTrue(act(vm, RunActionKind.Next)) }
+        cue("approach") { pass(28_000) }
+        cue("step") { pass(3_000) } // moves on by itself: one cue, not a boundary too
+        assertEquals("s_wait0003", run(vm).view?.current)
+        cue("done") { assertTrue(act(vm, RunActionKind.Next)) }
+
+        played.clear()
+        assertTrue(VmHarness.onMain("again") { vm.recipeRun.armAndStart(id) })
+        assertTrue(act(vm, RunActionKind.End))
+        VmHarness.idle()
+        assertEquals(emptyList<String>(), played.toList(), "ended early: nothing")
+    }
+
     @Test fun `an action the step doesn't take is refused without stopping the route`() {
         val vm = session()
         assertTrue(arm(vm))
