@@ -30,3 +30,13 @@ test('a timed wait settles on the test clock', async () => {
 test('a timer that never fires in the budget fails rather than hangs', async () => {
 	await expect(drive(new Promise((resolve) => setTimeout(resolve, 60_000)), 1_000)).rejects.toThrow('never settled');
 });
+
+test('a module load spends none of the budget, though a timer is pending', async () => {
+	vi.resetModules();
+	const pending = setInterval(() => {}, 60_000);
+	try {
+		const before = Date.now();
+		await drive(import('./app.svelte.js'));
+		expect(Date.now() - before).toBeLessThan(100);
+	} finally { clearInterval(pending); }
+}, 60_000);

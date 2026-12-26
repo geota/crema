@@ -39,10 +39,18 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	doneRecord.text = null;
 });
-afterEach(() => {
-	vi.useRealTimers();
-	vi.unstubAllEnvs();
+afterEach(async () => {
+	// A layout that outlives its test would run in the next one's modules, and
+	// take the admission there.
+	try { await drive(Promise.allSettled(layouts.splice(0))); }
+	finally {
+		vi.useRealTimers();
+		vi.unstubAllEnvs();
+	}
 });
+
+/** Every `+layout.ts` this test started to load. */
+const layouts: Promise<unknown>[] = [];
 
 const DONE = JSON.stringify({ state: 'done', generation: 0, poolGeneration: 0, at: 1 });
 const PENDING = JSON.stringify({ state: 'pending', failures: 1, nextTryAt: 0, lastError: null, rebuildIndex: false });
@@ -128,7 +136,9 @@ async function stage2Page(marker: string | null) {
 	const holds = () => env.locks.held.filter((h) => h.name === RECIPE_CAPTURE_LOCK && h.mode === 'shared' && h.ctx === tab.ctx).length;
 	const shared = () => holds() > 0;
 	const layout = async () => {
-		const mod = await drive(import('../../routes/+layout.ts'));
+		const loading = import('../../routes/+layout.ts');
+		layouts.push(loading);
+		const mod = await drive(loading);
 		return (mod.load as unknown as () => { coreError: string | null; admission: string; elsewhere: boolean })();
 	};
 	/** Another tab of this origin that owns the recipe app until `leave`. */
