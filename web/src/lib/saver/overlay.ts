@@ -23,19 +23,20 @@ export function saverSnapshotOf(
 	ui: UiSnapshot,
 	wakeWithSaver: boolean,
 	maintenance: MaintenanceReadout | null,
-	nowWallMs: number,
 	locale?: string
 ): SaverSnapshot {
 	const ready = ui.de1State === 'ready';
 	const connected = ready || ui.de1State === 'connecting' || ui.de1State === 'subscribing';
+	// From when the seconds came: they don't move with the clock.
 	const secs = ui.timeToReady?.secs;
+	const readyWallMs = secs != null && ui.timeToReadyFromWallMs != null ? ui.timeToReadyFromWallMs + secs * 1000 : null;
 	return {
 		connected,
 		state: ready ? (ui.machineStateName ?? undefined) : undefined,
 		substate: ready ? (ui.machineSubstate ?? undefined) : undefined,
 		machineError: ready ? (ui.machineError ?? undefined) : undefined,
 		wakeWithSaver,
-		readyTime: ready && secs != null ? saverClockText(nowWallMs + secs * 1000, locale) : undefined,
+		readyTime: ready && readyWallMs != null ? saverClockText(readyWallMs, locale) : undefined,
 		tankDepthMm: ready ? (ui.waterLevel ?? undefined) : undefined,
 		refillThresholdMm: ready ? (ui.waterRefillThreshold ?? undefined) : undefined,
 		maintenance: maintenance ?? undefined

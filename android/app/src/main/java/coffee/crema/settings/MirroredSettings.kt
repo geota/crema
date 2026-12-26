@@ -51,6 +51,11 @@ data class MirroredSettings(
     val frozen: Boolean = false,
     /** The `rev` of the last applied snapshot; reset on each Welcome. */
     val lastRev: Long? = null,
+    /** The hub's time to ready (#671) and when it came, on this device's
+     *  clock. A snapshot that only repeats it leaves both, so the countdown
+     *  runs on undisturbed (#1485). */
+    val timeToReady: coffee.crema.core.TimeToReadyView? = null,
+    val timeToReadyFromWallMs: Long? = null,
     /** The hub's grinder block (grinder-ble §6.2): from a snapshot, or from a
      *  `GrinderUpdate` sent between snapshots; null = none. */
     val grinder: GrinderSnapshot? = null,
@@ -92,6 +97,7 @@ data class MirroredSettings(
         overlay: CremaProfile?,
         overlayJson: String?,
         recipes: coffee.crema.core.RecipeRelayFields? = null,
+        nowWallMs: Long = System.currentTimeMillis(),
     ): MirroredSettings = copy(
         snapshot = cfg,
         profileOverlay = overlay,
@@ -108,6 +114,14 @@ data class MirroredSettings(
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
         .milkProbeApplied(MilkProbeUpdate(cfg.rev, cfg.milkProbe))
         .vesselsApplied(VesselsUpdate(cfg.rev, cfg.vessels))
+        .timeToReadyApplied(cfg.timeToReady, nowWallMs)
+
+    /** `readyAtMs` is in the hub core's clock: the same one is the same view, some seconds on. */
+    private fun timeToReadyApplied(view: coffee.crema.core.TimeToReadyView?, nowWallMs: Long): MirroredSettings {
+        val repeats = view?.readyAtMs != null && view.readyAtMs == timeToReady?.readyAtMs &&
+            view.countdownRate == timeToReady?.countdownRate
+        return if (repeats) this else copy(timeToReady = view, timeToReadyFromWallMs = nowWallMs)
+    }
 
     /** Apply a hub's dose follow sent on its own (#667), like [grinderApplied]. */
     fun doseFollowApplied(update: DoseFollowUpdate): MirroredSettings =

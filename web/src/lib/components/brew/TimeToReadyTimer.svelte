@@ -2,35 +2,45 @@
 	/**
 	 * `TimeToReadyTimer` — the timer card while the DE1 heats after a wake
 	 * (#671), in the `ExtractionTimer` slot: the core's eyebrow ("Heating ·
-	 * ready in"), its readout ("~4 min", "1:45"; the temperatures with no
-	 * estimate), a 4 px bar, and "Warmed up in m:ss" for a minute after Ready.
+	 * ready in"), its readout ("3:12", a second at a time; the temperatures
+	 * with no estimate), a 4 px bar, and "Warmed up in m:ss" for a minute after Ready.
 	 * Android's `TimeToReadyCard`; the words are the core's
 	 * (`time_to_ready_copy`).
 	 */
-	import type { TimeToReadyView, TtrCopy } from '#lib/core/crema-core.js';
+	import type { TimeToReadyView } from '#lib/core/crema-core.js';
 	import { ttrBar, ttrTemps } from '#lib/brew/time-to-ready.js';
+	import { ttrTicker } from '#lib/brew/ttr-ticker.svelte.js';
 	import type { TempUnit } from '#lib/settings/store.svelte.js';
 
 	let {
 		view,
-		copy,
+		fromWallMs,
 		tempUnit
 	}: {
 		view: TimeToReadyView;
-		copy: TtrCopy;
+		/** When `view` came, wall clock. */
+		fromWallMs: number | null;
 		tempUnit: TempUnit;
 	} = $props();
 
-	const readout = $derived(copy.value || (copy.showTemps ? (ttrTemps(view, tempUnit) ?? '') : ''));
+	const ticker = ttrTicker(
+		() => view,
+		() => fromWallMs
+	);
+	const copy = $derived(ticker.current?.copy);
+	const readout = $derived(copy?.value || (copy?.showTemps ? (ttrTemps(view, tempUnit) ?? '') : ''));
 	const bar = $derived(ttrBar(view));
 </script>
 
 <div class="crema-timer ttr" data-testid="ttr-timer">
-	<div class="crema-timer-step">{copy.eyebrow}</div>
-	{#if readout}
+	<div class="crema-timer-step">{copy?.eyebrow}</div>
+	{#if copy?.hasEta}
+		<!-- A screen reader gets the coarse words, and none of the ticking. -->
+		<div class="crema-timer-val ttr-val" role="timer" aria-label={copy.foot}>{readout}</div>
+	{:else if readout}
 		<div class="crema-timer-val ttr-val">{readout}</div>
 	{/if}
-	{#if copy.warmed}
+	{#if copy?.warmed}
 		<div class="ttr-warmed">{copy.warmed}</div>
 	{:else if bar != null}
 		<div class="ttr-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(bar * 100)} aria-label="Warm-up">

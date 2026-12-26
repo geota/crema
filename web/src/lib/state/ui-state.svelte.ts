@@ -486,6 +486,8 @@ export interface UiSnapshot {
 	 * "Heating".
 	 */
 	readonly timeToReady: TimeToReadyView | null;
+	/** When {@link timeToReady} came, wall clock: its seconds count from here (#1485). */
+	readonly timeToReadyFromWallMs: number | null;
 	/**
 	 * Readable text for the machine's current error substate (R5), or `null`
 	 * when the machine is healthy. Set from `MachineStateChanged` whenever the
@@ -905,6 +907,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	de1ShotSettings: null,
 	hotWaterTarget: null,
 	timeToReady: null,
+	timeToReadyFromWallMs: null,
 	machineError: null,
 	maintenance: null,
 	idleSince: null,
@@ -1629,7 +1632,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		case 'HotWaterTarget':
 			return { ...snapshot, hotWaterTarget: event.content.target };
 		case 'TimeToReady':
-			return { ...snapshot, timeToReady: event.content.view };
+			return { ...snapshot, timeToReady: event.content.view, timeToReadyFromWallMs: Date.now() };
 		case 'WarmupModelChanged':
 			// The app's fold saves the learned warm-ups.
 			return snapshot;

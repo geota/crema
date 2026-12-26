@@ -4576,8 +4576,8 @@ sealed class Event {
 	@SerialName("ShotSettingsRead")
 	data class ShotSettingsRead(val content: EventShotSettingsReadInner): Event()
 	/// The time to ready changed (#671): while the DE1 heats after a wake,
-	/// when it should be ready. Emitted when its words or status change,
-	/// never per sample. A remote ignores its own read-only core's (which
+	/// when it should be ready. Emitted when its coarse words, its status or
+	/// its countdown's rate change, never per sample. A remote ignores its own read-only core's (which
 	/// never runs the tracker) and shows the hub's from its snapshot.
 	@Serializable
 	@SerialName("TimeToReady")
@@ -13618,21 +13618,21 @@ enum class TtrStatus(val string: String) {
 	/// Not heating after a wake (or a firmware flash, or a read-only core).
 	@SerialName("Inactive")
 	Inactive("Inactive"),
-	/// Heating, the live window still filling and nothing learned to go on.
+	/// Heating, before the first temperature sample.
 	@SerialName("Learning")
 	Learning("Learning"),
 	/// Heating, with an estimate: `secs` is the time still to go.
 	@SerialName("Estimating")
 	Estimating("Estimating"),
-	/// Heating, under [`ALMOST_READY_S`] to go or the group within
-	/// [`ALMOST_READY_C`] of its target.
+	/// Heating, under [`ALMOST_READY_S`] to go, or the head at the ready point
+	/// already (no `secs` then: how long the firmware still takes isn't known).
 	@SerialName("AlmostReady")
 	AlmostReady("AlmostReady"),
 	/// The firmware left Heating for Ready; `warmed_up_in_s` says how long it
 	/// took. Shown for a minute, then [`TtrStatus::Inactive`].
 	@SerialName("Ready")
 	Ready("Ready"),
-	/// Heating with no estimate: no target yet, the head not warming, or an
+	/// Heating with no estimate: no target yet, the heating stalled, or an
 	/// estimate over [`MAX_ETA_S`]. "Heating" plus the temperatures.
 	@SerialName("NoEstimate")
 	NoEstimate("NoEstimate"),
@@ -13641,26 +13641,32 @@ enum class TtrStatus(val string: String) {
 /// What the estimate rests on.
 @Serializable
 enum class TtrSource(val string: String) {
-	/// Earlier warm-ups on this machine only.
+	/// This machine's earlier warm-ups; this one hasn't moved yet.
 	@SerialName("Learned")
 	Learned("Learned"),
-	/// The live heating rate only.
+	/// How fast this warm-up goes, nothing learned before it.
 	@SerialName("Live")
 	Live("Live"),
-	/// Both, the live rate not yet fully trusted.
+	/// Both.
 	@SerialName("Blend")
 	Blend("Blend"),
 }
 
 /// The time to ready, as every surface shows it (`Event::TimeToReady`).
-/// Emitted when its words or status change, never per sample.
+/// Emitted when its coarse words, its status or its countdown's rate change,
+/// never per sample: a screen counts the seconds in between with
+/// [`time_to_ready_tick`].
 @Serializable
 data class TimeToReadyView (
 	/// Where it stands.
 	val status: TtrStatus,
 	/// Whole seconds still to go when this view was made; `null` with no
-	/// estimate. [`time_to_ready_copy`] rounds it for display.
+	/// estimate.
 	val secs: UInt? = null,
+	/// How many seconds of `secs` pass in one real second until the next
+	/// view: 1, or a little less or more while a correction is worked in, so
+	/// the countdown never jumps. `null` (an older hub's) is 1.
+	val countdownRate: Float? = null,
 	/// When the machine should be ready, in the core's clock (the `now_ms`
 	/// the shell passes in); `null` with no estimate. A shell wanting a wall
 	/// time adds `secs` to its own clock on receipt.
@@ -13670,12 +13676,16 @@ data class TimeToReadyView (
 	/// The group target (`ShotSettingsRead.group_temp`), °C; `null` before
 	/// it's read.
 	val targetC: Float? = null,
-	/// How far from the start temperature to the target the head has come,
-	/// 0–1; `null` without both ends.
+	/// Where the head is when the machine says Ready ([`ready_c`]), °C: the
+	/// end of the bar and of the projection. `null` before the target's read.
+	val readyC: Float? = null,
+	/// How far from the start temperature to the ready point the head has
+	/// come, 0–1; `null` without both ends.
 	val progress: Float? = null,
-	/// What the estimate rests on; `null` with none.
+	/// What the estimate rests on; `null` with none, or with a DE1's usual
+	/// heating only.
 	val source: TtrSource? = null,
-	/// The learned warm-ups the prior used (0 when it had none).
+	/// The learned warm-ups the estimate uses.
 	val priorRows: UInt,
 	/// With [`TtrStatus::Ready`]: how long the warm-up took, seconds.
 	val warmedUpInS: UInt? = null
@@ -13740,17 +13750,19 @@ data class TimedSample (
 )
 
 /// The words each surface shows for a [`TimeToReadyView`]. Empty strings
-/// where a surface shows nothing.
+/// where a surface shows nothing. `value` and `phone` count seconds; `foot`
+/// moves in coarse steps.
 @Serializable
 data class TtrCopy (
 	/// The tablet timer card's eyebrow: "Heating · ready in", "Heating",
 	/// "Almost ready", "Ready".
 	val eyebrow: String,
-	/// The timer card's readout: "~4 min", "1:45"; empty without a value.
+	/// The timer card's readout: "3:12"; empty without a value.
 	val value: String,
-	/// The tablet foot meta: "Heating · ~3 min", "Almost ready", "Heating".
+	/// The tablet foot meta, and what a screen reader says for the card and
+	/// the phone's badge: "Heating · ~3 min", "Almost ready", "Heating".
 	val foot: String,
-	/// The phone ready card and remote: "Heating · ready in ~3 min".
+	/// The phone ready card and remote: "Heating · ready in 3:12".
 	val phone: String,
 	/// With Ready: "Warmed up in 0:33".
 	val warmed: String,
@@ -13763,6 +13775,19 @@ data class TtrCopy (
 	/// Whether a value is shown: the saver's "ready about 7:42" line and the
 	/// progress bar.
 	val hasEta: Boolean
+)
+
+/// A [`TimeToReadyView`] some time after it was made, for a screen that
+/// counts the seconds down by itself.
+@Serializable
+data class TtrTick (
+	/// The view with the seconds left now.
+	val view: TimeToReadyView,
+	/// Its words.
+	val copy: TtrCopy,
+	/// Look again after this many ms; `null` when nothing changes any more
+	/// until the next view.
+	val nextMs: UInt? = null
 )
 
 /// The usual coffee, as [`RecipeEditOp::SetUsually`] sets it.

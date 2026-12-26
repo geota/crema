@@ -10,6 +10,8 @@ import coffee.crema.core.TtrStatus
 import coffee.crema.ui.effective
 import coffee.crema.ui.GrinderDeviceUi
 import coffee.crema.ui.MainUiState
+import coffee.crema.ui.timeToReadyAt
+import coffee.crema.ui.timeToReadyAtWallMs
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.knownOnRemote
 import coffee.crema.ui.runStartPolicy
@@ -139,9 +141,33 @@ class ConfigSnapshotGoldenTest {
         val decoded = coreJson.decodeFromString(ConfigSnapshot.serializer(), Golden.require("config-snapshot/schema.json"))
         val remote = MainUiState(mirror = MirroredSettings().applied(decoded, null, null)).effective()
         kotlin.test.assertEquals(snapshot.timeToReady, remote.timeToReady)
-        kotlin.test.assertEquals("Heating · ready in ~3 min", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
+        kotlin.test.assertEquals("Heating · ready in 2:50", coffee.crema.ui.timeToReadyCopy(remote.timeToReady)?.phone)
         val older = MainUiState(mirror = MirroredSettings().applied(snapshot.copy(timeToReady = null), null, null)).effective()
         kotlin.test.assertNull(older.timeToReady)
+    }
+
+    /** #1485: the hub sends the seconds left as it sends them; the remote counts from when it gets them, whatever its clock says. */
+    @Test
+    fun `a remote counts the hub's time to ready on its own clock`() {
+        val hubNow = 5_000_000L
+        val hub = MainUiState(timeToReady = snapshot.timeToReady, timeToReadyFromWallMs = hubNow)
+        val sent = snapshot.copy(timeToReady = hub.timeToReadyAt(hubNow + 20_000))
+        kotlin.test.assertEquals(150u, sent.timeToReady?.secs)
+        // The remote's clock is an hour behind.
+        val got = hubNow - 3_600_000
+        val first = MirroredSettings().applied(sent, null, null, nowWallMs = got)
+        fun secs(m: MirroredSettings, at: Long) = MainUiState(mirror = m).effective().timeToReadyAt(at)?.secs
+        kotlin.test.assertEquals(150u, secs(first, got))
+        kotlin.test.assertEquals(140u, secs(first, got + 10_000))
+        kotlin.test.assertEquals(got + 150_000, MainUiState(mirror = first).effective().timeToReadyAtWallMs)
+        // Another setting changes: the same view comes again, late, and the countdown runs on undisturbed.
+        val again = first.applied(snapshot.copy(rev = 8, timeToReady = hub.timeToReadyAt(hubNow + 30_000)), null, null, nowWallMs = got + 13_000)
+        kotlin.test.assertEquals(137u, secs(again, got + 13_000))
+        // A new view replaces it.
+        val next = again.applied(
+            snapshot.copy(rev = 9, timeToReady = snapshot.timeToReady?.copy(secs = 120u, readyAtMs = 1_160_000L)), null, null, nowWallMs = got + 40_000,
+        )
+        kotlin.test.assertEquals(120u, secs(next, got + 40_000))
     }
 
     /** #860: a remote's own core never reads the hub's GhcInfo. From an older hub, or with a policy this build doesn't know, it's unknown. */

@@ -4372,8 +4372,8 @@ export type Event =
 }}
 	/**
 	 * The time to ready changed (#671): while the DE1 heats after a wake,
-	 * when it should be ready. Emitted when its words or status change,
-	 * never per sample. A remote ignores its own read-only core's (which
+	 * when it should be ready. Emitted when its coarse words, its status or
+	 * its countdown's rate change, never per sample. A remote ignores its own read-only core's (which
 	 * never runs the tracker) and shows the hub's from its snapshot.
 	 */
 	| { type: "TimeToReady", content: {
@@ -13283,13 +13283,13 @@ export interface ThermometerUuids {
 export enum TtrStatus {
 	/** Not heating after a wake (or a firmware flash, or a read-only core). */
 	Inactive = "Inactive",
-	/** Heating, the live window still filling and nothing learned to go on. */
+	/** Heating, before the first temperature sample. */
 	Learning = "Learning",
 	/** Heating, with an estimate: `secs` is the time still to go. */
 	Estimating = "Estimating",
 	/**
-	 * Heating, under [`ALMOST_READY_S`] to go or the group within
-	 * [`ALMOST_READY_C`] of its target.
+	 * Heating, under [`ALMOST_READY_S`] to go, or the head at the ready point
+	 * already (no `secs` then: how long the firmware still takes isn't known).
 	 */
 	AlmostReady = "AlmostReady",
 	/**
@@ -13298,7 +13298,7 @@ export enum TtrStatus {
 	 */
 	Ready = "Ready",
 	/**
-	 * Heating with no estimate: no target yet, the head not warming, or an
+	 * Heating with no estimate: no target yet, the heating stalled, or an
 	 * estimate over [`MAX_ETA_S`]. "Heating" plus the temperatures.
 	 */
 	NoEstimate = "NoEstimate",
@@ -13306,26 +13306,34 @@ export enum TtrStatus {
 
 /** What the estimate rests on. */
 export enum TtrSource {
-	/** Earlier warm-ups on this machine only. */
+	/** This machine's earlier warm-ups; this one hasn't moved yet. */
 	Learned = "Learned",
-	/** The live heating rate only. */
+	/** How fast this warm-up goes, nothing learned before it. */
 	Live = "Live",
-	/** Both, the live rate not yet fully trusted. */
+	/** Both. */
 	Blend = "Blend",
 }
 
 /**
  * The time to ready, as every surface shows it (`Event::TimeToReady`).
- * Emitted when its words or status change, never per sample.
+ * Emitted when its coarse words, its status or its countdown's rate change,
+ * never per sample: a screen counts the seconds in between with
+ * [`time_to_ready_tick`].
  */
 export interface TimeToReadyView {
 	/** Where it stands. */
 	status: TtrStatus;
 	/**
 	 * Whole seconds still to go when this view was made; `null` with no
-	 * estimate. [`time_to_ready_copy`] rounds it for display.
+	 * estimate.
 	 */
 	secs?: number;
+	/**
+	 * How many seconds of `secs` pass in one real second until the next
+	 * view: 1, or a little less or more while a correction is worked in, so
+	 * the countdown never jumps. `null` (an older hub's) is 1.
+	 */
+	countdownRate?: number;
 	/**
 	 * When the machine should be ready, in the core's clock (the `now_ms`
 	 * the shell passes in); `null` with no estimate. A shell wanting a wall
@@ -13340,13 +13348,21 @@ export interface TimeToReadyView {
 	 */
 	targetC?: number;
 	/**
-	 * How far from the start temperature to the target the head has come,
-	 * 0–1; `null` without both ends.
+	 * Where the head is when the machine says Ready ([`ready_c`]), °C: the
+	 * end of the bar and of the projection. `null` before the target's read.
+	 */
+	readyC?: number;
+	/**
+	 * How far from the start temperature to the ready point the head has
+	 * come, 0–1; `null` without both ends.
 	 */
 	progress?: number;
-	/** What the estimate rests on; `null` with none. */
+	/**
+	 * What the estimate rests on; `null` with none, or with a DE1's usual
+	 * heating only.
+	 */
 	source?: TtrSource;
-	/** The learned warm-ups the prior used (0 when it had none). */
+	/** The learned warm-ups the estimate uses. */
 	priorRows: number;
 	/** With [`TtrStatus::Ready`]: how long the warm-up took, seconds. */
 	warmedUpInS?: number;
@@ -13425,7 +13441,8 @@ export interface TimedSample {
 
 /**
  * The words each surface shows for a [`TimeToReadyView`]. Empty strings
- * where a surface shows nothing.
+ * where a surface shows nothing. `value` and `phone` count seconds; `foot`
+ * moves in coarse steps.
  */
 export interface TtrCopy {
 	/**
@@ -13433,11 +13450,14 @@ export interface TtrCopy {
 	 * "Almost ready", "Ready".
 	 */
 	eyebrow: string;
-	/** The timer card's readout: "~4 min", "1:45"; empty without a value. */
+	/** The timer card's readout: "3:12"; empty without a value. */
 	value: string;
-	/** The tablet foot meta: "Heating · ~3 min", "Almost ready", "Heating". */
+	/**
+	 * The tablet foot meta, and what a screen reader says for the card and
+	 * the phone's badge: "Heating · ~3 min", "Almost ready", "Heating".
+	 */
 	foot: string;
-	/** The phone ready card and remote: "Heating · ready in ~3 min". */
+	/** The phone ready card and remote: "Heating · ready in 3:12". */
 	phone: string;
 	/** With Ready: "Warmed up in 0:33". */
 	warmed: string;
@@ -13456,6 +13476,22 @@ export interface TtrCopy {
 	 * progress bar.
 	 */
 	hasEta: boolean;
+}
+
+/**
+ * A [`TimeToReadyView`] some time after it was made, for a screen that
+ * counts the seconds down by itself.
+ */
+export interface TtrTick {
+	/** The view with the seconds left now. */
+	view: TimeToReadyView;
+	/** Its words. */
+	copy: TtrCopy;
+	/**
+	 * Look again after this many ms; `null` when nothing changes any more
+	 * until the next view.
+	 */
+	nextMs?: number;
 }
 
 /** The usual coffee, as [`RecipeEditOp::SetUsually`] sets it. */

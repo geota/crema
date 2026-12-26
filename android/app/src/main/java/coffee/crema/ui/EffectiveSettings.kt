@@ -76,8 +76,8 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         // The hub's own resolved target, for the readout and chips.
         hotWaterTarget = cfg.hotWaterTarget,
         // The hub's time to ready (#671): a remote's own core never runs it.
-        timeToReady = cfg.timeToReady,
-        timeToReadyAtWallMs = null,
+        timeToReady = m.timeToReady,
+        timeToReadyFromWallMs = m.timeToReadyFromWallMs,
         qcGrind = cfg.qcGrind,
         // The hub's machine registers (A12, A13, A15) and its line frequency (A14).
         de1Device = de1Device.copy(

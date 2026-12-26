@@ -7,6 +7,10 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelStore
@@ -87,17 +91,24 @@ class TimeToReadyVmTest {
     fun `the tablet timer card shows the estimate, then Warmed up`() {
         val vm = build()
         wake(vm)
-        // 0.1 °C/s from 60 °C: about four and a half minutes to 88 °C.
-        heat(vm, 10) { 60f + 0.1f * it }
+        // 5 °C in 10 s from 60 °C: under a minute to 78, where a DE1 with an 88 °C target is ready.
+        heat(vm, 10) { 60f + 0.5f * it }
         val view = assertNotNull(vm.ui.value.timeToReady)
         assertEquals(TtrStatus.Estimating, view.status)
         assertEquals(TtrSource.Live, view.source)
-        val copy = assertNotNull(timeToReadyCopy(view))
+        assertEquals(78f, view.readyC)
+        val coarse = assertNotNull(timeToReadyCopy(view)).foot
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
         compose.onNodeWithTag(TTR_CARD_TAG).assertIsDisplayed()
         compose.onAllNodesWithText("HEATING · READY IN", useUnmergedTree = true).assertCountEquals(1)
-        compose.onAllNodesWithText(copy.value, useUnmergedTree = true).assertCountEquals(1)
+        // The seconds on screen, the coarse words to a screen reader.
+        compose.onAllNodes(
+            hasContentDescription(coarse) and SemanticsMatcher("shows m:ss") { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { Regex("\\d:\\d\\d").matches(it.text) }
+            },
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
         compose.onAllNodesWithTag(TTR_BAR_TAG, useUnmergedTree = true).assertCountEquals(1)
         compose.onAllNodesWithTag(WARMUP_CHART_TAG, useUnmergedTree = true).assertCountEquals(1)
         // The firmware says Ready: "Warmed up in 0:11" in place of the bar.
@@ -113,7 +124,8 @@ class TimeToReadyVmTest {
     fun `a flat head is Heating with the temperatures`() {
         val vm = build()
         wake(vm)
-        heat(vm, 10) { 72f }
+        // Half a minute without a rise: the heating stalled.
+        heat(vm, 31) { 72f }
         assertEquals(TtrStatus.NoEstimate, vm.ui.value.timeToReady?.status)
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
@@ -134,10 +146,72 @@ class TimeToReadyVmTest {
         assertEquals("Heating", phoneHeatingBadge(view(TtrStatus.Learning)))
         assertEquals("Heating", phoneHeatingBadge(view(TtrStatus.NoEstimate)))
         assertEquals("Heating · ready in 1:45", phoneHeatingBadge(view(TtrStatus.Estimating, 105u, 0.5f)))
-        assertEquals("Heating · ready in ~4 min", phoneHeatingBadge(view(TtrStatus.Estimating, 230u, 0.2f)))
+        assertEquals("Heating · ready in 3:50", phoneHeatingBadge(view(TtrStatus.Estimating, 230u, 0.2f)))
         assertEquals("Almost ready", phoneHeatingBadge(view(TtrStatus.AlmostReady, 5u, 0.98f)))
         // Ready and Inactive aren't heating: the plain badge.
         assertEquals("Heating…", phoneHeatingBadge(view(TtrStatus.Ready, warmed = 30u)))
+    }
+
+    /** A host whose lifecycle the test moves. */
+    private class Host : androidx.lifecycle.LifecycleOwner {
+        override val lifecycle = androidx.lifecycle.LifecycleRegistry(this)
+    }
+
+    @Test
+    fun `the countdown moves every second, only while it is on screen`() {
+        val host = Host()
+        compose.runOnUiThread { host.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        var shown by androidx.compose.runtime.mutableStateOf(true)
+        var latest by androidx.compose.runtime.mutableStateOf(view(TtrStatus.Estimating, 20u, 0.5f) to 0L)
+        var reads = 0
+        compose.mainClock.autoAdvance = false
+        val start = compose.mainClock.currentTime
+        val now = { reads++; compose.mainClock.currentTime - start }
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides host) {
+                if (shown) PhoneHeatingBadge(latest.first, latest.second, androidx.compose.ui.text.TextStyle.Default, now)
+            }
+        }
+        /** Set a state and let the composition hear of it: the clock stands still. */
+        fun change(set: () -> Unit) {
+            compose.runOnUiThread { set(); androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        }
+        /** The seconds the badge says [ms] further on. */
+        fun after(ms: Long): String {
+            compose.mainClock.advanceTimeBy(ms)
+            return compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).fetchSemanticsNode()
+                .config[SemanticsProperties.Text].single().text.removePrefix("Heating · ready in ")
+        }
+        assertEquals("0:20", after(500))
+        // Twelve seconds, one at a time.
+        for (left in 19 downTo 8) assertEquals("0:%02d".format(left), after(1_000))
+        // The screen reader's words haven't followed each of them.
+        compose.onAllNodes(hasContentDescription("Heating · 0:15")).assertCountEquals(1)
+        // A new view at a slower rate goes on from there: 1 s takes 2.
+        change { latest = view(TtrStatus.Estimating, 8u, 0.6f).copy(countdownRate = 0.5f) to compose.mainClock.currentTime - start }
+        assertEquals("0:08", after(1_000))
+        assertEquals("0:07", after(1_500))
+        // In the background nothing runs; back on screen it's right at once.
+        compose.runOnUiThread { host.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+        compose.mainClock.advanceTimeBy(100)
+        val paused = reads
+        compose.mainClock.advanceTimeBy(2_000)
+        assertEquals(paused, reads)
+        compose.runOnUiThread { host.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+        assertEquals("0:06", after(100))
+        // The last seconds are words, and the ticking is over.
+        assertEquals("Almost ready", after(5_000))
+        val done = reads
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(done, reads)
+        // Nor does it run with the card gone.
+        change { latest = view(TtrStatus.Estimating, 60u, 0.6f) to compose.mainClock.currentTime - start }
+        assertEquals("0:59", after(1_100))
+        change { shown = false }
+        compose.mainClock.advanceTimeBy(100)
+        val gone = reads
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(gone, reads)
     }
 
     @Test

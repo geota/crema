@@ -10,6 +10,7 @@ import {
 	isHeating,
 	readyTitle,
 	timeToReadyCopy,
+	timeToReadyTick,
 	ttrBar,
 	ttrTemps
 } from './time-to-ready.js';
@@ -19,11 +20,21 @@ function view(status: TtrStatus, extra: Partial<TimeToReadyView> = {}): TimeToRe
 }
 
 describe('time to ready', () => {
+	it('counts a view on through the core', () => {
+		const v = view(TtrStatus.Estimating, { secs: 48, countdownRate: 0.5 });
+		expect(timeToReadyTick(v, 3_000)).toMatchObject({ view: { secs: 47 }, copy: { value: '0:47' }, nextMs: 1_000 });
+		// A clock set back, or a fraction of a millisecond, is no error.
+		expect(timeToReadyTick(v, -5_000)?.copy.value).toBe('0:48');
+		expect(timeToReadyTick(v, 0.4)?.copy.value).toBe('0:48');
+		expect(timeToReadyTick(null, 0)).toBeNull();
+	});
+
 	it('words an estimate through the core', () => {
 		const copy = timeToReadyCopy(
 			view(TtrStatus.Estimating, { secs: 170, source: TtrSource.Blend, priorRows: 6, progress: 0.4 })
 		);
-		expect(copy?.phone).toBe('Heating · ready in ~3 min');
+		expect(copy?.phone).toBe('Heating · ready in 2:50');
+		expect(copy?.foot).toBe('Heating · ~3 min');
 		expect(copy?.eyebrow).toBe('Heating · ready in');
 		expect(copy?.source).toBe('from your last 6 cold starts');
 	});

@@ -457,7 +457,7 @@ fn headline(s: &WidgetSnapshot) -> (WidgetSnapshot, String) {
     let ttr = s
         .time_to_ready
         .as_ref()
-        .map(|v| time_to_ready_copy(v).phone)
+        .map(|v| time_to_ready_copy(v).foot)
         .unwrap_or_default();
     let still = WidgetSnapshot {
         captured_at_ms: 0,
@@ -979,9 +979,15 @@ fn warming(s: &WidgetSnapshot, clock: &WidgetClock) -> WidgetView {
     } else {
         copy.eyebrow
     };
-    let (value, unit) = match copy.value.split_once(' ') {
+    // The widget doesn't count: it moves with the coarse words.
+    let coarse = ttr
+        .and_then(|v| v.secs)
+        .filter(|_| copy.has_eta)
+        .map(|secs| readout(secs).text())
+        .unwrap_or_default();
+    let (value, unit) = match coarse.split_once(' ') {
         Some((value, unit)) => (value.to_owned(), unit.to_owned()),
-        None => (copy.value, String::new()),
+        None => (coarse, String::new()),
     };
     // With no estimate the state is the headline.
     let (eyebrow, title) = if value.is_empty() {

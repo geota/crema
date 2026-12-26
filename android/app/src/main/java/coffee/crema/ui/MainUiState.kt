@@ -75,9 +75,9 @@ data class MainUiState(
      *  `Event.TimeToReady`; on a remote, the hub's from its snapshot). Null
      *  before the first one: the surfaces show plain "Heating". */
     val timeToReady: coffee.crema.core.TimeToReadyView? = null,
-    /** Wall-clock ms the machine should be ready, stamped from
-     *  [timeToReady]'s `secs` on receipt: the saver's "ready about 7:42". */
-    val timeToReadyAtWallMs: Long? = null,
+    /** When [timeToReady] came, on this device's wall clock: its seconds count
+     *  from here ([timeToReadyAtWallMs], [rememberTtrTick]). */
+    val timeToReadyFromWallMs: Long? = null,
     /** A remote asked "Tell me when ready" (#671): one notification on the
      *  firmware's Ready, then cleared. */
     val readyNotifyRequested: Boolean = false,

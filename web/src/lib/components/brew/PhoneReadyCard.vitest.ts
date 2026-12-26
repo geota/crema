@@ -6,7 +6,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount, type ComponentProps } from 'svelte';
 import { TtrSource, TtrStatus, type TimeToReadyView } from '#lib/core/crema-core.js';
-import { timeToReadyCopy, ttrBar } from '#lib/brew/time-to-ready.js';
 import PhoneReadyCard from './PhoneReadyCard.svelte';
 
 // The plan curve's uPlot reads matchMedia when it loads; jsdom has none.
@@ -49,7 +48,7 @@ function render(view: TimeToReadyView | null, readiness = base.readiness): HTMLE
 	document.body.appendChild(target);
 	cmp = mount(PhoneReadyCard, {
 		target,
-		props: { ...base, readiness, ttr: timeToReadyCopy(view), ttrBar: ttrBar(view) }
+		props: { ...base, readiness, ttr: view, ttrFromWallMs: Date.now() }
 	});
 	flushSync();
 	return target;
@@ -76,6 +75,21 @@ describe('PhoneReadyCard time to ready', () => {
 		});
 		expect(badge(el)).toBe('Heating · ready in 1:45');
 		expect(el.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe('50');
+	});
+
+	it('counts down between the core\'s views, with coarse words for a screen reader', () => {
+		vi.useFakeTimers({ now: 1_000_000 });
+		try {
+			const el = render({ status: TtrStatus.Estimating, secs: 105, progress: 0.5, priorRows: 0 });
+			for (let s = 0; s < 3; s++) {
+				vi.advanceTimersByTime(1_000);
+				flushSync();
+			}
+			expect(badge(el)).toBe('Heating · ready in 1:42');
+			expect(el.querySelector('[role="timer"]')?.getAttribute('aria-label')).toBe('Heating · 1:45');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('almost ready', () => {

@@ -7469,6 +7469,9 @@ impl CremaCore {
             }
             if register == MmrRegister::MachineModel {
                 self.de1_machine_model = Some(value);
+                // A Bengle heats to its full target (#1485).
+                let now_ms = duration_to_ms(self.clock);
+                self.warmup.on_model(value, now_ms, &mut out.events);
             }
             if matches!(
                 register,

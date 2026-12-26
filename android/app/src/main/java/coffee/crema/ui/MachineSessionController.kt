@@ -440,8 +440,8 @@ internal class MachineSessionController(
             // the tracker: it shows the hub's, from the snapshot.
             if (uiState().mirror == null) {
                 val view = event.content.view
-                val wall = view.secs?.let { System.currentTimeMillis() + it.toLong() * 1000L }
-                updateUi { it.copy(timeToReady = view, timeToReadyAtWallMs = wall) }
+                val from = System.currentTimeMillis()
+                updateUi { it.copy(timeToReady = view, timeToReadyFromWallMs = from) }
                 // A hub tells its remotes.
                 pushConfig()
             }

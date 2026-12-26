@@ -81,7 +81,7 @@ import coffee.crema.ui.BrewReadiness
 import coffee.crema.ui.brewReadiness
 import coffee.crema.ui.HeatingAmber
 import coffee.crema.ui.PhoneTtrExtras
-import coffee.crema.ui.phoneHeatingBadge
+import coffee.crema.ui.PhoneHeatingBadge
 import coffee.crema.ui.offersReadyNotify
 import coffee.crema.core.ModeTargets
 import coffee.crema.core.Pump
@@ -1332,7 +1332,7 @@ private fun RestingBody(
                     BrewReadiness.NOT_CONNECTED -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
                     BrewReadiness.SYNCING -> "Syncing with the DE1…" to MaterialTheme.colorScheme.onSurfaceVariant
                     BrewReadiness.ASLEEP -> "Asleep — tap Coffee to wake" to MaterialTheme.colorScheme.onSurfaceVariant
-                    BrewReadiness.HEATING -> phoneHeatingBadge(ttr) to HeatingAmber
+                    BrewReadiness.HEATING -> "" to HeatingAmber // counts down below
                     BrewReadiness.READY -> "Ready to brew" to tel.success
                 }
                 Row(
@@ -1347,11 +1347,12 @@ private fun RestingBody(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(badgeColor))
-                        Text(
-                            badge,
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
-                            color = badgeColor,
-                        )
+                        val badgeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        if (readiness == BrewReadiness.HEATING) {
+                            PhoneHeatingBadge(ttr, ui.timeToReadyFromWallMs, badgeStyle)
+                        } else {
+                            Text(badge, style = badgeStyle, color = badgeColor)
+                        }
                         // Authority cue: this device is a remote; its config +
                         // controls are the hub's (single-owner config / control).
                         ui.remoteBrewCue(connected)?.let { cue ->

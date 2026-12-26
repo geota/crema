@@ -1101,8 +1101,8 @@ pub enum Event {
         group_temp: f32,
     },
     /// The time to ready changed (#671): while the DE1 heats after a wake,
-    /// when it should be ready. Emitted when its words or status change,
-    /// never per sample. A remote ignores its own read-only core's (which
+    /// when it should be ready. Emitted when its coarse words, its status or
+    /// its countdown's rate change, never per sample. A remote ignores its own read-only core's (which
     /// never runs the tracker) and shows the hub's from its snapshot.
     TimeToReady {
         /// The view; [`de1_domain::time_to_ready_copy`] gives its words.

@@ -146,7 +146,10 @@ import coffee.crema.core.TtrStatus
 import coffee.crema.ui.TTR_CARD_TAG
 import coffee.crema.ui.TtrBar
 import coffee.crema.ui.heating
+import coffee.crema.ui.rememberTtrTick
+import coffee.crema.ui.timeToReadyAtWallMs
 import coffee.crema.ui.timeToReadyCopy
+import coffee.crema.ui.ttrSpoken
 import coffee.crema.ui.ttrTemps
 import coffee.crema.core.Roaster
 import coffee.crema.profiles.CremaProfile
@@ -421,6 +424,7 @@ fun BrewScreen(
                             stateKnown = !connected || ui.machineStateName != null,
                             // #671: while the DE1 heats after a wake, when it will be ready.
                             ttr = ui.timeToReady,
+                            ttrFromWallMs = ui.timeToReadyFromWallMs,
                             tempUnit = ui.tempUnit,
                         )
                         RatioCard(active = shotProfile, weightG = ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live), running))
@@ -1631,11 +1635,13 @@ private fun TimerCard(
      *  it replaces "Ready · Heating": its eyebrow, its readout, a 4 dp bar,
      *  and "Warmed up in m:ss" for a minute after Ready. */
     ttr: TimeToReadyView? = null,
+    /** When [ttr] came: its seconds count from here (#1485). */
+    ttrFromWallMs: Long? = null,
     tempUnit: String = "C",
 ) {
-    val ttrCopy = if (!running && modeLabel == null && stateKnown) timeToReadyCopy(ttr) else null
-    if (ttr != null && ttrCopy != null) {
-        TimeToReadyCard(ttr, ttrCopy, tempUnit)
+    val tick = if (!running && modeLabel == null && stateKnown) rememberTtrTick(ttr, ttrFromWallMs) else null
+    if (tick != null) {
+        TimeToReadyCard(tick.view, tick.copy, tempUnit)
         return
     }
     val totalSec = elapsedMs / 1000.0
@@ -1703,6 +1709,8 @@ private fun TimeToReadyCard(ttr: TimeToReadyView, copy: TtrCopy, tempUnit: Strin
                     style = CremaTheme.readout.readoutMd.copy(fontSize = 34.sp, lineHeight = 38.sp),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    // Each second would be too much to hear.
+                    modifier = Modifier.ttrSpoken(copy),
                 )
             }
             val progress = ttr.progress
