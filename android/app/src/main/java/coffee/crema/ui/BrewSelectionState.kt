@@ -158,5 +158,9 @@ fun RecipeSummary.headerLine(): String = buildString {
     estimateLabel()?.let { append(" · ~$it") }
 }
 
+/** With this cup's [dose] and its water (#1215); null leaves the recipe's own. */
+fun RecipeSummary.withDose(dose: coffee.crema.core.BrewDoseView?): RecipeSummary =
+    dose?.let { copy(doseG = it.g, waterG = it.waterG) } ?: this
+
 /** "3:00", or "2:45+" when open-ended; null = no time. */
 fun RecipeSummary.estimateLabel(): String? = estimated?.let { formatClock(it.totalMs) + if (it.openEnded) "+" else "" }

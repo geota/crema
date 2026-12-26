@@ -171,6 +171,7 @@ import coffee.crema.ui.pickerDocRecipes
 import coffee.crema.ui.pickerHub
 import coffee.crema.ui.estimateLabel
 import coffee.crema.ui.headerLine
+import coffee.crema.ui.withDose
 import coffee.crema.ui.manualRecipe
 import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.selectedDocRecipe
@@ -320,7 +321,7 @@ fun BrewScreen(
                 // A remote picks the hub's recipes, never its own (O1).
                 recipes = if (ui.pickerHub() != null) emptyList() else pickRecipes,
                 docRecipe = docPick,
-                brewDose = ui.brewDose()?.takeIf { it.recipeId == docPick?.id }?.view,
+                brewDose = ui.brewDose()?.takeIf { it.recipeId == (docPick?.id ?: manualRecipe?.id) }?.view,
                 docRecipes = ui.pickerDocRecipes(),
                 hub = ui.pickerHub(),
                 hubRun = hubRun,
@@ -885,7 +886,7 @@ private fun BrewHeader(
     recipes: List<coffee.crema.core.BrewRecipe>,
     /** The selected recipe when only the recipe boot's runner brews it (#1066): Manual too. */
     docRecipe: coffee.crema.ui.DocRecipe? = null,
-    /** This cup's dose for [docRecipe]'s hand brew (#1215). */
+    /** This cup's dose for the picked recipe's hand brew (#1215). */
     brewDose: coffee.crema.core.BrewDoseView? = null,
     /** The rows after [recipes]: the recipes only the runner brews. */
     docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
@@ -1034,7 +1035,7 @@ private fun ProfileBlock(
                 title = summary.name,
                 openTint = open,
                 onClick = { open = !open },
-                lines = listOf(HeaderBlockLine(summary.headerLine())),
+                lines = listOf(HeaderBlockLine(summary.withDose(brewDose).headerLine())),
             )
         } else if (docRecipe != null) {
             CremaHeaderBlock(

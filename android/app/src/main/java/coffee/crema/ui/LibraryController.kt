@@ -2139,6 +2139,8 @@ class LibraryController internal constructor(
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
         val name = copyName?.trim()?.takeIf { it.isNotEmpty() }
+        // The name was for a built-in recipe's copy (#1215), and Brew has no such recipe now.
+        if (copyName != null && !asNew && !toProfile && plan.recipe?.copy != true) return CommandOutcome.Refused("Nothing to save")
         if ((copying || plan.recipe?.copy == true) && name == null) return CommandOutcome.Refused("A copy needs a name")
         // Everything that can fail first: nothing is written unless all of it can be.
         var base: String? = null

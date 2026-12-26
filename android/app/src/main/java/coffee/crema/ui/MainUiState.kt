@@ -619,7 +619,7 @@ data class DocRecipe(
 
     /** [brewLine] with this cup's [dose] and its water (#1215). */
     fun brewLine(dose: coffee.crema.core.BrewDoseView?): String? = summary?.takeIf { it.method.isNotBlank() && it.doseG > 0f }
-        ?.let { s -> dose?.let { s.copy(doseG = it.g, waterG = it.waterG) } ?: s }?.headerLine()
+        ?.withDose(dose)?.headerLine()
 
     /** What a picker row shows under the name: a hub recipe's chain, else the method, else the steps. */
     val pickerMeta: String get() = chainLine ?: methodName ?: stepChain

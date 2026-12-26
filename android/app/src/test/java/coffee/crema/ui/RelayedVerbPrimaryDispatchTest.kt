@@ -108,6 +108,8 @@ class RelayedVerbPrimaryDispatchTest {
         // Nothing dialled yet: the primary has nothing to save.
         "quickSave" to "Nothing to save",
         "quickSave.profile" to "Nothing to save",
+        // No recipe armed; BrewDoseVmTest saves a built-in's copy (#1215).
+        "quickSave.recipe" to "Nothing to save",
         // This hub is on the facade, which runs no recipes; one that does is
         // HubRecipePickTest's (#859).
         "setActiveRecipe" to "can\u2019t take a recipe from a remote",
