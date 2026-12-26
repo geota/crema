@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::brew::StepAdvance;
+use crate::brew_dose::{BrewDoseView, brew_dose_view};
 use crate::brew_selection::RecipeSummary;
 use crate::container::{Contents, DeviceRole, Target, TargetMode};
 use crate::cup_lines::{num, temp, weight};
@@ -1011,6 +1012,10 @@ pub struct RecipeRunView {
     /// ([`recipe_brew_note`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew_note: Option<String>,
+    /// This cup's dose for the hand brew, and what can be done to it (#1215).
+    /// `None` for a recipe without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew_dose: Option<BrewDoseView>,
     /// The current step's id.
     pub current: Option<String>,
     pub steps: Vec<StepView>,
@@ -1079,6 +1084,7 @@ pub fn recipe_armed_view(
         weighs_on: recipe_weighs_on(doc),
         scale_note: None,
         brew_note: recipe_brew_note(doc, &resolved, units),
+        brew_dose: brew_dose_view(doc, &resolved, cup, true, units),
         brew: resolved.brew,
         current: steps.first().map(|s| s.id.clone()),
         steps,
@@ -1126,7 +1132,7 @@ pub fn recipe_brew_dose_step(doc: &RecipeDoc) -> Option<usize> {
 
 /// "Coffee 16.2 g weighed for this cup. Targets × 1.08 from the recipe's
 /// 15 g: bloom 49 g, total 270 g." The second sentence only when the targets
-/// move (the water is a ratio). `None` while the recipe's own dose applies.
+/// move. `None` while the recipe's own dose applies.
 #[must_use]
 pub fn recipe_brew_note(
     doc: &RecipeDoc,
@@ -1142,7 +1148,7 @@ pub fn recipe_brew_note(
     };
     let coffee = format!("Coffee {} {source}.", weight(brew.dose_g, unit));
     let factor = num(brew.factor, 2);
-    if brew.ratio.is_none() || factor == "1" {
+    if factor == "1" {
         return Some(coffee);
     }
     let recipe_g = weight(doc.brew.as_ref()?.dose_g, unit);
@@ -1226,8 +1232,8 @@ mod tests {
         );
         let grams = json!({"mode": "grams", "value": 250});
         assert_eq!(
-            note(grams, Some(16.2), CupDoseFrom::Typed, "g").unwrap(),
-            "Coffee 16.2 g for this cup."
+            note(grams, Some(16.2), scale, "g").unwrap(),
+            "Coffee 16.2 g weighed for this cup."
         );
         assert_eq!(
             note(ratio(), Some(16.2), scale, "oz").unwrap(),

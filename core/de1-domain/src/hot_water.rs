@@ -69,6 +69,16 @@ pub fn times_shot_max(shot_g: f32) -> Option<f32> {
             .clamp(HOT_WATER_RATIO_MIN, HOT_WATER_RATIO_MAX)
     })
 }
+
+/// The DE1's volume limit for `ml` of water that may start by itself (#864):
+/// half as much again, in whole ml, and never more than the usual
+/// [`HOT_WATER_STOP_ON_SCALE_ML`]. Room for the DE1's own count, which can be
+/// well off, and little to spill when the scale's stop is lost with the link.
+#[must_use]
+pub fn water_limit_ml(ml: f32) -> f32 {
+    (ml * 1.5).ceil().min(HOT_WATER_STOP_ON_SCALE_ML)
+}
+
 const VOLUME_STEP_ML: f32 = 10.0;
 const TIME_STEP_S: f32 = 5.0;
 
@@ -853,6 +863,21 @@ mod tests {
         // A stored mode wins over the marker.
         let d = initial_hot_water_dose(&stored(Some(HotWaterMode::Time), None), Some(&marker), &FW);
         assert_eq!(d.mode, HotWaterMode::Time);
+    }
+
+    /// #864: half as much again, up to whole ml, and never over 250.
+    #[test]
+    fn the_lower_limit_is_half_as_much_again() {
+        for (ml, limit) in [
+            (20.0, 30.0),
+            (109.0, 164.0),
+            (109.4, 165.0),
+            (166.0, 249.0),
+            (167.0, 250.0),
+            (250.0, 250.0),
+        ] {
+            assert_eq!(water_limit_ml(ml), limit, "{ml}");
+        }
     }
 
     #[test]

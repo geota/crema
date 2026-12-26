@@ -51,7 +51,7 @@ const client = new HistoryDbClient({
 			: { pool: 'index', generation: g, file: 'history-index.db', role: 'index', create: true, journal: 'exclusiveWal' },
 	build: 'w1-test',
 	makeWorker: () =>
-		new Worker(new URL('../../../src/lib/history-db/worker.ts', import.meta.url), { type: 'module' }) as unknown as WorkerLike,
+		new Worker(new URL('../gen-worker.ts', import.meta.url), { type: 'module', name: String(g) }) as unknown as WorkerLike,
 	channel: (name) => new BroadcastChannel(name) as unknown as ChannelLike,
 	locks: navigator.locks as unknown as LockManagerLike,
 	storage: localStorage,

@@ -27,7 +27,7 @@
 	import { getMachineBusy } from '#lib/restore/tab-safety.js';
 	import { FLASH_HANDOVER, FLASH_RUNNING } from '#lib/firmware/firmware-update.svelte.js';
 	import { commitFrozenShots } from '#lib/history/shot-persistence.js';
-	import { checkRestoreMarker } from '#lib/restore/boot.js';
+	import { checkRestoreMarker, repairRestoredPhotos } from '#lib/restore/boot.js';
 	import { sweepBackupTemp } from '#lib/backup/stream.js';
 	import PhoneTopBar from '#lib/shell/PhoneTopBar.svelte';
 	import PhoneTabBar from '#lib/shell/PhoneTabBar.svelte';
@@ -226,6 +226,8 @@
 		void booted.then(() => commitFrozenShots(bootRuntime));
 		// A restore this browser didn't finish, or deletes one still owes.
 		void checkRestoreMarker();
+		// Photo references an earlier version's restore left; it writes the library.
+		void booted.then(repairRestoredPhotos).catch(() => {});
 		// Temporary backup files a closed tab left (#310 P2w).
 		void sweepBackupTemp();
 		// The SQLite history's owner and client (#310 W1): its stage, the

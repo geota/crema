@@ -22,6 +22,8 @@ export const DB_POOL_DIR = '.crema-history-db';
 
 /** The done-record (M8), at the OPFS root, outside both pools. */
 export const DONE_RECORD_NAME = '.crema-history-done.json';
+/** Each published history's empty file, at the OPFS root: this plus `<folder>-<file>` (`authority.ts`). */
+export const PUBLISHED_PREFIX = '.crema-history-at-';
 
 /** The marker, in `localStorage`. */
 export const MARKER_KEY = 'crema.history.sqlite';

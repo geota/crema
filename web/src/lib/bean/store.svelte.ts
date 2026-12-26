@@ -737,6 +737,20 @@ export class BeanLibraryStore {
 	}
 
 	/**
+	 * Point bags at the photos they have here: `refs` is bag id to photo key.
+	 * Not an edit, so `updatedAt` stays. Whether it was stored; memory follows
+	 * only then.
+	 */
+	repairPhotoRefs(refs: ReadonlyMap<string, string>): boolean {
+		assertOrdinaryLibraryWriter();
+		const beans = this.envelope.beans.map((b) => {
+			const ref = refs.get(b.id);
+			return ref === undefined ? b : { ...b, imageRef: ref };
+		});
+		return this.saveLibrary({ ...this.envelope, beans }, [], 'storedOnly');
+	}
+
+	/**
 	 * Delete a bag on this device (and clear the active pointer if it was
 	 * active). A bag that is on Visualizer leaves a tombstone: the row stays,
 	 * hidden, with `deletedAt` set and its photo dropped, so the next pull

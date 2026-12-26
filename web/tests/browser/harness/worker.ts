@@ -338,7 +338,7 @@ const ops: Record<string, (a: Args) => Promise<unknown> | unknown> = {
 	opfsList: (a) => opfsList(Array.isArray(a.dirs) ? a.dirs.map(String) : []),
 	slots: (a) => slots(String(a.dir)),
 	plant: (a) => plant(String(a.path), Number(a.size), Number(a.fill ?? 0x41)),
-	/** Writes `text` to a new file at `path` (a repair generation's `.repair-done`, W1). */
+	/** Writes `text` to a new file at `path` (a published name, W1). */
 	async writeText(a) {
 		const parts = String(a.path).split('/');
 		const name = parts.pop()!;

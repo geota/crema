@@ -658,15 +658,7 @@ impl RunRecord {
             return None;
         };
         let brew = self.resolved_brew.as_ref()?;
-        let computed = crate::resolve_steps(
-            doc,
-            &crate::ResolveCup {
-                dose_g: Some(brew.dose_g),
-                dose_from: brew.dose_from,
-                ..Default::default()
-            },
-        )
-        .brew?;
+        let computed = crate::resolve_steps(doc, &crate::ResolveCup::of_brew(brew)).brew?;
         if &computed != brew
             || !brew.dose_g.is_finite()
             || brew.dose_g <= 0.0

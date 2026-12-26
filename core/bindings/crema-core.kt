@@ -1325,6 +1325,54 @@ data class BrewDefaultsBounds (
 	val maxShotDurationS: StepRange
 )
 
+/// Where this cup's dose came from.
+@Serializable
+enum class CupDoseFrom(val string: String) {
+	/// The recipe's `brew.dose_g` (nothing weighed or typed).
+	@SerialName("recipe")
+	Recipe("recipe"),
+	/// Weighed on a scale this cup.
+	@SerialName("scale")
+	Scale("scale"),
+	/// Typed for this cup.
+	@SerialName("typed")
+	Typed("typed"),
+}
+
+/// The line's button that keeps or scales the water.
+@Serializable
+data class BrewWaterAction (
+	/// "Keep 250 g", or "Scale to 333 g".
+	val label: String,
+	/// What it sets.
+	val keepWater: Boolean
+)
+
+/// The dose stepper on a recipe's card, or its line on the runner.
+@Serializable
+data class BrewDoseView (
+	/// "Dose", or "Pour-over dose" when the recipe has a shot too.
+	val label: String,
+	/// Grams.
+	val g: Float,
+	/// The badge.
+	val from: CupDoseFrom,
+	/// It can still change: show the stepper. Else show [`Self::locked_line`].
+	val open: Boolean,
+	/// The stepper's range and step, grams.
+	val minG: Float,
+	val maxG: Float,
+	val stepG: Float,
+	/// "Water follows: 333 g · 1:16.7"; `None` with the recipe's dose.
+	val line: String? = null,
+	/// Keep or scale the water, for a typed dose that changes it.
+	val waterAction: BrewWaterAction? = null,
+	/// "Back to 15 g", "Back to 16.2 g weighed": ends the typed dose.
+	val backLabel: String? = null,
+	/// "Coffee 20 g · typed for this cup", once it can't change.
+	val lockedLine: String? = null
+)
+
 /// What [`brew_grind_view`] reads.
 @Serializable
 data class BrewGrindInput (
@@ -1903,6 +1951,29 @@ data class BrewTempRange (
 	/// The profile's own brew temperature (the anchor the shift is
 	/// measured from) — the dial's "from profile" reference.
 	val anchor: Float
+)
+
+/// A dose typed for a hand brew (#1215): this cup's, for one recipe. It isn't
+/// the espresso cup's typed dose ([`CupChanges::dose`]), which belongs to a
+/// profile.
+@Serializable
+data class BrewTyped (
+	/// The dose, grams.
+	val g: Float,
+	/// Its place in this cup's dose order ([`CupState::seq`]): a newer weigh
+	/// for the brew wins.
+	val seq: Long,
+	/// The recipe it was typed for.
+	val recipeId: String,
+	/// The recipe's own dose, grams.
+	val recipeG: Float,
+	/// The water stays as the recipe has it.
+	val keepWater: Boolean? = null,
+	/// The recipe has this dose now (a Save wrote it): no change any more,
+	/// unless an Undo puts the recipe's own back.
+	val saved: Boolean? = null,
+	/// When it was typed, Unix ms.
+	val atMs: Long
 )
 
 /// One grinder's burr readout.
@@ -3832,7 +3903,9 @@ data class EventCupEndedInner (
 	/// Why it ended.
 	val reason: CupEndReason,
 	/// The changes it cleared.
-	val ended: CupChanges
+	val ended: CupChanges,
+	/// The hand brew's typed dose it cleared, grams (#1215).
+	val brew_g: Float? = null
 )
 
 /// Generated type representing the anonymous struct variant `HotWaterTarget` of the `Event` Rust enum
@@ -4773,6 +4846,30 @@ data class CoreOutput (
 	val commands: List<Command>
 )
 
+/// The hand brew's part of [`CupViewInput`]: a recipe with one is on Brew.
+@Serializable
+data class CupBrewInput (
+	/// "Dose", or "Pour-over dose" beside a shot's.
+	val label: String,
+	/// The dose typed for it, while it can still change.
+	val typedG: Float? = null,
+	/// When it was typed, Unix ms.
+	val typedAtMs: Long? = null,
+	/// A typed dose ended with the last cup: what the next one goes back to.
+	val backG: Float? = null,
+	/// The recipe pulls a shot too, so the espresso cup's values count.
+	val shot: Boolean
+)
+
+/// The hand brew's typed dose in the chip's list.
+@Serializable
+data class CupBrewItem (
+	/// "Dose", or "Pour-over dose".
+	val label: String,
+	/// "20 g".
+	val value: String
+)
+
 /// This cup's one-off changes (settings-layering §2.3; `BrewOverrides` before
 /// #659): absolute values, each optional (absent = the level below's own
 /// value). They last until the cup ends (`de1-app`'s cup state) and never
@@ -4804,6 +4901,8 @@ data class CupClearedInput (
 	val profileName: String,
 	/// The changes the pick cleared (`CupEnded::ended`).
 	val ended: CupChanges,
+	/// The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`).
+	val brewG: Float? = null,
 	/// `"C"` or `"F"` (anything else reads as `"C"`).
 	val tempUnit: String,
 	/// `"g"` or `"oz"` (anything else reads as `"g"`).
@@ -4840,7 +4939,9 @@ data class CupEnded (
 	/// Why the cup ended.
 	val reason: CupEndReason,
 	/// The changes it cleared.
-	val ended: CupChanges
+	val ended: CupChanges,
+	/// The hand brew's typed dose it cleared, grams.
+	val brewG: Float? = null
 )
 
 /// Brew's grind for the ready card and the chip's list: the shell formats
@@ -4967,7 +5068,9 @@ data class EndedCup (
 	val changedAtMs: Long? = null,
 	/// Why it ended (#662: the reset line follows a kept shot only). `None`
 	/// on a set saved before #662.
-	val reason: CupEndReason? = null
+	val reason: CupEndReason? = null,
+	/// The dose typed for a hand brew.
+	val brew: BrewTyped? = null
 )
 
 /// This cup: its one-off changes, the profile they were set on, the dose
@@ -4999,6 +5102,8 @@ data class CupState (
 	/// A weigh over the Quick Controls range (#1216), for one recipe's hand
 	/// brew. A slot of its own: nothing that reads this cup's dose sees it.
 	val brewReading: BrewReading? = null,
+	/// The dose typed for a recipe's hand brew (#1215).
+	val brewTyped: BrewTyped? = null,
 	/// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
 	val changedAtMs: Long? = null,
 	/// The last ended set, for Undo, until the next end or shot start.
@@ -5013,6 +5118,8 @@ data class CupView (
 	val chip: String? = null,
 	/// One line per changed value.
 	val items: List<CupItem>,
+	/// The hand brew's typed dose, listed first; ↺ ends it.
+	val brewItem: CupBrewItem? = null,
 	/// The unsaved grind, for the list ("Reset leaves it"); `None` = saved.
 	val grindItem: String? = null,
 	/// The ready card's lines.
@@ -5118,6 +5225,8 @@ data class CupViewInput (
 	val ended: EndedCup? = null,
 	/// Brew's grind, when there is a bag; `None` = no grind line.
 	val grind: CupGrindInput? = null,
+	/// The hand brew on Brew (#1215); `None` = none.
+	val brew: CupBrewInput? = null,
 	/// Now, Unix ms.
 	val nowMs: Long,
 	/// The device's offset from UTC, minutes (for "Set yesterday").
@@ -9606,6 +9715,9 @@ data class QuickSaveRecipe (
 	val doc: kotlinx.serialization.json.JsonElement,
 	/// It differs from the stored one; else there is nothing to write.
 	val changed: Boolean,
+	/// The stored one is a built-in: Save asks for a name and stores
+	/// [`Self::doc`] as the person's own copy (#1215).
+	val copy: Boolean,
 	/// What the core is told once it is stored, and once it is undone: a
 	/// [`RecipeCupSave`], passed back as it is.
 	val cup: kotlinx.serialization.json.JsonElement
@@ -9706,7 +9818,8 @@ data class QuickSavePlan (
 	/// built-in (it asks for a name), else "Save" (the grind alone, or
 	/// nothing to write). "Save to ‹recipe›" for an armed one.
 	val label: String,
-	/// The armed recipe Save writes, instead of a profile.
+	/// The armed recipe Save writes, instead of a profile: in place, or as a
+	/// copy under the name asked for ([`QuickSaveRecipe::copy`]).
 	val recipe: QuickSaveRecipe? = null,
 	/// "Save to profile instead…" is offered: the dials would go to the
 	/// recipe. Absent is `false`.
@@ -9915,7 +10028,8 @@ data class ResolvedTarget (
 	val g: Float,
 	/// As stored on the step.
 	val storedG: Float,
-	/// Whether it follows this cup's dose (ratio mode, a Bloom or Pour total).
+	/// Whether it follows this cup's dose: a Bloom or Pour, in ratio mode or
+	/// with a typed dose.
 	val scaled: Boolean,
 	/// The scale's role, as the step names it. Every target of a recipe that
 	/// weighs on the dose scale ([`recipe_weighs_on`]) is on the dose scale.
@@ -10417,20 +10531,6 @@ data class RunScaleNote (
 	val body: String? = null
 )
 
-/// Where this cup's dose came from.
-@Serializable
-enum class CupDoseFrom(val string: String) {
-	/// The recipe's `brew.dose_g` (nothing weighed or typed).
-	@SerialName("recipe")
-	Recipe("recipe"),
-	/// Weighed on a scale this cup.
-	@SerialName("scale")
-	Scale("scale"),
-	/// Typed for this cup.
-	@SerialName("typed")
-	Typed("typed"),
-}
-
 /// The hand brew for this cup.
 @Serializable
 data class ResolvedBrew (
@@ -10438,13 +10538,15 @@ data class ResolvedBrew (
 	/// The dose this cup uses.
 	val doseG: Float,
 	val doseFrom: CupDoseFrom,
-	/// The water for this cup, grams: as stored in grams mode, dose × ratio
-	/// rounded to the gram in ratio mode.
+	/// The water for this cup, grams: dose × ratio rounded to the gram in
+	/// ratio mode; in grams mode as stored, or × [`Self::factor`] with a
+	/// typed dose.
 	val waterG: Float,
 	/// The ratio, in ratio mode.
 	val ratio: Float? = null,
-	/// What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	/// recipe's in ratio mode, else 1.
+	/// What Bloom and Pour targets are multiplied by: this cup's dose ÷ the
+	/// recipe's in ratio mode or with a typed dose, else 1. Always 1 when the
+	/// person kept the water.
 	val factor: Float,
 	val tempC: Float? = null
 )
@@ -10531,6 +10633,9 @@ data class RecipeRunView (
 	/// Before it starts, what this cup's own dose does to the hand brew
 	/// ([`recipe_brew_note`]).
 	val brewNote: String? = null,
+	/// This cup's dose for the hand brew, and what can be done to it (#1215).
+	/// `None` for a recipe without one.
+	val brewDose: BrewDoseView? = null,
 	/// The current step's id.
 	val current: String? = null,
 	val steps: List<StepView>,
@@ -10681,7 +10786,9 @@ data class RecipeSaveTarget (
 	/// The recipe's name.
 	val name: String,
 	/// Save would change it.
-	val changed: Boolean
+	val changed: Boolean,
+	/// It is a built-in: Save makes a copy.
+	val copy: Boolean? = null
 )
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
@@ -10950,7 +11057,11 @@ data class RecipeUpdateDiff (
 	/// The differences in the recipe's order; empty when there is none.
 	val rows: List<RecipeUpdateRow>,
 	/// The line under the rows; `None` when there are none.
-	val note: String? = null
+	val note: String? = null,
+	/// The typed dose didn't do what the recipe's water mode says: with it
+	/// ticked, the water and the pours scale (`true`) or stay (`false`), as
+	/// this cup had them. `None` = as the mode says.
+	val scaleWater: Boolean? = null
 )
 
 /// [`record_deleted_shots`]' input. Every field but `restored` is required.

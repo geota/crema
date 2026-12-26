@@ -109,7 +109,7 @@ export type ResetRule =
  * - `afterArchiveWrites`: once they have;
  * - `afterSaverWrites`: once the screensaver's writes have stopped too;
  * - `sqlite`: the SQLite history's pools and anything else under its prefix;
- * - `sqliteLast`: its done-record, only once all of those are gone;
+ * - `sqliteLast`: the records that name it, only once all of those are gone;
  * - `tempFiles`: the temporary backup files, by prefix.
  */
 export type FileResetStep = 'first' | 'afterArchiveWrites' | 'afterSaverWrites' | 'sqlite' | 'sqliteLast' | 'tempFiles';
@@ -1049,6 +1049,17 @@ export const STORES: readonly StoreEntry[] = [
 		reset: 'removed',
 		health: false,
 		resetStep: 'sqlite'
+	},
+	{
+		kind: 'privateFile',
+		name: '.crema-history-at-',
+		prefix: true,
+		what: 'the names that say which folder and file is the SQLite history (#1343)',
+		backup: { not: "about this device's store" },
+		restore: null,
+		reset: 'removed',
+		health: false,
+		resetStep: 'sqliteLast'
 	},
 	{
 		kind: 'privateFile',

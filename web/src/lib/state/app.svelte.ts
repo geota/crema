@@ -73,7 +73,7 @@ import { grindView } from '#lib/brew/grind-view.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
 import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
-import { playBrewCue } from '#lib/brew/cues.js';
+import { playBrewCue, type BrewCueKind, type StepCueKind } from '#lib/brew/cues.js';
 import {
 	De1Manager,
 	EMPTY_DE1_DIAGNOSTICS,
@@ -731,6 +731,16 @@ export class CremaApp {
 	 * shot can begin at the machine while another page is open.
 	 */
 	shotRecipeRun = $state<string | null>(null);
+	/**
+	 * The recipe run's latest cue, for its step card to flash on: a new object
+	 * each time, so the same kind twice is two cues. Set by {@link #cueRecipe}
+	 * whatever the sound and vibration settings.
+	 */
+	stepCue = $state.raw<{ readonly kind: StepCueKind } | null>(null);
+	/** The core's approach or boundary cue in the recipe input being answered. */
+	#coreCue: 'approach' | 'boundary' | null = null;
+	/** The live run and its step as last seen, an input or not; null when none is live. */
+	#cuedRun: { runId: string; step: string | undefined } | null = null;
 	#recipeOutputs = new WeakSet<CoreOutput>();
 	/** The outputs carrying a hub's power write, and how to check and settle it. */
 	#hubWrites = new WeakMap<CoreOutput, HubWrite>();
@@ -1304,6 +1314,7 @@ export class CremaApp {
 			try { return await work(); }
 			finally {
 				this.localRecipe!.wake();
+				this.#cueRecipe();
 				this.#syncLocalRecipeTick();
 			}
 		});
@@ -1311,6 +1322,27 @@ export class CremaApp {
 		// Live inputs have callers that don't look.
 		if (device) next.catch(() => {});
 		return next;
+	}
+
+	/**
+	 * The one cue of the recipe input just answered, heard, felt and shown
+	 * from here, whatever page is open. As v0.13.0's guided brew: `done` when
+	 * the run completes, `step` when it moves to a later step, else the
+	 * core's approach or boundary (a boundary is a step that holds). A run
+	 * ended early, one just armed and one restored on load cue nothing.
+	 */
+	#cueRecipe(): void {
+		const was = this.#cuedRun;
+		let kind: BrewCueKind | null = this.#coreCue;
+		this.#coreCue = null;
+		if (this.#recipeFailed || !was) return;
+		const view = untrack(() => this.localRecipeView);
+		if (view?.done?.runId === was.runId) kind = 'done';
+		else if (!runLive(view) || view?.runId !== was.runId) return;
+		else if (view.current !== was.step && view.current !== view.steps[0]?.id) kind = 'step';
+		if (!kind) return;
+		playBrewCue(kind);
+		if (kind !== 'done') this.stepCue = { kind };
 	}
 
 	/** The core was reset, or failed on an input: its run is lost, and no
@@ -1590,7 +1622,7 @@ export class CremaApp {
 		this.applyCoreOutput(result.output);
 		for (const event of result.events) {
 			const cue = event as { kind?: string; cue?: 'approach' | 'boundary' };
-			if (cue.kind === 'cue' && cue.cue) playBrewCue(cue.cue);
+			if (cue.kind === 'cue' && cue.cue) this.#coreCue = cue.cue;
 		}
 		return null;
 	}
@@ -4338,6 +4370,8 @@ export class CremaApp {
 	#syncLocalRecipeTick(): void {
 		if (!this.localRecipe) return;
 		this.#recipeRev++;
+		const view = this.#recipeFailed ? null : untrack(() => this.localRecipeView);
+		this.#cuedRun = view?.runId && runLive(view) ? { runId: view.runId, step: view.current } : null;
 		if (!this.#recipeFailed && this.#hasHandRecipeStep()) this.startBrewTick();
 		else this.stopBrewTick();
 	}
