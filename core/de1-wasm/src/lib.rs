@@ -13,6 +13,7 @@
 //! binding glue — so this crate opts out of the workspace's
 //! `unsafe_code = "forbid"` lint (see `Cargo.toml`).
 
+use de1_app::shot_start::StartOrigin;
 use de1_app::{CoreOutput, CremaCore, DeviceKind, Source};
 use de1_domain::Profile;
 use de1_protocol::{CalTarget, MachineState, MmrRegister};
@@ -5105,6 +5106,18 @@ impl CremaBridge {
         json(self.state().core.on_tick(now_ms as u64))
     }
 
+    /// The DE1 acknowledged a `Command::Stop` write at `at_ms`, on the link it
+    /// has now. Only for one that was written: not cancelled, failed or timed
+    /// out. `at_ms` is taken where the platform reports the write, on the
+    /// clock of the notifications' stamps. See `CremaCore::stop_written`.
+    pub fn stop_written(&self, at_ms: f64) -> String {
+        json(
+            self.state()
+                .core
+                .stop_written(std::time::Duration::from_millis(monotonic_ms(at_ms))),
+        )
+    }
+
     /// Report how one scale write the shell sent went (`ok` = it landed).
     /// Returns a JSON-encoded [`CoreOutput`] that may carry
     /// `Event::ScaleLinkDead`. See `CremaCore::on_scale_write_result`.
@@ -5781,19 +5794,19 @@ impl CremaBridge {
     /// as the core emitted it, `delivered` = it reached the DE1; false when
     /// its idle guard held it), #847. A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_result`.
-    pub fn shot_settings_write_result(&self, data: &[u8], delivered: bool) -> String {
+    pub fn shot_settings_write_result(&self, token: &str, delivered: bool) -> String {
         json(
             self.state()
                 .core
-                .shot_settings_write_result(data, delivered),
+                .shot_settings_write_result(token, delivered),
         )
     }
 
     /// The same for a write that failed or timed out: the DE1 may hold it
     /// (#1095). A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_unknown`.
-    pub fn shot_settings_write_unknown(&self, data: &[u8]) -> String {
-        json(self.state().core.shot_settings_write_unknown(data))
+    pub fn shot_settings_write_unknown(&self, token: &str) -> String {
+        json(self.state().core.shot_settings_write_unknown(token))
     }
 
     /// The DE1 this link is to: the shell's own id for it, the same on every
@@ -6554,14 +6567,23 @@ impl CremaBridge {
 
     /// The final admission, as a request the core prepared (a wake, a sleep,
     /// the water after a shot) leaves the GATT queue (its write's
-    /// `admission`): false, and it isn't written.
+    /// `token`): false, and it isn't written.
     /// `latest_state`: the state byte the link last reported, which can be
-    /// ahead of the core's. See `CremaCore::accept_request`.
-    pub fn accept_request(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {
+    /// ahead of the core's. `behind`: a state report or a cup-scale reading
+    /// was received and hasn't reached the core. See
+    /// `CremaCore::accept_request`.
+    pub fn accept_request(
+        &self,
+        token: &str,
+        now_ms: f64,
+        latest_state: Option<u8>,
+        behind: bool,
+    ) -> bool {
         self.state().core.accept_request(
             token,
             std::time::Duration::from_millis(monotonic_ms(now_ms)),
             latest_state,
+            behind,
         )
     }
 
@@ -7446,11 +7468,14 @@ impl CremaBridge {
     /// with this cup's changes (the core's own cup, #662) — the core runs the
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// `CremaCore::start_shot`. Returns a JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: &str, now_ms: f64) -> String {
+    /// `tapped_here`: false for a remote's start, which never leads to the
+    /// water after a shot (#864).
+    pub fn start_shot(&self, profile_json: &str, now_ms: f64, tapped_here: bool) -> String {
+        let origin = StartOrigin::tapped_here(tapped_here);
         let result = self
             .state()
             .core
-            .start_shot_json(profile_json, None, now_ms as u64);
+            .start_shot_json(profile_json, None, now_ms as u64, origin);
         serde_json::to_string(&result).unwrap_or_else(|_| {
             r#"{"accepted":false,"refusal":null,"message":null,"output":{"events":[],"commands":[]}}"#.to_string()
         })

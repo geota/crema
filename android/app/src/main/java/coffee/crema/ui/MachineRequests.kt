@@ -12,12 +12,18 @@ internal fun machineRequestRefusalText(state: MachineState, reason: MachineReque
             "${state.string} needs the DE1 idle or asleep (it is in ${reason.details.state.string})."
         MachineRequestRefusal.MachineStateUnknown ->
             "Wait for the DE1 to report its state, then start ${state.string} again."
+        MachineRequestRefusal.AlreadyStarting -> "The DE1 is already starting hot water."
     }
 
 /** Whether the Settings "Run now" buttons may start a cycle: the core's rule
  *  (Idle or Sleep), the one `request_machine_state` enforces (F16). */
 internal fun MainUiState.maintenanceRunAllowed(): Boolean =
     coffee.crema.core.maintenanceRequestAllowed(machineStateName?.string)
+
+/** For the log, `Event.ShotStopTimed` (web twin `shotStopTimedText`). */
+internal fun shotStopTimedText(aheadMs: Int): String =
+    if (aheadMs > 0) "The DE1 took the stop $aheadMs ms before it reported the shot's end"
+    else "The DE1 took the stop ${-aheadMs} ms after it reported the shot's end"
 
 /** Shown while a request the user made waits for the profile to load. */
 internal const val REQUEST_HELD_TEXT = "Waiting for the profile to load\u2026"

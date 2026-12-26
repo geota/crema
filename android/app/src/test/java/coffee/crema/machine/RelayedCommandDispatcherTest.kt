@@ -298,6 +298,7 @@ class RelayedCommandDispatcherTest {
         announceThrows = true
         assertEquals(CommandOutcome.Accepted, dispatch("startShot", "1"))
         assertEquals(listOf("startShot"), actions.applied.toList(), "the command ran once")
+        assertEquals(listOf(false), actions.startsTappedHere, "tapped on a remote")
         assertTrue(logged.any { "announcing it failed" in it }, "$logged")
         announceThrows = false
         assertEquals(CommandOutcome.Accepted, dispatch("tareScale"))

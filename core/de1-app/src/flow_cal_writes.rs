@@ -327,7 +327,7 @@ impl CremaCore {
             starting: self.start_running() || self.maintenance.is_some(),
             // The one helper the calibration guard reads too: a request
             // ignored for `request_hold` lapses.
-            requesting: self.state_request_outstanding(),
+            requesting: self.state_request_outstanding() || self.follow_on_its_way(),
         }
     }
 

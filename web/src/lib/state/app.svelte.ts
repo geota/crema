@@ -1373,15 +1373,16 @@ export class CremaApp {
 			this.#orderedRecipeInput(perform, (output) => output, at, { ...opts, device: true });
 		const now = () => this.#recipeNow();
 		return Object.assign(Object.create(raw) as CremaCore, {
-			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number) => {
+			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number, handled?: () => void) => {
 				// The BLE sink can reuse the original buffer while this input waits.
 				const bytes = data.slice();
-				return device(() => raw.onNotification(source, bytes, monoMs), this.#recipeNow(monoMs));
+				return device(() => raw.onNotification(source, bytes, monoMs, handled), this.#recipeNow(monoMs));
 			},
 			onTick: (monoMs: number) => device(() => raw.onTick(monoMs), this.#recipeNow(monoMs), { tick: true }),
 			de1LinkLost: () => device(() => raw.de1LinkLost(), now(), { discrete: true }),
 			reset: () => device(() => raw.reset(), now(), { discrete: true }),
 			onProfileWriteAck: (...args: Parameters<CremaCore['onProfileWriteAck']>) => device(() => raw.onProfileWriteAck(...args), this.#recipeNow(args[2])),
+			stopWritten: (atMs: number) => device(() => raw.stopWritten(atMs), this.#recipeNow(atMs)),
 			onScaleWriteResult: (ok: boolean) => device(() => raw.onScaleWriteResult(ok), now()),
 			setCupValue: (...args: Parameters<CremaCore['setCupValue']>) => cup(() => raw.setCupValue(...args), this.#recipeNow(args[2], args[3])),
 			setCupYieldMode: (...args: Parameters<CremaCore['setCupYieldMode']>) => cup(() => raw.setCupYieldMode(...args), this.#recipeNow(args[2], args[3])),
@@ -1860,6 +1861,7 @@ export class CremaApp {
 				this.wake.arm(event.content.at_ms);
 			}
 			if (event.type === 'MachineRequestRefused') {
+				this.#setFlowAsked(false);
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
 			}
 			if (event.type === 'StartHint') {
@@ -1891,6 +1893,7 @@ export class CremaApp {
 				// The machine ignores Crema's stop: the user must press it.
 				toast.error(event.content.message, 15_000);
 			}
+			if (event.type === 'CancelledWaterStopped') toast.info(event.content.message, 8000);
 			if (event.type === 'WakeExpired') toast.info(event.content.message, 6000);
 			if (event.type === 'MachineRequestHeld') {
 				// The user's request waits for the profile to load (up to 3 s).
@@ -2541,7 +2544,7 @@ export class CremaApp {
 							};
 				// A request the core prepared (a wake, a sleep, the water after a
 				// shot): the core admits this write as it leaves the queue, once.
-				const admission = command.content.admission ?? null;
+				const admission = requested ? (command.content.token ?? null) : null;
 				const guard = requested
 					? () => {
 							if (stopGeneration !== this.#stopGeneration) {
@@ -2553,7 +2556,12 @@ export class CremaApp {
 							// Last: the core counts what it admits as written.
 							if (
 								admission !== null &&
-								!this.core.acceptRequest(admission, performance.now(), this.de1.latestMachineStateByte())
+								!this.core.acceptRequest(
+									admission,
+									performance.now(),
+									this.de1.latestMachineStateByte(),
+									this.de1.stateBehind || this.scale.inputBehind
+								)
 							) {
 								this.state.log(`Machine-state write ${command.content.data[0]} dropped: the DE1 moved on`);
 								return false;
@@ -2586,11 +2594,11 @@ export class CremaApp {
 				if (command.content.target === WriteTarget.De1MmrWrite) {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
 				}
-				if (idleOnly) {
+				if (idleOnly && command.content.token !== undefined) {
 					this.applyCoreOutput(
 						delivered || held
-							? await this.core.shotSettingsWriteResult(data, delivered)
-							: await this.core.shotSettingsWriteUnknown(data)
+							? await this.core.shotSettingsWriteResult(command.content.token, delivered)
+							: await this.core.shotSettingsWriteUnknown(command.content.token)
 					);
 				}
 				if (profileBatch !== null) {
@@ -4625,7 +4633,9 @@ export class CremaApp {
 			throw new NoActiveProfileError();
 		}
 		await this.pushStartSettings();
-		const result = await this.core.startShot(profile, performance.now());
+		// Only this page's own Coffee button gets here: a remote starts no shot
+		// on a web hub.
+		const result = await this.core.startShot(profile, performance.now(), true);
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };

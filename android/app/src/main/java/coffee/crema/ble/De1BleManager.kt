@@ -26,6 +26,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
@@ -119,6 +121,11 @@ class De1BleManager(
 
     /** The job collecting the merged StateInfo + ShotSample stream. */
     private val observeJob = AtomicReference<Job?>()
+
+    /** When the DE1 acknowledged each Stop on this link, for the core: in one
+     *  stream with its notifications. The next link has its own. */
+    @Volatile
+    private var stopsWritten: Channel<Long>? = null
 
     /**
      * Whether this manager currently holds a slot in the shared [recorder]'s
@@ -544,6 +551,8 @@ class De1BleManager(
     private suspend fun startObserving(device: BleTransport.DeviceHandle) {
         // One feed at a time: one still there is an earlier link's.
         endFeed()
+        // What that one left in its buffer is gone for good.
+        handledInputs.set(deliveredInputs(device))
         val flows = De1Uuids.SUBSCRIPTIONS.map { sub ->
             val flow = transport.observe(device, De1Uuids.SERVICE, UUID.fromString(sub.characteristic))
             if (sub.required) {
@@ -552,11 +561,19 @@ class De1BleManager(
                 flow.catch { Log.w(TAG, "DE1 ${sub.name} ${sub.short} stream ended", it) }
             }
         }
-        observeJob.set(
-            merge(*flows.toTypedArray())
-                .onEach { handleNotification(it) }
-                .launchIn(scope),
-        )
+        val stops = Channel<Long>(Channel.UNLIMITED).also { stopsWritten = it }
+        val inputs = flows.map { flow ->
+            flow.map {
+                {
+                    try {
+                        handleNotification(it)
+                    } finally {
+                        if (it.characteristic in WATCHED_INPUTS) handledInputs.incrementAndGet()
+                    }
+                }
+            }
+        } + stops.receiveAsFlow().map { at -> { handleStopWritten(at) } }
+        observeJob.set(merge(*inputs.toTypedArray()).onEach { handle -> handle() }.launchIn(scope))
     }
 
     /**
@@ -804,6 +821,11 @@ class De1BleManager(
         }
     }
 
+    /** The DE1 acknowledged a Stop at [atMs] (`CremaCore::stop_written`). */
+    private fun handleStopWritten(atMs: Long) {
+        feedCore(ByteArray(0), "DE1 stop", "ack") { bridge.stopWritten(atMs.toULong()) }
+    }
+
     /**
      * Run one core [call] on [bytes] and forward its `CoreOutput` JSON. The FFI
      * call can throw — a UniFFI-rethrown Rust panic from anywhere in the core
@@ -883,6 +905,20 @@ class De1BleManager(
      * leaves the queue (#827).
      */
     val latestStateByte: Int? get() = reportedStates.value
+
+    /** The [WATCHED_INPUTS] the core has handled, as [BleTransport.delivered] counts them. */
+    private val handledInputs = java.util.concurrent.atomic.AtomicLong()
+
+    private fun deliveredInputs(device: BleTransport.DeviceHandle): Long =
+        WATCHED_INPUTS.sumOf { transport.delivered(device, it) }
+
+    /**
+     * A report of the DE1's state or its settings has arrived and the core
+     * hasn't handled it yet: the DE1 may be busy, or hold another water limit.
+     * The water after a shot asks as its write leaves the queue (#864).
+     */
+    val stateBehind: Boolean
+        get() = device?.let { deliveredInputs(it) != handledInputs.get() } ?: false
 
     private fun noteState(bytes: ByteArray) {
         bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }
@@ -1032,7 +1068,7 @@ class De1BleManager(
                         // sacrificed (each dropped write logs its own side too).
                         onStatus("Urgent $target write preempted: ${dropped.joinToString(", ")}")
                     }
-                    writeWithOneRetry(d, link, target, bytes)
+                    writeWithOneRetry(d, link, target, bytes, stopsWritten = stopsWritten)
                 } else {
                     UrgentWriteGate.preemptible(coroutineContext[Job], "DE1 $target write") {
                         if (beforeWrite != null) {
@@ -1214,9 +1250,19 @@ class De1BleManager(
         /** A non-urgent write: each attempt takes its turn in [gattLane]. */
         inLane: Boolean = false,
         order: SettingWriteOrder.Place? = null,
+        /** A Stop: where its acknowledgement goes. */
+        stopsWritten: Channel<Long>? = null,
     ): Boolean {
         val characteristic = De1Uuids.forWriteTarget(target)
-        suspend fun write() = withTimeout(WRITE_TIMEOUT_MS) { transport.write(d, De1Uuids.SERVICE, characteristic, bytes) }
+        suspend fun write() = withTimeout(WRITE_TIMEOUT_MS) {
+            if (stopsWritten == null) {
+                transport.write(d, De1Uuids.SERVICE, characteristic, bytes)
+            } else {
+                // Nothing may suspend before the write: another operation
+                // could take the link that the preemption freed.
+                transport.writeStamped(d, De1Uuids.SERVICE, characteristic, bytes)?.let(stopsWritten::trySend)
+            }
+        }
         // In the lane, so no other write goes between the answer and the write,
         // or between the delivery and its record.
         suspend fun writeInOrder(): SettingWriteOrder.Drop? = laned {
@@ -1269,6 +1315,9 @@ class De1BleManager(
     }
 
     companion object {
+        /** What [stateBehind] waits for. */
+        private val WATCHED_INPUTS = listOf(De1Uuids.STATE_INFO, De1Uuids.SHOT_SETTINGS)
+
         private const val TAG = "De1BleManager"
 
         /** StateInfo's Idle state byte. */

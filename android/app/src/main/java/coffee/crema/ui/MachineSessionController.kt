@@ -542,12 +542,19 @@ internal class MachineSessionController(
             appendLog("Stop not honoured: ${event.content.message}")
             notify(event.content.message)
         }
+        lane.on<Event.CancelledWaterStopped> { event ->
+            appendLog(event.content.message)
+            notify(event.content.message)
+            // One of them may have cancelled it.
+            tellRemotes(event.content.message)
+        }
         lane.on<Event.WakeExpired> { event ->
             appendLog(event.content.message)
             notify(event.content.message)
             // One of them may have asked (#1301).
             tellRemotes(event.content.message)
         }
+        lane.on<Event.ShotStopTimed> { event -> appendLog(shotStopTimedText(event.content.ahead_ms)) }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
                 when (event.content.reason) {
@@ -1280,8 +1287,9 @@ internal class MachineSessionController(
      *  relayed start): the core runs the whole start (F16, `shot_start.rs`) —
      *  the profile sync wait, the firmware's profile-download guard, the
      *  optional pre-flush and Espresso — and refuses one that can't start,
-     *  with the reason for whoever asked. */
-    fun applyStartShot(): CommandOutcome {
+     *  with the reason for whoever asked. A shot not [tappedHere] never leads
+     *  to the hot water after it (#864). */
+    fun applyStartShot(tappedHere: Boolean): CommandOutcome {
         val s = uiState()
         val cremaJson = s.activeProfileId?.let { profileJson(it) }
             ?: return CommandOutcome.Refused("Can\u2019t start shot \u2014 no profile selected")
@@ -1303,7 +1311,7 @@ internal class MachineSessionController(
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
-                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong()),
+                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong(), tappedHere),
             )
         }.getOrElse {
             appendLog("Start shot failed: ${it.message}")
@@ -1477,8 +1485,9 @@ internal class MachineSessionController(
 
     /** A user's machine request (a control, or one relayed from a peer). The
      *  core cancels a pending shot start with it (05 F2, F16): a Stop, or
-     *  another mode, during the sync or the pre-flush never ends in Espresso. */
-    fun applyMachineState(state: MachineRequest) {
+     *  another mode, during the sync or the pre-flush never ends in Espresso.
+     *  Why the core refused it, or null; its event says so here. */
+    fun applyMachineState(state: MachineRequest): String? {
         if (state == MachineRequest.SLEEP) markAppSleepRequest()
         val flow = when (state) {
             MachineRequest.STEAM -> MachineState.Steam
@@ -1488,7 +1497,7 @@ internal class MachineSessionController(
         }
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
-        writeMachineState(state, asked = when (state) {
+        val raw = writeMachineState(state, asked = when (state) {
             MachineRequest.STEAM -> "Steam"
             MachineRequest.HOT_WATER -> "Hot water"
             MachineRequest.FLUSH -> "the flush"
@@ -1500,7 +1509,10 @@ internal class MachineSessionController(
             MachineRequest.SLEEP -> "Sleep"
             // The lane tells of a stop itself.
             else -> null
-        }?.let(::Asked))
+        }?.let(::Asked)) ?: return null
+        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), raw) }
+            .getOrNull()?.events?.firstNotNullOfOrNull { it as? Event.MachineRequestRefused }?.content
+        return refused?.let { machineRequestRefusalText(it.state, it.reason) }
     }
 
     /** A user's Wake, here or from a peer: the core's one-way wake (#1301).
@@ -1522,12 +1534,13 @@ internal class MachineSessionController(
      *  Never relayed: an automated write on a mirror is not a user's intent,
      *  and the primary would run it as one (a relayed Flush cancels its
      *  pending start). A mirror's read-only core drops the write. */
-    private fun writeMachineState(state: MachineRequest, asked: Asked? = null) {
+    private fun writeMachineState(state: MachineRequest, asked: Asked? = null): String? {
         val raw = runCatching { bridge.requestMachineState(state) }.getOrElse {
             appendLog("requestMachineState failed: ${it.message}")
-            return
+            return null
         }
         lane.deliver(raw, asked = asked)
+        return raw
     }
 
     /**

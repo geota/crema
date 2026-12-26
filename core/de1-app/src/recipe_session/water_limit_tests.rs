@@ -76,7 +76,7 @@ impl Shell {
     fn take(&mut self, core: &mut CremaCore, out: &CoreOutput) {
         self.log.extend(writes(out));
         for data in idle_only(out) {
-            let next = core.shot_settings_write_result(&data, true);
+            let next = core.packet_result(&data, true);
             self.take(core, &next);
         }
     }
@@ -310,7 +310,7 @@ fn the_claimed_limit_is_written_once_and_held_once_delivered() {
     assert_eq!(limits(&sent), [164.0]);
     assert!(ordinary(&out).is_empty());
     assert!(!core.water_limit_held(), "written isn't delivered");
-    let next = core.shot_settings_write_result(&sent[0], true);
+    let next = core.packet_result(&sent[0], true);
     assert!(writes(&next).is_empty());
     assert!(core.water_limit_held());
     for at in [3_300, 3_600] {
@@ -328,32 +328,35 @@ fn a_limit_not_known_to_have_landed_is_not_held() {
         let (mut core, out) = claimed(&[water(WATER, 109.0)]);
         let sent = idle_only(&out);
         let mut next = match delivered {
-            Some(d) => core.shot_settings_write_result(&sent[0], d),
-            None => core.shot_settings_write_unknown(&sent[0]),
+            Some(d) => core.packet_result(&sent[0], d),
+            None => core.packet_unknown(&sent[0]),
         };
         assert!(!core.water_limit_held(), "{delivered:?}");
         let tick = core.on_tick(3_200);
         next.commands.extend(tick.commands);
         assert_eq!(limits(&idle_only(&next)), [164.0], "{delivered:?}");
-        let _ = core.shot_settings_write_result(&idle_only(&next)[0], true);
+        let _ = core.packet_result(&idle_only(&next)[0], true);
         assert!(core.water_limit_held(), "{delivered:?}");
     }
 }
 
-/// An outcome was lost, and the packet sent again: the DE1's own report of it
-/// proves it, as everything on its way is that packet.
-/// Another controller's packet ends the proof; Crema puts its own back once
-/// and then leaves it.
+/// The DE1's own report of the packet proves it once nothing else can still
+/// land. Another controller's packet ends the proof; Crema puts its own back
+/// once and then leaves it.
 #[test]
 fn a_read_back_proves_the_limit_and_a_foreign_packet_ends_it() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let ours = idle_only(&out)[0].clone();
-    let _ = core.shot_settings_write_unknown(&ours);
+    let _ = core.packet_unknown(&ours);
     let _ = reading(&mut core, 36.0, 3_020);
-    assert!(!core.water_limit_held());
     let _ = core.on_notification(Source::De1ShotSettings, &ours, 3_050);
+    assert!(
+        !core.water_limit_held(),
+        "the user's older one may be coming"
+    );
+    let _ = core.packet_result(&ours, true);
     assert!(core.water_limit_held());
-    let _ = core.shot_settings_write_result(&ours, true);
+    let _ = core.on_notification(Source::De1ShotSettings, &ours, 3_070);
     assert!(core.water_limit_held());
     let mut theirs = ours.clone();
     theirs[4] = 250;
@@ -363,7 +366,7 @@ fn a_read_back_proves_the_limit_and_a_foreign_packet_ends_it() {
         assert!(!core.water_limit_held());
         out.commands.extend(core.on_tick(at + 1).commands);
         for data in idle_only(&out) {
-            let _ = core.shot_settings_write_result(&data, true);
+            let _ = core.packet_result(&data, true);
             assert!(core.water_limit_held());
             sent.push(data);
         }
@@ -372,8 +375,7 @@ fn a_read_back_proves_the_limit_and_a_foreign_packet_ends_it() {
     assert!(!core.water_limit_held());
 }
 
-/// A changed packet needs its own proof: the older one's outcome is not it,
-/// and two on their way together prove neither. It goes once more, alone.
+/// A changed packet needs its own proof: the older one's outcome is not it.
 #[test]
 fn a_replaced_packet_needs_its_own_outcome() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
@@ -381,13 +383,9 @@ fn a_replaced_packet_needs_its_own_outcome() {
     let out = core.set_steam_time(40.0);
     let second = idle_only(&out)[0].clone();
     assert_eq!(limits(std::slice::from_ref(&second)), [164.0]);
-    let _ = core.shot_settings_write_result(&first, true);
+    let _ = core.packet_result(&first, true);
     assert!(!core.water_limit_held());
-    let _ = core.shot_settings_write_result(&second, true);
-    assert!(!core.water_limit_held());
-    let out = reading(&mut core, 36.0, 3_200);
-    assert_eq!(idle_only(&out), std::slice::from_ref(&second));
-    let _ = core.shot_settings_write_result(&second, true);
+    let _ = core.packet_result(&second, true);
     assert!(core.water_limit_held());
 }
 
@@ -402,11 +400,11 @@ fn a_limit_equal_to_the_usual_one_is_still_proved() {
     claim(&mut core);
     let refused = idle_only(&core.on_tick(2_600));
     assert_eq!(limits(&refused), [250.0]);
-    let mut out = core.shot_settings_write_result(&refused[0], false);
+    let mut out = core.packet_result(&refused[0], false);
     assert!(!core.water_limit_held());
     out.commands.extend(core.on_tick(2_650).commands);
     assert_eq!(idle_only(&out), refused, "asked again");
-    let _ = core.shot_settings_write_result(&refused[0], true);
+    let _ = core.packet_result(&refused[0], true);
     assert!(core.water_limit_held());
     assert!(writes(&core.on_tick(2_700)).is_empty());
 }
@@ -416,11 +414,11 @@ fn a_limit_equal_to_the_usual_one_is_still_proved() {
 #[test]
 fn without_a_scale_the_de1_holds_the_amount() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     core.disconnect_scale();
     let out = core.on_tick(3_300);
     assert_eq!(limits(&idle_only(&out)), [109.0]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     assert!(!core.water_limit_held());
 }
 
@@ -462,7 +460,7 @@ fn crema_stops_at_the_amount_behind_the_lower_limit() {
 fn only_250_ml_is_a_backstop_unless_crema_wrote_it_as_one() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let mut packet = idle_only(&out)[0].clone();
-    let _ = core.shot_settings_write_result(&packet, true);
+    let _ = core.packet_result(&packet, true);
     assert!(core.packet_is_backstop());
     // Crema has had its one restore, so it leaves these.
     core.foreign_restore_used = true;
@@ -478,7 +476,7 @@ fn only_250_ml_is_a_backstop_unless_crema_wrote_it_as_one() {
 #[test]
 fn the_volume_stop_outlives_a_lost_link() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     assert!(core.packet_is_backstop());
     let _ = state(&mut core, 6, 5, 4_000);
     let _ = core.reset();
@@ -501,7 +499,7 @@ fn readings(core: &mut CremaCore, from: u64, to: u64) -> CoreOutput {
 /// water, each delivered; with whether the limit still counts as held.
 fn after(waters: &[Value], end: impl FnOnce(&mut CremaCore) -> CoreOutput) -> (Vec<f32>, bool) {
     let (mut core, out) = claimed(waters);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     let quiet = readings(&mut core, 3_200, 5_000);
     assert!(writes(&quiet).is_empty() && core.water_limit_held());
     let mut sent = Vec::new();
@@ -510,7 +508,7 @@ fn after(waters: &[Value], end: impl FnOnce(&mut CremaCore) -> CoreOutput) -> (V
         out.commands.extend(reading(&mut core, 36.0, at).commands);
         assert_eq!(limits(&ordinary(&out)), [0.0; 0], "each for its outcome");
         for data in idle_only(&out) {
-            let _ = core.shot_settings_write_result(&data, true);
+            let _ = core.packet_result(&data, true);
             sent.push(data);
         }
         out = CoreOutput::default();
@@ -568,13 +566,13 @@ fn the_usual_packet_comes_back_when_the_step_is_over() {
 fn the_restore_ends_only_with_the_usual_packet() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let limited = idle_only(&out)[0].clone();
-    let _ = core.shot_settings_write_result(&limited, true);
+    let _ = core.packet_result(&limited, true);
     core.release_water_limit();
     let mut out = core.on_notification(Source::De1ShotSettings, &limited, 3_100);
     out.commands.extend(core.on_tick(3_101).commands);
     let restore = idle_only(&out);
     assert_eq!(limits(&restore), [250.0]);
-    let _ = core.shot_settings_write_result(&restore[0], true);
+    let _ = core.packet_result(&restore[0], true);
     let hotter = SteamHotWaterTargets {
         steam_temp_c: 150.0,
         ..users_water()
@@ -589,7 +587,7 @@ fn the_restore_ends_only_with_the_usual_packet() {
 fn restoring() -> (CremaCore, Vec<u8>, CoreOutput) {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let limited = idle_only(&out)[0].clone();
-    let _ = core.shot_settings_write_result(&limited, true);
+    let _ = core.packet_result(&limited, true);
     core.release_water_limit();
     let out = reading(&mut core, 36.0, 3_200);
     assert_eq!(limits(&idle_only(&out)), [250.0]);
@@ -601,7 +599,7 @@ fn restoring() -> (CremaCore, Vec<u8>, CoreOutput) {
 #[test]
 fn a_refused_restore_is_still_owed_after_a_read_back() {
     let (mut core, limited, out) = restoring();
-    let mut next = core.shot_settings_write_result(&idle_only(&out)[0], false);
+    let mut next = core.packet_result(&idle_only(&out)[0], false);
     let read = core.on_notification(Source::De1ShotSettings, &limited, 3_250);
     next.commands.extend(read.commands);
     next.commands
@@ -610,24 +608,136 @@ fn a_refused_restore_is_still_owed_after_a_read_back() {
     assert_eq!(limits(&idle_only(&next)), [250.0]);
 }
 
-/// #1448 review 2: an outcome overdue by 30 s, and the packet sent again. The
-/// late one is not the retry's, so neither proves the limit; one sent alone
-/// does.
-#[test]
-fn a_late_outcome_does_not_prove_the_retry() {
+/// The claimed packet, and the retry sent once its outcome was 30 s overdue:
+/// the two tokens.
+fn overdue() -> (CremaCore, String, String) {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let limited = idle_only(&out)[0].clone();
+    let first = packet_token(&out);
     let out = readings(&mut core, 3_200, 34_000);
-    assert_eq!(idle_only(&out), std::slice::from_ref(&limited), "the retry");
-    let _ = core.shot_settings_write_result(&limited, true);
-    assert!(!core.water_limit_held(), "the retry is still on its way");
-    let mut out = core.shot_settings_write_result(&limited, true);
-    assert!(!core.water_limit_held());
-    out.commands
-        .extend(reading(&mut core, 36.0, 34_200).commands);
-    assert_eq!(idle_only(&out), std::slice::from_ref(&limited), "alone");
-    let _ = core.shot_settings_write_result(&limited, true);
+    let retry = packet_token(&out);
+    assert_ne!(first, retry);
+    (core, first, retry)
+}
+
+/// The token of the one idle-only packet in `out`.
+fn packet_token(out: &CoreOutput) -> String {
+    let tokens: Vec<_> = out
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1ShotSettingsWhenIdle,
+                token,
+                ..
+            } => token.clone(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tokens.len(), 1, "{tokens:?}");
+    tokens[0].clone()
+}
+
+/// #1448 second review 1: an outcome that never comes. The retry's delivery
+/// says the first can't land any more, so the limit is proved, and after it
+/// the user's packet.
+#[test]
+fn an_outcome_that_never_comes_ends_with_a_later_delivery() {
+    let (mut core, _, retry) = overdue();
+    let _ = core.shot_settings_write_result(&retry, true);
     assert!(core.water_limit_held());
+    core.release_water_limit();
+    let restore = reading(&mut core, 36.0, 34_200);
+    assert_eq!(limits(&idle_only(&restore)), [250.0]);
+    let _ = core.shot_settings_write_result(&packet_token(&restore), true);
+    let hotter = SteamHotWaterTargets {
+        steam_temp_c: 150.0,
+        ..users_water()
+    };
+    let out = core.set_steam_hotwater_targets(&hotter);
+    assert!(idle_only(&out).is_empty(), "nothing owed any more");
+}
+
+/// #1448 review 2: a late outcome is its own write's. A late failure doesn't
+/// speak for the retry, nor a late success for a retry that then failed.
+#[test]
+fn a_late_outcome_is_not_the_retrys() {
+    let (mut core, first, retry) = overdue();
+    let _ = core.shot_settings_write_unknown(&first);
+    assert!(!core.water_limit_held());
+    let _ = core.shot_settings_write_result(&retry, true);
+    assert!(core.water_limit_held());
+
+    let (mut core, first, retry) = overdue();
+    let _ = core.shot_settings_write_result(&first, true);
+    let _ = core.shot_settings_write_unknown(&retry);
+    assert!(!core.water_limit_held());
+}
+
+/// #1448 second review 3: an outcome told twice, or on the next link, is no
+/// news about a later write of the same packet.
+#[test]
+fn an_outcome_told_again_proves_nothing() {
+    let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+    let first = packet_token(&out);
+    let limited = idle_only(&out)[0].clone();
+    let _ = core.shot_settings_write_result(&first, true);
+    let mut theirs = limited.clone();
+    theirs[4] = 200;
+    let mut out = core.on_notification(Source::De1ShotSettings, &theirs, 3_100);
+    out.commands
+        .extend(reading(&mut core, 36.0, 3_200).commands);
+    assert_eq!(idle_only(&out), [limited], "put back once");
+    let _ = core.shot_settings_write_result(&first, true);
+    assert!(!core.water_limit_held());
+    let _ = core.shot_settings_write_result(&packet_token(&out), true);
+    assert!(core.water_limit_held());
+
+    let (mut core, first, retry) = overdue();
+    let _ = core.reset();
+    let _ = state(&mut core, 2, 0, 40_000);
+    let _ = weight(&mut core, 36.0, 40_100);
+    let _ = core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 40_200);
+    claim(&mut core);
+    let _ = reading(&mut core, 36.0, 40_300);
+    for old in [first, retry] {
+        let _ = core.shot_settings_write_result(&old, true);
+        assert!(!core.water_limit_held());
+    }
+}
+
+/// #1448 second review 2: another controller answers each of Crema's packets
+/// with its own, before Crema hears the outcome. Crema puts its packet back
+/// once and then leaves it, unproved; the same while the user's is owed.
+#[test]
+fn a_controller_that_keeps_answering_is_not_fought() {
+    for owed in [false, true] {
+        let (mut core, out) = claimed(&[water(WATER, 109.0)]);
+        let mut theirs = idle_only(&out)[0].clone();
+        theirs[4] = 200;
+        let mut out = out;
+        if owed {
+            let _ = core.packet_result(&idle_only(&out)[0], true);
+            core.release_water_limit();
+            out = reading(&mut core, 36.0, 3_100);
+        }
+        let mut sent = 0;
+        for round in 0..20 {
+            let at = 3_200 + round * 500;
+            let mut next = CoreOutput::default();
+            for token in idle_only(&out).iter().map(|_| packet_token(&out)) {
+                sent += 1;
+                let read = core.on_notification(Source::De1ShotSettings, &theirs, at);
+                next.commands.extend(read.commands);
+                let told = core.shot_settings_write_result(&token, true);
+                next.commands.extend(told.commands);
+            }
+            next.commands
+                .extend(reading(&mut core, 36.0, at + 200).commands);
+            assert!(!core.water_limit_held());
+            out = next;
+        }
+        assert_eq!(sent, 2, "owed: {owed}");
+    }
 }
 
 /// #1448 review 2: another controller's packet shows while an outcome is on
@@ -640,7 +750,7 @@ fn an_outcome_after_a_foreign_packet_proves_nothing() {
     theirs[4] = 200;
     core.foreign_restore_used = true;
     let _ = core.on_notification(Source::De1ShotSettings, &theirs, 3_050);
-    let _ = core.shot_settings_write_result(&limited, true);
+    let _ = core.packet_result(&limited, true);
     assert!(!core.water_limit_held());
 }
 
@@ -650,12 +760,12 @@ fn an_outcome_after_a_foreign_packet_proves_nothing() {
 #[test]
 fn the_volume_stop_stays_while_the_lower_limit_may_be_there() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     core.disconnect_scale();
     let exact = idle_only(&core.on_tick(3_300));
     assert_eq!(limits(&exact), [109.0]);
     assert!(core.packet_is_backstop(), "on its way");
-    let _ = core.shot_settings_write_unknown(&exact[0]);
+    let _ = core.packet_unknown(&exact[0]);
     assert!(core.packet_is_backstop());
     let mut shell = Shell::default();
     let (reason, ml) = water_runs(&mut core, &mut shell, Scale::LostAtOnce, 4_000).expect("a stop");
@@ -668,10 +778,10 @@ fn the_volume_stop_stays_while_the_lower_limit_may_be_there() {
 #[test]
 fn the_volume_stop_ends_with_the_lower_limit() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     core.disconnect_scale();
     let exact = idle_only(&core.on_tick(3_300));
-    let _ = core.shot_settings_write_result(&exact[0], true);
+    let _ = core.packet_result(&exact[0], true);
     assert!(!core.packet_is_backstop());
 }
 
@@ -681,7 +791,7 @@ fn the_volume_stop_ends_with_the_lower_limit() {
 fn another_packet_with_the_same_volume_is_no_backstop() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
     let limited = idle_only(&out)[0].clone();
-    let _ = core.shot_settings_write_result(&limited, true);
+    let _ = core.packet_result(&limited, true);
     let _ = core.reset();
     let mut theirs = limited.clone();
     theirs[3] -= 5; // another temperature
@@ -703,11 +813,11 @@ fn a_new_link_still_owes_the_usual_packet() {
     assert_eq!(limits(&ordinary(&out)), [0.0; 0]);
     let sent = idle_only(&out);
     assert_eq!(limits(&sent), [250.0]);
-    let mut out = core.shot_settings_write_unknown(&sent[0]);
+    let mut out = core.packet_unknown(&sent[0]);
     out.commands
         .extend(reading(&mut core, 36.0, 5_300).commands);
     assert_eq!(idle_only(&out), sent, "asked again");
-    let _ = core.shot_settings_write_result(&sent[0], true);
+    let _ = core.packet_result(&sent[0], true);
     let hotter = SteamHotWaterTargets {
         steam_temp_c: 150.0,
         ..users_water()
@@ -744,7 +854,7 @@ fn coming_back_to_the_step_does_not_bring_the_limit_back() {
 #[test]
 fn a_water_right_after_a_skip_has_the_usual_limit() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     let _ = act(&mut core, RunActionKind::Skip, Some(WATER), 3_300);
     let out = core.request_machine_state(MachineState::HotWater);
     let packets = [ordinary(&out), idle_only(&out)].concat();
@@ -765,12 +875,12 @@ fn a_water_right_after_a_skip_has_the_usual_limit() {
 #[test]
 fn a_restore_held_by_a_pour_still_reaches_it() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     core.release_water_limit();
     let restore = idle_only(&core.on_tick(3_100));
     assert_eq!(limits(&restore), [250.0]);
     let _ = state(&mut core, 6, 5, 3_200);
-    let out = core.shot_settings_write_result(&restore[0], false);
+    let out = core.packet_result(&restore[0], false);
     assert_eq!(limits(&ordinary(&out)), [250.0]);
 }
 
@@ -779,7 +889,7 @@ fn a_restore_held_by_a_pour_still_reaches_it() {
 #[test]
 fn a_new_link_or_another_step_has_no_limit() {
     let (mut core, out) = claimed(&[water(WATER, 109.0)]);
-    let _ = core.shot_settings_write_result(&idle_only(&out)[0], true);
+    let _ = core.packet_result(&idle_only(&out)[0], true);
     let _ = core.reset();
     let _ = state(&mut core, 2, 0, 5_000);
     let _ = weight(&mut core, 36.0, 5_100);

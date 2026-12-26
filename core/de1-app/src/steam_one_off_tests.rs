@@ -583,7 +583,7 @@ fn the_record_keeps_what_was_set() {
     };
     let _ = state(&mut core, 5, 7, 7_000);
     for data in idle_only(&output) {
-        let _ = core.shot_settings_write_result(&data, false);
+        let _ = core.packet_result(&data, false);
     }
     let _ = state(&mut core, 2, 0, 37_000);
     assert!(held.is_some());

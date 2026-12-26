@@ -118,6 +118,9 @@ pub enum MachineRequestRefusal {
     },
     /// No machine state has been reported yet (fail closed).
     MachineStateUnknown,
+    /// The hot water after a shot was asked for a moment ago and may still
+    /// start (#864).
+    AlreadyStarting,
 }
 
 /// The guard's bookkeeping.
@@ -195,6 +198,9 @@ impl CremaCore {
     pub(crate) fn note_state_written(&mut self, state: MachineState) {
         // A flow or a maintenance cycle on its way: no flow-calibration write
         // until a report shows the machine took it (#674).
+        if is_flow_state(state) {
+            self.follow_start_written();
+        }
         if !matches!(state, MachineState::Idle | MachineState::Sleep) {
             let from = self.last_state.map(|s| s.state);
             self.flow_cal.requested = Some((state, from, self.clock + self.request_hold()));
@@ -283,7 +289,7 @@ pub(crate) fn push_requested_state(
     out.commands.push(Command::WriteCharacteristic {
         target: WriteTarget::De1RequestedState,
         data: vec![requested_state(state)],
-        admission,
+        token: admission,
     });
 }
 
@@ -676,6 +682,9 @@ impl CremaCore {
             Leaves::Prepared { admission } => admission,
         };
         push_requested_state(state, admission, out);
+        if state == MachineState::Espresso {
+            self.starter.asked();
+        }
         if account {
             self.note_state_written(state);
             if state == MachineState::HotWaterRinse {
@@ -784,7 +793,7 @@ impl CremaCore {
     }
 
     /// The earliest time the core needs a tick for.
-    fn next_deadline(&self) -> Option<Duration> {
+    pub(crate) fn next_deadline(&self) -> Option<Duration> {
         let waiting = self.request_guard.held.is_some() || self.maintenance_waits_for_guard();
         let guard = match (waiting, self.guard()) {
             (true, Guard::Until(at)) => Some(at),
@@ -833,6 +842,11 @@ impl CremaCore {
         };
         // A tapped Wake that ran out is said on time (#1301).
         let guard = match (guard, self.tapped_wake_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // The water after a shot (#864).
+        let guard = match (guard, self.follow_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

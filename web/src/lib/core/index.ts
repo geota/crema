@@ -354,9 +354,15 @@ export interface CremaCore {
 	/**
 	 * Feed a raw GATT notification — `source` identifies the characteristic,
 	 * `data` is the payload, `nowMs` is a `performance.now()` timestamp.
-	 * Resolves to the parsed `CoreOutput`.
+	 * Resolves to the parsed `CoreOutput`. `handled` runs once the core has
+	 * read it, before its output goes anywhere.
 	 */
-	onNotification(source: NotificationSource, data: Uint8Array, nowMs: number): Promise<CoreOutput>;
+	onNotification(
+		source: NotificationSource,
+		data: Uint8Array,
+		nowMs: number,
+		handled?: () => void
+	): Promise<CoreOutput>;
 	/**
 	 * The synthesised ack for a profile write of upload `uploadId` (its
 	 * `ProfileUploadStarted` number); the core ignores it unless that upload is
@@ -384,6 +390,12 @@ export interface CremaCore {
 	 * in between) — see `CremaCore::on_scale_write_result`.
 	 */
 	onScaleWriteResult(ok: boolean): Promise<CoreOutput>;
+	/**
+	 * The DE1 acknowledged a `Stop` write at `atMs`, on the link it has now and
+	 * on the clock of the notifications' stamps. Never for one that was
+	 * cancelled, failed or timed out.
+	 */
+	stopWritten(atMs: number): Promise<CoreOutput>;
 	/**
 	 * How many times the bridge reset its core after a panicked call
 	 * (`CremaBridge::panic_recoveries`). Optional so test doubles need not
@@ -744,7 +756,7 @@ export interface CremaCore {
 	 * events. Resolves to whether it was accepted (or why not) and the first
 	 * output.
 	 */
-	startShot(profile: unknown, nowMs: number): Promise<StartShotResult>;
+	startShot(profile: unknown, nowMs: number, tappedHere: boolean): Promise<StartShotResult>;
 	/**
 	 * Set (`value`) or clear (`null`, ↺) one of this cup's values (#659,
 	 * #662): one value at a time, never all of them. `wallMs` is the wall
@@ -1179,12 +1191,12 @@ export interface CremaCore {
 	/**
 	 * Whether the request the core prepared under `token` (a wake, a sleep,
 	 * the water after a shot)
-	 * (its write's `admission`) may be written now, as it leaves the GATT queue.
+	 * (its write's `token`) may be written now, as it leaves the GATT queue.
 	 * `latestState`: the state byte the link last reported, which can be
 	 * ahead of the core's. Synchronous, so nothing comes between the answer
 	 * and the write. `CremaCore::accept_request`.
 	 */
-	acceptRequest(token: string, nowMs: number, latestState: number | null): boolean;
+	acceptRequest(token: string, nowMs: number, latestState: number | null, behind: boolean): boolean;
 	/**
 	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
 	 * only to a DE1 still asleep, so it never stops a shot as Stop's Idle
@@ -1264,17 +1276,17 @@ export interface CremaCore {
 	 */
 	onMmrWriteResult(data: Uint8Array, ok: boolean): Promise<CoreOutput>;
 	/**
-	 * Report one `De1ShotSettingsWhenIdle` write's outcome
+	 * Report one `De1ShotSettingsWhenIdle` write's outcome, by its token
 	 * (`CremaCore::shot_settings_write_result`, #847): `delivered` false when
 	 * its idle guard held it, so the core writes it again on the next idle
 	 * DE1.
 	 */
-	shotSettingsWriteResult(data: Uint8Array, delivered: boolean): Promise<CoreOutput>;
+	shotSettingsWriteResult(token: string, delivered: boolean): Promise<CoreOutput>;
 	/**
 	 * Report a `De1ShotSettingsWhenIdle` write that failed or was skipped
 	 * (`CremaCore::shot_settings_write_unknown`, #1095): the DE1 may hold it.
 	 */
-	shotSettingsWriteUnknown(data: Uint8Array): Promise<CoreOutput>;
+	shotSettingsWriteUnknown(token: string): Promise<CoreOutput>;
 	/**
 	 * The user typed a steam time (`CremaCore::set_steam_time`, #847): it wins
 	 * over a time set from milk weight.
@@ -1557,9 +1569,13 @@ async function createCore(): Promise<CremaCore> {
 	let lastNotificationAtMs: number | null = null;
 	return {
 		recipeCore: bridge,
-		async onNotification(source, data, nowMs) {
+		async onNotification(source, data, nowMs, handled) {
 			lastNotificationAtMs = nowMs;
-			return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
+			try {
+				return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
+			} finally {
+				handled?.();
+			}
 		},
 		async onProfileWriteAck(source, data, nowMs, uploadId) {
 			return parseOutput(
@@ -1571,6 +1587,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async onTick(nowMs) {
 			return parseOutput(bridge.on_tick(nowMs));
+		},
+		async stopWritten(atMs) {
+			return parseOutput(bridge.stop_written(atMs));
 		},
 		async onScaleWriteResult(ok) {
 			return parseOutput(bridge.on_scale_write_result(ok));
@@ -1848,8 +1867,8 @@ async function createCore(): Promise<CremaCore> {
 			) as ProfileSyncOutput;
 			return { output: sync.output, status: sync.status };
 		},
-		async startShot(profile, nowMs) {
-			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs)) as StartShotResult;
+		async startShot(profile, nowMs, tappedHere) {
+			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs, tappedHere)) as StartShotResult;
 		},
 		async setCupValue(field, value, nowMs, wallMs) {
 			return JSON.parse(
@@ -2164,8 +2183,8 @@ async function createCore(): Promise<CremaCore> {
 		async requestWake() {
 			return JSON.parse(bridge.request_wake()) as HeadlessAnswer;
 		},
-		acceptRequest(token, nowMs, latestState) {
-			return bridge.accept_request(token, nowMs, latestState ?? undefined);
+		acceptRequest(token, nowMs, latestState, behind) {
+			return bridge.accept_request(token, nowMs, latestState ?? undefined, behind);
 		},
 		async headlessWake(nowMs, unattended) {
 			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;
@@ -2204,11 +2223,11 @@ async function createCore(): Promise<CremaCore> {
 		async onMmrWriteResult(data, ok) {
 			return parseOutput(bridge.on_mmr_write_result(data, ok));
 		},
-		async shotSettingsWriteResult(data, delivered) {
-			return parseOutput(bridge.shot_settings_write_result(data, delivered));
+		async shotSettingsWriteResult(token, delivered) {
+			return parseOutput(bridge.shot_settings_write_result(token, delivered));
 		},
-		async shotSettingsWriteUnknown(data) {
-			return parseOutput(bridge.shot_settings_write_unknown(data));
+		async shotSettingsWriteUnknown(token) {
+			return parseOutput(bridge.shot_settings_write_unknown(token));
 		},
 		async setSteamTime(seconds) {
 			return parseOutput(bridge.set_steam_time(seconds));

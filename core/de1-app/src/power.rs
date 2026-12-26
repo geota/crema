@@ -71,7 +71,7 @@
 //! lane) turns on transport admission
 //! ([`CremaCore::set_transport_admission`], B1-4 review 2): every
 //! wake or sleep the fence admits is then prepared, as a guarded sleep's
-//! is, and its output names the token ([`Command::WriteCharacteristic`]'s `admission`).
+//! is, and its output names the token ([`Command::WriteCharacteristic`]'s `token`).
 //! The shell accepts it at transport entry ([`CremaCore::accept_request`]),
 //! where the fence runs again, so a write queued behind another can't go
 //! out after its intent ended.
@@ -849,7 +849,7 @@ impl CremaCore {
     }
 
     /// The shell's final admission, at transport entry, for the power write
-    /// its write named `token` ([`Command::WriteCharacteristic`]'s `admission`): the
+    /// its write named `token` ([`Command::WriteCharacteristic`]'s `token`): the
     /// fence runs again for the intent it was prepared for. False, the
     /// write dropped, once that intent ended, the machine moved, or a newer
     /// request or a lost link invalidated it.

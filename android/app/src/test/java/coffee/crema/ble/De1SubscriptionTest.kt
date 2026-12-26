@@ -75,6 +75,8 @@ class De1SubscriptionTest {
         /** The next write of these bytes fails, once; [failed] then completes. */
         @Volatile var failOnce: List<Byte>? = null
         val failed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        /** Reads and writes in the order they reached the link. */
+        val linkOrder = CopyOnWriteArrayList<String>()
         /** The next write of these bytes never answers, once; [failed] then completes. */
         @Volatile var hangOnce: List<Byte>? = null
         /** While set, a read waits on it: a slow read on the link. */
@@ -102,6 +104,7 @@ class De1SubscriptionTest {
         }
         override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
             allWrites += data.toList()
+            linkOrder += "write"
             if (characteristic == De1Uuids.forWriteTarget(WriteTarget.De1RequestedState)) {
                 radio.withLock { requestedWrites += data.toList() }
                 if (failRequested) error("state write failed")
@@ -123,6 +126,7 @@ class De1SubscriptionTest {
         }
         // StateInfo: Idle, Ready — the required seed read answers.
         override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray {
+            linkOrder += "read"
             readGate?.let { readStarted.complete(Unit); it.await() }
             return byteArrayOf(stateByte, 0)
         }
@@ -286,7 +290,7 @@ class De1SubscriptionTest {
             )
             val idle = Event.MachineStateChanged(EventMachineStateChangedInner(MachineState.Idle, SubState.Ready))
             val packet = Command.WriteCharacteristic(
-                CommandWriteCharacteristicInner(WriteTarget.De1ShotSettingsWhenIdle, List(9) { 32.toUByte() }),
+                CommandWriteCharacteristicInner(WriteTarget.De1ShotSettingsWhenIdle, List(9) { 32.toUByte() }, "packet-1"),
             )
             runBlocking {
                 for ((state, delivered) in listOf<Pair<Byte, Boolean>>(6.toByte() to false, 2.toByte() to true)) {
@@ -302,6 +306,42 @@ class De1SubscriptionTest {
         } finally {
             scope.cancel()
             m.close()
+        }
+    }
+
+    /** #864's review: the Stop is on the link before anything else can take the
+     *  place of the write it dropped, however busy the manager's threads are. */
+    @Test
+    fun `nothing gets on the link between a Stop's preemption and the Stop`() {
+        val t = FakeTransport(failing = emptySet())
+        OneThread().use { one ->
+            val m = manager(t, Collections.synchronizedList(mutableListOf()), one.dispatcher)
+            m.connect(Handle())
+            assertTrue(awaitState(m, De1BleManager.State.READY, 5_000))
+            one.settle()
+            val busy = CountDownLatch(1)
+            t.hangOnce = old.toList()
+            try {
+                runBlocking {
+                    val write = launch { runCatching { m.writeCharacteristic(WriteTarget.De1ShotSettings, old) } }
+                    t.failed.await()
+                    one.dispatcher.executor.execute { busy.await() }
+                    // The report a repeated Stop asks for, waiting for the link.
+                    val read = launch { runCatching { m.readState() } }
+                    kotlinx.coroutines.yield()
+                    t.linkOrder.clear()
+                    val stop = launch { m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(2), urgent = true) }
+                    // Before the manager's own threads are free again.
+                    val sent = kotlinx.coroutines.withTimeoutOrNull(3_000) { stop.join() }
+                    busy.countDown()
+                    listOf(write, read, stop).forEach { it.join() }
+                    assertEquals(listOf("write", "read"), t.linkOrder.toList(), "the Stop goes first")
+                    assertTrue(sent != null, "the Stop waits for no other thread")
+                }
+            } finally {
+                busy.countDown()
+                m.close()
+            }
         }
     }
 
