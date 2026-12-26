@@ -2683,3 +2683,183 @@ fn a_remote_hears_that_a_pick_turned_the_weight_stop_off() {
         assert_eq!(notice(&shot_over(&mut remote, 60.0)), on_hub, "{id:?}");
     }
 }
+
+// ── The software zero is the shot's until its weight settles ────────────────
+
+/// What a shot with 200 g of cup zeroed in software was completed with.
+#[derive(Debug)]
+struct LateCup {
+    core: CremaCore,
+    /// The app's own stop, and the coffee in the cup then.
+    stopped: (StopReason, f32),
+    /// The end of the last reading fed.
+    at: u64,
+}
+
+/// A 200 g cup set down just after first flow, auto-tare on: the untared-cup
+/// guard zeroes it in software and the shot stops on net weight.
+fn late_cup() -> LateCup {
+    let mut core = core_with(Vec::new(), true);
+    core.on_notification(Source::De1State, &[2, 0], 0);
+    core.on_notification(Source::De1State, &[4, 5], 50);
+    hold(&mut core, 0.0, 100, 1_500);
+    let out = hold(&mut core, 200.0, 1_600, 3_000);
+    assert!(
+        out.events
+            .iter()
+            .any(|e| matches!(e, Event::SawAutoZeroed { .. })),
+        "zeroed in software"
+    );
+    let from = 3_100;
+    let stopped = pour_until_stop(&mut core, 200.0, from).expect("a stop");
+    let at = from + 1_000 + (stopped.1 * 500.0) as u64;
+    LateCup { core, stopped, at }
+}
+
+/// The weights the live number and the curve read.
+fn weights(out: &CoreOutput) -> Vec<f32> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ScaleReading { weight, .. } => Some(*weight),
+            _ => None,
+        })
+        .collect()
+}
+
+fn completed(out: &CoreOutput) -> Option<(Option<f32>, Option<f32>)> {
+    out.events.iter().find_map(|e| match e {
+        Event::ShotCompleted {
+            peak_weight,
+            final_weight,
+            ..
+        } => Some((*peak_weight, *final_weight)),
+        _ => None,
+    })
+}
+
+/// The shot is saved with the coffee, never the cup: its yield, its peak and
+/// the live number while the drip settles. Then the zero goes, so the next
+/// reading is the scale's own, with no flow made of the step.
+#[test]
+fn a_cup_zeroed_in_software_is_not_saved_as_coffee() {
+    let LateCup {
+        mut core,
+        stopped: (reason, coffee),
+        at,
+    } = late_cup();
+    assert_eq!(reason, StopReason::Weight);
+    let settled = 200.0 + coffee + 1.5;
+    core.on_notification(Source::De1State, &[2, 0], at + 100);
+    let mut t = at + 200;
+    let (peak, last) = loop {
+        let out = hold(&mut core, settled, t, t);
+        for w in weights(&out) {
+            assert!(w < 40.0, "the live number in the settle: {w}");
+        }
+        if let Some(done) = completed(&out) {
+            break done;
+        }
+        t += 100;
+        assert!(t < at + 5_000, "the shot completes");
+    };
+    let last = last.expect("a final weight");
+    assert!((last - (coffee + 1.5)).abs() < 0.3, "saved {last}");
+    assert!(peak.expect("a peak") < 40.0, "peak {peak:?}");
+    let stored = core
+        .take_stored_shot(ShotCaptureContext::default())
+        .expect("the stored shot");
+    assert_eq!(stored.metadata.yield_out, Some(last));
+    let after = hold(&mut core, settled, t + 100, t + 300);
+    for e in &after.events {
+        if let Event::ScaleReading { weight, flow, .. } = e {
+            assert!((weight - settled).abs() < 0.05, "the scale's own: {weight}");
+            assert!(flow.abs() < 0.1, "no flow from the step: {flow}");
+        }
+    }
+}
+
+/// The same for the vessel zero of an espresso with auto-tare off.
+#[test]
+fn a_vessel_zeroed_at_the_open_is_not_saved_as_coffee() {
+    let mut core = core_with(vec![glass()], false);
+    place(&mut core, 180.0, 0);
+    hold(&mut core, 180.0, 2_800, 4_400);
+    core.on_notification(Source::De1State, &[2, 0], 4_450);
+    core.on_notification(Source::De1State, &[4, 5], 4_500);
+    let (_, coffee) = pour_until_stop(&mut core, 180.0, 4_600).expect("a stop");
+    let at = 5_600 + (coffee * 500.0) as u64;
+    core.on_notification(Source::De1State, &[2, 0], at + 100);
+    let out = hold(&mut core, 181.0 + coffee, at + 200, at + 4_000);
+    let last = completed(&out).and_then(|(_, w)| w).expect("a weight");
+    assert!((last - (coffee + 1.0)).abs() < 0.3, "saved {last}");
+}
+
+/// A cup lifted in the settle keeps the coffee's weight.
+#[test]
+fn a_zeroed_cup_lifted_in_the_settle_keeps_its_weight() {
+    let LateCup {
+        mut core,
+        stopped: (_, coffee),
+        at,
+    } = late_cup();
+    core.on_notification(Source::De1State, &[2, 0], at + 100);
+    hold(&mut core, 201.0 + coffee, at + 200, at + 1_100);
+    assert!(core.post_shot_settle.is_some(), "still settling");
+    let out = hold(&mut core, 0.0, at + 1_200, at + 3_000);
+    assert_eq!(weights(&out).last().copied(), Some(0.0), "an empty scale");
+    let last = completed(&out).and_then(|(_, w)| w).expect("a weight");
+    assert!((last - (coffee + 1.0)).abs() < 0.5, "saved {last}");
+    assert_eq!(core.saw_zero_offset_g, 0.0);
+}
+
+/// A scale that drops and comes back in the settle still weighs this cup.
+#[test]
+fn a_scale_back_in_the_settle_reads_the_zeroed_cup_net() {
+    let LateCup {
+        mut core,
+        stopped: (_, coffee),
+        at,
+    } = late_cup();
+    core.on_notification(Source::De1State, &[2, 0], at + 100);
+    core.disconnect_scale();
+    core.connect_scale("BOOKOO_SC", &[]);
+    let out = hold(&mut core, 201.0 + coffee, at + 400, at + 4_000);
+    let last = completed(&out).and_then(|(_, w)| w).expect("a weight");
+    assert!(last < 40.0, "saved {last}");
+}
+
+/// Hot water or another shot begun in the settle: the shot is saved with its
+/// coffee first, and the zero doesn't follow into what comes next.
+#[test]
+fn the_zero_ends_with_its_shot_when_the_next_flow_cuts_the_settle() {
+    for (what, state) in [("water", [6, 5]), ("espresso", [4, 5])] {
+        let LateCup {
+            mut core,
+            stopped: (_, coffee),
+            at,
+        } = late_cup();
+        core.on_notification(Source::De1State, &[2, 0], at + 100);
+        // The drip goes on, so the settle stays open.
+        let mut t = at + 200;
+        let mut g = 200.0 + coffee;
+        while core.post_shot_settle.is_none() || t < at + 700 {
+            hold(&mut core, g, t, t);
+            t += 100;
+            g += 0.2;
+            assert!(t < at + 3_000, "the settle opens");
+        }
+        hold(&mut core, g, t, t);
+        assert!(core.post_shot_settle.is_some(), "{what}: still settling");
+        let out = core.on_notification(Source::De1State, &state, t + 50);
+        let last = completed(&out).and_then(|(_, w)| w).expect("a weight");
+        assert!(last < 40.0, "{what}: saved {last}");
+        assert_eq!(core.saw_zero_offset_g, 0.0, "{what}");
+        if what == "water" {
+            // The step detector reads on from the scale's own zero, or the
+            // cup would look like a load set down in the pour.
+            let last = core.weight_gate.last_accepted().expect("a reading");
+            assert!((last - g).abs() < 0.05, "{what}: {last} of {g}");
+        }
+    }
+}
