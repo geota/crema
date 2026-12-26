@@ -301,7 +301,7 @@ internal class MachineConfigController(
                 appendLog("Heater voltage $volts ignored (only 120 / 230 allowed)")
                 return
             }
-            lane.route("Set heater voltage") { bridge.setHeaterVoltage(volts.toUByte()) }
+            lane.route("Set heater voltage", asked = Asked("the heater voltage", onlyHere = true)) { bridge.setHeaterVoltage(volts.toUByte()) }
             lane.route("Read heater voltage") { bridge.readMmr(MmrReg.HEATER_VOLTAGE) }
         }
     }
@@ -360,7 +360,7 @@ internal class MachineConfigController(
         val out = runCatching { json.decodeFromString(coffee.crema.core.CoreOutput.serializer(), raw) }.getOrNull()
         val refused = out?.events?.firstNotNullOfOrNull { (it as? coffee.crema.core.Event.CalibrationRefused)?.content?.reason }
         if (refused != null) return calibrationRefusalMessage(refused)
-        lane.deliver(raw)
+        lane.deliver(raw, asked = Asked("the calibration", onlyHere = true))
         lane.route("Read calibration") { bridge.readCalibration(sensor) }
         return null
     }

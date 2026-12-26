@@ -14759,7 +14759,9 @@ export type MachineRequestDrop =
 	to: MachineState;
 }}
 	/** The profile took longer than [`MAX_HOLD`] to load. */
-	| { kind: "TookTooLong", details?: undefined };
+	| { kind: "TookTooLong", details?: undefined }
+	/** The DE1's link was lost first. */
+	| { kind: "LinkLost", details?: undefined };
 
 /** Why a machine state request was refused before it reached the DE1. */
 export type MachineRequestRefusal = 

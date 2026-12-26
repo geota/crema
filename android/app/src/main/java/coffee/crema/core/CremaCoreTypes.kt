@@ -15628,6 +15628,10 @@ sealed class MachineRequestDrop {
 	@Serializable
 	@SerialName("TookTooLong")
 	object TookTooLong: MachineRequestDrop()
+	/// The DE1's link was lost first.
+	@Serializable
+	@SerialName("LinkLost")
+	object LinkLost: MachineRequestDrop()
 }
 
 /// Generated type representing the anonymous struct variant `MachineNotIdle` of the `MachineRequestRefusal` Rust enum
