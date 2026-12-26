@@ -2894,8 +2894,8 @@ impl World {
         }
         for write in refused {
             self.coverage.idle_writes_held += 1;
-            if let Some(data) = write.settings {
-                let out = self.core.shot_settings_write_result(&data, false);
+            if let Some(token) = write.token {
+                let out = self.core.shot_settings_write_result(&token, false);
                 self.ingest(out, Who::Core);
             }
         }
@@ -3768,8 +3768,8 @@ impl World {
         if let Some(data) = write.settings {
             self.watch_steam_timeout_lands(&data, write.idle_only, write.raced);
             self.de1.on_settings(&data);
-            if write.idle_only {
-                let out = self.core.shot_settings_write_result(&data, true);
+            if let Some(token) = write.token {
+                let out = self.core.shot_settings_write_result(&token, true);
                 self.ingest(out, Who::Core);
             }
         }
@@ -3928,7 +3928,11 @@ impl World {
         for command in out.commands {
             self.watch_command(&command, who);
             match command {
-                Command::WriteCharacteristic { target, data, .. } => {
+                Command::WriteCharacteristic {
+                    target,
+                    data,
+                    token,
+                } => {
                     let write = match target {
                         WriteTarget::De1RequestedState
                             if !data.first().is_some_and(|b| {
@@ -3968,6 +3972,7 @@ impl World {
                         WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle => {
                             Some(Write {
                                 idle_only: target == WriteTarget::De1ShotSettingsWhenIdle,
+                                token,
                                 // The core holds an ordinary packet while an
                                 // idle-only one is unreported (#1095), but a
                                 // hot-water pour's goes anyway, for its dose:

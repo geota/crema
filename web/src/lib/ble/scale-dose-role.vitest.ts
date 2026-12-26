@@ -131,8 +131,8 @@ describe('ScaleManager, dose role', () => {
 		scale.box.sink!({ characteristic: UUIDS.weight_notify, data, atMs: 5 });
 		scale.box.sink!({ characteristic: UUIDS.button_notify, data, atMs: 6 });
 		expect(t.core.onNotification.mock.calls).toEqual([
-			['DoseScaleWeight', data, 5],
-			['DoseScaleButton', data, 6]
+			['DoseScaleWeight', data, 5, expect.any(Function)],
+			['DoseScaleButton', data, 6, expect.any(Function)]
 		]);
 	});
 

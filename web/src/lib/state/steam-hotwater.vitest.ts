@@ -233,7 +233,9 @@ describe('steam / hot-water targets (AC-F5.2)', () => {
 		getSettingsStore().set('qcSteamTimeS', 23);
 		await app.pushSteamHotwater();
 		await vi.waitFor(() => expect(unknown).toHaveBeenCalledTimes(1));
-		expect(unknown.mock.calls[0][0][2]).toBe(23);
+		// Named by its own write, not the one before it.
+		expect(unknown.mock.calls[0][0]).toEqual(expect.any(String));
+		expect(unknown.mock.calls[0][0]).not.toBe(result.mock.calls[0][0]);
 		expect(result).toHaveBeenCalledTimes(1);
 	});
 

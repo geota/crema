@@ -198,7 +198,7 @@ fn no_sooner_stop_from_a_timer_crema_is_not_sure_of() {
     // On its way: not known yet either.
     let _ = steam(&mut core, 46_000);
     assert_eq!(running(&core).stops_at_s, None);
-    let _ = core.shot_settings_write_unknown(&idle_only(&back)[0]);
+    let _ = core.packet_unknown(&idle_only(&back)[0]);
     let _ = core.on_tick(56_000);
     let run = running(&core);
     assert_eq!((run.stops_at_s, run.can_stop_sooner), (None, false));

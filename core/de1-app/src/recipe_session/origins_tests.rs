@@ -17,7 +17,7 @@ use crate::{
 
 const WALL0: u64 = 1_790_000_000_000;
 
-fn now(ms: u64) -> RunNow {
+pub(in crate::recipe_session) fn now(ms: u64) -> RunNow {
     RunNow {
         mono_ms: ms,
         wall_ms: WALL0 + ms,
@@ -94,14 +94,14 @@ fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) 
         {
             times.push(data[2]);
             if let Some(delivered) = delivered {
-                let _ = core.shot_settings_write_result(data, delivered);
+                let _ = core.packet_result(data, delivered);
             }
         }
     }
     times
 }
 
-fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) {
+pub(in crate::recipe_session) fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) {
     for c in &out.commands {
         if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
@@ -1719,7 +1719,7 @@ fn tap(core: &mut CremaCore, action: &RunAction, at: RunNow) -> Result<(), Recip
     .map(|_| ())
 }
 
-fn naming(core: &CremaCore, action: RunActionKind) -> RunAction {
+pub(in crate::recipe_session) fn naming(core: &CremaCore, action: RunActionKind) -> RunAction {
     RunAction {
         run_id: run_id(core),
         step_id: core.recipe_run_view().unwrap().current,

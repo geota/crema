@@ -23,7 +23,7 @@
  */
 
 import { parseConnectExit } from './connect-exit.ts';
-import type { CremaCore, NotificationSource } from '#lib/core/index.js';
+import type { CoreOutput, CremaCore, NotificationSource } from '#lib/core/index.js';
 import { WriteTarget } from '#lib/core/crema-core.js';
 import { de1WriteTargetUuid as wasmDe1WriteTargetUuid } from '#lib/wasm/de1_wasm.js';
 import { describeError } from '#lib/utils/error.js';
@@ -38,6 +38,7 @@ import {
 } from '#lib/services/de1-orchestrator.js';
 import { De1Liveness } from './de1-liveness';
 import type { WriteOutcomes } from './lost-command';
+import { handledOnce } from './handled-once';
 import { HOLLOW_LINK_STATUS, stuckLinkHint } from './stuck-link';
 import type { BleConnectionState } from './connection-state';
 import { De1Uuids, de1ModelSubscriptions, de1NotificationSource } from './de1-uuids';
@@ -180,6 +181,8 @@ export class De1Manager {
 	 * as it arrives, before the core has read it, with the link it came on.
 	 */
 	private latestState: { device: unknown; byte: number } | null = null;
+	/** Reports of the state and the settings given to the core and not handled by it yet. */
+	private reportsWaiting = 0;
 
 	/** The mid-session dead-link check while the link is ready (`de1-liveness`). */
 	private liveness: De1Liveness | null = null;
@@ -401,8 +404,7 @@ export class De1Manager {
 			}
 			// The core's `onNotification` captures the raw bytes itself —
 			// see `core/de1-app/src/capture.rs`. No separate tee here.
-			void this.core
-				.onNotification(source, notification.data, notification.atMs)
+			void this.feed(source, notification.data, notification.atMs)
 				.then(this.callbacks.onCoreOutput)
 				.catch((error: unknown) => {
 					// A stopped core refuses every call: the stop is logged once
@@ -582,7 +584,9 @@ export class De1Manager {
 		const data = new Uint8Array([STOP_BYTE]);
 		try {
 			if (device.writeUrgent) {
-				return await device.writeUrgent(De1Uuids.SERVICE, uuid, data, guard);
+				return await device.writeUrgent(De1Uuids.SERVICE, uuid, data, guard, (atMs) => {
+					if (this.device === device) this.stopWritten(atMs);
+				});
 			}
 			if (!guard()) return false;
 			await device.write(De1Uuids.SERVICE, uuid, data);
@@ -613,13 +617,44 @@ export class De1Manager {
 		}
 	}
 
+	/** The core's input can wait behind others: a report of the state or the
+	 * settings is counted until the core has handled it. */
+	private feed(source: NotificationSource, data: Uint8Array, atMs: number): Promise<CoreOutput> {
+		if (source !== 'De1State' && source !== 'De1ShotSettings') {
+			return this.core.onNotification(source, data, atMs);
+		}
+		this.reportsWaiting += 1;
+		return handledOnce(
+			(handled) => this.core.onNotification(source, data, atMs, handled),
+			() => (this.reportsWaiting -= 1)
+		);
+	}
+
+	/** A report of the DE1's state or its settings has arrived and the core
+	 * hasn't handled it yet: the DE1 may be busy, or hold another water limit.
+	 * The water after a shot asks as its write leaves the queue (#864). */
+	get stateBehind(): boolean {
+		return this.reportsWaiting > 0;
+	}
+
+	/** The DE1 acknowledged a Stop: the core hears it in turn with the DE1's
+	 * reports (#864). */
+	private stopWritten(atMs: number): void {
+		void this.core
+			.stopWritten(atMs)
+			.then(this.callbacks.onCoreOutput)
+			.catch((error: unknown) => {
+				if (isCoreStopped(error)) return;
+				this.callbacks.onStatus(`DE1 stop report failed: ${describeError(error)}`);
+			});
+	}
+
 	/** Feed a StateInfo read to the core, as its notification would be. */
 	private feedState(data: Uint8Array): void {
 		if (data.length > 0) this.latestState = { device: this.device, byte: data[0] };
 		const atMs = performance.now();
 		this.lastInboundAtMs = atMs;
-		void this.core
-			.onNotification('De1State', data, atMs)
+		void this.feed('De1State', data, atMs)
 			.then(this.callbacks.onCoreOutput)
 			.catch((error: unknown) => {
 				if (isCoreStopped(error)) return;

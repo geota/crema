@@ -1034,9 +1034,16 @@ export class BleDevice implements De1Transport {
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
-		guard: () => boolean
+		guard: () => boolean,
+		acknowledged?: (atMs: number) => void
 	): Promise<boolean> {
-		return this.onLink('write', (link, write) => this.writeNow(link, write, serviceUuid, characteristicUuid, data, true, guard), { front: true });
+		return this.onLink('write', (link, write) => this.writeNow(link, write, serviceUuid, characteristicUuid, data, true, guard), {
+			front: true,
+			// Not in the write itself: one that finishes after its link ended is no word of the next.
+			done: (written) => {
+				if (written) acknowledged?.(performance.now());
+			}
+		});
 	}
 
 	/**

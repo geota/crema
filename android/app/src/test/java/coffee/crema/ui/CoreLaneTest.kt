@@ -83,8 +83,8 @@ class CoreLaneTest {
         dispatcher = StandardTestDispatcher(testScheduler),
     )
 
-    private fun write(target: WriteTarget, vararg bytes: Int, admission: String? = null) =
-        Command.WriteCharacteristic(CommandWriteCharacteristicInner(target, bytes.map { it.toUByte() }, admission))
+    private fun write(target: WriteTarget, vararg bytes: Int, token: String? = if (target == WriteTarget.De1ShotSettingsWhenIdle) "packet-1" else null) =
+        Command.WriteCharacteristic(CommandWriteCharacteristicInner(target, bytes.map { it.toUByte() }, token))
 
     @Test
     fun `handlers run in registration order, each only for its own event`() = runTest {
@@ -530,6 +530,28 @@ class CoreLaneTest {
         assertEquals(listOf<Boolean?>(null), results)
     }
 
+    /** #864's review: two outputs may be applied the other way round than the
+     *  core made them. The core's number for an idle-only packet decides which
+     *  of two is newer, or the older one would land last and stay. */
+    @Test
+    fun `an idle-only packet of an older output never lands after a newer one's`() = runTest {
+        val landed = mutableListOf<String>()
+        val results = mutableListOf<Boolean?>()
+        val lane = queuedLane(landed, packetResults = results)
+        lane.applyOutput(idle)
+        // As numbers: 10 is newer than 9.
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 120, token = "packet-10")))
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 100, token = "packet-9")))
+        advanceUntilIdle()
+        assertEquals(listOf("De1ShotSettingsWhenIdle 0 120"), landed)
+        assertEquals(listOf(true, null), results)
+        // Against a packet without a number, the order they are applied in.
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 33)))
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 44, token = "packet-11")))
+        advanceUntilIdle()
+        assertEquals(listOf("De1ShotSettings 0 33", "De1ShotSettingsWhenIdle 0 44"), landed.drop(1))
+    }
+
     /** Only a delivered write replaces an older one: with the edit lost, the
      *  sweep's value is better than none. */
     @Test
@@ -697,7 +719,7 @@ class CoreLaneTest {
         val lane = lane(acceptRequest = { token -> asked += token; accept })
         val output = CoreOutput(
             emptyList(),
-            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
+            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00, token = "power-1-1")),
         )
         lane.applyOutput(output)
         accept = false
@@ -723,7 +745,7 @@ class CoreLaneTest {
         val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
             emptyList(),
-            listOf(write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
+            listOf(write(WriteTarget.De1RequestedState, 0x00, token = "power-1-1")),
         )
         lane.applyOutput(output, beforeDe1Write = { false })
         advanceUntilIdle()
@@ -761,7 +783,7 @@ class CoreLaneTest {
     @Test
     fun `only the write that names the token asks with it`() = runTest {
         val steam = write(WriteTarget.De1RequestedState, 0x05)
-        val water = write(WriteTarget.De1RequestedState, 0x06, admission = "water-1")
+        val water = write(WriteTarget.De1RequestedState, 0x06, token = "water-1")
         for (order in listOf(listOf(steam, water), listOf(water, steam))) {
             for (yes in listOf(true, false)) {
                 val asked = mutableListOf<String>()
@@ -777,7 +799,7 @@ class CoreLaneTest {
 
     private val preparedWater = CoreOutput(
         emptyList(),
-        listOf(write(WriteTarget.De1RequestedState, 0x06, admission = "water-1")),
+        listOf(write(WriteTarget.De1RequestedState, 0x06, token = "water-1")),
     )
 
     /** #827: an MQTT wake or sleep learns once whether its write went out. */
@@ -786,7 +808,7 @@ class CoreLaneTest {
         val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
             emptyList(),
-            listOf(write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
+            listOf(write(WriteTarget.De1RequestedState, 0x00, token = "power-1-1")),
         )
         val told = mutableListOf<Boolean>()
         lane.applyOutput(output, beforeDe1Write = { true }, settle = CoreLane.PowerSettle { told += it })

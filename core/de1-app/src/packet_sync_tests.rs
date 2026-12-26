@@ -415,7 +415,7 @@ fn an_eco_flush_waits_for_a_timeout_write_in_flight() {
             "the flush waits for the outcome"
         );
         assert!(idle_only_timeouts(&flush).is_empty());
-        let out = core.shot_settings_write_result(&idle_only_bytes(&typed)[0], delivered);
+        let out = core.packet_result(&idle_only_bytes(&typed)[0], delivered);
         assert_eq!(
             packets(&out)
                 .last()
@@ -706,7 +706,7 @@ fn failed_seed_read_doesnt_swallow_a_foreign_change() {
     let sweep = core.connect_sweep(&sweep_settings(), 200);
     let sent = idle_only_bytes(&sweep);
     let mine = ShotSettings::decode(&sent[0]).expect("the sweep writes");
-    let _ = core.shot_settings_write_result(&sent[0], true);
+    let _ = core.packet_result(&sent[0], true);
     let foreign = ShotSettings {
         hot_water_volume_ml: 60.0,
         ..mine.clone()
@@ -735,11 +735,11 @@ fn a_failed_seed_read_changes_no_timeout_mid_steam() {
     assert_eq!(sent.len(), 1);
     let steaming = state(&mut core, 5, 7, 300);
     assert!(packets(&steaming).is_empty());
-    let held = core.shot_settings_write_result(&sent[0], false);
+    let held = core.packet_result(&sent[0], false);
     assert!(packets(&held).is_empty() && idle_only_bytes(&held).is_empty());
     let idle = state(&mut core, 2, 0, 30_000);
     assert_eq!(idle_only_bytes(&idle), sent, "the next idle DE1 gets it");
-    let landed = core.shot_settings_write_result(&sent[0], true);
+    let landed = core.packet_result(&sent[0], true);
     assert!(packets(&landed).is_empty() && idle_only_bytes(&landed).is_empty());
     assert!(core.on_tick(31_000).commands.is_empty(), "once");
 }
@@ -801,7 +801,7 @@ fn steam_off_reaches_a_steaming_de1_whose_timeout_is_unknown() {
         let _ = state(&mut core, 5, 7, 300);
         let mut mid_steam = Vec::new();
         for data in [idle_only_bytes(&sweep), idle_only_bytes(&queued)].concat() {
-            let out = core.shot_settings_write_result(&data, false);
+            let out = core.packet_result(&data, false);
             assert!(idle_only_bytes(&out).is_empty());
             mid_steam.extend(packets(&out).iter().map(|p| p.steam_temp_c));
         }
@@ -1812,7 +1812,7 @@ fn a_pour_gets_its_dose_behind_an_unreported_steam_time() {
             if data == &[requested_state(MachineState::HotWater)]
     )));
     // The steam time landed too: which packet the DE1 took last is unknown.
-    let _ = core.shot_settings_write_result(&idle_only_bytes(&typed)[0], true);
+    let _ = core.packet_result(&idle_only_bytes(&typed)[0], true);
     let _ = state(&mut core, 3, 0, 9_000);
     let idle = state(&mut core, 2, 0, 20_000);
     assert_eq!(idle_only_timeouts(&idle), [40.0], "sent again on Idle");
@@ -1826,7 +1826,7 @@ fn a_pour_with_the_timeout_in_doubt_carries_the_wanted_time() {
     let mut core = connected(volume(150.0));
     let typed = core.set_steam_time(40.0);
     let _ = state(&mut core, 5, 7, 1_000);
-    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let _ = core.packet_unknown(&idle_only_bytes(&typed)[0]);
     let pour = core.request_machine_state(MachineState::HotWater);
     assert!(idle_only_bytes(&pour).is_empty());
     let sent: Vec<_> = packets(&pour)
@@ -1837,7 +1837,7 @@ fn a_pour_with_the_timeout_in_doubt_carries_the_wanted_time() {
     let _ = state(&mut core, 6, 5, 2_000);
     let idle = state(&mut core, 2, 0, 20_000);
     assert_eq!(idle_only_timeouts(&idle), [40.0]);
-    let settled = core.shot_settings_write_result(&idle_only_bytes(&idle)[0], true);
+    let settled = core.packet_result(&idle_only_bytes(&idle)[0], true);
     assert!(idle_only_bytes(&settled).is_empty());
     assert!(core.on_tick(21_000).commands.is_empty(), "once");
 }
@@ -1848,7 +1848,7 @@ fn a_pour_with_the_timeout_in_doubt_carries_the_wanted_time() {
 fn a_dose_the_guard_held_still_reaches_the_pour() {
     let mut core = connected(volume(150.0));
     let typed = core.set_steam_time(40.0);
-    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let _ = core.packet_unknown(&idle_only_bytes(&typed)[0]);
     let pour = {
         let mut edit = targets(volume(200.0));
         edit.steam_timeout_s = 40.0;
@@ -1863,7 +1863,7 @@ fn a_dose_the_guard_held_still_reaches_the_pour() {
     let _ = state(&mut core, 6, 5, 1_000);
     let mut sent = Vec::new();
     for data in &queued {
-        sent.extend(packets(&core.shot_settings_write_result(data, false)));
+        sent.extend(packets(&core.packet_result(data, false)));
     }
     assert_eq!(
         sent.iter()
@@ -1911,12 +1911,12 @@ fn an_unknown_outcome_builds_nothing_on_the_old_timeout() {
     let _ = core.on_tick(600_000);
     let typed = core.set_steam_time(40.0);
     let _ = state(&mut core, 5, 7, 600_500);
-    let out = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let out = core.packet_unknown(&idle_only_bytes(&typed)[0]);
     assert!(packets(&out).is_empty(), "no flush on a timeout in doubt");
     assert!(idle_only_bytes(&out).is_empty());
     let idle = state(&mut core, 2, 0, 640_000);
     assert_eq!(idle_only_timeouts(&idle), [40.0]);
-    let settled = core.shot_settings_write_result(&idle_only_bytes(&idle)[0], true);
+    let settled = core.packet_result(&idle_only_bytes(&idle)[0], true);
     assert!(idle_only_bytes(&settled).is_empty());
 }
 
@@ -1926,10 +1926,10 @@ fn an_unknown_outcome_builds_nothing_on_the_old_timeout() {
 fn a_confirmed_retry_ends_the_doubt() {
     let mut core = connected(ratio(3.0));
     let typed = core.set_steam_time(40.0);
-    let _ = core.shot_settings_write_unknown(&idle_only_bytes(&typed)[0]);
+    let _ = core.packet_unknown(&idle_only_bytes(&typed)[0]);
     let retry = core.on_tick(1_000);
     assert_eq!(idle_only_timeouts(&retry), [40.0]);
-    let _ = core.shot_settings_write_result(&idle_only_bytes(&retry)[0], true);
+    let _ = core.packet_result(&idle_only_bytes(&retry)[0], true);
     for t in [2_000, 3_000, 60_000] {
         let tick = core.on_tick(t);
         assert!(idle_only_bytes(&tick).is_empty(), "nothing again at {t} ms");
@@ -1937,48 +1937,60 @@ fn a_confirmed_retry_ends_the_doubt() {
     }
 }
 
-/// #1098 review 4: two idle-only packets land out of order (Android's
-/// sweep packet waited behind its MMR writes). Each outcome drains its own;
-/// an older packet landing last is followed by the wanted one again.
+/// #1098 review 4, #864: two idle-only packets on their way. The shells never
+/// let an older one land on a newer one, so the newer one's delivery retires
+/// the older: its late outcome, whatever it says, changes nothing, neither the
+/// steam time on the DE1 nor what the water's limit knows of it.
 #[test]
-fn an_older_packet_landing_last_is_followed_by_the_wanted_one() {
-    let mut core = connected(ratio(3.0));
-    let sweep = core.set_steam_time(30.0);
-    let stepper = core.set_steam_time(45.0);
-    let (old, new) = (
-        idle_only_bytes(&sweep)[0].clone(),
-        idle_only_bytes(&stepper)[0].clone(),
-    );
-    let first = core.shot_settings_write_result(&new, true);
-    assert!(idle_only_bytes(&first).is_empty());
-    let last = core.shot_settings_write_result(&old, true);
-    assert_eq!(idle_only_timeouts(&last), [45.0], "the DE1 holds 30 s");
+fn a_delivered_packet_retires_the_older_ones() {
+    for late in [Some(true), Some(false), None] {
+        let mut core = connected(ratio(3.0));
+        let sweep = core.set_steam_time(30.0);
+        let stepper = core.set_steam_time(45.0);
+        let old = core.packet_token_of(&idle_only_bytes(&sweep)[0]);
+        let first = core.packet_result(&idle_only_bytes(&stepper)[0], true);
+        assert!(idle_only_bytes(&first).is_empty());
+        assert_eq!(core.known_steam_timeout(), Some(45.0), "known at once");
+        let last = match late {
+            Some(delivered) => core.shot_settings_write_result(&old, delivered),
+            None => core.shot_settings_write_unknown(&old),
+        };
+        assert_eq!(core.known_steam_timeout(), Some(45.0), "{late:?}");
+        assert!(idle_only_bytes(&last).is_empty(), "{late:?}");
+        assert!(
+            idle_only_bytes(&core.on_tick(1_000)).is_empty(),
+            "nothing goes again: {late:?}"
+        );
+    }
     // In order, nothing more.
     let mut core = connected(ratio(3.0));
     let sweep = core.set_steam_time(30.0);
     let stepper = core.set_steam_time(45.0);
-    let a = core.shot_settings_write_result(&idle_only_bytes(&sweep)[0], true);
-    let b = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
+    let a = core.packet_result(&idle_only_bytes(&sweep)[0], true);
+    let b = core.packet_result(&idle_only_bytes(&stepper)[0], true);
     assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
 }
 
-/// #1143: Android skips an older packet once a newer one landed, and reports
-/// it as unknown. The core then sends the wanted packet once more, never the
-/// skipped one's values. "Not delivered" would put the steam time back to
-/// what the DE1 held before.
+/// Which of two idle-only packets is newer is read from their tokens: a shell
+/// may apply their outputs the other way round. Across a new link too.
 #[test]
-fn a_packet_skipped_for_a_newer_one_is_not_sent_again() {
+fn packet_tokens_count_up() {
     let mut core = connected(ratio(3.0));
-    let sweep = core.set_steam_time(30.0);
-    let stepper = core.set_steam_time(45.0);
-    let first = core.shot_settings_write_result(&idle_only_bytes(&stepper)[0], true);
-    assert!(idle_only_bytes(&first).is_empty());
-    let mut again = core.shot_settings_write_unknown(&idle_only_bytes(&sweep)[0]);
-    if idle_only_bytes(&again).is_empty() {
-        again = core.on_tick(1_000);
-    }
-    assert_eq!(idle_only_timeouts(&again), [45.0], "the wanted time");
-    let settled = core.shot_settings_write_result(&idle_only_bytes(&again)[0], true);
-    assert!(idle_only_bytes(&settled).is_empty());
-    assert!(idle_only_bytes(&core.on_tick(2_000)).is_empty(), "once");
+    let token = |out: &CoreOutput| -> u32 {
+        out.commands
+            .iter()
+            .find_map(|c| match c {
+                Command::WriteCharacteristic {
+                    target: WriteTarget::De1ShotSettingsWhenIdle,
+                    token: Some(token),
+                    ..
+                } => token.strip_prefix("packet-")?.parse().ok(),
+                _ => None,
+            })
+            .expect("an idle-only packet with its number")
+    };
+    let a = token(&core.set_steam_time(30.0));
+    let b = token(&core.set_steam_time(45.0));
+    let _ = core.reset();
+    assert!(a < b && b < core.next_token_number(), "{a} {b}");
 }

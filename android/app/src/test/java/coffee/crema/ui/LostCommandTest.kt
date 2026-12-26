@@ -27,6 +27,8 @@ class LostCommandTest {
     private var writeDe1: suspend (List<Byte>) -> Boolean = { true }
     private var writeScale: suspend (List<Byte>) -> Unit = {}
 
+    private var admits = true
+
     private fun TestScope.lane() = CoreLane(
         scope = this,
         json = coreJson,
@@ -35,6 +37,7 @@ class LostCommandTest {
         writeScale = { writeScale(it.toList()) },
         profileWriteFailed = { """{"events":[],"commands":[]}""" },
         currentLinks = { testLinks(de1 = link, scale = link) },
+        acceptRequest = { admits },
         tellLost = { text, toRemotes -> told += text to toRemotes },
         dispatcher = StandardTestDispatcher(testScheduler),
     )
@@ -119,6 +122,25 @@ class LostCommandTest {
             listOf("The DE1 lost its connection. The skip may not have arrived.", "The DE1 lost its connection. The shot may not have arrived."),
             told.map { it.first },
         )
+    }
+
+    /** The water after a shot (#864): nobody taps for it. */
+    @Test
+    fun `water that starts by itself is told of when its link is lost, not when the core holds it back`() = runTest {
+        val lane = lane()
+        val water = CoreOutput(
+            emptyList(),
+            listOf(Command.WriteCharacteristic(CommandWriteCharacteristicInner(WriteTarget.De1RequestedState, listOf(6u), token = "water-1"))),
+        )
+        admits = false
+        lane.applyOutput(water)
+        advanceUntilIdle()
+        assertEquals(emptyList(), told)
+        admits = true
+        writeDe1 = { ended() }
+        lane.applyOutput(water)
+        advanceUntilIdle()
+        assertEquals(listOf("The DE1 lost its connection, so Hot water wasn\u2019t sent."), told.map { it.first })
     }
 
     /** The BLE layer answers false when the DE1 is gone altogether. */

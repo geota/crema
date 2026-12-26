@@ -158,12 +158,16 @@ export interface De1Transport {
 	 * when the guard refused. The core's `Command::Stop` rides it; its
 	 * `Command::CancelStop` makes the guard refuse. Optional: without it the
 	 * stop queues like any write.
+	 *
+	 * `acknowledged` hears when the DE1 took it, as the browser reports it and
+	 * on the clock of the notifications' `atMs`; never for one that failed.
 	 */
 	writeUrgent?(
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
-		guard: () => boolean
+		guard: () => boolean,
+		acknowledged?: (atMs: number) => void
 	): Promise<boolean>;
 
 	/**

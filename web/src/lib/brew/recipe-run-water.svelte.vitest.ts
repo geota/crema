@@ -59,9 +59,17 @@ test('a recipe pour that never began offers no Try again; Pause while the machin
 	const core = (app as unknown as { core: CremaCore }).core;
 	const toasts = (await import('#lib/components/shared/toast.svelte.js')).getToasts;
 	const outs: { events?: { type: string; content?: { retry?: boolean } }[] }[] = [];
-	const seam = app as unknown as { applyCoreOutput: (o: unknown, ...rest: unknown[]) => void };
+	const seam = app as unknown as {
+		applyCoreOutput: (o: unknown, ...rest: unknown[]) => void;
+		de1: { stateBehind: boolean; feed(source: string, data: Uint8Array, atMs: number): Promise<unknown> };
+	};
 	const apply = seam.applyCoreOutput.bind(app);
-	vi.spyOn(seam, 'applyCoreOutput').mockImplementation((o, ...rest) => { outs.push(o as never); return apply(o, ...rest); });
+	const behind: boolean[] = [];
+	vi.spyOn(seam, 'applyCoreOutput').mockImplementation((o, ...rest) => {
+		outs.push(o as never);
+		behind.push(seam.de1.stateBehind);
+		return apply(o, ...rest);
+	});
 	const direct = vi.spyOn(app, 'requestMachineState');
 	let run!: InstanceType<typeof RecipeRun>;
 	const stop = $effect.root(() => {
@@ -125,7 +133,18 @@ test('a recipe pour that never began offers no Try again; Pause while the machin
 		expect(app.localRecipeStopped).toBe(false);
 		// Input still flows: the pour ends and the step is done.
 		app.stepCue = null;
-		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
+		behind.length = 0;
+		const idle = seam.de1.feed('De1State', new Uint8Array([2, 0]), performance.now());
+		expect(seam.de1.stateBehind).toBe(true);
+		// The DE1's word on a Stop waits its turn behind that report.
+		const order: string[] = [];
+		void idle.then(() => order.push('report'));
+		const taken = core.stopWritten(performance.now()).then(() => order.push('stop'));
+		await drive(idle);
+		await drive(taken);
+		expect(order).toEqual(['report', 'stop']);
+		// #864: what the report's own output sends isn't refused for that report.
+		expect(behind[0]).toBe(false);
 		expect(recipeFlowRunning()).toBe(false);
 		// The machine's own end moved the run on: that is the next step's cue, from the app, not from Brew's page.
 		expect(run.view?.current).toBe('s_drink001');

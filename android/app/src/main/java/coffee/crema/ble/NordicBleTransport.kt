@@ -254,6 +254,15 @@ class NordicBleTransport(context: Context) : BleTransport {
      *  connect — the advert-while-connected probe's quiet-window input. */
     private val lastNotifyAtMs = ConcurrentHashMap<NordicDeviceHandle, Long>()
 
+    /** [delivered], by device and characteristic. */
+    private val deliveredCounts = ConcurrentHashMap<Pair<NordicDeviceHandle, UUID>, java.util.concurrent.atomic.AtomicLong>()
+
+    private fun deliveredCount(handle: NordicDeviceHandle, characteristic: UUID) =
+        deliveredCounts.computeIfAbsent(handle to characteristic) { java.util.concurrent.atomic.AtomicLong() }
+
+    override fun delivered(device: BleTransport.DeviceHandle, characteristic: UUID): Long =
+        deliveredCount(device as NordicDeviceHandle, characteristic).get()
+
     /** Last advert-probe action per handle, for the reaprime-style throttle. */
     private val lastAdvertProbeAtMs = ConcurrentHashMap<NordicDeviceHandle, Long>()
 
@@ -910,8 +919,10 @@ class NordicBleTransport(context: Context) : BleTransport {
             // subscribe() is cold and returns a Flow<ByteArray>; collecting it
             // enables the CCCD. Stamp at delivery — the same elapsedRealtime()
             // clock CremaBridge.onNotification expects.
+            val count = deliveredCount(handle, characteristic)
             val job = remote.subscribe()
                 .onEach { value ->
+                    count.incrementAndGet()
                     val at = SystemClock.elapsedRealtime()
                     // Liveness stamp for the advert-while-connected probe.
                     if (!link.ended) lastNotifyAtMs[handle] = at
@@ -958,6 +969,21 @@ class NordicBleTransport(context: Context) : BleTransport {
                 BleWriteType.DEFAULT -> remote.write(data)
                 BleWriteType.WITHOUT_RESPONSE -> remote.write(data, WriteType.WITHOUT_RESPONSE)
             }
+        }
+    }
+
+    override suspend fun writeStamped(
+        device: BleTransport.DeviceHandle,
+        service: UUID,
+        characteristic: UUID,
+        data: ByteArray,
+    ): Long? {
+        // On its link, as [write]. The stamp is taken as the write returns.
+        return onCharacteristic(linkFor(device), service, characteristic) { remote ->
+            // The default type, as [write]: it asks for a response if it can.
+            val acknowledges = CharacteristicProperty.WRITE in remote.properties
+            remote.write(data)
+            if (acknowledges) SystemClock.elapsedRealtime() else null
         }
     }
 

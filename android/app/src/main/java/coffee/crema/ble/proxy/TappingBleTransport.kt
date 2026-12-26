@@ -120,6 +120,9 @@ class TappingBleTransport(
             }
         }
 
+    override fun delivered(device: BleTransport.DeviceHandle, characteristic: UUID): Long =
+        delegate.delivered(device, characteristic)
+
     override suspend fun write(
         device: BleTransport.DeviceHandle,
         service: UUID,
@@ -127,6 +130,9 @@ class TappingBleTransport(
         data: ByteArray,
         withoutResponse: Boolean,
     ) = delegate.write(device, service, characteristic, data, withoutResponse)
+
+    override suspend fun writeStamped(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray): Long? =
+        delegate.writeStamped(device, service, characteristic, data)
 
     override suspend fun read(
         device: BleTransport.DeviceHandle,
