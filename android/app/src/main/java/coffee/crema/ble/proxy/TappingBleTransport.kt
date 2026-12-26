@@ -64,6 +64,8 @@ class TappingBleTransport(
         }
     }
 
+    override fun currentLink(device: BleTransport.DeviceHandle): coffee.crema.ble.BleLink = delegate.currentLink(device)
+
     override suspend fun disconnect(device: BleTransport.DeviceHandle) = delegate.disconnect(device)
 
     // Its disconnect only forwards, so a late cleanup may go straight to the
@@ -113,7 +115,7 @@ class TappingBleTransport(
     ): Flow<BleTransport.Notification> =
         delegate.observe(device, service, characteristic).onEach { n ->
             // Non-suspending tee — never blocks the manager's collection.
-            if (isRelayedDevice(device.address) && isRelayedService(service)) {
+            if (!n.link.ended && isRelayedDevice(device.address) && isRelayedService(service)) {
                 hub.onInbound(device.address, service, characteristic, n.data, n.atMs)
             }
         }

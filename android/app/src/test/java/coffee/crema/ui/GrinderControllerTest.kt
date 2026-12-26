@@ -93,6 +93,7 @@ class GrinderControllerTest {
         lateinit var controller: GrinderController
         lane = CoreLane(
             scope = scope,
+            currentLinks = { testLinks() },
             json = Json { ignoreUnknownKeys = true },
             log = { log += it },
             writeDe1 = { _, _, _, _, _, _ -> false },
