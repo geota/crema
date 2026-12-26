@@ -1048,7 +1048,7 @@ class De1BleManager(
         } catch (c: CancellationException) {
             throw c // the caller's scope is going away — never swallow
         } catch (e: LinkEndedException) {
-            order?.refused()
+            if (!e.mayHaveArrived) order?.refused()
             throw e
         } catch (e: Exception) {
             onWriteFailure(d, link)
@@ -1219,10 +1219,10 @@ class De1BleManager(
         // A firmware flash may have taken the link meanwhile (audit M1).
         if (firmwareExclusive) throw IllegalStateException("firmware update in progress — retry dropped")
         if (!inLane) {
-            write()
+            afterFirstTry { write() }
             return true
         }
-        val drop = writeInOrder() ?: return true
+        val drop = afterFirstTry { writeInOrder() } ?: return true
         onStatus("DE1 $target retry dropped — ${drop.why}")
         return false
     }

@@ -273,6 +273,9 @@ class BackgroundLinkLossAppTest {
         runUntil("an upload fails", 200_000) { failed() > before }
     }
 
+    /** What the person was told is lost. */
+    private fun told() = vm.ui.value.userMessages.filter { "lost its connection" in it }
+
     private fun steamAsTheLinkDrops() {
         de1.leave()
         vm.steam()
@@ -281,6 +284,7 @@ class BackgroundLinkLossAppTest {
         runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
         run(20_000)
         assertTrue(STEAM !in requested, "$requested")
+        assertEquals(1, vm.ui.value.userMessages.count { "Steam" in it }, "${vm.ui.value.userMessages}")
     }
 
     @Test fun `a steam asked for as the DE1's link drops never starts later`() {
@@ -314,6 +318,7 @@ class BackgroundLinkLossAppTest {
         runUntil("the scale is ready after the drop", 30_000) { ready() }
         run(20_000)
         assertEquals(emptyList(), taresAndTimers())
+        assertEquals(listOf(1, 1), listOf("he tare", "he timer start").map { what -> told().count { what in it } }, "${vm.ui.value.userMessages}")
         vm.tareScale()
         run(1_000)
         assertEquals(1, taresAndTimers().size, "$scaleCommands")
@@ -331,6 +336,7 @@ class BackgroundLinkLossAppTest {
         runUntil("the drop is noticed", 2_000) { !de1Ready() }
         vm.stopShot()
         run(500)
+        assertEquals(1, told().count { "Stop" in it && "on the machine" in it }, "${vm.ui.value.userMessages}")
         de1.comeBack()
         runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
         runUntil("the stop", 2_000) { !pouring }

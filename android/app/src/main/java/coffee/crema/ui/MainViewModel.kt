@@ -234,6 +234,10 @@ class MainViewModel @JvmOverloads constructor(
         // The link can know the DE1 pours before the core has read it.
         acceptRequest = { token -> bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
+        tellLost = { text, toRemotes ->
+            notifyUser(text)
+            if (toRemotes) proxy.broadcastEvent(text)
+        },
         currentLinks = { OutputLinks(ble.currentLink(), scale.currentLink(), doseScale.currentLink(), grinder.currentLink()) },
         afterOutputApplied = {
             library.afterCoreOutputApplied()
@@ -6204,7 +6208,7 @@ class MainViewModel @JvmOverloads constructor(
      *  register so the UI reflects what the machine accepted. */
     fun setCupWarmerTemp(tempC: Int) {
         editOwnSetting(Setting.CUP_WARMER_TEMP) {
-            lane.route("Set cup warmer temp") { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
+            lane.route("Set cup warmer temp", asked = Asked("the cup warmer\u2019s temperature", onlyHere = true)) { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
             lane.route("Read cup warmer temp") { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }
         }
     }

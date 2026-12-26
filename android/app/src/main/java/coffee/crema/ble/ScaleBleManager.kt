@@ -772,28 +772,28 @@ class ScaleBleManager(
      *
      * Used for tare (and, later, timer) commands. The exact bytes come from the
      * Rust core via a `Command.WriteScale`; this manager owns no protocol.
-     * Returns true if the write was dispatched and completed, false if the
-     * scale is not connected or the write failed. The write is for the link
-     * it was submitted on ([BleLink]), and ends with it, a retry included.
+     * Throws a [BleLinkException] or the transport's own if it wasn't written.
+     * The write is for the link it was submitted on ([BleLink]), and ends with
+     * it, a retry included ([LinkEndedException]).
      *
      * This is a `suspend fun`: it awaits the transport's suspend write on the
      * caller's coroutine instead of blocking a thread, so it must never be run
      * on the BLE binder thread (a `runBlocking` there risks an ANR).
      */
-    suspend fun writeCommand(data: ByteArray): Boolean {
+    suspend fun writeCommand(data: ByteArray) {
         val d = device
         if (d == null) {
             onStatus("Cannot write scale command — scale not connected")
-            return false
+            throw LinkEndedException("the scale is not connected")
         }
         val service = serviceUuid
         val command = commandUuid
         if (service == null || command == null) {
             onStatus("Cannot write scale command — scale not connected")
-            return false
+            throw LinkEndedException("the scale is not connected")
         }
         val link = transport.linkFor(d)
-        return try {
+        try {
             // Registered as preemptible (issue #15): the Nordic GATT mutex is
             // process-global, so a scale op in flight would make a DE1 shot
             // stop wait behind it — an urgent stop cancels us instead.
@@ -807,12 +807,11 @@ class ScaleBleManager(
             // elapsedRealtime() clock the recorder and inbound lines use.
             recorder.recordOutbound("SCALE_COMMAND", data, SystemClock.elapsedRealtime())
             if (!link.ended) reportWriteResult(true)
-            true
         } catch (t: TimeoutCancellationException) {
             Log.w(TAG, "Scale command write timed out", t)
             onStatus("Scale command write timed out")
             if (!link.ended) reportWriteResult(false)
-            false
+            throw BleLinkException("the scale command timed out", t)
         } catch (c: CancellationException) {
             if (c is UrgentWriteGate.WritePreempted) {
                 // Dropped for a stop write, deliberately not re-queued —
@@ -822,12 +821,12 @@ class ScaleBleManager(
             throw c // the caller's scope is going away — never swallow
         } catch (e: LinkEndedException) {
             onStatus("Scale command dropped — the scale's connection ended")
-            false
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Scale command write failed", e)
             onStatus("Scale command write was rejected")
             if (!link.ended) reportWriteResult(false)
-            false
+            throw e
         }
     }
 
@@ -884,8 +883,10 @@ class ScaleBleManager(
         }
         Log.i(TAG, "Scale write failed (${first.message}) — one retry in ${WRITE_RETRY_DELAY_MS}ms")
         delay(WRITE_RETRY_DELAY_MS)
-        withTimeout(WRITE_TIMEOUT_MS) {
-            transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+        afterFirstTry {
+            withTimeout(WRITE_TIMEOUT_MS) {
+                transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+            }
         }
     }
 

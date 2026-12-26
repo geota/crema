@@ -424,9 +424,18 @@ abstract class BleLink : AbstractCoroutineContextElement(BleLink) {
     companion object Key : CoroutineContext.Key<BleLink>
 }
 
-/** The operation's link has ended, and nothing of it was sent. No failure of
- *  the link the device has now, and never tried again there. */
-class LinkEndedException(message: String) : BleLinkException(message)
+/** The operation's link has ended. No failure of the link the device has now,
+ *  and never tried again there. Nothing of it was sent, unless
+ *  [mayHaveArrived]: a first try failed before the link ended. */
+class LinkEndedException(message: String, val mayHaveArrived: Boolean = false) : BleLinkException(message)
+
+/** Run a write's [retry]: its first try may have arrived, so a link that ends
+ *  now can't say that nothing was sent. */
+internal suspend fun <T> afterFirstTry(retry: suspend () -> T): T = try {
+    retry()
+} catch (e: LinkEndedException) {
+    throw LinkEndedException(e.message.orEmpty(), mayHaveArrived = true)
+}
 
 /** The link the caller's work on [device] was submitted on, else the one it has now. */
 internal suspend fun BleTransport.linkFor(device: BleTransport.DeviceHandle): BleLink =
