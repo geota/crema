@@ -726,6 +726,33 @@ class HubRecipePickTest {
         assertEquals(emptyList(), VmHarness.ownState(vm).userMessages.filter { "Example phone" in it }, "the card shows it itself")
     }
 
+    /** A remote types the dose of the hub's hand brew while its machine step comes first (#1215). */
+    @Test
+    fun `a remote types the hand brew's dose for this cup`() {
+        val vm = hub()
+        val pour = """{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}"""
+        val id = recipe(vm, "white", listOf(pour), extra = """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""")
+        assertEquals(CommandOutcome.Accepted, pick(vm, id))
+        val runId = assertNotNull(run(vm)?.runId)
+        val step = assertNotNull(run(vm)?.steps?.first()?.id)
+        fun dose() = run(vm)?.brewDose?.let { it.g to it.waterG }
+        assertEquals(15f to 250f, dose())
+        assertEquals(CommandOutcome.Accepted, tap(vm, "setBrewDose", "$runId,$step,200"))
+        assertEquals(20f to 333f, dose())
+        assertEquals(CommandOutcome.Accepted, tap(vm, "setBrewDose", "$runId,$step,205keep"))
+        assertEquals(20.5f to 250f, dose())
+        assertEquals("That has already moved on", assertIs<CommandOutcome.Refused>(tap(vm, "setBrewDose", "run:other,$step,180")).reason)
+        VmHarness.advance(5_000)
+        assertEquals("That tap came too late", assertIs<CommandOutcome.Refused>(tap(vm, "setBrewDose", "$runId,$step,180", agoMs = 4_000)).reason)
+        assertEquals(20.5f to 250f, dose())
+        // The hub's own Brew shows it, and its Save would write it.
+        VmHarness.settleCup(vm)
+        assertEquals(20.5f, VmHarness.ownState(vm).brewDose()?.view?.g)
+        assertNotNull(vm.cupView()?.brewItem)
+        assertEquals(CommandOutcome.Accepted, tap(vm, "setBrewDose", "$runId,$step,reset"))
+        assertEquals(15f to 250f, dose())
+    }
+
     /** A machine step's start is the step's own flow, under the hub's rules. */
     @Test
     fun `a remote starts the step's flow, not over another one`() {

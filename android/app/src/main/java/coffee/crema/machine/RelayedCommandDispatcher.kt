@@ -52,7 +52,7 @@ class RelayedCommandDispatcher(
         when (cmd) {
             is MachineCommand.SetActiveRecipe ->
                 return recipe(method, origin) { machine.pickRecipe(cmd, origin) }
-            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep ->
+            is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetBrewDose ->
                 return recipe(method, origin) { machine.tapRecipe(cmd) }
             is MachineCommand.QuickSave ->
                 return recipe(method, origin) { machine.quickSave(cmd) }
@@ -148,7 +148,7 @@ class RelayedCommandDispatcher(
         MachineCommand.StartDescale, MachineCommand.StartClean, MachineCommand.CancelMaintenance -> null
         // Its own message reaches the hub's user; the snapshot shows the rest.
         is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe, is MachineCommand.RecipeStep, is MachineCommand.EndRecipe,
-        is MachineCommand.SetSteamStep -> null
+        is MachineCommand.SetSteamStep, is MachineCommand.SetBrewDose -> null
         // The hub's readout shows it (L4-5).
         is MachineCommand.PickContainer -> null
         is MachineCommand.Config -> null

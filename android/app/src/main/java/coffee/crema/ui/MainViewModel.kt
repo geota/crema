@@ -116,6 +116,7 @@ import coffee.crema.decent.DecentStore
 import coffee.crema.decent.DecentSync
 import coffee.crema.decent.UniffiDecentCore
 import coffee.crema.decent.decentShotRecordJson
+import coffee.crema.ui.components.QuickSavePrompt
 import coffee.crema.ui.brewlog.brewStop
 
 
@@ -351,6 +352,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         },
         recipeToSave = { recipeRun.recipeToSave() },
+        brewDose = { recipeRun.brewDose() },
         persistCup = {
             val blob = bridge.cupJson()
             viewModelScope.launch {
@@ -906,6 +908,15 @@ class MainViewModel @JvmOverloads constructor(
             override fun putRecipe(doc: String): Boolean = guided.putRecipeDoc(doc)
             override suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) =
                 recipeRun.recipeSaved(doc, cup, undo)
+            override fun copyRecipe(doc: String, name: String): String? = guided.saveRecipeCopy(doc, name)
+            override fun pickCopy(id: String, name: String, from: String): String? {
+                val make = {
+                    // The copy has the dose now: leaving the built-in loses nothing.
+                    session.brewDoseSavedAway(from)
+                    selectRecipe(id, guidedRecipe(id))
+                }
+                return recipePicks.tryPick(recipeRequest(id, coffee.crema.core.PickOrigin.Picker), name, make)
+            }
         },
         undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
         onProfileCleared = {
@@ -1391,6 +1402,40 @@ class MainViewModel @JvmOverloads constructor(
         val cmd = MachineCommand.SetSteamStep(cup.runId, cup.step.stepId, set, tappedMs.coerceAtLeast(0).toULong())
         machine.execute(cmd) { outcome ->
             _ui.update { it.copy(mirror = it.mirror?.steamStepSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /**
+     * Type this cup's dose for the hand brew [of] a recipe (#1215), here or on
+     * the hub; null goes back to the weighed one or the recipe's. [keepWater]:
+     * only the line's button says it. The core's refusal is a message.
+     */
+    fun setBrewDose(of: BrewDose, g: Double?, keepWater: Boolean? = null) = setBrewDose(of, g, keepWater) {}
+
+    private fun setBrewDose(of: BrewDose, g: Double?, keepWater: Boolean?, done: () -> Unit) {
+        if (_ui.value.mirror == null) return session.setBrewDose(of.recipeId, g, keepWater, refused = ::notifyUser, done = done)
+        val run = effectiveState().mirror?.recipes?.recipeRun?.takeIf { it.recipeId == of.recipeId } ?: return
+        val runId = run.runId ?: return
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        val set = g?.let { coffee.crema.core.RelayBrewDoseSet(Math.round(it * 10).toInt().coerceIn(0, 65_535).toUShort(), keepWater) }
+        var gen = 0L
+        _ui.update { s ->
+            val (next, at) = s.mirror?.withBrewDose(runId, set) ?: return@update s
+            gen = at
+            s.copy(mirror = next)
+        }
+        val step = run.current ?: run.steps.firstOrNull()?.id ?: return
+        machine.execute(MachineCommand.SetBrewDose(runId, step, set, tappedMs.coerceAtLeast(0).toULong())) { outcome ->
+            _ui.update { it.copy(mirror = it.mirror?.brewDoseSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /** ↺ on the hand brew's typed dose, with Undo (the core's, on the device holding the machine). */
+    fun resetBrewDose(item: coffee.crema.core.CupBrewItem) {
+        val of = effectiveState().brewDose() ?: return
+        setBrewDose(of, null, null) {
+            cupResetUndo = null
+            _ui.update { it.copy(cupResetUndo = UndoNotice("${item.label} ${item.value} reset", ++cupResetSeq)) }
         }
     }
 
@@ -2492,7 +2537,8 @@ class MainViewModel @JvmOverloads constructor(
                 .distinctUntilChanged()
                 .collect { (id, doc) ->
                     if (id != null && doc == null) return@collect
-                    lane.route("Picked recipe") { bridge.setPickedRecipe(doc, SystemClock.elapsedRealtime().toULong()) }
+                    val name = doc?.let { (runCatching { json.parseToJsonElement(it) }.getOrNull() as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive }?.content
+                    session.pushPickedRecipe(id, name ?: effectiveState().activeProfile()?.name.orEmpty(), doc)
                 }
         }
         // The stored containers (#670): the core recognises a vessel by them.
@@ -2711,12 +2757,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Not now: the backup reminder (#619) stays away for another 14 days, and until there are newer shots. */
     fun dismissBackupReminder() = library.dismissBackupReminder()
 
-    /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
+    /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty.
+     *  A recipe's shot that waits goes into the new history as an ordinary one (#1373). */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
-        if (library.recipeWaits) {
-            notifyUser("History recovery waits for the recipe capture")
-            return@launch
-        }
         historyWork.withLock {
             library.resolveLostHistory(choice)
             recipeRun.historyOpened()
@@ -3453,9 +3496,14 @@ class MainViewModel @JvmOverloads constructor(
     fun togglePinProfile(id: String) = library.togglePinProfile(id)
 
     /** Quick Controls' Save, each changed part to its owner ([LibraryController.quickSave]): here, or on a remote
-     *  sent to the hub, which saves to its own bag, recipe and profile (#488, review F8). [toProfile]: "Save to profile instead…". */
+     *  sent to the hub, which saves to its own bag, recipe and profile (#488, review F8). [toProfile]: "Save to profile instead…";
+     *  not so with a [copyName]: a built-in recipe's copy (#1215). */
     fun quickSave(copyName: String? = null, asNew: Boolean = false, toProfile: Boolean = copyName != null) =
         machine.execute(MachineCommand.QuickSave(copyName, asNew, toProfile))
+
+    /** [quickSave] with the name [asked] for. */
+    fun quickSave(copyName: String?, asked: QuickSavePrompt?) =
+        quickSave(copyName, asNew = asked == QuickSavePrompt.AsNew, toProfile = asked != null && asked != QuickSavePrompt.RecipeCopy)
 
     /** Undo the in-place Quick Controls Save [seq]. */
     fun undoQuickSave(seq: Long) {
@@ -3557,7 +3605,7 @@ class MainViewModel @JvmOverloads constructor(
     fun loadNow(seq: Long) {
         val offer = _ui.value.loadNowOffer?.takeIf { it.seq == seq } ?: return
         _ui.update { it.copy(loadNowOffer = null) }
-        loadProfile(offer.profileId)
+        if (offer.recipeId != null) pickRecipe(offer.recipeId, origin = null) else loadProfile(offer.profileId)
     }
 
     /** The "Load now" message [seq] went without its action. */
@@ -4728,7 +4776,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** Undo the pick [seq] that cleared this cup's changes. */
-    fun undoCupPick(seq: Long) = session.undoPick(seq) { setActiveProfile(it) }
+    fun undoCupPick(seq: Long) = session.undoPick(seq, pick = { setActiveProfile(it) }, pickRecipe = { pickRecipe(it, origin = null) })
 
     /** The pick [seq]'s message went without Undo. */
     fun consumeCupPickUndo(seq: Long) = session.consumePickUndo(seq)
