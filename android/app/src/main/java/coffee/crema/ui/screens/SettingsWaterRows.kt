@@ -1,9 +1,12 @@
-package coffee.crema.ui.components
+package coffee.crema.ui.screens
 
 import androidx.compose.runtime.Composable
 import coffee.crema.settings.Setting
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.components.CremaSettingsRow
+import coffee.crema.ui.components.CremaSwitch
+import coffee.crema.ui.components.RowGate
 import coffee.crema.ui.gate
 
 /**

@@ -594,7 +594,7 @@ private fun BrewDefaultsSection(vm: MainViewModel, ui: coffee.crema.ui.MainUiSta
             )
         }
         CremaSettingsRow("Group flush before each shot", "Stabilise the group temperature with a short flush. Runs only on machines that take Crema's start.", last = ui.waterFollow.setting?.shown != true, gate = ui.gate(Setting.PRE_FLUSH)) { CremaSwitch(ui.preFlush, vm::setPreFlush) }
-        coffee.crema.ui.components.WaterAfterShotRow(ui, vm, last = true)
+        coffee.crema.ui.screens.WaterAfterShotRow(ui, vm, last = true)
     }
     // Steam dials + behaviour in one place (issue 43: the QC sheet was the
     // only surface for temp / time / flow). The dials are the SAME persisted
