@@ -412,6 +412,59 @@ class RemoteRecipesTest {
         tap("recipe-act-redo", "recipeStep", "run:two,s_steam001,redo")
     }
 
+    /** The hub's run with its hand brew's dose (#1215): [g] g, typed or not. */
+    private fun dosed(phase: String, g: Float, typed: Boolean = false, open: Boolean = true): JsonElement = JsonObject(
+        hubRun(phase, if (phase == "armed") null else "s_shot0001").jsonObject + ("brewDose" to coreJson.encodeToJsonElement(
+            coffee.crema.core.BrewDoseView.serializer(),
+            coffee.crema.core.BrewDoseView(
+                label = "Pour-over dose", g = g, waterG = if (typed) 333f else 250f,
+                from = if (typed) coffee.crema.core.CupDoseFrom.Typed else coffee.crema.core.CupDoseFrom.Recipe,
+                open = open, minG = 1f, maxG = 200f, stepG = 0.5f,
+                line = if (typed) "Water follows: 333 g · 1:16.7" else null,
+                waterAction = if (typed) coffee.crema.core.BrewWaterAction("Keep 250 g", keepWater = true) else null,
+                backLabel = if (typed) "Back to 15 g" else null,
+                lockedLine = if (open) null else "Coffee 20 g · typed for this cup",
+            ),
+        )),
+    )
+
+    private fun doses() = fixture.handled.filter { it.first == "setBrewDose" }.map { it.second.substringBeforeLast(',') }
+
+    /** A remote types the hub's dose: shown at once, the hub's own when refused, and not once the pours began. */
+    @Test
+    fun `a remote types the dose of the hub's hand brew`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(dosed("running", 15f)))
+        show(phone = false, vm)
+        compose.onNodeWithTag("brew-dose").assertExists()
+        fun shown() = VmHarness.ownState(vm).brewDose()?.view
+        fixture.holdReplies = true
+        vm.setBrewDose(assertNotNull(VmHarness.ownState(vm).brewDose()), 20.0)
+        assertEquals(20f, shown()?.g, "before the answer")
+        fixture.holdReplies = false
+        VmHarness.idleUntil("answered") { VmHarness.ownState(vm).mirror?.brewDose?.answered == true }
+        assertEquals(listOf("run:two,s_shot0001,200"), doses())
+        fixture.push(snapshot(dosed("running", 20f, typed = true)))
+        assertNull(VmHarness.ownState(vm).mirror?.brewDose)
+        compose.waitForIdle()
+        assertNotNull(vm.cupView()?.brewItem)
+        compose.onNodeWithText("Keep 250 g").performClick()
+        VmHarness.idleUntil("the water kept") { doses().size == 2 }
+        assertEquals("run:two,s_shot0001,200keep", doses().last())
+
+        fixture.refused += "setBrewDose"
+        vm.setBrewDose(assertNotNull(VmHarness.ownState(vm).brewDose()), null)
+        VmHarness.idleUntil("the refusal") { VmHarness.ownState(vm).mirror?.brewDose == null }
+        assertEquals("run:two,s_shot0001,reset", doses().last())
+        assertEquals(20f, shown()?.g)
+
+        fixture.push(snapshot(dosed("running", 20f, typed = true, open = false)))
+        compose.waitForIdle()
+        compose.onNodeWithTag("brew-dose").assertDoesNotExist()
+        compose.onNodeWithText("Coffee 20 g · typed for this cup").assertExists()
+        assertNull(vm.cupView()?.brewItem, "nothing left to reset")
+    }
+
     /** The hub's Steam step on this remote's Steam card (#1207). */
     private fun steaming(set: Float? = null, taps: Boolean? = true) = snapshot(hubRun("running", "s_wait0001")).copy(
         steamStepTaps = taps,

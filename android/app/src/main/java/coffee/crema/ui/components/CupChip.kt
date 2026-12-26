@@ -23,7 +23,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
-import coffee.crema.core.CupItem
 import coffee.crema.core.CupLine
 import coffee.crema.core.CupLineAction
 import coffee.crema.core.CupLineKind
@@ -65,7 +64,8 @@ fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifi
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Column(Modifier.widthIn(min = 260.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                view.items.forEach { item -> CupItemRow(item) { vm.resetCupItem(item) } }
+                view.brewItem?.let { item -> CupItemRow(item.label, item.value) { vm.resetBrewDose(item) } }
+                view.items.forEach { item -> CupItemRow(item.label, item.value) { vm.resetCupItem(item) } }
                 view.grindItem?.let { g ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -94,17 +94,18 @@ fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifi
         QuickSaveNameDialog(
             title = "Save a copy",
             seed = plan.copyNameSeed,
-            onSave = { name -> namePrompt = false; vm.quickSave(name) },
+            label = savePromptOf(plan).fieldLabel,
+            onSave = { name -> namePrompt = false; vm.quickSave(name, savePromptOf(plan)) },
             onDismiss = { namePrompt = false },
         )
     }
 }
 
 @Composable
-private fun CupItemRow(item: CupItem, onReset: () -> Unit) {
+private fun CupItemRow(label: String, value: String, onReset: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(item.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Text(item.value, style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic), color = MaterialTheme.colorScheme.primary)
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontStyle = FontStyle.Italic), color = MaterialTheme.colorScheme.primary)
         CremaIconButton(icon = "arrow-counter-clockwise", onClick = onReset)
     }
 }
@@ -143,7 +144,8 @@ fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modif
         QuickSaveNameDialog(
             title = "Save a copy",
             seed = plan.copyNameSeed,
-            onSave = { name -> namePrompt = false; vm.quickSave(name) },
+            label = savePromptOf(plan).fieldLabel,
+            onSave = { name -> namePrompt = false; vm.quickSave(name, savePromptOf(plan)) },
             onDismiss = { namePrompt = false },
         )
     }

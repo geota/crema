@@ -1355,6 +1355,8 @@ data class BrewDoseView (
 	val label: String,
 	/// Grams.
 	val g: Float,
+	/// The water it makes, grams.
+	val waterG: Float,
 	/// The badge.
 	val from: CupDoseFrom,
 	/// It can still change: show the stepper. Else show [`Self::locked_line`].
@@ -10628,9 +10630,6 @@ data class RecipeRunView (
 	/// The hand brew for this cup: its dose and where that came from, its
 	/// water. `None` for a recipe without one.
 	val brew: ResolvedBrew? = null,
-	/// Before it starts, what this cup's own dose does to the hand brew
-	/// ([`recipe_brew_note`]).
-	val brewNote: String? = null,
 	/// This cup's dose for the hand brew, and what can be done to it (#1215).
 	/// `None` for a recipe without one.
 	val brewDose: BrewDoseView? = null,

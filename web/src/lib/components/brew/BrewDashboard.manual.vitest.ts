@@ -47,6 +47,7 @@ describe('Brew in Manual mode (wide)', () => {
 		refreshCup: vi.fn(async () => {}),
 		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
+		recipeToSave: () => null,
 		// Brew's weight tile (#666): one scale, today's tile.
 		weightChip: () => 'Scale',
 			state: getCremaUiState(),

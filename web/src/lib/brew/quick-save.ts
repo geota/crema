@@ -129,7 +129,14 @@ export interface QuickSaveDeps {
 		doc(id: string): RecipeRow | null;
 		/** Store it; false when storage refused. */
 		putDoc(doc: RecipeRow & { id: string }): boolean;
+		/** Store it as the person's own recipe called `name`: its id, or null when storage refused. */
+		saveCopy(doc: RecipeRow, name: string): string | null;
 	};
+	/**
+	 * Show on Brew the copy a Save made of `from`. What to finish first when a
+	 * brew or shot holds the pick; `null` once it is picked.
+	 */
+	readonly pickRecipeCopy?: (id: string, name: string, from: string) => string | null;
 	/** The dial baked into a profile exactly as a shot runs it (`effectiveCremaProfile`). */
 	readonly bake: (profile: CremaProfile, qc: ProfileFingerprintOverrides) => CremaProfile;
 	readonly newId: () => string;
@@ -161,7 +168,7 @@ export interface QuickSaveResult {
 	/** Set for an in-place profile update: the message offers Undo. */
 	readonly undo: QuickSaveUndo | null;
 	/** Set for a copy the lock held back: the message offers "Load now" for it. */
-	readonly loadNow: { readonly profileId: string } | null;
+	readonly loadNow: { readonly profileId: string } | { readonly recipeId: string } | null;
 	/**
 	 * The profile an in-place Save wrote, as stored: this cup was saved to
 	 * it (the shell tells the core, #662). `null` for a copy (told before it
@@ -175,7 +182,8 @@ export interface QuickSaveResult {
 /**
  * Run Save for `plan`. The recipe goes to the active `profile`: in place for
  * a custom one unless `asNew`; a built-in, or `asNew`, becomes a copy named
- * `copyName`, made active when the plan's `activateCopy` says so. A copy without a name writes nothing (the prompt
+ * `copyName`, made active when the plan's `activateCopy` says so; so does a
+ * built-in recipe (#1215). A copy without a name writes nothing (the prompt
  * asks first), nor does a plan with nothing to save: `null`.
  */
 export function runQuickSave(
@@ -193,7 +201,7 @@ export function runQuickSave(
 	const copying =
 		recipe && (plan.profileWrite === QuickSaveProfileWrite.Copy || (opts.asNew === true && plan.offersSaveAsNew));
 	const name = opts.copyName?.trim() || null;
-	if (copying && name === null) return null;
+	if ((copying || plan.recipe?.copy) && name === null) return null;
 	const profile = opts.profile;
 	if (recipe && (profile == null || profile.id !== plan.profileId)) return null;
 	// Everything that can fail first: nothing is written unless all of it can be.
@@ -206,7 +214,13 @@ export function runQuickSave(
 	let savedInPlace: CremaProfile | null = null;
 	let savedRecipe: QuickSaveResult['savedRecipe'] = null;
 	const { recipe: toRecipe } = plan;
-	if (toRecipe && deps.recipes) {
+	if (toRecipe?.copy && deps.recipes) {
+		const id = deps.recipes.saveCopy(toRecipe.doc as RecipeRow, name!);
+		if (id === null) throw new Error("Couldn't write the library");
+		parts.push(`Saved “${name}”`);
+		copyHeld = deps.pickRecipeCopy?.(id, name!, toRecipe.id) ?? null;
+		if (copyHeld !== null) loadNow = { recipeId: id };
+	} else if (toRecipe && deps.recipes) {
 		const before = deps.recipes.doc(toRecipe.id);
 		if (!before) return null;
 		if (!deps.recipes.putDoc(toRecipe.doc as RecipeRow & { id: string })) throw new Error("Couldn't write the library");

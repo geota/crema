@@ -121,12 +121,20 @@ export function pickBrewRecipe(id: string, origin: PickOrigin = { kind: 'picker'
 /**
  * Show on Brew the recipe `id` its editor just saved, or its duplicate: a
  * pick as in the picker, except that it sets no grinder. Refused, the recipe
- * is saved all the same.
+ * is saved all the same. Whether it was picked; `refused` takes the message
+ * of a refusal, which is otherwise shown.
  */
-export function pickSavedRecipe(id: string): void {
+export function pickSavedRecipe(id: string, refused?: (message: string) => void): boolean {
 	const select = () => getBrewSelectionStore().pickRecipe(id);
-	if (recipeBootPick({ target: PickTarget.Recipe, id, origin: { kind: 'picker' } }, recipeName(id), select) !== undefined) return;
-	if (!brewPickLock(currentPickLockInput())?.recipesLocked) select();
+	const pick = recipeBootPick({ target: PickTarget.Recipe, id, origin: { kind: 'picker' } }, recipeName(id), select, refused);
+	if (pick !== undefined) return pick;
+	const lock = brewPickLock(currentPickLockInput());
+	if (lock?.recipesLocked) {
+		refused?.(lock.note ?? '');
+		return false;
+	}
+	select();
+	return true;
 }
 
 /**
