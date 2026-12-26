@@ -194,7 +194,7 @@ export class FlashDriver {
 		return this.serial(async () => {
 			this.gen++;
 			this.queue = [];
-			this.apply(await this.core.firmwareFlashCancel(this.now()), true);
+			await this.feed(() => this.core.firmwareFlashCancel(this.now()), true);
 		});
 	}
 
@@ -252,7 +252,7 @@ export class FlashDriver {
 	 */
 	linkRestored(machine = ''): Promise<void> {
 		return this.serial(async () =>
-			this.apply(await this.core.firmwareFlashLinkRestored(this.now(), machine), true)
+			this.feed(() => this.core.firmwareFlashLinkRestored(this.now(), machine), true)
 		);
 	}
 
@@ -285,16 +285,18 @@ export class FlashDriver {
 		const set = this.opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
 		this.timer = set(() => this.tick(), TICK_MS);
 		this.io.setFwMapListener((data, atMs) => {
-			void this.serial(async () => this.apply(await this.core.firmwareFlashOnFwMap(data, atMs)));
+			const gen = this.gen;
+			void this.serial(async () => {
+				if (gen === this.gen) await this.feed(() => this.core.firmwareFlashOnFwMap(data, atMs));
+			});
 		});
 		this.unlink = this.io.addLinkListener({
 			lost: () => {
+				// At once: what the lost link was asked, or still answers, is over.
+				this.gen++;
+				this.queue = [];
 				// The core heard it from `de1LinkLost`; publish the new phase.
-				void this.serial(async () => {
-					this.gen++;
-					this.queue = [];
-					this.apply(await this.core.firmwareFlashStatus(this.now()), true);
-				});
+				void this.serial(() => this.feed(() => this.core.firmwareFlashStatus(this.now()), true));
 			}
 		});
 	}
@@ -316,7 +318,7 @@ export class FlashDriver {
 		this.tickQueued = true;
 		void this.serial(async () => {
 			this.tickQueued = false;
-			this.apply(await this.core.firmwareFlashTick(this.now()));
+			await this.feed(() => this.core.firmwareFlashTick(this.now()));
 		});
 	}
 
@@ -329,8 +331,15 @@ export class FlashDriver {
 		return run;
 	}
 
+	/** Ask the core and fold its step. Its actions are for the link it was
+	 *  asked on, which may have ended meanwhile. */
+	private async feed(ask: () => Promise<FlashStep>, force = false): Promise<void> {
+		const gen = this.gen;
+		this.apply(await ask(), force, gen);
+	}
+
 	/** Fold a step: publish its status, queue its actions, keep the link. */
-	private apply(step: FlashStep, force = false): void {
+	private apply(step: FlashStep, force = false, gen = this.gen): void {
 		// The core's [+mm:ss]-stamped lines for this attempt (diagnostics export).
 		for (const line of step.log ?? []) this.opts.onLog?.(`Firmware: ${line}`);
 		const prev = this.status;
@@ -355,7 +364,7 @@ export class FlashDriver {
 			);
 		}
 		if (step.actions.length > 0) {
-			for (const action of step.actions) this.queue.push({ action, gen: this.gen });
+			for (const action of step.actions) this.queue.push({ action, gen });
 			void this.pump();
 		}
 	}
@@ -396,7 +405,8 @@ export class FlashDriver {
 	}
 
 	private async perform({ action, gen }: Queued): Promise<void> {
-		// Issued before a cancel / failure / link loss: never written after it.
+		// Issued before a cancel / failure / link loss: never written after it,
+		// and an answer that comes after it isn't fed back.
 		if (gen !== this.gen) return;
 		const wt = this.opts.writeTimeoutMs ?? WRITE_TIMEOUT_MS;
 		const rt = this.opts.readTimeoutMs ?? READ_TIMEOUT_MS;
@@ -406,15 +416,14 @@ export class FlashDriver {
 				try {
 					await withTimeout(this.io.write(target, Uint8Array.from(data)), wt, 'write');
 				} catch (error) {
+					if (gen !== this.gen) return;
 					this.gen++;
 					this.queue = [];
-					this.apply(
-						await this.core.firmwareFlashOnWriteFailed(describeError(error), this.now()),
-						true
-					);
+					await this.feed(() => this.core.firmwareFlashOnWriteFailed(describeError(error), this.now()), true);
 					return;
 				}
-				this.apply(await this.core.firmwareFlashOnWriteAck(this.now()));
+				if (gen !== this.gen) return;
+				await this.feed(() => this.core.firmwareFlashOnWriteAck(this.now()));
 				return;
 			}
 			case 'SubscribeFwMap':
@@ -430,10 +439,10 @@ export class FlashDriver {
 				try {
 					bytes = await withTimeout(this.io.readFwMap(), rt, 'A009 read');
 				} catch {
-					this.apply(await this.core.firmwareFlashOnReadFailed(this.now()));
+					if (gen === this.gen) await this.feed(() => this.core.firmwareFlashOnReadFailed(this.now()));
 					return;
 				}
-				this.apply(await this.core.firmwareFlashOnFwMap(bytes, this.now()));
+				if (gen === this.gen) await this.feed(() => this.core.firmwareFlashOnFwMap(bytes, this.now()));
 				return;
 			}
 			case 'ReadBuild':
@@ -445,7 +454,7 @@ export class FlashDriver {
 					wt,
 					action.type === 'ReadBuild' ? 'build read' : 'serial read'
 				).catch(() => undefined);
-				this.apply(await this.core.firmwareFlashStatus(this.now()), true);
+				if (gen === this.gen) await this.feed(() => this.core.firmwareFlashStatus(this.now()), true);
 				return;
 		}
 	}

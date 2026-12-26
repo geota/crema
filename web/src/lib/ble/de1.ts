@@ -328,26 +328,17 @@ export class De1Manager {
 		// device's late events (its reconnect loop finishing after a new
 		// connect, its terminal disconnect) must not touch the new link
 		// (audit r9 L-1). `dropDevice` reports the replaced link's loss itself.
+		// Its link's end alone isn't checked: `disconnect` tells of it at once,
+		// so it is always of the link the core has.
+		device.onLinkEnded(() => this.linkLost());
 		// A terminal disconnect of the current device.
 		device.onDisconnected(() => {
 			if (this.device !== device) return;
-			this.stopLiveness();
-			this.notifyLinkLost();
-			for (const l of this.linkListeners) l.lost();
 			this.callbacks.onState('disconnected');
 			this.callbacks.onStatus('DE1 disconnected');
 		});
 		device.onReconnectAttempt((attempt) => {
 			if (this.device !== device) return;
-			this.modelTried = new Set();
-			this.stopLiveness();
-			// The link is gone; the core keeps the session for a resume but
-			// stops the scale's timer if a shot had it running (once per
-			// outage — the core latches it).
-			if (attempt === 1) {
-				this.notifyLinkLost();
-				for (const l of this.linkListeners) l.lost();
-			}
 			this.callbacks.onState('reconnecting');
 			// Attempt N starting means N-1 failed since the drop. A DE1 we were
 			// just connected to that keeps refusing is most likely holding the
@@ -370,8 +361,6 @@ export class De1Manager {
 			// Hold the reconnect loop synchronously, before anything can drop
 			// the link again: the re-seed below judges this link first.
 			device.holdReconnect?.();
-			// The re-seed reads the state again; the old report isn't this link's.
-			this.latestState = null;
 			void this.reseedAfterReconnect(device);
 		});
 		// One sink for all characteristics — preserves arrival order + tallies
@@ -733,25 +722,16 @@ export class De1Manager {
 
 	/**
 	 * Drop the current device: disconnect it (which also stops its reconnect
-	 * loop) and tell the core and the link listeners the link is gone. The
-	 * device's own late callbacks are ignored once it isn't current, so this
-	 * is where a deliberate teardown reports the loss.
+	 * loop), which ends its link ({@link linkLost}). The device's own late
+	 * callbacks are ignored once it isn't current.
 	 */
 	private dropDevice(): void {
-		this.stopLiveness();
 		const device = this.device;
 		if (device === null) return;
 		this.device = null;
 		device.disconnect();
-		this.notifyLinkLost();
-		for (const l of this.linkListeners) l.lost();
 	}
 
-	/**
-	 * Tell the core the DE1 link dropped (Decenza 29878266). Fire-and-forget:
-	 * the output (a scale-timer stop, the failure of an upload the drop cut
-	 * short) routes like any other.
-	 */
 	/**
 	 * The DE1's machine state as this link last reported it, ahead of the
 	 * core: what a hub's power write is checked against just before it goes
@@ -762,7 +742,15 @@ export class De1Manager {
 		return latest !== null && this.device !== null && latest.device === this.device ? latest.byte : null;
 	}
 
-	private notifyLinkLost(): void {
+	/**
+	 * A link ended, however: called once for each. The core keeps the session
+	 * for a resume but stops the scale's timer if a shot had it running
+	 * (Decenza 29878266). Fire-and-forget: the output (that stop, the failure
+	 * of an upload the drop cut short) routes like any other.
+	 */
+	private linkLost(): void {
+		this.stopLiveness();
+		this.modelTried = new Set();
 		this.latestState = null;
 		this.core
 			.de1LinkLost()
@@ -770,6 +758,7 @@ export class De1Manager {
 			.catch(() => {
 				// Best-effort — a failed teardown hint must not break the disconnect.
 			});
+		for (const l of this.linkListeners) l.lost();
 	}
 
 	/**

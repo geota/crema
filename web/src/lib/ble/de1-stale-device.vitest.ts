@@ -27,13 +27,15 @@ vi.mock('#lib/services/de1-orchestrator.js', () => ({
 import type { De1Transport } from './de1-transport';
 
 function fakeDevice(id = 'dev-A') {
-	const cbs: { disconnected?: () => void; attempt?: (n: number) => void; reconnected?: () => void } = {};
+	const cbs: { ended?: () => void; disconnected?: () => void; attempt?: (n: number) => void; reconnected?: () => void } = {};
 	const device = {
 		name: 'DE1',
 		id,
-		disconnect: vi.fn(),
+		// Its link's end is told at once, as by the transport.
+		disconnect: vi.fn(() => cbs.ended?.()),
 		setSink: () => undefined,
 		onDisconnected: (l: () => void) => (cbs.disconnected = l),
+		onLinkEnded: (l: () => void) => (cbs.ended = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l)
 	};
@@ -67,6 +69,30 @@ describe('De1Manager stale device', () => {
 		expect(states).toEqual([]);
 		expect(de1LinkLost).toHaveBeenCalledTimes(1);
 		expect(lost).toHaveBeenCalledTimes(1);
+	});
+
+	it('reports every link that ends, at once, and a reconnect attempt none', async () => {
+		const de1LinkLost = vi.fn(async () => ({ actions: [] }));
+		const manager = new De1Manager({ de1LinkLost } as unknown as CremaCore, {
+			onCoreOutput: () => undefined,
+			onStatus: () => undefined,
+			onState: () => undefined,
+			onDiagnostics: () => undefined
+		});
+		const lost = vi.fn();
+		manager.addLinkListener({ lost });
+		const { device, cbs } = fakeDevice();
+		void (manager as unknown as { attach(d: De1Transport): Promise<void> }).attach(device);
+		de1LinkLost.mockClear();
+		lost.mockClear();
+		// The second one ends while the same outage is still being recovered.
+		for (const links of [1, 2]) {
+			cbs.ended?.();
+			expect(de1LinkLost).toHaveBeenCalledTimes(links);
+			expect(lost).toHaveBeenCalledTimes(links);
+			cbs.attempt?.(1);
+			expect(de1LinkLost).toHaveBeenCalledTimes(links);
+		}
 	});
 
 	it("another DE1 ends the last one's core session; the same one keeps it (#1095)", async () => {
