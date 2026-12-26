@@ -11,9 +11,13 @@ import androidx.compose.ui.unit.dp
 import coffee.crema.settings.Setting
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.components.CremaButton
+import coffee.crema.ui.components.CremaButtonVariant
+import coffee.crema.ui.components.CremaSegmentedButton
 import coffee.crema.ui.components.CremaSettingsRow
 import coffee.crema.ui.components.CremaSwitch
 import coffee.crema.ui.components.RowGate
+import coffee.crema.ui.components.SegOption
 import coffee.crema.ui.gate
 import coffee.crema.ui.shareFile
 

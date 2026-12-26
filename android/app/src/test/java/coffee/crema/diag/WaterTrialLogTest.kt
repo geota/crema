@@ -15,6 +15,7 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -102,6 +103,20 @@ class WaterTrialLogTest {
         val text = assertNotNull(log.export())
         assertEquals(1, Regex("== Shot at").findAll(text).count(), "the one still going is listed once")
         assertTrue("still going" in text)
+    }
+
+    @Test
+    fun `a write that throws is logged as not written, and still throws`() {
+        state(MachineState.Espresso)
+        assertTrue(log.logged("Scale", byteArrayOf(1)) { true })
+        assertFalse(log.logged("De1RequestedState", byteArrayOf(6)) { false })
+        assertFailsWith<IllegalStateException> { log.logged("Scale", byteArrayOf(2)) { error("its link ended") } }
+        assertFailsWith<IllegalStateException> { null.logged("Scale", byteArrayOf(2)) { error("in any other build") } }
+        val text = assertNotNull(log.export())
+        assertEquals(
+            listOf("written  Scale 01", "NOT WRITTEN  De1RequestedState 06", "NOT WRITTEN  Scale 02"),
+            text.lines().filter { "ritten" in it || "WRITTEN" in it }.map { it.trim().removePrefix("0.000  ") },
+        )
     }
 
     @Test

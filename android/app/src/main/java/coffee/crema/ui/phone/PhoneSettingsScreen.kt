@@ -1340,7 +1340,7 @@ private fun AdvancedSection(
             }
         }
         CopyDiagnosticsRow(last = false)
-        coffee.crema.ui.components.WaterTrialRows(ui, vm)
+        coffee.crema.ui.screens.WaterTrialRows(ui, vm)
         coffee.crema.ui.components.SendLogsToDecentRow(vm, last = true)
     }
     SettingsGroup("Reconnects") { ReconnectTimelineList() }

@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import coffee.crema.beans.grinderNamed
+import coffee.crema.diag.logged
 import coffee.crema.history.editedDose
 import coffee.crema.history.isManualLog
 import android.app.Application
@@ -247,12 +248,17 @@ class MainViewModel @JvmOverloads constructor(
         log = { appendLog(it) },
         writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite, order ->
             de1WritesForTest?.invoke(target, bytes, urgent)
-            val written = de1TransportForTest?.invoke(beforeWrite)
-                ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite, order = order)
-            waterTrial?.wrote(target.string, bytes, written)
-            written
+            waterTrial.logged(target.string, bytes) {
+                de1TransportForTest?.invoke(beforeWrite)
+                    ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite, order = order)
+            }
         },
-        writeScale = { bytes -> scale.writeCommand(bytes).also { waterTrial?.wrote("Scale", bytes, it) } },
+        writeScale = { bytes ->
+            waterTrial.logged("Scale", bytes) {
+                scale.writeCommand(bytes)
+                true
+            }
+        },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
         mayWriteGrinderSettings = { _ui.value.mayWriteGrinderSettings() },
         grinderWriteWithheld = { bridge.grinderWriteWithheld() },

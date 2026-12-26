@@ -178,3 +178,14 @@ class WaterTrialLog(
         private val STAMP = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.ROOT)
     }
 }
+
+/** Run [write] and log whether it reached its device; one that throws didn't. */
+internal inline fun WaterTrialLog?.logged(what: String, bytes: ByteArray, write: () -> Boolean): Boolean {
+    var ok = false
+    try {
+        ok = write()
+        return ok
+    } finally {
+        this?.wrote(what, bytes, ok)
+    }
+}
