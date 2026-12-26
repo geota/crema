@@ -85,11 +85,11 @@ class HistorySyncReadsTest {
         assertEquals("vis-a", s.syncRow("a")?.visualizerId, "and after it lands")
     }
 
-    /** Another writer changes row a, and [s] reads the store again: what it reads must be that. */
+    /** Another writer changes row a, and [s] saves what waits: nothing, so the change stands. */
     private suspend fun changedElsewhere(s: HistoryStore, row: ShotRow) {
         assertTrue(store().save(listOf(row.light().copy(notes = "elsewhere"))))
-        s.loadAll()
-        assertEquals("elsewhere", s.syncRow(row.id)?.notes, "what was handed in went once it landed")
+        assertTrue(s.flush())
+        assertEquals("elsewhere", store().also { it.loadAll() }.syncRow(row.id)?.notes, "what was handed in went once it landed")
     }
 
     @Test
