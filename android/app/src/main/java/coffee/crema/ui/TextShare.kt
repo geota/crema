@@ -34,7 +34,7 @@ fun shareText(context: Context, text: String, subject: String, chooserTitle: Str
  */
 fun shareFile(context: Context, name: String, mime: String, bytes: ByteArray, chooserTitle: String): Boolean {
     return runCatching {
-        val share = File(context.cacheDir, "share").apply { mkdirs() }
+        val share = File(context.cacheDir, SHARE_DIR).apply { mkdirs() }
         pruneShared(share, System.currentTimeMillis())
         // Its own folder, so a later share of the same name never writes over
         // a file a receiving app may still be reading (#704).
@@ -60,6 +60,25 @@ fun shareFile(context: Context, name: String, mime: String, bytes: ByteArray, ch
 /** An app (not activity) context can only start an activity in a new task. */
 private fun Intent.newTaskIfNeeded(context: Context): Intent =
     if (context is android.app.Activity) this else addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+/** Under `cacheDir`: what [shareFile] hands over. */
+private const val SHARE_DIR = "share"
+
+/** Under `cacheDir`: the damaged store files the user shared ([MainViewModel.shareKeptAside]). */
+internal const val KEPT_ASIDE_DIR = "kept-aside"
+
+/**
+ * Erase all data's share of the cache ([coffee.crema.persist.Eraser.TEMP_FILES]):
+ * the shared copies, and what a killed app left of a backup or an import. A
+ * backup still being saved goes when that is done. What it couldn't delete.
+ */
+internal fun eraseTempFiles(cache: File): List<String> {
+    // Whatever date the file has.
+    sweepBackupTemp(cache, keepMs = Long.MIN_VALUE)
+    val imports = cache.listFiles { f -> f.isFile && f.name.startsWith(coffee.crema.beans.ARCHIVE_TEMP_PREFIX) }.orEmpty()
+    return (listOf(File(cache, SHARE_DIR), File(cache, KEPT_ASIDE_DIR)) + imports)
+        .filterNot { coffee.crema.restore.deleteTree(it) }.map { it.name }
+}
 
 /** How long a shared file stays for the app that took it: long enough to read it. */
 internal const val SHARED_FILE_KEEP_MS = 60L * 60 * 1000

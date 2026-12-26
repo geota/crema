@@ -137,6 +137,9 @@ private const val HUB_RECIPES_MIN_MS = 150L
 /** How often a running headless window checks its deadlines. */
 private const val WINDOW_CHECK_MS = 15_000L
 
+/** A backup being downloaded from Drive, in the cache directory, starts with this. */
+private const val DRIVE_DOWNLOAD_PREFIX = "restore-drive-"
+
 class MainViewModel @JvmOverloads constructor(
     app: Application,
     /** How the session owner started this session ([coffee.crema.SessionOwner]):
@@ -2845,7 +2848,7 @@ class MainViewModel @JvmOverloads constructor(
         if (files.isEmpty()) return
         runCatching {
             // FileProvider only serves cacheDir/kept-aside/; copy, never move.
-            val dir = File(getApplication<Application>().cacheDir, "kept-aside").apply { mkdirs() }
+            val dir = File(getApplication<Application>().cacheDir, KEPT_ASIDE_DIR).apply { mkdirs() }
             val authority = "${coffee.crema.BuildConfig.APPLICATION_ID}.fileprovider"
             val uris = ArrayList(
                 files.map { f ->
@@ -3837,20 +3840,37 @@ class MainViewModel @JvmOverloads constructor(
      */
     internal fun newRestoreStage(): java.io.File {
         val root = restoreStageRoot().apply { mkdirs() }
-        val orphans = root.listFiles()?.filter { it !in stageHolds }.orEmpty()
+        val leftovers = restoreLeftovers()
         val stage = java.nio.file.Files.createTempDirectory(root.toPath(), "stage-").toFile()
         holdStage(stage)
-        viewModelScope.launch(stageCleanup) {
-            orphans.forEach { coffee.crema.restore.deleteTree(it) }
-            // Before #410 the stage was in the cache, which the system may clear while a report waits;
-            // before #413 every pick of a source shared one incoming file there.
-            val cache = getApplication<Application>().cacheDir
-            coffee.crema.restore.deleteTree(java.io.File(cache, "restore-photos"))
-            java.io.File(cache, "restore-picked.crema").delete()
-            java.io.File(cache, "restore-drive.crema").delete()
-        }
+        viewModelScope.launch(stageCleanup) { leftovers.forEach { coffee.crema.restore.deleteTree(it) } }
         return stage
     }
+
+    /**
+     * What earlier restores left, a killed app's or an ended ViewModel's: every
+     * stage nothing here holds, and every Drive download not made here. Main
+     * thread, with [stageHolds]: a stage made after this isn't in it.
+     */
+    private fun restoreLeftovers(): List<java.io.File> {
+        val cache = getApplication<Application>().cacheDir
+        val stages = restoreStageRoot().listFiles()?.filter { it !in stageHolds }.orEmpty()
+        val downloads = cache.listFiles { f -> f.name.startsWith(DRIVE_DOWNLOAD_PREFIX) && f !in driveDownloads }.orEmpty()
+        // Before #410 the stage was in the cache, which the system may clear while a report waits;
+        // before #413 every pick of a source shared one incoming file there.
+        val old = listOf(java.io.File(cache, "restore-photos"), java.io.File(cache, "restore-picked.crema"), java.io.File(cache, "restore-drive.crema"))
+        return stages + downloads + old
+    }
+
+    /** Delete [leftovers] ([restoreLeftovers]): the names of those that stayed.
+     *  A function of its own: with this `withContext` inside [eraseOne], Kotlin 2.5.0 made that
+     *  one a tail call and its suspended steps answered Unit, so the erase stopped partway. */
+    private suspend fun eraseRestoreLeftovers(leftovers: List<java.io.File>): List<String> = withContext(stageCleanup) {
+        leftovers.filterNot { coffee.crema.restore.deleteTree(it) }.map { it.name }
+    }
+
+    /** This ViewModel's Drive downloads: each goes with its own pick. */
+    private val driveDownloads: MutableSet<java.io.File> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     private fun kindOf(mode: RestoreMode) =
         if (mode == RestoreMode.WIPE) coffee.crema.restore.RestoreKind.REPLACE else coffee.crema.restore.RestoreKind.MERGE
@@ -3888,7 +3908,12 @@ class MainViewModel @JvmOverloads constructor(
     private fun photosIn(stage: java.io.File) = java.io.File(stage, "photos")
 
     /** A Drive download's file: one per download, moved into its pick's stage ([startRestoreFile] with `adopt`). */
-    private fun newDriveDownload() = java.io.File.createTempFile("restore-drive-", ".crema", getApplication<Application>().cacheDir)
+    private fun newDriveDownload(): java.io.File {
+        // Listed before it exists, so another pick never takes it for a leftover.
+        val file = java.io.File(getApplication<Application>().cacheDir, "$DRIVE_DOWNLOAD_PREFIX${java.util.UUID.randomUUID()}.crema")
+        driveDownloads += file
+        return file
+    }
 
     /** Not the cache: the system may clear that while a report waits, and the run would stop at its photos. */
     private fun restoreStageRoot() = java.io.File(getApplication<Application>().noBackupFilesDir, "restore-photos")
@@ -3910,9 +3935,13 @@ class MainViewModel @JvmOverloads constructor(
         mode: RestoreMode,
         from: coffee.crema.drive.DriveBackupRow? = null,
         adopt: Boolean = false,
-    ) = startRestoreFrom(name, mode, from, abandon = { if (adopt) file.delete() }) { stage ->
-        val read = if (adopt) incomingIn(stage).also { dest -> adoptDownload(file, dest) } else file
-        coffee.crema.restore.prepareBackupFile(read, name, photosIn(stage))
+    ) {
+        // This pick's own from here on, never a leftover.
+        if (adopt) driveDownloads += file
+        startRestoreFrom(name, mode, from, abandon = { if (adopt) file.delete() }) { stage ->
+            val read = if (adopt) incomingIn(stage).also { dest -> adoptDownload(file, dest) } else file
+            coffee.crema.restore.prepareBackupFile(read, name, photosIn(stage))
+        }
     }
 
     /**
@@ -6356,7 +6385,7 @@ class MainViewModel @JvmOverloads constructor(
         forgetAllDevices()
         coffee.crema.MachineNotices.clearShotDone(getApplication())
         // Reset the maintenance counters too (a fresh-install state).
-        val freshMaintenance = maintenance.erase()
+        val from = EraseFrom(maintenance.erase(), restoreLeftovers())
         // A fresh stop-at-weight model (null = start learning again).
         lane.post { runCatching { bridge.loadSawModelJson(null) } }
         // And an empty flow-calibration ledger (#673): the next shot's save
@@ -6382,7 +6411,7 @@ class MainViewModel @JvmOverloads constructor(
         // ends meanwhile, or the next launch reads the old data back (#760).
         // Started whatever the scope's state, and not cancelled by it (#754).
         return viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.ATOMIC) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(freshMaintenance) }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { eraseStored(from) }
         }
     }
 
@@ -6397,7 +6426,7 @@ class MainViewModel @JvmOverloads constructor(
                 eraseAll().join()
             } else {
                 companion.removeAll()
-                eraseStored(maintenance.erase())
+                eraseStored(EraseFrom(maintenance.erase(), restoreLeftovers()))
             }
         }
     }
@@ -6440,6 +6469,10 @@ class MainViewModel @JvmOverloads constructor(
         refreshCompanion()
     }
 
+    /** What [eraseAll] settles on the Main thread for its disk half: the fresh
+     *  maintenance log, and the restore leftovers there were when it started. */
+    private class EraseFrom(val freshMaintenance: coffee.crema.core.MaintenanceState, val restoreLeftovers: List<java.io.File>)
+
     /** Test seam: runs between Erase's history erase and the rest of its disk half (#760). */
     @androidx.annotation.VisibleForTesting
     internal var eraseHeldForTest: suspend () -> Unit = {}
@@ -6450,19 +6483,19 @@ class MainViewModel @JvmOverloads constructor(
      * leave-and-return) loads after it, and its restore lands after it,
      * never into the half it hasn't reached yet (review-947 follow-up 1).
      */
-    private suspend fun eraseStored(freshMaintenance: coffee.crema.core.MaintenanceState) {
-        val left = coffee.crema.persist.StoreLock.mutex.withLock { eraseStoredLocked(freshMaintenance) }
+    private suspend fun eraseStored(from: EraseFrom) {
+        val left = coffee.crema.persist.StoreLock.mutex.withLock { eraseStoredLocked(from) }
         if (left.isNotEmpty()) appendLog("Erase: couldn't delete ${left.joinToString()}")
         notifyUser(eraseNotice(left))
     }
 
     /** [eraseStored] under the lock: each of the registry's erase calls in order, then
      *  every copy left in `filesDir`. What couldn't be deleted. */
-    private suspend fun eraseStoredLocked(freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
+    private suspend fun eraseStoredLocked(from: EraseFrom): List<String> {
         coffee.crema.persist.Stores.takeEraseLeft()
         val stayed = mutableListOf<String>()
         for (eraser in coffee.crema.persist.Store.erasers) {
-            stayed += eraseOne(eraser, freshMaintenance)
+            stayed += eraseOne(eraser, from)
             if (eraser == LIBRARY_ERASERS.last()) eraseHeldForTest()
         }
         return kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -6473,7 +6506,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** One of Erase all data's calls ([coffee.crema.persist.Eraser]): what it couldn't delete. */
-    private suspend fun eraseOne(eraser: coffee.crema.persist.Eraser, freshMaintenance: coffee.crema.core.MaintenanceState): List<String> {
+    private suspend fun eraseOne(eraser: coffee.crema.persist.Eraser, from: EraseFrom): List<String> {
         val none = emptyList<String>()
         return when (eraser) {
             coffee.crema.persist.Eraser.RECIPE_CAPTURES, coffee.crema.persist.Eraser.BEAN_LIBRARY,
@@ -6488,7 +6521,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.WAKE_ALARM -> kotlinx.coroutines.withContext(Dispatchers.IO) {
                 if (coffee.crema.headless.WakeAlarms.erase(getApplication())) none else listOf(coffee.crema.headless.WakeAlarms.FILE)
             }
-            coffee.crema.persist.Eraser.MAINTENANCE -> none.also { maintenance.eraseStored(freshMaintenance) }
+            coffee.crema.persist.Eraser.MAINTENANCE -> none.also { maintenance.eraseStored(from.freshMaintenance) }
             coffee.crema.persist.Eraser.SAW_MODEL -> none.also { sawModelStore.erase() }
             coffee.crema.persist.Eraser.FLOW_CALIBRATION -> none.also { flowCalibrationStore.erase() }
             coffee.crema.persist.Eraser.WARMUP_MODEL -> none.also { warmupModelStore.erase() }
@@ -6507,6 +6540,8 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
             coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
+            coffee.crema.persist.Eraser.RESTORE_STAGE -> eraseRestoreLeftovers(from.restoreLeftovers)
+            coffee.crema.persist.Eraser.TEMP_FILES -> kotlinx.coroutines.withContext(Dispatchers.IO) { eraseTempFiles(getApplication<Application>().cacheDir) }
             coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
     }
