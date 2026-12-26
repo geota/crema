@@ -4093,6 +4093,15 @@ pub fn import_crema_jsonl(text: &str) -> Result<String, String> {
     de1_domain::import_jsonl_to_plan_json(text)
 }
 
+/// "Water in 4 s" at `now_ms`, for the countdown to the water after a shot
+/// (#864). See `de1_domain::water_countdown_text`.
+#[wasm_bindgen(js_name = waterCountdownText)]
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn water_countdown_text(ends_at_ms: Option<f64>, now_ms: f64) -> String {
+    de1_domain::water_countdown_text(ends_at_ms.map(|at| at as i64), now_ms as i64)
+}
+
 /// Whether the app may request a maintenance cycle (descale, clean, air
 /// purge, steam rinse) with the machine in `state` (its name, e.g. `"Idle"`;
 /// `None` = unknown): Idle or Sleep only — the rule `request_machine_state`
@@ -6207,6 +6216,19 @@ impl CremaBridge {
     /// weight estimated from the DE1's flow. Default off.
     pub fn set_flow_estimate_stop(&self, enabled: bool) {
         self.state().core.set_flow_estimate_stop(enabled);
+    }
+
+    /// "Hot water after the shot" (#864): a recipe's hot water right after its
+    /// shot starts by itself. Default off. The core decides which
+    /// machines and builds may have it.
+    pub fn set_water_follow(&self, on: bool) {
+        self.state().core.set_water_follow(on);
+    }
+
+    /// The setting's row for the DE1 connected now: a JSON
+    /// `WaterFollowSetting`. Read it again on `WaterFollowChanged`.
+    pub fn water_follow_setting_json(&self) -> Result<String, String> {
+        self.state().core.water_follow_setting_json()
     }
 
     /// The learned SAW drip model as a JSON blob — the shell persists it

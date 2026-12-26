@@ -11,8 +11,58 @@ import { flushSync, mount, unmount } from 'svelte';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
-import { FlowCalMachine, type RetentionView } from '#lib/core/crema-core.js';
+import { FlowCalMachine, type RetentionView, type WaterFollowSetting } from '#lib/core/crema-core.js';
 import BrewDefaultsSection from './BrewDefaultsSection.svelte';
+
+const shell = vi.hoisted(() => ({ app: null as unknown }));
+vi.mock('#lib/shell/app-context.js', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('#lib/shell/app-context.js')>();
+	return { ...actual, getCremaAppContext: () => actual.getCremaAppContext() ?? (() => shell) };
+});
+
+/** "Hot water after the shot" (#864): the core says whether there is a row, and what it reads. */
+describe('BrewDefaultsSection hot water after the shot', () => {
+	let component: ReturnType<typeof mount> | null = null;
+
+	beforeAll(async () => {
+		await initTestWasm();
+	});
+
+	afterEach(() => {
+		if (component) unmount(component);
+		component = null;
+		shell.app = null;
+		getSettingsStore().set('waterAfterShot', false);
+		document.body.innerHTML = '';
+	});
+
+	function row(setting: Partial<WaterFollowSetting> | null) {
+		const applyWaterFollow = vi.fn(async () => {});
+		shell.app = { waterFollowSetting: setting && { shown: true, enabled: true, needsDe1: false, note: 'The note.', untested: false, ...setting }, applyWaterFollow };
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(BrewDefaultsSection, { target });
+		flushSync();
+		const el = [...target.querySelectorAll('.st-row')].find((r) => r.querySelector('.st-row-title')?.textContent?.includes('Hot water after the shot'));
+		return { el, toggle: el?.querySelector('button'), applyWaterFollow };
+	}
+
+	it('has no row where the core offers none', () => {
+		expect(row(null).el).toBeUndefined();
+		expect(row({ shown: false }).el).toBeUndefined();
+	});
+
+	it('switches on in the settings and the core, and is grey when the core says so', () => {
+		const on = row({});
+		expect(on.el?.textContent).toContain('The note.');
+		on.toggle!.click();
+		expect(getSettingsStore().current.waterAfterShot).toBe(true);
+		expect(on.applyWaterFollow).toHaveBeenCalledWith(true);
+		unmount(component!);
+		const grey = row({ enabled: false, needsDe1: true });
+		expect(grey.toggle?.disabled).toBe(true);
+		expect(grey.el?.textContent).toContain('Connect DE1');
+	});
+});
 
 describe('BrewDefaultsSection steam eco text', () => {
 	let component: ReturnType<typeof mount> | null = null;

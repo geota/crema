@@ -76,6 +76,11 @@ pub struct CommonSettings {
     /// Off = warn non-blockingly instead. `None` means "unset", read as
     /// `false`.
     pub require_scale: Option<bool>,
+    /// "Hot water after the shot" (#864): opt-in, a recipe's hot water right
+    /// after its shot starts by itself. `None` = never set, read as off. The
+    /// core decides which machines and builds may have it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub water_after_shot: Option<bool>,
     /// Steam eco mode. Web `steamEcoMode`.
     pub steam_eco: bool,
     /// DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop
@@ -277,6 +282,7 @@ impl Default for CommonSettings {
             flow_estimate_stop: None,
             machine_schedule: None,
             require_scale: None,
+            water_after_shot: None,
             steam_eco: false,
             steam_two_tap: None,
             steam_from_milk: None,

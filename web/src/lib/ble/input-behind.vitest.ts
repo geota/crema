@@ -4,6 +4,7 @@
  * button press. An input can wait behind others (the app's recipe queue).
  */
 import { describe, expect, it, vi } from 'vitest';
+import { Exit } from 'effect';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import type { CremaCore } from '#lib/core/index.js';
 import type { ScaleConnectDeps } from '#lib/services/scale-orchestrator.js';
@@ -37,20 +38,22 @@ function slowCore() {
 				})
 			),
 		de1LinkLost: async () => ({ events: [], commands: [] }),
-		disconnectScale: async () => undefined
+		disconnectScale: async () => undefined,
+		scaleLinkLost: () => new Promise((resolve, reject) => waiting.push({ ok: () => resolve(undefined), fail: () => reject(new Error('gone')) }))
 	} as unknown as CremaCore;
 	return { core, waiting };
 }
 
 function fakeDevice() {
 	let sink: ((n: Notification) => void) | undefined;
+	let ended: (() => void) | undefined;
 	const device = {
 		name: 'dev',
 		id: 'dev-A',
 		disconnect: nothing,
 		setSink: (s: (n: Notification) => void) => (sink = s),
 		onDisconnected: nothing,
-		onLinkEnded: nothing,
+		onLinkEnded: (l: () => void) => (ended = l),
 		onReconnectAttempt: nothing,
 		onReconnected: nothing,
 		setReconnectTimeline: nothing,
@@ -61,7 +64,7 @@ function fakeDevice() {
 	};
 	const send = (characteristic: string, ...data: number[]) =>
 		sink!({ characteristic, data: new Uint8Array(data), atMs: 1 } as Notification);
-	return { device, send };
+	return { device, send, endLink: () => ended!() };
 }
 
 describe('an input the core has not handled', () => {
@@ -103,7 +106,8 @@ describe('an input the core has not handled', () => {
 
 	it('is a reading of the scale', async () => {
 		const { core, waiting } = slowCore();
-		const runtime = { runPromiseExit: () => new Promise(nothing) } as unknown as AppRuntime;
+		let connected!: () => void;
+		const runtime = { runPromiseExit: () => new Promise((resolve) => (connected = () => resolve(Exit.void))) } as unknown as AppRuntime;
 		const manager = new ScaleManager(
 			core,
 			{
@@ -115,7 +119,7 @@ describe('an input the core has not handled', () => {
 			},
 			runtime
 		);
-		const { device, send } = fakeDevice();
+		const { device, send, endLink } = fakeDevice();
 		void (manager as unknown as { attach(d: BleDevice): Promise<void> }).attach(
 			device as unknown as BleDevice
 		);
@@ -126,6 +130,19 @@ describe('an input the core has not handled', () => {
 		expect(manager.inputBehind).toBe(true);
 		waiting[0].ok();
 		await settle();
+		expect(manager.inputBehind).toBe(false);
+		// Its link's loss too, which ends that water in the core.
+		connected();
+		await settle();
+		endLink();
+		expect(manager.inputBehind, 'the link is lost').toBe(true);
+		waiting[1].ok();
+		await settle();
+		expect(manager.inputBehind).toBe(false);
+		// Of a scale since disconnected, the core hears otherwise.
+		await manager.disconnect();
+		endLink();
+		expect(waiting).toHaveLength(2);
 		expect(manager.inputBehind).toBe(false);
 	});
 });

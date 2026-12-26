@@ -489,7 +489,7 @@ impl CremaCore {
             self.stop_by_button(out);
             return Ok("Hot water stopped");
         }
-        self.cancel_water_follow();
+        self.stop_water_follow();
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }
@@ -550,7 +550,7 @@ impl CremaCore {
             self.stop_by_button(out);
             return Ok("Hot water stopped");
         }
-        self.cancel_water_follow();
+        self.stop_water_follow();
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }

@@ -307,6 +307,7 @@ class MainViewModel @JvmOverloads constructor(
         adjustCup = { changes -> session.adjustCup(changes) },
         resetCup = { session.resetCup() },
         clearCupValue = { field -> session.setCupValue(field, null) },
+        mayFollowWater = { !headlessBeforeForeground },
     )
 
     /**
@@ -318,6 +319,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val session: MachineSessionController = MachineSessionController(
         lane = lane,
+        waterFollowChanged = { readWaterFollow() },
         app = app,
         scope = viewModelScope,
         uiState = { _ui.value },
@@ -3167,6 +3169,8 @@ class MainViewModel @JvmOverloads constructor(
         }
         // The stage-1 index (#310 A1) once the rows are in: its boot check, and
         // a full diff on a miss, a batch at a time. Nothing reads it yet.
+        // No water starts by itself from a window nobody has opened (#864).
+        afterFirstForeground { pushWaterFollow() }
         afterFirstForeground {
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 historyLoad.join()
@@ -5399,6 +5403,28 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** "Hot water after the shot" (#864), opt-in. Off, any water to come is off at once. */
+    fun setWaterAfterShot(on: Boolean) = editOwnSetting(Setting.WATER_AFTER_SHOT) {
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(waterAfterShot = on)) }
+        pushWaterFollow()
+        persistPrefs()
+    }
+
+    /** Hand the core the switch, and show what comes of it. */
+    private fun pushWaterFollow() {
+        runCatching { bridge.setWaterFollow(_ui.value.waterAfterShot) }
+            .onFailure { appendLog("Set hot water after the shot failed: ${it.message}") }
+        readWaterFollow()
+        recipeRun.refresh()
+    }
+
+    /** The core's `WaterFollowChanged`: its row in Settings, and a new look at the cards. */
+    private fun readWaterFollow() {
+        val setting = runCatching { json.decodeFromString(coffee.crema.core.WaterFollowSetting.serializer(), bridge.waterFollowSettingJson()) }
+            .onFailure { appendLog("Hot water after the shot unreadable: ${it.message}") }.getOrNull()
+        _ui.update { it.copy(waterFollow = it.waterFollow.copy(setting = setting, rev = it.waterFollow.rev + 1)) }
+    }
+
     /** "Steam from milk weight" (#848): the core follows it ([steamMilk]). */
     fun setSteamFromMilk(on: Boolean) = editOwnSetting(Setting.STEAM_FROM_MILK) {
         _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamFromMilk = on)) }
@@ -6953,6 +6979,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     stopOnWeight = stopOnWeight,
     volumeStopWithScale = volumeStopWithScale,
     flowEstimateStop = flowEstimateStop,
+    waterAfterShot = waterAfterShot,
     steamFromMilk = steamFromMilk,
     steamLearnFromStops = steamLearnFromStops,
     requireScale = requireScale,

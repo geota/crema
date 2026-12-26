@@ -29,7 +29,7 @@ import {
 	type CremaCore
 } from '#lib/core/index.js';
 import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
-import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe } from '#lib/core/crema-core.js';
+import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe, WaterFollowSetting } from '#lib/core/crema-core.js';
 import { ownedByBrew, setGrinderApplySink, type BrewPicks, type GrinderApplyOwner } from '#lib/grinder/apply.js';
 import { RecipeApplyToast } from '#lib/grinder/recipe-apply-toast.js';
 import { recipeGrinderPick } from '#lib/brew/recipe-doc.js';
@@ -732,6 +732,8 @@ export class CremaApp {
 	#recipeStoppedNow!: () => void;
 	/** Bumped after every recipe input, so screens re-read `localRecipeView`. */
 	#recipeRev = $state(0);
+	/** Bumped when the hot water after a shot shows differently (#864). */
+	#waterFollowRev = $state(0);
 	/**
 	 * The recipe run the last shot began in, so whose curve `shotTelemetry`
 	 * holds; `null` for a shot outside a recipe. Kept here, not on Brew: a
@@ -1537,7 +1539,23 @@ export class CremaApp {
 
 	get localRecipeView(): RecipeRunView | null {
 		void this.#recipeRev;
+		void this.#waterFollowRev;
 		return this.localRecipe?.view ?? null;
+	}
+	/** The row of "Hot water after the shot" in Settings (#864); `null` when the core can't say. */
+	get waterFollowSetting(): WaterFollowSetting | null {
+		void this.#waterFollowRev;
+		try {
+			const out = this.core.waterFollowSettingJson?.();
+			return out ? (JSON.parse(out) as WaterFollowSetting) : null;
+		} catch {
+			return null;
+		}
+	}
+	/** Set "Hot water after the shot" in the core. Off, any water to come is off at once. */
+	async applyWaterFollow(on: boolean): Promise<void> {
+		await this.core.setWaterFollow(on);
+		this.#waterFollowRev++;
 	}
 	/**
 	 * The pick gate (§3.4) on the core's own lock and run. Reactive to recipe
@@ -1596,6 +1614,7 @@ export class CremaApp {
 	 */
 	recipeReadyView(docJson: string): RecipeRunView | null {
 		void this.resolvedCup;
+		void this.#waterFollowRev;
 		const s = getSettingsStore().current;
 		try {
 			const request = { doc: JSON.parse(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };
@@ -1856,6 +1875,7 @@ export class CremaApp {
 				// stop-at-weight arms mid-shot if the scale connects.
 				toast.action(event.content.notice.message, 'Connect', () => void this.connectScale());
 			}
+			if (event.type === 'WaterFollowChanged') this.#waterFollowRev++;
 			if (event.type === 'GroupHeadStartUnchecked') {
 				// A shot started on the machine skipped the app-only steps that
 				// applied: one non-blocking banner, until the shot ends or a tap.

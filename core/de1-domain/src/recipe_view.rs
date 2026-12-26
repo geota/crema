@@ -1038,6 +1038,96 @@ pub struct RecipeRunView {
     /// doesn't count. It says nothing about whether a pick is allowed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flow_running: bool,
+    /// The hot water that follows the shot by itself (#864): that it will,
+    /// its countdown, or why it waits for a tap. `None` otherwise, and from
+    /// an older hub: the step then shows with Start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_follow: Option<WaterFollowView>,
+}
+
+/// A longer wait than this isn't a countdown: a clock that differs from the
+/// hub's.
+const WATER_WAIT_MAX_MS: i64 = 8_000;
+
+/// "Water in 4 s" at `now_ms`; past its time the DE1 is about to start it.
+#[must_use]
+pub fn water_countdown_text(ends_at_ms: Option<i64>, now_ms: i64) -> String {
+    let left = ends_at_ms.map_or(0, |at| at.saturating_sub(now_ms).min(WATER_WAIT_MAX_MS));
+    if left > 0 {
+        format!("Water in {} s", (left + 999) / 1_000)
+    } else {
+        "Starting the water".to_owned()
+    }
+}
+
+/// The countdown's line: "109 g at 90 °C, 3 × the 36.4 g in the cup. Leave
+/// the cup where it is." `step`: the Water step. `shot_g`: the shot's weight.
+#[must_use]
+pub fn water_countdown_line(step: &StepView, shot_g: Option<f32>, u: &ViewUnits) -> String {
+    let leave = "Leave the cup where it is.";
+    let Some(StepDetail::Water {
+        mode,
+        value,
+        temp_c,
+        ..
+    }) = &step.detail
+    else {
+        return leave.to_owned();
+    };
+    let (g, of_shot) = match (mode, shot_g) {
+        (WaterMode::Grams, _) => (*value, String::new()),
+        (WaterMode::TimesShot, Some(shot)) => (
+            (value * shot).round(),
+            format!(
+                ", {} × the {} in the cup",
+                num(*value, 1),
+                weight(shot, &u.weight)
+            ),
+        ),
+        (WaterMode::TimesShot, None) => return leave.to_owned(),
+    };
+    let g = g.min(crate::hot_water::HOT_WATER_MAX_ML);
+    let at = temp_c.map_or_else(String::new, |c| format!(" at {}", temp(c, &u.temp)));
+    format!("{}{at}{of_shot}. {leave}", weight(g, &u.weight))
+}
+
+/// Where the hot water after a shot is (#864).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterFollowKind {
+    /// Before the start: a tap here makes the shot and its water. The button
+    /// says so.
+    Ready,
+    /// Before the start: this cup's water will wait for a tap.
+    WillWait,
+    /// The shot runs, and the water follows it.
+    Follows,
+    /// The water starts at `ends_at_ms`, or was asked for and hasn't started.
+    /// The big button is Stop.
+    Countdown,
+    /// It didn't start, and won't by itself.
+    Waiting,
+}
+
+/// The hot water after the shot, as the runner's card shows it (#864).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaterFollowView {
+    pub kind: WaterFollowKind,
+    /// The Water step it is about.
+    pub step_id: String,
+    /// Why it waits, in bold: "The cup moved, so the water didn’t start."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// "Leave the cup where it is."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Wall-clock ms the countdown ends at.
+    #[typeshare(serialized_as = "Option<I64>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at_ms: Option<u64>,
 }
 
 /// Where a headless arm came from (§3.8): the pick verdict's source. A
@@ -1092,6 +1182,7 @@ pub fn recipe_armed_view(
         start_note: None,
         armed_by: None,
         flow_running: false,
+        water_follow: None,
     }
 }
 
@@ -1151,6 +1242,19 @@ pub fn recipe_armed_view_json(input_json: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_wait_for_the_water_counts_down_and_never_reads_as_a_long_one() {
+        let at = |ends, now| water_countdown_text(ends, now);
+        assert_eq!(at(Some(14_000), 10_000), "Water in 4 s");
+        assert_eq!(at(Some(14_000), 10_001), "Water in 4 s");
+        assert_eq!(at(Some(14_000), 13_999), "Water in 1 s");
+        assert_eq!(at(Some(14_000), 14_000), "Starting the water");
+        assert_eq!(at(None, 14_000), "Starting the water");
+        // A clock far from the hub's.
+        assert_eq!(at(Some(900_000), 0), "Water in 8 s");
+        assert_eq!(at(Some(0), 900_000), "Starting the water");
+    }
 
     /// X68: a Water step's × the shot stops where the shot before it
     /// reaches 250 g; past that, its row says what runs, and keeps its value.

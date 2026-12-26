@@ -171,7 +171,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, shotProfiles, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName, WaterFollowKind } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import {
 		brewPickLock,
@@ -1826,6 +1826,12 @@
 		if (keyboard) void manualAction();
 		else if (press) void manualAction(press);
 	}
+	/** One tap makes the shot and its hot water (#864). */
+	const waterReady = $derived.by(() => {
+		const id = selection.runnerRecipe?.id;
+		if (id == null || recipeRun.live) return false;
+		return recipeRun.ready(id)?.waterFollow?.kind === WaterFollowKind.Ready;
+	});
 	const manualButton = $derived.by(() => {
 		// Android's RunFoot: one Start throughout (#1060): it arms and starts
 		// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
@@ -1838,6 +1844,10 @@
 				return 'Purge';
 			case 'startSteam':
 				return 'Start steam';
+			case 'arm':
+			case 'startMachine':
+				// A tap for both, before the cup starts (#864).
+				return waterReady ? 'Start shot + water' : 'Start';
 			default:
 				return 'Start';
 		}

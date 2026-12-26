@@ -70,7 +70,14 @@ internal class MachineConfigController(
     /** Clear one of this cup's values (a remote's ↺). */
     private val clearCupValue: (coffee.crema.core.CupField) -> Unit = {},
     private val editLibraryState: ((MainUiState) -> MainUiState) -> Unit = updateUi,
+    /** Whether hot water may follow a shot here (#864): not in a headless
+     *  window nobody has opened. */
+    private val mayFollowWater: () -> Boolean = { true },
 ) {
+    /** [state]'s settings as the core gets them here. */
+    internal fun settingsForCore(state: MainUiState): CommonSettings =
+        state.commonSettings().let { if (mayFollowWater()) it else it.copy(waterAfterShot = null) }
+
     /**
      * Run [edit], the body of a read-only machine or session setter (§7.3),
      * unless this device is a remote: there it changes nothing — no own value,
@@ -207,7 +214,7 @@ internal class MachineConfigController(
         // stop-on-weight, volume stop, max shot, weight unit, low-water
         // threshold, and the start settings: pre-flush, require-scale,
         // steam purge) — the core's apply_common_settings, on both shells.
-        runCatching { bridge.applyCommonSettings(json.encodeToString(CommonSettings.serializer(), state.commonSettings())) }
+        runCatching { bridge.applyCommonSettings(json.encodeToString(CommonSettings.serializer(), settingsForCore(state))) }
             .onFailure { appendLog("Apply settings to the core failed: ${it.message}") }
         // The steam / hot-water packet's targets and the hot-water dose: a
         // restore, reset or erase that changes the dose must not leave the old

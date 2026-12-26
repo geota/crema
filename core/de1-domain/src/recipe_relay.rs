@@ -424,6 +424,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         start_note: text(v, "startNote"),
         armed_by: soft(v, "armedBy"),
         flow_running: soft(v, "flowRunning").unwrap_or_default(),
+        water_follow: soft(v, "waterFollow"),
     })
 }
 

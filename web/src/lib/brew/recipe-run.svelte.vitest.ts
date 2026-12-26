@@ -138,6 +138,13 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 	expect(runFoot(view(RunPhase.Running, [pour, shot], 's_shot'))).toBe('startMachine');
 	expect(runFoot(view(RunPhase.Running, [pour, shot], 's_pour'))).toBe('end');
 
+	// Between the shot and its water (#864) the button is Stop, and only then.
+	const water = (kind: string, phase = RunPhase.Running) => ({ ...view(phase, [shot, pour], 's_shot'), waterFollow: { kind, stepId: 's_water' } }) as RecipeRunView;
+	expect(runFoot(water('countdown'))).toBe('stop');
+	expect(runFoot(water('waiting'))).toBe('startMachine');
+	expect(runFoot(water('follows'))).toBe('startMachine');
+	expect(runFoot(water('countdown', RunPhase.Armed))).toBe('startMachine');
+
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
 	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();
 	// Steam (#856): its own Start while it is current, and never by the recipe's Start.

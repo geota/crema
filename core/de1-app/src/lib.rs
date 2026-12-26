@@ -2017,7 +2017,7 @@ impl CremaCore {
         discovered_services: &[String],
     ) -> Option<String> {
         // Another scale, or this one from another zero.
-        self.cancel_water_follow();
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
         self.scale
             .connect(advertised_name, discovered_services, self.clock);
         self.scale_buttons.scale_changed();
@@ -2066,7 +2066,7 @@ impl CremaCore {
     /// [`reset`](Self::reset); this is the narrower scale-only equivalent —
     /// AND4 — and benefits every shell.)
     pub fn disconnect_scale(&mut self) {
-        self.cancel_water_follow();
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
         // A scale leaving a flowing shot before its gate, however soon it's
         // back, ends the weight stop for the session (#753 step 2): a quick
         // reconnect may read from another zero (#705).
@@ -2134,8 +2134,20 @@ impl CremaCore {
     /// [`disconnect_scale`](Self::disconnect_scale) instead, which does the
     /// same.
     pub fn scale_link_lost(&mut self) {
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
         self.retire_scale_checks();
         self.scale.link_lost();
+    }
+
+    /// The cup scale's link dropped, for a shell that connects the scale anew
+    /// ([`connect_scale`](Self::connect_scale)) once it is back (Android): it
+    /// ends the water after a shot (#864) at once, however soon that is.
+    /// Nothing else changes until then.
+    pub fn scale_link_lost_for_water(&mut self) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
+        self.tell_water_follow(&mut out);
+        out
     }
 
     /// The shell can write to the cup scale again after
@@ -2601,8 +2613,10 @@ impl CremaCore {
     pub fn request_machine_state(&mut self, state: MachineState) -> CoreOutput {
         // The water after a shot (#864): any request ends it. Once it is let
         // out, another start waits for it; a Stop never does.
-        if !state.is_flow_state() {
-            self.withdraw_water_follow();
+        if state == MachineState::Idle {
+            self.stop_water_follow();
+        } else if !state.is_flow_state() {
+            self.withdraw_water_follow(Some(de1_domain::water_follow::FollowWait::Missed));
         } else if !self.follow_gives_way() {
             let mut out = CoreOutput::default();
             out.events.push(Event::MachineRequestRefused {
@@ -3548,6 +3562,7 @@ impl CremaCore {
         self.set_stop_on_weight(settings.stop_on_weight);
         self.set_volume_stop_with_scale(settings.volume_stop_with_scale.unwrap_or(false));
         self.set_flow_estimate_stop(settings.flow_estimate_stop.unwrap_or(false));
+        self.set_water_follow(settings.water_after_shot.unwrap_or(false));
         self.set_max_shot_duration(Some(settings.max_shot_duration_s));
         self.set_weight_unit_pref(if settings.weight_unit == "oz" {
             WeightUnit::Ounces
@@ -4297,7 +4312,7 @@ impl CremaCore {
     /// normal authoritative core. See [`read_only`](Self::read_only).
     pub fn set_read_only(&mut self, value: bool) {
         if self.read_only != value {
-            self.cancel_water_follow();
+            self.cancel_water_follow(None);
             self.invalidate_prepared_state();
             // A mirror runs no vessel step, so tares go unseen (#925).
             self.vessel_cup.zero_unwatched();
@@ -5035,7 +5050,7 @@ impl CremaCore {
             Ok(info) => info,
             Err(e) => {
                 // A state this core can't read is not a known Idle.
-                self.cancel_water_follow();
+                self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::Missed));
                 out.events.push(Event::DecodeError {
                     message: e.to_string(),
                 });

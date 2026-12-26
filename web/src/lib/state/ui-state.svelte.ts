@@ -2005,6 +2005,9 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			};
 		case 'GroupHeadStartUnchecked':
 			return snapshot;
+		// #864: the app reads the run's view and the setting's row again.
+		case 'WaterFollowChanged':
+			return snapshot;
 		case 'WakeExpired':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		case 'MachineRequestDropped':

@@ -36,6 +36,8 @@ class OwnStateReadsTest {
             "lane" to setOf("mayWriteGrinderSettings()"),
             // Holder writes: on a remote they never reach the machine.
             "reuploadActiveProfile" to setOf("activeProfileId", "brewParams"),
+            // The water after a shot (#864) is this core's; a remote's core never starts one.
+            "pushWaterFollow" to setOf("waterAfterShot"),
             // Restore defaults keeps this device's own line frequency (F15).
             "resetPreferences" to setOf("lineFreqOverride"),
             // Brew's selection is this device's own pair (brew-modes §5): a

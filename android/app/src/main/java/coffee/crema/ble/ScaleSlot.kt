@@ -44,6 +44,13 @@ enum class ScaleSlot(
         DOSE -> bridge.disconnectDoseScale()
     }
 
+    /** The link dropped, and the scale will be connected anew: the core's
+     *  output (no water follows the shot, #864), or null for the dose slot. */
+    fun linkLost(bridge: CremaBridge): String? = when (this) {
+        CUP -> bridge.scaleLinkLostForWater()
+        DOSE -> null
+    }
+
     /** Report a write's result (the dead-link detector). */
     fun writeResult(bridge: CremaBridge, ok: Boolean): String = when (this) {
         CUP -> bridge.onScaleWriteResult(ok)

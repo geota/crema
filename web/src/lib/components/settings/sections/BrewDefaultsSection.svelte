@@ -59,6 +59,12 @@
 		settings.set('flowEstimateStop', on);
 		void app?.applyFlowEstimateStop(on);
 	}
+	/** "Hot water after the shot" (#864): the core says whether this DE1 has a row, and its words. */
+	const waterFollow = $derived(app?.waterFollowSetting ?? null);
+	function setWaterAfterShot(on: boolean): void {
+		settings.set('waterAfterShot', on);
+		void app?.applyWaterFollow(on);
+	}
 	function setMaxShotDuration(s: number): void {
 		settings.set('maxShotDurationS', s);
 		void app?.applyMaxShotDuration(s);
@@ -303,6 +309,18 @@
 			/>
 		{/snippet}
 	</StRow>
+	{#if waterFollow?.shown}
+		<StRow title="Hot water after the shot" sub={waterFollow.note} needsConnection={waterFollow.needsDe1}>
+			{#snippet control()}
+				<StToggle
+					on={prefs.waterAfterShot}
+					onChange={setWaterAfterShot}
+					disabled={!waterFollow.enabled}
+					label="Hot water after the shot"
+				/>
+			{/snippet}
+		</StRow>
+	{/if}
 </StGroup>
 
 <StGroup title="Steam">

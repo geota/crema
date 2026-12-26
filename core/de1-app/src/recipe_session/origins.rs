@@ -230,9 +230,9 @@ impl CremaCore {
             action.action,
             RunActionKind::StartMachine | RunActionKind::Start
         ) {
-            self.cancel_water_follow();
+            self.cancel_water_follow(None);
         } else {
-            self.withdraw_water_follow();
+            self.withdraw_water_follow(None);
         }
         // Only this device's own tap counts as now when the clock moved on
         // while it waited for the store. A remote's was made on what the

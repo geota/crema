@@ -6,6 +6,8 @@
 use std::time::Duration;
 
 use de1_protocol::is_bengle_model;
+use serde::{Deserialize, Serialize};
+use typeshare::typeshare;
 
 use crate::firmware_builds::{KnownBuildState, known_firmware_build};
 use crate::start_policy::{StartPolicy, start_policy};
@@ -99,6 +101,141 @@ pub fn follow_offered(class: FollowClass, may_try: bool) -> bool {
 /// the spout. A shot that ended near 0 g ran past the cup, or past the scale.
 pub const CUP_PROOF_G: f32 = 5.0;
 
+/// The row of "Hot water after the shot" in Settings, on the DE1 connected
+/// now.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaterFollowSetting {
+    /// False: there is no row. This build offers the water on no such DE1.
+    pub shown: bool,
+    /// The switch can be tapped.
+    pub enabled: bool,
+    /// Grey until a DE1 is connected and has said what it is.
+    pub needs_de1: bool,
+    /// The line under the name.
+    pub note: String,
+    /// "Not tested on a real DE1 yet": only a build that may try it shows it.
+    pub untested: bool,
+}
+
+const SETTING_NOTE: &str = "When a recipe goes from the shot straight to hot water, Crema starts \
+     the water by itself. Needs a cup scale, and a cup under both spouts.";
+
+/// The setting's row on the machine of `facts`, in a build that `may_try` a
+/// class that hasn't passed.
+#[must_use]
+pub fn follow_setting(facts: &MachineFacts, may_try: bool) -> WaterFollowSetting {
+    let hidden = WaterFollowSetting {
+        shown: false,
+        enabled: false,
+        needs_de1: false,
+        note: SETTING_NOTE.to_owned(),
+        untested: false,
+    };
+    // Nothing this build could ever offer.
+    if !may_try && FOLLOW_CLASSES_PASSED.is_empty() {
+        return hidden;
+    }
+    if facts.model.is_some_and(is_bengle_model) {
+        return hidden;
+    }
+    if let Some(class) = follow_class(facts) {
+        let note = match class {
+            FollowClass::AppStart => SETTING_NOTE.to_owned(),
+            FollowClass::GroupHead => format!(
+                "{SETTING_NOTE} You press Espresso on the group head; the water needs no press."
+            ),
+        };
+        let shown = follow_offered(class, may_try);
+        return WaterFollowSetting {
+            shown,
+            enabled: shown,
+            note,
+            untested: shown && !FOLLOW_CLASSES_PASSED.contains(&class),
+            ..hidden
+        };
+    }
+    let known = facts.model.is_some() && start_policy(facts.ghc_info) != StartPolicy::Unknown;
+    let Some(build) = facts.firmware.filter(|_| known) else {
+        return WaterFollowSetting {
+            shown: true,
+            needs_de1: true,
+            ..hidden
+        };
+    };
+    // A group head whose firmware can't take it.
+    WaterFollowSetting {
+        shown: follow_offered(FollowClass::GroupHead, may_try),
+        note: if build < GROUP_HEAD_FOLLOW_BUILD {
+            format!(
+                "This DE1 starts hot water only from its group head. That changes with \
+                 firmware {GROUP_HEAD_FOLLOW_BUILD}; it has {build}."
+            )
+        } else {
+            format!(
+                "This DE1 starts hot water only from its group head. Its firmware, {build}, \
+                 is one that Decent withdrew."
+            )
+        },
+        ..hidden
+    }
+}
+
+/// Why the water waits for a tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowWait {
+    /// The user stopped the shot.
+    StoppedShot,
+    /// The user tapped Stop between the shot and the water.
+    Stopped,
+    /// Crema's weight or volume stop didn't end the shot.
+    ShotEnded,
+    /// The shot put no coffee on the scale, so nothing shows that a cup is
+    /// there.
+    NoCoffee,
+    CupMoved,
+    Tared,
+    ScaleLost,
+    LinkLost,
+    /// It was asked for, and the DE1 didn't start it.
+    NotStarted,
+    /// Anything else: the DE1 was busy, or the time to ask for it passed.
+    Missed,
+}
+
+impl FollowWait {
+    /// The card's words: why, then what to do on a DE1 of `class`.
+    #[must_use]
+    pub const fn words(self, class: FollowClass) -> (&'static str, &'static str) {
+        let title = match self {
+            Self::StoppedShot => "You stopped the shot, so the water is waiting.",
+            Self::Stopped => "Stopped before the water.",
+            Self::ShotEnded => "The shot didn’t stop at its target, so the water is waiting.",
+            Self::NoCoffee => "No coffee on the scale, so the water didn’t start.",
+            Self::CupMoved => "The cup moved, so the water didn’t start.",
+            Self::Tared => "The scale was tared, so the water didn’t start.",
+            Self::ScaleLost => "The scale dropped out, so the water didn’t start.",
+            Self::LinkLost => "Lost the DE1 before the water started.",
+            Self::NotStarted | Self::Missed => "The water didn’t start.",
+        };
+        let what = match (class, self) {
+            (FollowClass::AppStart, Self::StoppedShot) => "Tap Start for it.",
+            (FollowClass::AppStart, Self::CupMoved) => "Put it back, then tap Start.",
+            (FollowClass::AppStart, Self::LinkLost) => "Once it’s back, tap Start.",
+            (FollowClass::AppStart, _) => "Tap Start when you want it.",
+            (FollowClass::GroupHead, Self::CupMoved) => {
+                "Put it back, then press Water on the group head."
+            }
+            (FollowClass::GroupHead, Self::LinkLost) => {
+                "Once it’s back, press Water on the group head."
+            }
+            (FollowClass::GroupHead, _) => "Press Water on the group head.",
+        };
+        (title, what)
+    }
+}
+
 /// Whether the cup stayed on the scale from the automatic stop on. It reads
 /// the scale's own weight: the weight filter hides lifts on purpose.
 ///
@@ -158,6 +295,13 @@ impl CupWatch {
             && self
                 .last
                 .is_some_and(|(_, at)| now.saturating_sub(at) <= CUP_GAP_MAX)
+    }
+
+    /// The scale said nothing for [`CUP_GAP_MAX`] up to `now`.
+    #[must_use]
+    pub fn silent(&self, now: Duration) -> bool {
+        self.last
+            .is_none_or(|(_, at)| now.saturating_sub(at) > CUP_GAP_MAX)
     }
 
     /// The last reading is near the shot's `settled_g`.
@@ -235,6 +379,49 @@ mod tests {
         for class in [FollowClass::AppStart, FollowClass::GroupHead] {
             assert!(!follow_offered(class, false));
             assert!(follow_offered(class, true));
+        }
+    }
+
+    /// The setting's row, for every kind of DE1 and both kinds of build. A
+    /// stable build shows none while no class has passed.
+    #[test]
+    fn the_setting_s_row() {
+        let unread = MachineFacts::default();
+        for f in [
+            facts(0, 1333, 1),
+            facts(3, 1359, 1),
+            facts(3, 1333, 1),
+            unread,
+        ] {
+            assert!(!follow_setting(&f, false).shown, "{f:?}");
+        }
+        let app = follow_setting(&facts(0, 1333, 1), true);
+        assert!(app.shown && app.enabled && app.untested && !app.needs_de1);
+        assert_eq!(app.note, SETTING_NOTE);
+        let head = follow_setting(&facts(3, 1359, 1), true);
+        assert!(head.enabled && head.untested);
+        assert!(head.note.ends_with("the water needs no press."));
+        for (build, words) in [
+            (1333, "firmware 1359; it has 1333."),
+            (1363, "Decent withdrew."),
+        ] {
+            let old = follow_setting(&facts(3, build, 1), true);
+            assert!(old.shown && !old.enabled && !old.untested && !old.needs_de1);
+            assert!(old.note.ends_with(words), "{}", old.note);
+        }
+        assert!(
+            !follow_setting(&facts(0, 1400, 128), true).shown,
+            "a Bengle"
+        );
+        for f in [
+            unread,
+            MachineFacts {
+                firmware: None,
+                ..facts(3, 0, 1)
+            },
+        ] {
+            let none = follow_setting(&f, true);
+            assert!(none.shown && none.needs_de1 && !none.enabled, "{f:?}");
         }
     }
 

@@ -5,11 +5,12 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { CupDoseFrom, ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
+import { CupDoseFrom, ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, WaterFollowKind, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 import RecipeRunner from './RecipeRunner.svelte';
+import { stepRows } from './step-rows.js';
 
 const preview = vi.hoisted(() => ({ steps: [] as unknown[], weighsOn: 'cupScale' }));
 vi.mock('#lib/brew/recipe-run.svelte.js', async (importOriginal) => ({
@@ -95,6 +96,40 @@ describe('RecipeRunner', () => {
 			{ stepClockMs: 39_400 }
 		);
 		expect(render(run).querySelector('.rr-clock')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0:40 left');
+	});
+
+	it('counts down to the water after the shot, with Skip alone beside the big Stop (#864)', () => {
+		const { run } = fakeRun(
+			{
+				current: 'w',
+				steps: [step('s', 1, StepStatus.Done), step('w', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Water, primary: '109 g', actions: { next: false, skip: true, back: true, redo: true, markDone: false } })],
+				waterFollow: { kind: WaterFollowKind.Countdown, stepId: 'w', body: '109 g at 90 °C. Leave the cup where it is.', endsAtMs: 13_200 }
+			},
+			{ now: 10_000 }
+		);
+		const t = render(run);
+		expect(t.querySelector('.rr-clock')?.textContent).toBe('Water in 4 s');
+		expect(t.querySelector('.rr-card')?.textContent).toContain('Leave the cup where it is.');
+		expect(buttons(t).map((b) => b.textContent)).toEqual(['Skip']);
+	});
+
+	it('says why the water waits, with the step as usual under it (#864)', () => {
+		const { run } = fakeRun({
+			current: 'w',
+			steps: [step('w', 1, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Water, primary: '109 g', actions: { next: false, skip: true, back: true, redo: false, markDone: false } })],
+			waterFollow: { kind: WaterFollowKind.Waiting, stepId: 'w', title: 'The cup moved, so the water didn’t start.', body: 'Tap Start.' }
+		});
+		const t = render(run);
+		expect(t.querySelector('[data-testid="recipe-water-waits"]')?.textContent?.trim()).toBe('The cup moved, so the water didn’t start. Tap Start.');
+		expect(t.querySelector('.rr-clock')?.textContent).toBe('109 g');
+		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip']);
+	});
+
+	it('tags the step whose water follows this shot (#864)', () => {
+		const steps = [step('s', 1, StepStatus.Current), step('w', 2, StepStatus.Pending)];
+		const view = (kind: WaterFollowKind) => ({ steps, current: 's', waterFollow: { kind, stepId: 'w' } });
+		expect(stepRows(view(WaterFollowKind.Follows)).map((r) => r.status)).toEqual([null, 'Follows']);
+		expect(stepRows(view(WaterFollowKind.Waiting)).map((r) => r.status)).toEqual([null, null]);
 	});
 
 	it('a step with no time and no target shows no figure', () => {

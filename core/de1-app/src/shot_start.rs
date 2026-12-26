@@ -464,7 +464,7 @@ impl CremaCore {
         binding: Option<crate::recipe_session::StartBinding>,
         origin: StartOrigin,
     ) -> StartShotResult {
-        self.cancel_water_follow();
+        self.cancel_water_follow(None);
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
         let saved = shell_qc.map(|_| profile);

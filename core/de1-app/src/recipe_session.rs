@@ -1646,7 +1646,10 @@ impl CremaCore {
                 ..r.view_with_previews(self.recipe_now(self.clock), self.recipe_shot_previews())
             };
             if !self.recipe_close_waits() {
-                return view;
+                return RecipeRunView {
+                    water_follow: self.water_follow_view(&view, r.doc(), r.units()),
+                    ..view
+                };
             }
             // Deactivated, only its close waiting for End or Mark done: it
             // holds nothing and is no longer in progress.
@@ -1832,7 +1835,7 @@ impl CremaCore {
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
         if matches!(input, RecipeHandInput::Action(_)) {
-            self.withdraw_water_follow();
+            self.withdraw_water_follow(None);
         }
         if group_evidence.is_some_and(|g| {
             self.user_session
@@ -1902,7 +1905,7 @@ impl CremaCore {
         ) {
             return Err("Not a recipe runner navigation or recovery action".into());
         }
-        self.withdraw_water_follow();
+        self.withdraw_water_follow(None);
         self.recipe_action_is_current(&action)?;
         if group_evidence.is_some_and(|g| g.run_id != action.run_id) {
             return Err("Linked group evidence addresses another run".into());

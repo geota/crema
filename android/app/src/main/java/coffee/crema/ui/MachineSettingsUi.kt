@@ -27,6 +27,8 @@ data class MachineSettingsUi(
     /** Opt-in: with no scale, stop at the weight target on the core's flow
      *  estimate (Settings → Shot behaviour). Default off. */
     val flowEstimateStop: Boolean = DefaultPrefs.flowEstimateStop,
+    /** Opt-in: a recipe's hot water right after its shot starts by itself (#864). */
+    val waterAfterShot: Boolean = DefaultPrefs.waterAfterShot,
     /** "Steam from milk weight" and "Learn from my stops" (#848). */
     val steamFromMilk: Boolean = DefaultPrefs.steamFromMilk,
     val steamLearnFromStops: Boolean = DefaultPrefs.steamLearnFromStops,

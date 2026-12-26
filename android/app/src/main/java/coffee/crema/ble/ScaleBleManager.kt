@@ -155,6 +155,7 @@ class ScaleBleManager(
 
     /** What one subscription's [streams] delivered and the core has handled. */
     private inner class Heard(private val device: BleTransport.DeviceHandle, private val streams: Set<UUID>) {
+        val link = transport.currentLink(device)
         val handled = java.util.concurrent.atomic.AtomicLong(delivered())
         fun delivered(): Long = streams.sumOf { transport.delivered(device, it) }
     }
@@ -164,10 +165,11 @@ class ScaleBleManager(
 
     /**
      * A reading or a button press has arrived and the core hasn't handled it
-     * yet: it may be the cup coming off. The water after a shot asks as its
-     * write leaves the queue (#864).
+     * yet: it may be the cup coming off. Or the scale's link is gone, which
+     * the core may not know yet. The water after a shot asks as its write
+     * leaves the queue (#864).
      */
-    val inputBehind: Boolean get() = heard?.let { it.delivered() != it.handled.get() } ?: false
+    val inputBehind: Boolean get() = heard?.let { it.link.ended || it.delivered() != it.handled.get() } ?: false
 
     /**
      * Whether this manager currently holds a slot in the shared [recorder]'s
@@ -468,6 +470,10 @@ class ScaleBleManager(
             awaitDrop = {
                 transport.connectionState(device).first {
                     it == BleTransport.ConnState.FAILED || it == BleTransport.ConnState.DISCONNECTED
+                }
+                if (gen == sessionGen) {
+                    runCatching { slot.linkLost(bridge)?.let(onCoreOutput) }
+                        .onFailure { Log.e(TAG, "core scale link-lost failed", it) }
                 }
             },
             onConnected = {

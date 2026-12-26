@@ -209,6 +209,15 @@ describe('common-settings mapping', () => {
 			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).flowEstimateStop).toBe(false);
 		});
 
+		it('hot water after the shot is shared: unset when off, and off restores off', () => {
+			expect(DEFAULT_SETTINGS.waterAfterShot).toBe(false);
+			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('waterAfterShot');
+			const on: Settings = { ...DEFAULT_SETTINGS, waterAfterShot: true };
+			expect(settingsToCommon(on).waterAfterShot).toBe(true);
+			expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).waterAfterShot).toBe(true);
+			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).waterAfterShot).toBe(false);
+		});
+
 		it('steam from milk is on and learning off until chosen, and both are shared', () => {
 			expect(DEFAULT_SETTINGS).toMatchObject({ steamFromMilk: true, steamLearnFromStops: false });
 			const unset = JSON.stringify(settingsToCommon(DEFAULT_SETTINGS));

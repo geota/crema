@@ -138,8 +138,9 @@ fun runLive(view: RecipeRunView?): Boolean =
 fun runArmedOrLive(view: RecipeRunView?): Boolean =
     view?.runId != null && (view.phase == RunPhase.Armed || runLive(view))
 
-/** A recipe's steps beside its shot; [current] is null with no run. */
-internal data class ShotSteps(val steps: List<StepView>, val current: String?)
+/** A recipe's steps beside its shot; [current] is null with no run. [follows]:
+ *  the step whose water comes by itself after it (#864). */
+internal data class ShotSteps(val steps: List<StepView>, val current: String?, val follows: String? = null)
 
 /**
  * A recipe's shot runs or is starting (#856, X56): Brew shows the espresso
@@ -150,7 +151,7 @@ internal data class ShotSteps(val steps: List<StepView>, val current: String?)
 internal inline fun MainUiState.recipeShot(preview: () -> List<StepView>?): ShotSteps? {
     if (!(shotStarting || shotInProgress || machineStateName == MachineState.Espresso)) return null
     val run = recipeRun.view?.takeIf { recipeRun.armedOrLive }
-    val steps = if (run != null) ShotSteps(run.steps, run.activeStep()?.id) else ShotSteps(preview().orEmpty(), null)
+    val steps = if (run != null) ShotSteps(run.steps, run.activeStep()?.id, coffee.crema.ui.brewlog.followingStep(run)) else ShotSteps(preview().orEmpty(), null)
     return steps.takeIf { s -> s.steps.any { it.kind == StepKindName.Shot } }
 }
 

@@ -317,8 +317,9 @@ impl CremaCore {
         let doc = RecipeDoc::from_value(r.doc).map_err(|e| e.to_string())?;
         let mut cup = ResolveCup::default();
         BrewDose::put(self.cup_brew_dose(&doc), &mut cup);
-        serde_json::to_string(&recipe_armed_view(&doc, &cup, &r.units, None))
-            .map_err(|e| e.to_string())
+        let mut view = recipe_armed_view(&doc, &cup, &r.units, None);
+        view.water_follow = self.water_follow_view(&view, &doc, &r.units);
+        serde_json::to_string(&view).map_err(|e| e.to_string())
     }
 
     fn unspent_reading(&self) -> Option<DoseReading> {

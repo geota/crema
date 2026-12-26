@@ -6,6 +6,7 @@ use std::time::Duration;
 use de1_domain::idle_sleep::IdleSleepInput;
 use de1_domain::{
     CremaProfile, CupChanges, HotWaterDose, HotWaterMode, RunActionKind, ShotCaptureContext,
+    WaterFollowKind, WaterFollowView,
 };
 use de1_protocol::{MachineState, MmrRegister, ShotSettings, requested_state};
 use serde_json::{Value, json};
@@ -62,13 +63,15 @@ struct Rig {
     /// When the Stop on its way is acknowledged.
     stop_acked: Option<u64>,
     /// How often the user heard that cancelled water was stopped.
-    told: usize,
+    cut: usize,
     /// How far ahead of the shot's end the stop was, as logged.
     ahead: Vec<i32>,
     /// When a HotWater was let out.
     let_out: Vec<u64>,
     /// Every command, in order, as text.
     log: Vec<String>,
+    /// How many times the shells were told that the card changed.
+    told: usize,
 }
 
 fn shot() -> Value {
@@ -143,10 +146,11 @@ impl Rig {
             stop_acked: None,
             queue: Vec::new(),
             packets: Vec::new(),
-            told: 0,
+            cut: 0,
             ahead: Vec::new(),
             let_out: Vec::new(),
             log: Vec::new(),
+            told: 0,
         };
         rig.run(200);
         arm_local(&mut rig.core, steps.clone(), latte);
@@ -155,11 +159,16 @@ impl Rig {
     }
 
     fn take(&mut self, out: &CoreOutput) {
+        self.told += out
+            .events
+            .iter()
+            .filter(|e| matches!(e, crate::Event::WaterFollowChanged))
+            .count();
         self.ahead.extend(out.events.iter().filter_map(|e| match e {
             Event::ShotStopTimed { ahead_ms } => Some(*ahead_ms),
             _ => None,
         }));
-        self.told += out
+        self.cut += out
             .events
             .iter()
             .filter(|e| matches!(e, Event::CancelledWaterStopped { .. }))
@@ -391,12 +400,13 @@ fn water_follows_a_shot_once() {
 }
 
 type Then = fn(&mut Rig);
+type SetUp = fn(&mut CremaCore);
 
 /// Whatever ends it, at each time it can happen: no water, and the step
 /// waits. Nothing done later brings it back.
 #[test]
 fn every_exit_is_final() {
-    let anywhere: [(&str, Then); 18] = [
+    let anywhere: [(&str, Then); 20] = [
         ("Stop", |r| r.request(MachineState::Idle)),
         ("Sleep asked for", |r| {
             let _ = r.core.ask_headless_sleep_until(ms(r.t), None);
@@ -413,6 +423,14 @@ fn every_exit_is_final() {
         ("the scale lost", |r| {
             r.core.disconnect_scale();
             r.core.connect_scale("BOOKOO_SC", &[]);
+        }),
+        ("the scale's link lost and back (web)", |r| {
+            r.core.scale_link_lost();
+            r.core.scale_link_ready();
+        }),
+        ("the scale's link lost and back (Android)", |r| {
+            let out = r.core.scale_link_lost_for_water();
+            r.take(&out);
         }),
         ("another scale", |r| {
             r.core.connect_scale("BOOKOO_OTHER", &[]);
@@ -655,6 +673,12 @@ fn without_coffee_on_a_zeroed_scale_there_is_no_cup() {
         assert_eq!(rig.pull(), [StopReason::Volume]);
         rig.idle();
         assert_eq!(rig.waters(), waters, "{rate} g/s");
+        if waters == 0 {
+            assert_eq!(
+                title(&rig).as_deref(),
+                Some("No coffee on the scale, so the water didn’t start.")
+            );
+        }
     }
     // Something landed on the scale and left as the water began.
     let mut rig = by_volume();
@@ -690,6 +714,14 @@ fn only_a_stop_the_de1_took_first_leads_on() {
         rig.shot();
         assert_eq!(rig.waters(), waters, "{acks:?}");
         assert_eq!(rig.ahead, ahead.into_iter().collect::<Vec<_>>(), "{acks:?}");
+        let words = match acks {
+            _ if waters == 1 => None,
+            Some(_) => Some("The shot didn’t stop at its target, so the water is waiting."),
+            None => Some("The water didn’t start."),
+        };
+        if words.is_some() {
+            assert_eq!(title(&rig).as_deref(), words, "{acks:?}");
+        }
     }
     // Heard after the end, inside the window and after it.
     for (heard, waters) in [(3_000, 1), (4_500, 1), (6_000, 0)] {
@@ -1002,7 +1034,7 @@ fn a_late_start_is_the_water_that_was_let_out_or_is_stopped() {
             // By then it is the user's own, from the group head.
             if i < 3 || late > 60_000 {
                 assert!(!rig.log.contains(&"Stop".to_owned()), "{name} {late}");
-                assert_eq!(rig.told, 0, "{name} {late}");
+                assert_eq!(rig.cut, 0, "{name} {late}");
                 if late < 60_000 {
                     assert_eq!(
                         rig.core.hot_water_stop_target_g(),
@@ -1011,7 +1043,7 @@ fn a_late_start_is_the_water_that_was_let_out_or_is_stopped() {
                     );
                 }
             } else {
-                assert_eq!(rig.told, 1, "{name} {late}");
+                assert_eq!(rig.cut, 1, "{name} {late}");
                 assert!(rig.log.contains(&"Stop".to_owned()), "{name} {late}");
             }
         }
@@ -1036,7 +1068,7 @@ fn let_out_then(steps: &Value, after: RunActionKind) -> Rig {
 fn stopped_late(rig: &mut Rig) -> bool {
     rig.log.clear();
     rig.state(HOT_WATER, 5);
-    rig.log.contains(&"Stop".to_owned()) && rig.told == 1
+    rig.log.contains(&"Stop".to_owned()) && rig.cut == 1
 }
 
 /// A Start that is refused changes nothing: the skipped water is still
@@ -1479,6 +1511,305 @@ fn at_most_one_water_a_shot_and_only_when_nothing_happened() {
         let_out += rig.let_out.len();
     }
     assert!(let_out > 50, "{let_out}: it does start");
+}
+
+/// What the card says of the water now.
+fn card(rig: &Rig) -> Option<WaterFollowView> {
+    rig.core.recipe_run_view().unwrap().water_follow
+}
+
+fn title(rig: &Rig) -> Option<String> {
+    card(rig).and_then(|v| v.title)
+}
+
+fn kind(rig: &Rig) -> Option<WaterFollowKind> {
+    card(rig).map(|v| v.kind)
+}
+
+/// The card from before the start to the pour, and that the shells are told
+/// of each change.
+#[test]
+fn the_card_follows_the_water() {
+    let mut rig = Rig::new();
+    rig.core.set_wall_clock(rig.t, 1_790_000_000_000 + rig.t);
+    let ready = card(&rig).unwrap();
+    assert_eq!(ready.kind, WaterFollowKind::Ready);
+    assert_eq!(ready.step_id, "s_water001");
+    assert_eq!(
+        ready.body.as_deref(),
+        Some("Hot water follows by itself. Leave the cup on the scale, under both spouts.")
+    );
+    let told = rig.told;
+    rig.pull();
+    assert_eq!(kind(&rig), Some(WaterFollowKind::Follows));
+    assert_eq!(rig.told, told + 1);
+    rig.idle();
+    let idle = rig.t;
+    rig.run(1_000);
+    let counting = card(&rig).unwrap();
+    assert_eq!(counting.kind, WaterFollowKind::Countdown);
+    assert_eq!(
+        counting.ends_at_ms,
+        Some(rig.core.wall_ms_at(ms(idle + 4_000)))
+    );
+    assert_eq!(
+        counting.body.as_deref(),
+        Some("109 g at 85 °C. Leave the cup where it is.")
+    );
+    assert_eq!(rig.told, told + 2);
+    // Let out, and not started yet.
+    rig.run(3_500);
+    assert_eq!(rig.let_out.len(), 1);
+    assert_eq!(kind(&rig), Some(WaterFollowKind::Countdown));
+    rig.state(HOT_WATER, 5);
+    assert_eq!(card(&rig), None);
+    assert_eq!(rig.told, told + 3);
+}
+
+/// Nothing was armed since the app started: Start arms the recipe, so its
+/// ready card says already then that the water follows.
+#[test]
+fn the_first_recipe_after_a_restart_says_that_the_water_follows() {
+    let mut core = CremaCore::new();
+    core.set_water_follow(true);
+    core.set_may_try_untested_water(true);
+    core.connect_scale("BOOKOO_SC", &[]);
+    facts(&mut core, 0, 1333, 1);
+    let request = json!({"doc": {
+        "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+        "steps": americano(),
+    }});
+    let view = core.recipe_ready_view_json(&request.to_string()).unwrap();
+    let view: Value = serde_json::from_str(&view).unwrap();
+    assert!(
+        ["ready", "willWait"].contains(&view["waterFollow"]["kind"].as_str().unwrap_or("none")),
+        "{view}"
+    );
+}
+
+/// Times the shot: the line says what is in the cup.
+#[test]
+fn the_countdown_says_what_the_water_is_worked_out_from() {
+    let mut water = water("s_water001", 0.0);
+    water["amount"] = json!({"mode": "timesShot", "value": 3});
+    let mut rig = Rig::with(&json!([shot(), water]), |core| facts(core, 0, 1333, 1));
+    rig.shot();
+    rig.run(3_000);
+    let body = card(&rig).unwrap().body.unwrap();
+    assert!(
+        body.contains(" g at 85 °C, 3 × the ") && body.contains(" g in the cup. Leave"),
+        "{body}"
+    );
+}
+
+/// Why it waits, for each way that it ends, on both kinds of DE1. The words
+/// go once the user does something else.
+#[test]
+fn the_card_says_why_the_water_waits() {
+    let stop: Then = |r| r.request(MachineState::Idle);
+    let button: Then = |r| {
+        let _ = r.core.button_stop_running(&mut CoreOutput::default());
+    };
+    let cases: [(&str, Then, &str, &str); 10] = [
+        (
+            "Stop",
+            stop,
+            "Stopped before the water.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "a scale button",
+            button,
+            "Stopped before the water.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "the cup",
+            |r| r.cup(-80.0),
+            "The cup moved, so the water didn’t start.",
+            "Put it back, then tap Start.",
+        ),
+        (
+            "the scale",
+            |r| r.core.disconnect_scale(),
+            "The scale dropped out, so the water didn’t start.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "the scale's link",
+            |r| r.core.scale_link_lost(),
+            "The scale dropped out, so the water didn’t start.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "silence",
+            |r| {
+                r.grams = None;
+                r.run(1_500);
+            },
+            "The scale dropped out, so the water didn’t start.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "a tare",
+            |r| {
+                let _ = r.core.tare_scale();
+            },
+            "The scale was tared, so the water didn’t start.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "the link",
+            |r| {
+                let out = r.core.de1_link_lost();
+                r.take(&out);
+                r.state(IDLE, 0);
+            },
+            "Lost the DE1 before the water started.",
+            "Once it’s back, tap Start.",
+        ),
+        (
+            "a reset",
+            |r| {
+                let out = r.core.reset();
+                r.take(&out);
+                r.state(IDLE, 0);
+            },
+            "Lost the DE1 before the water started.",
+            "Once it’s back, tap Start.",
+        ),
+        (
+            "the DE1",
+            |r| r.run(12_000),
+            "The water didn’t start.",
+            "Tap Start when you want it.",
+        ),
+    ];
+    for (what, then, title, body) in cases {
+        let mut rig = Rig::new();
+        rig.shot();
+        rig.run(3_000);
+        let told = rig.told;
+        then(&mut rig);
+        rig.run(200);
+        let card = card(&rig).unwrap_or_else(|| panic!("{what}"));
+        assert_eq!(card.kind, WaterFollowKind::Waiting, "{what}");
+        assert_eq!(card.title.as_deref(), Some(title), "{what}");
+        assert_eq!(card.body.as_deref(), Some(body), "{what}");
+        assert!(rig.told > told, "{what}");
+        rig.act(RunActionKind::Skip);
+        assert_ne!(kind(&rig), Some(WaterFollowKind::Waiting), "{what}");
+    }
+    // At a group head there is no Start to tap.
+    let mut head = Rig::with(&americano(), |core| facts(core, 3, 1359, 1));
+    assert!(
+        card(&head)
+            .unwrap()
+            .body
+            .unwrap()
+            .starts_with("Press Espresso on the group head. ")
+    );
+    head.shot();
+    head.run(12_000);
+    assert_eq!(
+        card(&head).unwrap().body.as_deref(),
+        Some("Press Water on the group head.")
+    );
+}
+
+/// Stopped while the shot runs, it says so once the step is reached. A shot
+/// that ended by itself says that.
+#[test]
+fn the_card_says_that_the_shot_was_stopped() {
+    let mut rig = Rig::new();
+    rig.heat();
+    rig.pour(10_000);
+    rig.request(MachineState::Idle);
+    rig.idle();
+    rig.run(6_000);
+    let mut rig = Rig::new();
+    rig.heat();
+    rig.pour(10_000);
+    rig.idle();
+    rig.run(6_000);
+    assert_eq!(
+        card(&rig).unwrap().title.as_deref(),
+        Some("The shot didn’t stop at its target, so the water is waiting.")
+    );
+}
+
+/// A Stop after the request went out: the card counts it as on its way until
+/// that is settled, then says that it was stopped, not that the DE1 failed.
+#[test]
+fn a_stop_too_late_to_cancel_is_still_a_stop() {
+    let mut rig = Rig::new();
+    rig.shot();
+    rig.run(4_000);
+    assert_eq!(rig.let_out.len(), 1);
+    rig.request(MachineState::Idle);
+    assert_eq!(kind(&rig), Some(WaterFollowKind::Countdown));
+    rig.run(6_000);
+    assert_eq!(
+        card(&rig).unwrap().title.as_deref(),
+        Some("Stopped before the water.")
+    );
+}
+
+/// Nothing is promised where nothing will follow.
+#[test]
+fn before_the_start_the_card_promises_only_what_will_happen() {
+    let no_scale = Rig::with(&americano(), |core| {
+        facts(core, 0, 1333, 1);
+        core.disconnect_scale();
+    });
+    let view = card(&no_scale).unwrap();
+    assert_eq!(view.kind, WaterFollowKind::WillWait);
+    assert_eq!(
+        view.body.as_deref(),
+        Some("No cup scale, so the hot water will wait for your tap.")
+    );
+    let quiet: [(&str, SetUp); 5] = [
+        ("off", |core| core.set_water_follow(false)),
+        ("a stable build", |core| {
+            core.set_may_try_untested_water(false)
+        }),
+        ("no auto-tare", |core| core.set_auto_tare(false)),
+        ("old firmware", |core| facts(core, 3, 1333, 1)),
+        ("a Bengle", |core| facts(core, 0, 1400, 128)),
+    ];
+    for (what, set_up) in quiet {
+        let rig = Rig::with(&americano(), |core| {
+            facts(core, 0, 1333, 1);
+            set_up(core);
+        });
+        assert_eq!(card(&rig), None, "{what}");
+    }
+    let alone = Rig::with(&json!([shot()]), |core| facts(core, 0, 1333, 1));
+    assert_eq!(card(&alone), None);
+}
+
+/// However the switch came to be on in a stable build (a nightly's backup,
+/// a remote's or another device's settings, an update that left it on), the
+/// core arms nothing, shows nothing and says nothing.
+#[test]
+fn no_setting_reaches_an_untested_class_in_a_stable_build() {
+    let on = de1_domain::app_settings::CommonSettings {
+        water_after_shot: Some(true),
+        ..Default::default()
+    };
+    for ghc in [0, 3] {
+        let mut rig = Rig::with(&americano(), |core| {
+            core.set_may_try_untested_water(false);
+            core.set_water_follow(false);
+            core.apply_common_settings(&on);
+            facts(core, ghc, 1359, 1);
+        });
+        assert!(!rig.core.water_follow_setting().shown);
+        rig.shot();
+        assert_eq!(rig.waters(), 0, "{ghc}");
+        assert!(rig.limits().iter().all(|ml| *ml == 250.0));
+        assert_eq!((rig.told, card(&rig)), (0, None), "{ghc}");
+    }
 }
 
 /// A cup set down after the tare, whose weight Crema takes off by itself, is

@@ -198,6 +198,8 @@ data class MainUiState(
      * sends its request (#808, #811).
      */
     val startPolicy: coffee.crema.core.StartPolicy = coffee.crema.core.StartPolicy.Unknown,
+    /** The hot water after a shot (#864), as the core last said it. */
+    val waterFollow: WaterFollowUi = WaterFollowUi(),
     /** A steam / hot water / flush that never began, offering Try again (#653). */
     val flowRetryOffer: FlowRetryOffer? = null,
     /** Upload progress as `"received/total"` acks while uploading, or null. */
@@ -458,6 +460,7 @@ data class MainUiState(
     val stopOnWeight get() = machineSettings.stopOnWeight
     val volumeStopWithScale get() = machineSettings.volumeStopWithScale
     val flowEstimateStop get() = machineSettings.flowEstimateStop
+    val waterAfterShot get() = machineSettings.waterAfterShot
     val steamFromMilk get() = machineSettings.steamFromMilk
     val steamLearnFromStops get() = machineSettings.steamLearnFromStops
     val requireScale get() = machineSettings.requireScale
