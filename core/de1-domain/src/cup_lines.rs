@@ -32,6 +32,9 @@ pub struct CupClearedInput {
     pub profile_name: String,
     /// The changes the pick cleared (`CupEnded::ended`).
     pub ended: CupChanges,
+    /// The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brew_g: Option<f32>,
     /// `"C"` or `"F"` (anything else reads as `"C"`).
     pub temp_unit: String,
     /// `"g"` or `"oz"` (anything else reads as `"g"`).
@@ -118,7 +121,13 @@ fn joined(values: &[String], sep: &str) -> String {
 /// was cleared.
 #[must_use]
 pub fn cup_cleared_line(input: &CupClearedInput) -> Option<String> {
-    let values = cup_values(&input.ended, &input.temp_unit, &input.weight_unit);
+    let mut values = cup_values(&input.ended, &input.temp_unit, &input.weight_unit);
+    if let Some(g) = input.brew_g {
+        let brew = format!("{} dose", weight(g, &input.weight_unit));
+        if values.first() != Some(&brew) {
+            values.insert(0, brew);
+        }
+    }
     if values.is_empty() {
         return None;
     }
@@ -158,6 +167,24 @@ pub struct CupGrindInput {
     pub auto_saved: bool,
 }
 
+/// The hand brew's part of [`CupViewInput`]: a recipe with one is on Brew.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CupBrewInput {
+    /// "Dose", or "Pour-over dose" beside a shot's.
+    pub label: String,
+    /// The dose typed for it, while it can still change.
+    pub typed_g: Option<f32>,
+    /// When it was typed, Unix ms.
+    #[typeshare(serialized_as = "Option<U64>")]
+    pub typed_at_ms: Option<u64>,
+    /// A typed dose ended with the last cup: what the next one goes back to.
+    pub back_g: Option<f32>,
+    /// The recipe pulls a shot too, so the espresso cup's values count.
+    pub shot: bool,
+}
+
 /// What [`cup_view`] reads.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +202,9 @@ pub struct CupViewInput {
     /// Brew's grind, when there is a bag; `None` = no grind line.
     #[serde(default)]
     pub grind: Option<CupGrindInput>,
+    /// The hand brew on Brew (#1215); `None` = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew: Option<CupBrewInput>,
     /// Now, Unix ms.
     #[typeshare(serialized_as = "U64")]
     pub now_ms: u64,
@@ -199,6 +229,17 @@ pub struct CupItem {
     /// "Dose", "Yield", "Ratio", "Brew temp", "Pre-infusion".
     pub label: String,
     /// "40 g", "1:2.2", "94 °C", "8 s".
+    pub value: String,
+}
+
+/// The hand brew's typed dose in the chip's list.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupBrewItem {
+    /// "Dose", or "Pour-over dose".
+    pub label: String,
+    /// "20 g".
     pub value: String,
 }
 
@@ -247,6 +288,9 @@ pub struct CupView {
     pub chip: Option<String>,
     /// One line per changed value.
     pub items: Vec<CupItem>,
+    /// The hand brew's typed dose, listed first; ↺ ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew_item: Option<CupBrewItem>,
     /// The unsaved grind, for the list ("Reset leaves it"); `None` = saved.
     pub grind_item: Option<String>,
     /// The ready card's lines.
@@ -278,13 +322,26 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         YieldTarget::Grams(_) => None,
     };
     let yield_here = set_here(&cup.yield_g);
-    let changes = CupChanges {
-        dose: set_here(&cup.dose),
-        yield_g: yield_here.filter(|_| ratio.is_none()),
-        ratio: yield_here.and(ratio),
-        brew_temp: set_here(&cup.brew_temp),
-        preinf: set_here(&cup.preinf),
+    let brew = input.brew.as_ref();
+    // Beside a hand brew alone, the espresso cup's values do nothing.
+    let espresso = brew.is_none_or(|b| b.shot);
+    let changes = if espresso {
+        CupChanges {
+            dose: set_here(&cup.dose),
+            yield_g: yield_here.filter(|_| ratio.is_none()),
+            ratio: yield_here.and(ratio),
+            brew_temp: set_here(&cup.brew_temp),
+            preinf: set_here(&cup.preinf),
+        }
+    } else {
+        CupChanges::default()
     };
+    let brew_item = brew.and_then(|b| {
+        Some(CupBrewItem {
+            label: b.label.clone(),
+            value: weight(b.typed_g?, wu),
+        })
+    });
     let mut items = Vec::new();
     if let Some(d) = changes.dose {
         items.push(CupItem {
@@ -321,11 +378,20 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             value: format!("{} s", num(p, 0)),
         });
     }
-    let chip = (!items.is_empty()).then(|| {
-        let values: Vec<String> = items.iter().map(|i| i.value.clone()).collect();
+    let chip = (brew_item.is_some() || !items.is_empty()).then(|| {
+        let brewed = brew_item.iter().map(|i| i.value.clone());
+        let values: Vec<String> = brewed
+            .chain(items.iter().map(|i| i.value.clone()))
+            .collect();
+        let at = [
+            input.changed_at_ms.filter(|_| !items.is_empty()),
+            brew.and_then(|b| b.typed_at_ms.filter(|_| brew_item.is_some())),
+        ];
         let today = local_day(input.now_ms, input.tz_offset_min);
-        let head = match input
-            .changed_at_ms
+        let head = match at
+            .into_iter()
+            .flatten()
+            .max()
             .map(|at| today - local_day(at, input.tz_offset_min))
         {
             Some(1) => "Set yesterday",
@@ -336,10 +402,14 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
     });
 
     let mut lines = Vec::new();
+    let mut values = Vec::new();
+    if let Some(g) = brew.and_then(|b| b.back_g) {
+        values.push(format!("{} dose", weight(g, wu)));
+    }
     if let Some(e) = input
         .ended
         .as_ref()
-        .filter(|e| e.reason == Some(CupEndReason::Done))
+        .filter(|e| espresso && e.reason == Some(CupEndReason::Done))
     {
         let back = CupChanges {
             dose: e.changes.dose.map(|_| cup.dose.value),
@@ -348,7 +418,6 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             brew_temp: e.changes.brew_temp.map(|_| cup.brew_temp.value),
             preinf: e.changes.preinf.map(|_| cup.preinf.value),
         };
-        let mut values = Vec::new();
         if let Some(d) = back.dose {
             values.push(format!("{} dose", weight(d, wu)));
         }
@@ -361,13 +430,13 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         if let Some(p) = back.preinf {
             values.push(format!("{} s pre-infusion", num(p, 0)));
         }
-        if !values.is_empty() {
-            lines.push(CupLine {
-                kind: CupLineKind::BackTo,
-                text: format!("Back to {} for next cup", joined(&values, " \u{b7} ")),
-                action: CupLineAction::Save,
-            });
-        }
+    }
+    if !values.is_empty() {
+        lines.push(CupLine {
+            kind: CupLineKind::BackTo,
+            text: format!("Back to {} for next cup", joined(&values, " \u{b7} ")),
+            action: CupLineAction::Save,
+        });
     }
     let mut grind_item = None;
     if let Some(g) = input.grind.as_ref().filter(|g| !g.grind.trim().is_empty()) {
@@ -394,6 +463,7 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
     CupView {
         chip,
         items,
+        brew_item,
         grind_item,
         lines,
     }
@@ -438,6 +508,7 @@ mod tests {
 
     fn line(name: &str, ended: CupChanges) -> Option<String> {
         cup_cleared_line(&CupClearedInput {
+            brew_g: None,
             profile_name: name.into(),
             ended,
             temp_unit: "C".into(),
@@ -486,6 +557,7 @@ mod tests {
             ..CupChanges::default()
         };
         let got = cup_cleared_line(&CupClearedInput {
+            brew_g: None,
             profile_name: "A".into(),
             ended,
             temp_unit: "F".into(),
@@ -530,6 +602,7 @@ mod view_tests {
             ..CupInputs::default()
         });
         cup_view(&CupViewInput {
+            brew: None,
             cup,
             changed_at_ms: changed_at,
             ended,
@@ -612,6 +685,7 @@ mod view_tests {
             ..CupInputs::default()
         });
         input_view = cup_view(&CupViewInput {
+            brew: None,
             cup,
             changed_at_ms: Some(late),
             ended: None,
@@ -763,6 +837,7 @@ mod view_tests {
             ..CupInputs::default()
         });
         let v = cup_view(&CupViewInput {
+            brew: None,
             cup,
             changed_at_ms: None,
             ended: None,

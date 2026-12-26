@@ -75,6 +75,7 @@ impl CremaCore {
         Some(RecipeSaveTarget {
             name: save.name,
             changed: save.changed,
+            copy: save.copy,
         })
     }
 

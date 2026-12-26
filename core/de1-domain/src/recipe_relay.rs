@@ -75,6 +75,9 @@ pub struct RecipeSaveTarget {
     pub name: String,
     /// Save would change it.
     pub changed: bool,
+    /// It is a built-in: Save makes a copy.
+    #[serde(default)]
+    pub copy: bool,
 }
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
@@ -404,6 +407,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         scale_note: soft(v, "scaleNote"),
         brew: soft(v, "brew"),
         brew_note: text(v, "brewNote"),
+        brew_dose: soft(v, "brewDose"),
         current: text(v, "current"),
         steps: v
             .get("steps")?

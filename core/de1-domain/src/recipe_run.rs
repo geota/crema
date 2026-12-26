@@ -49,6 +49,7 @@ use serde_json::{Map, Value};
 use typeshare::typeshare;
 
 use crate::brew::{BrewSample, BrewSeries, StageMark};
+use crate::brew_dose::{BrewDose, brew_dose_view, recipe_brew_step};
 use crate::brew_session::{
     APPROACH_LEAD, BREW_SAMPLE_MIN_INTERVAL, BrewCue, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
 };
@@ -1169,22 +1170,37 @@ impl RecipeRun {
     /// flow E): until its first hand step begins, by a tap or the first pour.
     #[must_use]
     pub fn brew_dose_open(&self) -> bool {
-        self.brew_dose_step().is_some_and(|i| {
-            self.phase == RunPhase::Armed
-                || (self.in_progress()
-                    && self.current < i
-                    && self.steps[i].status == StepStatus::Pending)
-        })
+        self.brew_dose_step().is_some_and(|i| self.step_open(i))
     }
 
-    /// Sets this cup's weighed dose while [`Self::brew_dose_open`]; `None` =
-    /// the recipe's. The targets still to come follow.
-    pub fn set_weighed_dose(&mut self, dose_g: Option<f32>) {
-        if !self.brew_dose_open() {
+    /// Whether the hand brew's dose can still be typed: as
+    /// [`Self::brew_dose_open`], and also behind a Shot step (#1215).
+    #[must_use]
+    pub fn brew_open(&self) -> bool {
+        recipe_brew_step(&self.doc).is_some_and(|i| self.step_open(i))
+    }
+
+    /// Step `i` hasn't begun, on a run that can still reach it.
+    fn step_open(&self, i: usize) -> bool {
+        self.phase == RunPhase::Armed
+            || (self.in_progress()
+                && self.current < i
+                && self.steps[i].status == StepStatus::Pending)
+    }
+
+    /// Where the dose this cup holds came from.
+    #[must_use]
+    pub const fn cup_dose_from(&self) -> CupDoseFrom {
+        self.arm.cup.dose_from
+    }
+
+    /// Sets this cup's dose for the hand brew while [`Self::brew_open`];
+    /// `None` = the recipe's. The targets still to come follow.
+    pub fn set_brew_dose(&mut self, dose: Option<BrewDose>) {
+        if !self.brew_open() {
             return;
         }
-        self.arm.cup.dose_g = dose_g;
-        self.arm.cup.dose_from = dose_g.map_or(CupDoseFrom::Recipe, |_| CupDoseFrom::Scale);
+        BrewDose::put(dose, &mut self.arm.cup);
         self.resolve();
     }
 
@@ -3344,6 +3360,13 @@ impl RecipeRun {
             brew_note: (self.phase == RunPhase::Armed)
                 .then(|| recipe_brew_note(&self.doc, &self.resolved, &self.arm.units))
                 .flatten(),
+            brew_dose: brew_dose_view(
+                &self.doc,
+                &self.resolved,
+                &self.arm.cup,
+                self.brew_open(),
+                &self.arm.units,
+            ),
             current: match self.phase {
                 RunPhase::Armed => steps.get(self.first_runnable()).map(|s| s.id.clone()),
                 RunPhase::Running | RunPhase::Paused => Some(self.step_id(self.current)),
