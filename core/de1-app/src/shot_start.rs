@@ -533,9 +533,14 @@ impl CremaCore {
         }
     }
 
-    /// Why a start can't be accepted now, if so.
+    /// Why a start can't be accepted now, if so. It needs a state from this
+    /// link: one accepted while the DE1 is away would wait for the profile
+    /// and go out on the next link (X82).
     fn start_refusal(&self, profile: &CremaProfile, qc: &CupChanges) -> Option<StartRefusal> {
-        let current = self.last_state.map(|info| info.state);
+        let current = self
+            .last_state
+            .filter(|_| self.link.state_seen)
+            .map(|info| info.state);
         if self.firmware_locks_writes() {
             Some(StartRefusal::FirmwareLocked)
         } else if self.starter.start.is_some() {
@@ -960,7 +965,8 @@ impl CremaCore {
         }
     }
 
-    /// A steam session ended: arm the post-steam purge.
+    /// A steam session was seen ending on the live link: arm the post-steam
+    /// purge.
     pub(crate) fn arm_auto_purge(&mut self, out: &mut CoreOutput) {
         if self.user_session.start_settings.steam_purge
             && !self.read_only
@@ -1823,6 +1829,33 @@ mod tests {
             !state_writes(&core.on_tick(11_500))
                 .contains(&requested_state(MachineState::HotWaterRinse))
         );
+    }
+
+    /// X82: steam that ended while the link was down sends no late flush. The
+    /// reconnect only closes the record. One seen ending on the new link does.
+    #[test]
+    fn steam_that_ended_with_the_link_down_never_purges() {
+        let mut core = connected(false);
+        core.set_start_settings(false, false, true);
+        let _ = report(&mut core, STEAM, 5_000);
+        let _ = core.de1_link_lost();
+        let out = report(&mut core, IDLE, 20_000);
+        assert!(
+            out.events
+                .iter()
+                .any(|e| matches!(e, Event::SteamSessionCompleted { .. })),
+            "the record closes"
+        );
+        assert_eq!(core.starter.purge_at, None);
+        assert!(state_writes(&core.on_tick(22_000)).is_empty());
+
+        let mut core = connected(false);
+        core.set_start_settings(false, false, true);
+        let _ = report(&mut core, STEAM, 5_000);
+        let _ = core.de1_link_lost();
+        let _ = report(&mut core, STEAM, 6_000);
+        let _ = report(&mut core, IDLE, 20_000);
+        assert!(core.starter.purge_at.is_some());
     }
 
     /// AC-F16.3: a read-only mirror never purges.

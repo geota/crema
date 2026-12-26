@@ -782,6 +782,11 @@ impl BookooScale {
         }
     }
 
+    /// The link dropped: the automatic phase may change unheard.
+    pub fn link_lost(&mut self) {
+        self.auto_phase = None;
+    }
+
     /// Fold an Ultra automatic-mode event into the tracked phase.
     pub fn absorb_auto_event(&mut self, event: AutoModeEvent) {
         self.auto_phase = match event {
@@ -2014,6 +2019,11 @@ mod tests {
         ultra.absorb_frame(&auto_event(0));
         ultra = bookoo_with(Some(403), None);
         assert_eq!(ultra.tare_frames(), &[tare], "reconnected");
+        // So does one that keeps what else is known of the scale.
+        ultra.absorb_frame(&auto_event(0));
+        ultra.link_lost();
+        assert_eq!(ultra.tare_frames(), &[tare], "link lost");
+        assert_eq!(ultra.firmware(), Some(BookooFirmware(403)));
         // A Stopped event again is fresh again.
         ultra.absorb_frame(&auto_event(0));
         assert_eq!(ultra.tare_frames().len(), 2);
