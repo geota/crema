@@ -1,6 +1,5 @@
-//! The old guided-brew shell API is a facade over the unified runner. It
-//! emits the same legacy summary for a hand brew, not a second session state
-//! machine. The old shell consumes that summary and logs the brew itself.
+//! The recipe run on this device: its arm, taps, readings and ticks, what it
+//! claims of the machine's flows, and what of it is queued for the history.
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -10,6 +9,8 @@ mod cup_dose;
 pub(crate) use cup_dose::PickedBrew;
 #[cfg(test)]
 mod cup_dose_tests;
+#[cfg(test)]
+mod hand_brew;
 mod origins;
 mod relayed;
 mod rowless_flow;
@@ -35,13 +36,13 @@ pub(crate) use run_slot::RunSlot;
 pub(crate) use shot_prepare::PreparedShot;
 
 use de1_domain::{
-    AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, BrewRecipe, BrewSessionSummary,
-    CaptureAuthority, CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent,
-    CupState, DeviceRole, FlowEnd, IssueTier, LiveBrewSummaryDraft, MachineSession, MigrateCtx,
-    OpenRunProjection, OwnedShot, OwnerRelease, PickLock, PickLockReason, ProfileChoice, RecipeDoc,
-    RecipeEntry, RecipeFacts, RecipeRun, RecipeRunView, ResumeFacts, RunAction, RunActionKind,
-    RunArm, RunEvent, RunHolds, RunNow, RunPhase, RunReading, ShotCaptureContext, ShotDisposition,
-    StepGroup, StepKind, StoredShot, migrate_recipe, new_run_id, validate_recipe,
+    AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority, CaptureCheckpoint,
+    CaptureRevision, ComponentDebitPlan, CupChanges, CupEvent, CupState, DeviceRole, FlowEnd,
+    IssueTier, LiveBrewSummaryDraft, MachineSession, OpenRunProjection, OwnedShot, OwnerRelease,
+    PickLock, PickLockReason, ProfileChoice, RecipeDoc, RecipeFacts, RecipeRun, RecipeRunView,
+    ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow, RunPhase,
+    RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind, StoredShot, new_run_id,
+    validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1658,8 +1659,7 @@ impl CremaCore {
         })
     }
 
-    /// What the recipe currently holds. The compatibility facade still has
-    /// its legacy idle-sleep policy until unified attribution is wired.
+    /// What the recipe currently holds.
     #[must_use]
     pub fn run_holds(&self) -> RunHolds {
         if self.recipe_close_waits() {
@@ -2383,9 +2383,11 @@ impl CremaCore {
         }))
     }
 
-    /// Resume local session state at a possibly new monotonic origin. Accept
-    /// the old cup-only blob as well; an invalid run cannot discard a valid
-    /// cup. Do not synchronize machine settings as a side effect of loading.
+    /// Resume local session state at a possibly new monotonic origin: the
+    /// cup. Accept the old cup-only blob as well. A run in the blob is left
+    /// out: only the first guided brew's ran without the history, and
+    /// nothing can show or end one now. Do not synchronize machine settings
+    /// as a side effect of loading.
     ///
     /// # Errors
     /// A malformed or unsupported session envelope (nothing is changed).
@@ -2423,242 +2425,11 @@ impl CremaCore {
             }
         };
         let now = ms_to_duration(now_mono_ms);
-        let at = RunNow {
-            mono_ms: now_mono_ms,
-            wall_ms: now_wall_ms,
-        };
-        let facts = ResumeFacts {
-            de1_slept: self.last_state.is_some_and(|s| {
-                matches!(
-                    s.state,
-                    de1_protocol::MachineState::Sleep | de1_protocol::MachineState::GoingToSleep
-                )
-            }),
-            close_pending: false,
-        };
         self.seed_session_cup(snapshot.cup);
         self.note_wall_clock(now, now_wall_ms);
         self.clock = self.clock.max(now);
         self.set_recipe_run(None);
-        let mut out = CoreOutput::default();
-        if let Some(saved) = snapshot.run {
-            match RecipeRun::resume(saved, at, facts) {
-                Ok((run, events)) => {
-                    self.set_recipe_run(Some(run));
-                    self.map_legacy_run_events(events, now, &mut out);
-                }
-                Err(message) => out.events.push(Event::DecodeError {
-                    message: format!("session_resume: {message}"),
-                }),
-            }
-        }
-        Ok(out)
-    }
-
-    /// Arm a guided brew session for `recipe_json` (a [`BrewRecipe`]).
-    /// Replaces a previously armed session; a running or paused one is refused
-    /// so a stray double-tap cannot discard its recording. The legacy shell
-    /// still receives only its normal guided-brew events.
-    pub fn brew_session_arm(&mut self, recipe_json: &str, start_on_pour: bool) -> CoreOutput {
-        let mut out = CoreOutput::default();
-        if self.user_session.recipe_attribution
-            || self
-                .user_session
-                .recipe_run
-                .as_ref()
-                .is_some_and(|run| matches!(run.phase(), RunPhase::Running | RunPhase::Paused))
-        {
-            out.events.push(Event::DecodeError {
-                message: "brew_session_arm refused: a session is already running".to_owned(),
-            });
-            return out;
-        }
-        // Decode the exact legacy shape first, including its defaults, then
-        // reuse the shared migration (implicit step, cumulative targets, etc.).
-        let doc = serde_json::from_str::<BrewRecipe>(recipe_json)
-            .map_err(|e| e.to_string())
-            .and_then(|recipe| serde_json::to_value(recipe).map_err(|e| e.to_string()))
-            .and_then(|raw| migrate_recipe(&raw, MigrateCtx::default()).map_err(|e| e.to_string()));
-        match doc {
-            Ok(doc) => {
-                let lag = self
-                    .scale
-                    .codec
-                    .as_ref()
-                    .map_or(Duration::ZERO, |s| s.sensor_lag());
-                let arm = RunArm {
-                    start_on_pour,
-                    sensor_lag_ms: duration_to_ms(lag),
-                    ..RunArm::default()
-                };
-                let run = RecipeRun::arm(doc, arm, new_run_id(), self.recipe_now(self.clock));
-                self.set_recipe_run(Some(run));
-            }
-            Err(e) => out.events.push(Event::DecodeError {
-                message: format!("brew_session_arm: bad recipe JSON: {e}"),
-            }),
-        }
-        out
-    }
-
-    /// Start an armed session's clock now (the Start tap).
-    pub fn brew_session_begin(&mut self, now_ms: u64) -> CoreOutput {
-        self.legacy_run_action(RunActionKind::Start, now_ms, |p| p == RunPhase::Armed)
-    }
-
-    /// Freeze a running session's clock.
-    pub fn brew_session_pause(&mut self, now_ms: u64) -> CoreOutput {
-        self.legacy_run_action(RunActionKind::Pause, now_ms, |p| p == RunPhase::Running)
-    }
-
-    /// Resume a paused session.
-    pub fn brew_session_resume(&mut self, now_ms: u64) -> CoreOutput {
-        self.legacy_run_action(RunActionKind::Resume, now_ms, |p| p == RunPhase::Paused)
-    }
-
-    /// Advance to the next recipe step (the legacy Skip tap).
-    pub fn brew_session_skip(&mut self, now_ms: u64) -> CoreOutput {
-        self.legacy_run_action(RunActionKind::Next, now_ms, |p| p == RunPhase::Running)
-    }
-
-    /// End the session now and emit its summary.
-    pub fn brew_session_finish(&mut self, now_ms: u64) -> CoreOutput {
-        self.legacy_run_action(RunActionKind::End, now_ms, |p| {
-            matches!(p, RunPhase::Running | RunPhase::Paused)
-        })
-    }
-
-    /// Drop the session without a summary (backing out or discarding).
-    pub fn brew_session_cancel(&mut self) -> CoreOutput {
-        if !self.user_session.recipe_attribution {
-            self.set_recipe_run(None);
-        }
-        CoreOutput::default()
-    }
-
-    fn legacy_run_action(
-        &mut self,
-        kind: RunActionKind,
-        now_ms: u64,
-        allowed: impl FnOnce(RunPhase) -> bool,
-    ) -> CoreOutput {
-        let now = ms_to_duration(now_ms);
-        let at = self.recipe_now(now);
-        let mut out = CoreOutput::default();
-        if self.user_session.recipe_attribution {
-            return out;
-        }
-        let Some(run) = self.user_session.recipe_run.as_ref() else {
-            return out;
-        };
-        if !allowed(run.phase()) {
-            return out;
-        }
-        self.clock = self.clock.max(now);
-        let step_id = if kind == RunActionKind::Next {
-            run.current_index()
-                .and_then(|i| run.doc().steps.get(i))
-                .map(|s| s.id.clone())
-        } else {
-            None
-        };
-        let action = RunAction {
-            run_id: run.run_id().to_owned(),
-            step_id,
-            action: kind,
-        };
-        let events = self.change_recipe_run(|run| run.action(&action, at));
-        self.map_legacy_run_events(events.unwrap_or_default(), now, &mut out);
-        out
-    }
-
-    fn map_legacy_run_events(
-        &mut self,
-        events: Vec<RunEvent>,
-        now: Duration,
-        out: &mut CoreOutput,
-    ) {
-        for event in events {
-            match event {
-                RunEvent::Started => {
-                    if let Some(run) = self.user_session.recipe_run.as_ref()
-                        && let Some(brew) = &run.doc().brew
-                    {
-                        out.events.push(Event::BrewSessionStarted {
-                            method: brew.method.clone(),
-                            recipe_name: run.doc().name.clone(),
-                        });
-                    }
-                }
-                RunEvent::StepChanged { index, .. } => {
-                    let at_ms = self.user_session.recipe_run.as_ref().map_or(0, |run| {
-                        u32::try_from(run.elapsed_ms(duration_to_ms(now))).unwrap_or(u32::MAX)
-                    });
-                    out.events.push(Event::BrewStepChanged {
-                        step_index: u32::try_from(index).unwrap_or(u32::MAX),
-                        at_ms,
-                    });
-                }
-                RunEvent::Cue { cue, index, .. } => out.events.push(Event::BrewCueDue {
-                    cue,
-                    step_index: u32::try_from(index).unwrap_or(u32::MAX),
-                }),
-                RunEvent::Closed(closed) => {
-                    self.set_recipe_run(None);
-                    if let RecipeEntry::Doc(doc) = &closed.record.recipe
-                        && let Some(brew) = &doc.brew
-                    {
-                        out.events.push(Event::BrewSessionCompleted {
-                            summary: BrewSessionSummary {
-                                method: brew.method.clone(),
-                                recipe_id: closed.record.recipe_id,
-                                recipe_name: doc.name.clone(),
-                                duration_ms: closed.duration_ms,
-                                final_weight_g: closed.final_weight_g,
-                                series: closed.series,
-                            },
-                        });
-                    }
-                }
-                // The legacy shell logs its summary. New-run ownership/cup
-                // events are applied only by the unified integration.
-                _ => {}
-            }
-        }
-    }
-
-    /// Feed the same smoothed cup-scale reading the shell sees.
-    pub(crate) fn feed_brew_session_weight(
-        &mut self,
-        weight: f32,
-        flow: f32,
-        now: Duration,
-        out: &mut CoreOutput,
-    ) {
-        // This is the compatibility-only path until unified readings and
-        // closes have the same coordinated persistence consumer.
-        if self.user_session.recipe_attribution {
-            return;
-        }
-        let at = self.recipe_now(now);
-        let reading = RunReading {
-            role: DeviceRole::CupScale,
-            weight_g: weight,
-            flow_g_s: Some(flow),
-        };
-        if let Some(events) = self.change_recipe_run(|run| run.reading(&reading, at)) {
-            self.map_legacy_run_events(events, now, out);
-        }
-    }
-
-    pub(crate) fn tick_recipe_run(&mut self, now: Duration, out: &mut CoreOutput) {
-        if self.user_session.recipe_attribution {
-            return;
-        }
-        let at = self.recipe_now(now);
-        if let Some(events) = self.change_recipe_run(|run| run.tick_legacy_brew(at)) {
-            self.map_legacy_run_events(events, now, out);
-        }
+        Ok(CoreOutput::default())
     }
 }
 
@@ -2673,9 +2444,6 @@ mod tests {
         "favourite": false, "createdAt": 0, "updatedAt": 0
     }"#;
 
-    // Exercise real notification/settle/reset paths while the unified arm
-    // and persistence APIs remain unbound. This fixture opts in explicitly;
-    // neither the legacy facade nor any shell can set this mode.
     fn attributed_core(shots: usize) -> CremaCore {
         let mut core = CremaCore::new();
         core.on_notification(crate::Source::De1State, &[2, 0], 0);
@@ -6820,7 +6588,7 @@ mod tests {
         use crate::Source;
         let mut core = CremaCore::new();
         assert_eq!(core.pick_lock(), None);
-        core.brew_session_arm(RECIPE, false);
+        core.arm_hand_brew(RECIPE);
         assert_eq!(
             core.pick_lock(),
             None,
@@ -6828,15 +6596,15 @@ mod tests {
         );
         assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Armed);
         core.set_wall_clock(0, 100_000);
-        core.brew_session_begin(1_000);
+        core.tap_hand_brew(RunActionKind::Start, 1_000);
         assert_eq!(core.pick_lock().unwrap().reason, PickLockReason::Brew);
         assert_eq!(core.recipe_run_view().unwrap().clock.at_ms, 101_000);
-        core.brew_session_pause(2_000);
+        core.tap_hand_brew(RunActionKind::Pause, 2_000);
         assert_eq!(core.pick_lock().unwrap().reason, PickLockReason::Brew);
         let paused = core.recipe_run_view().unwrap().clock;
         assert_eq!(paused.at_ms, 102_000);
         assert_eq!(paused.elapsed_ms, 1_000);
-        core.brew_session_cancel();
+        core.drop_hand_brew();
         assert_eq!(core.pick_lock(), None);
 
         for (state, reason) in [
@@ -6852,36 +6620,31 @@ mod tests {
         }
     }
 
+    /// Only the first guided brew's run was in a blob outside the history.
+    /// The cup beside it is still read; the run, which nothing can show or
+    /// end now, is left out, so it locks no pick and holds nothing.
     #[test]
-    fn session_resume_rebases_paused_run_and_preserves_cup_without_commands() {
+    fn session_resume_keeps_the_cup_beside_an_old_guided_brew() {
         let mut old = CremaCore::new();
         old.set_wall_clock(0, 100_000);
         old.set_cup_dose_reading(18.0, Duration::ZERO, 100_000);
-        old.brew_session_arm(RECIPE, false);
-        old.brew_session_begin(1_000);
-        old.brew_session_pause(4_000);
-        let before = old.user_session.recipe_run.as_ref().unwrap();
-        assert_eq!(before.elapsed_ms(5_000), 3_000);
-        let id = before.run_id().to_owned();
-        let saved = old.session_state_json(5_000, 105_000);
-        let raw: Value = serde_json::from_str(&saved).unwrap();
-        assert!(raw["run"]["run"].get("samples").is_none());
+        old.arm_hand_brew(RECIPE);
+        old.tap_hand_brew(RunActionKind::Start, 1_000);
+        let mut raw: Value = serde_json::from_str(&old.session_state_json(5_000, 105_000)).unwrap();
+        assert_eq!(raw["run"]["run"]["phase"], "running");
+        raw["attributed"] = serde_json::json!(false);
 
         let mut fresh = CremaCore::new();
-        let out = fresh.session_resume(&saved, 0, 115_000).unwrap();
-        assert!(out.commands.is_empty());
+        let out = fresh.session_resume(&raw.to_string(), 0, 115_000).unwrap();
+        assert_eq!(out, CoreOutput::default());
         assert_eq!(fresh.cup(), old.cup());
-        let run = fresh.user_session.recipe_run.as_ref().unwrap();
-        assert_eq!(run.run_id(), id);
-        assert_eq!(run.phase(), RunPhase::Paused);
-        assert_eq!(run.elapsed_ms(0), 3_000);
-        fresh.brew_session_resume(1_000);
-        let run = fresh.user_session.recipe_run.as_ref().unwrap();
-        assert_eq!(run.elapsed_ms(3_000), 5_000);
+        assert!(fresh.recipe_run_view().is_none());
+        assert_eq!(fresh.pick_lock(), None);
+        assert_eq!(fresh.run_holds(), RunHolds::default());
     }
 
     #[test]
-    fn session_resume_accepts_legacy_cup_and_drops_invalid_run_only() {
+    fn session_resume_accepts_the_cup_only_blob_and_an_unreadable_run() {
         let mut old = CremaCore::new();
         old.set_cup_dose_reading(18.0, Duration::ZERO, 100_000);
         let mut fresh = CremaCore::new();
@@ -6893,133 +6656,12 @@ mod tests {
         let mut raw: Value = serde_json::from_str(&old.session_state_json(0, 100_000)).unwrap();
         raw["run"] = serde_json::json!({"v": 99});
         let out = fresh.session_resume(&raw.to_string(), 0, 101_000).unwrap();
-        assert!(out.commands.is_empty());
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::DecodeError { .. }))
-        );
+        assert_eq!(out, CoreOutput::default());
         assert_eq!(fresh.cup(), old.cup());
         assert!(fresh.user_session.recipe_run.as_ref().is_none());
 
         raw["v"] = serde_json::json!(99);
         assert!(fresh.session_resume(&raw.to_string(), 0, 101_000).is_err());
         assert_eq!(fresh.cup(), old.cup());
-    }
-}
-
-#[cfg(test)]
-mod legacy_facade_tests {
-    use super::*;
-    use de1_domain::{BrewSessionEvent, BrewSessionMonitor};
-
-    // An old shell's stored recipe. It exercises target and timer progress,
-    // pauses, the legacy Skip (Next), and an exact summary including the
-    // original display name and all stage marks and samples.
-    const RECIPE: &str = r#"{
-        "id": "recipe:test", "name": " Test Pour ", "method": "pourover",
-        "doseG": 15, "waterG": 250,
-        "steps": [
-            {"kind": "pour", "targetWaterG": 50, "advance": "auto"},
-            {"kind": "wait", "durationS": 30, "advance": "manual"},
-            {"kind": "pour", "targetWaterG": 250, "advance": "auto"}
-        ], "createdAt": 0, "updatedAt": 0
-    }"#;
-
-    #[test]
-    fn legacy_facade_does_not_add_an_inactivity_deadline() {
-        let mut core = CremaCore::new();
-        core.brew_session_arm(RECIPE, false);
-        core.brew_session_begin(1_000);
-        let mut out = CoreOutput::default();
-        core.tick_recipe_run(Duration::from_millis(1_300_000), &mut out);
-        assert_eq!(out, CoreOutput::default());
-        assert!(
-            core.user_session
-                .recipe_run
-                .as_ref()
-                .is_some_and(|run| run.phase() == RunPhase::Running)
-        );
-        assert!(
-            core.brew_session_finish(1_301_000)
-                .events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionCompleted { .. }))
-        );
-    }
-
-    #[test]
-    fn legacy_facade_emits_the_monitors_exact_wire_events() {
-        let recipe: BrewRecipe = serde_json::from_str(RECIPE).unwrap();
-        let mut monitor = BrewSessionMonitor::new(recipe.clone(), false, Duration::ZERO);
-        let mut core = CremaCore::new();
-        assert_eq!(core.brew_session_arm(RECIPE, false), CoreOutput::default());
-
-        let compare = |events: Vec<BrewSessionEvent>, out: CoreOutput, at: Duration| {
-            let expected: Vec<_> = events
-                .into_iter()
-                .map(|event| match event {
-                    BrewSessionEvent::Started => Event::BrewSessionStarted {
-                        method: recipe.method.clone(),
-                        recipe_name: recipe.name.clone(),
-                    },
-                    BrewSessionEvent::StepChanged { step_index } => Event::BrewStepChanged {
-                        step_index: u32::try_from(step_index).unwrap(),
-                        at_ms: u32::try_from(at.as_millis()).unwrap(),
-                    },
-                    BrewSessionEvent::Cue { cue, step_index } => Event::BrewCueDue {
-                        cue,
-                        step_index: u32::try_from(step_index).unwrap(),
-                    },
-                    BrewSessionEvent::Completed(summary) => Event::BrewSessionCompleted { summary },
-                })
-                .collect();
-            assert_eq!(out.events, expected);
-            assert!(out.commands.is_empty());
-        };
-        let now = Duration::from_millis(1_000);
-        compare(
-            monitor.start(now),
-            core.brew_session_begin(1_000),
-            monitor.elapsed(now),
-        );
-        for (ms, weight) in [(2_000, 30.0), (3_000, 49.0), (4_000, 50.0)] {
-            let now = Duration::from_millis(ms);
-            let mut out = CoreOutput::default();
-            core.feed_brew_session_weight(weight, 1.0, now, &mut out);
-            compare(
-                monitor.on_weight(now, weight, Some(1.0)),
-                out,
-                monitor.elapsed(now),
-            );
-        }
-        monitor.pause(Duration::from_millis(5_000));
-        compare(Vec::new(), core.brew_session_pause(5_000), Duration::ZERO);
-        // Legacy had no inactivity timeout, including long pauses.
-        let now = Duration::from_millis(1_300_000);
-        let mut out = CoreOutput::default();
-        core.tick_recipe_run(now, &mut out);
-        compare(monitor.on_tick(now), out, monitor.elapsed(now));
-        monitor.resume(now);
-        compare(
-            Vec::new(),
-            core.brew_session_resume(1_300_000),
-            Duration::ZERO,
-        );
-        let now = Duration::from_millis(1_301_000);
-        compare(
-            monitor.skip(now),
-            core.brew_session_skip(1_301_000),
-            monitor.elapsed(now),
-        );
-        let now = Duration::from_millis(1_302_000);
-        let mut out = CoreOutput::default();
-        core.feed_brew_session_weight(250.0, 1.0, now, &mut out);
-        compare(
-            monitor.on_weight(now, 250.0, Some(1.0)),
-            out,
-            monitor.elapsed(now),
-        );
-        assert_eq!(core.brew_session_finish(1_303_000), CoreOutput::default());
     }
 }

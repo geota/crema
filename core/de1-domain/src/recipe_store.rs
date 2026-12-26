@@ -351,7 +351,7 @@ pub fn migrate_recipe(v: &Value, ctx: MigrateCtx) -> Result<RecipeDoc, DecodeErr
     };
     let steps = if old_steps.is_empty() {
         // The session ran a step-less recipe as one implicit pour to the
-        // water (`BrewSessionMonitor::new`); it is now explicit.
+        // water; it is now explicit.
         vec![RecipeStep {
             id: migrated_step_id(&id, 0),
             label: None,
