@@ -736,7 +736,7 @@ mod tests {
     /// Ack every profile write in `writes` at `at_ms`.
     fn ack(core: &mut CremaCore, writes: &CoreOutput, at_ms: u64) {
         for c in &writes.commands {
-            if let Command::WriteCharacteristic { target, data } = c {
+            if let Command::WriteCharacteristic { target, data, .. } = c {
                 let source = match target {
                     WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                     WriteTarget::De1ProfileFrame => Source::De1FrameAck,

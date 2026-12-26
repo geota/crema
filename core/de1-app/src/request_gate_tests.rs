@@ -23,6 +23,7 @@ fn plain_writes(out: &CoreOutput) -> Vec<u8> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 data,
+                ..
             } => data.first().copied(),
             _ => None,
         })
@@ -269,7 +270,7 @@ fn profile(yield_out: f32) -> CremaProfile {
 /// Ack every profile write in `writes`.
 fn ack(core: &mut CremaCore, writes: &CoreOutput, at_ms: u64) {
     for c in &writes.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,

@@ -24,7 +24,7 @@ fn now(ms: u64) -> RunNow {
     }
 }
 
-fn profile(id: &str) -> CremaProfile {
+pub(in crate::recipe_session) fn profile(id: &str) -> CremaProfile {
     let mut p = de1_domain::blank_profile(&BrewDefaults::default());
     p.id = id.into();
     p.name = id.into();
@@ -66,7 +66,7 @@ fn authority() -> de1_domain::CaptureAuthority {
 
 /// An idle core on a machine that takes app starts, its link settled and
 /// `held` the profile on the DE1.
-fn synced(held: &CremaProfile) -> CremaCore {
+pub(in crate::recipe_session) fn synced(held: &CremaProfile) -> CremaCore {
     let mut core = CremaCore::new_app_start(1);
     let _ = core.on_notification(Source::De1State, &[2, 0], 0);
     let sweep = core.connect_sweep(&ConnectSweepSettings::default(), 10);
@@ -89,6 +89,7 @@ fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) 
         if let Command::WriteCharacteristic {
             target: WriteTarget::De1ShotSettingsWhenIdle,
             data,
+            ..
         } = c
         {
             times.push(data[2]);
@@ -102,7 +103,7 @@ fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) 
 
 fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) {
     for c in &out.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
@@ -124,7 +125,11 @@ fn profiles(steps: &Value, latte: &CremaProfile) -> BTreeMap<String, CremaProfil
         .collect()
 }
 
-fn arm_local(core: &mut CremaCore, steps: Value, latte: &CremaProfile) {
+pub(in crate::recipe_session) fn arm_local(
+    core: &mut CremaCore,
+    steps: Value,
+    latte: &CremaProfile,
+) {
     let at = now(crate::duration_to_ms(core.clock) + 1);
     core.recipe_attributed_arm_with_profiles(
         doc(steps.clone()),
@@ -153,7 +158,7 @@ fn arm_headless(core: &mut CremaCore, steps: Value, latte: &CremaProfile) {
     .expect("armed");
 }
 
-fn run_id(core: &CremaCore) -> String {
+pub(in crate::recipe_session) fn run_id(core: &CremaCore) -> String {
     core.user_session
         .recipe_run
         .as_ref()
@@ -555,7 +560,7 @@ fn a_held_start_does_not_outlive_a_skip_and_a_back() {
 }
 
 /// The run's step `step` takes `action`, as a tap on the runner.
-fn act(
+pub(in crate::recipe_session) fn act(
     core: &mut CremaCore,
     action: RunActionKind,
     step: Option<&str>,
@@ -1017,7 +1022,7 @@ fn a_start_that_cant_go_sends_nothing() {
 fn ack_out(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) -> Vec<CoreOutput> {
     let mut outs = Vec::new();
     for c in &out.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
@@ -1126,7 +1131,7 @@ fn a_runner_start_requires_the_scale_for_the_steps_target() {
 }
 
 /// A Shot step counted for the run, standing in for its telemetry.
-fn shot_done(core: &mut CremaCore, at: u64) {
+pub(in crate::recipe_session) fn shot_done(core: &mut CremaCore, at: u64) {
     let run = core.user_session.recipe_run.for_test().as_mut().unwrap();
     let (claim, _) = run.flow_started(de1_domain::MachineSession::Shot, now(at));
     assert!(claim.is_some());

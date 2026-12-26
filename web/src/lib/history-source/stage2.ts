@@ -31,8 +31,7 @@ const SETTLE_WAIT_MS = 30_000;
 /** Switches the seam when this tab is on stage 2; resolves to whether it did. */
 export async function useStage2Seam(): Promise<boolean> {
 	const booted = await bootHistoryDb();
-	if (!booted || booted.choice.stage !== 2 || !booted.client) return false;
-	const { client } = booted;
+	if (!booted || booted.choice.stage !== 2) return false;
 	const locks = typeof navigator !== 'undefined' ? (navigator.locks as unknown as LockManagerLike | undefined) : undefined;
 	const sourceOf = (c: HistoryDbClient) => new SqliteSource({
 		db: clientPort(c),
@@ -40,9 +39,12 @@ export async function useStage2Seam(): Promise<boolean> {
 		summarize,
 		apartFromRestores: apartFromRestores(locks)
 	});
+	onHistoryDbMoved((c) => setHistorySource(sourceOf(c)));
+	const { client } = booted;
+	// Which file it is may be found later (#1343).
+	if (!client) return false;
 	const source = sourceOf(client);
 	setHistorySource(source);
-	onHistoryDbMoved((c) => setHistorySource(sourceOf(c)));
 	// The holds a closed tab's walk left: released once the owner answers.
 	const ok = await new Promise<boolean>((resolve) => {
 		if (client.status.health === 'ok') return resolve(true);

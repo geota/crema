@@ -313,7 +313,7 @@
 			{#if history.health === 'legacy'}
 				<StButton label="Try again" onClick={tryMoveAgain} />
 			{:else if history.health === 'unavailable'}
-				<StButton label="Try again" onClick={() => void history.retryOpen()} />
+				<StButton label="Try again" onClick={() => void history.tryAgain()} />
 			{/if}
 		{/snippet}
 	</StRow>

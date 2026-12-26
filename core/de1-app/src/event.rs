@@ -206,15 +206,6 @@ pub enum Event {
         /// The cap, minutes ([`de1_domain::idle_sleep::UNATTENDED_SLEEP_CAP_MIN`]).
         cap_min: u32,
     },
-    /// This output's requested-state write is a wake or sleep prepared for
-    /// admission at transport entry: it goes out only if
-    /// [`CremaCore::accept_power`](crate::CremaCore::accept_power)`(token)`
-    /// accepts it there, just before the write (only for a shell that turned
-    /// on [`CremaCore::set_power_transport_admission`](crate::CremaCore::set_power_transport_admission)).
-    PowerAdmission {
-        /// The preparation's token.
-        token: String,
-    },
     /// A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
     /// ran out with the DE1 still not awake. Show `message`; a hub tells its
     /// remotes too, one of which may have asked.
@@ -1458,6 +1449,15 @@ pub enum Command {
         target: WriteTarget,
         /// The bytes to write.
         data: Vec<u8>,
+        /// Set on a requested-state write the core only prepared (a wake, a
+        /// sleep, the water after a shot): this write, and no other of its
+        /// output, goes out only if
+        /// [`CremaCore::accept_request`](crate::CremaCore::accept_request)
+        /// accepts this token just before it, and is never sent twice (only
+        /// for a shell that turned on
+        /// [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        admission: Option<String>,
     },
     /// Write `data` to the connected scale's command characteristic.
     WriteScale {
@@ -1538,6 +1538,7 @@ impl CoreOutput {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
+                    ..
                 } => data.first().copied(),
                 Command::Stop => Some(de1_protocol::requested_state(
                     de1_protocol::MachineState::Idle,
@@ -1545,6 +1546,14 @@ impl CoreOutput {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The token this output's prepared write names (tests only).
+    pub(crate) fn admission(&self) -> Option<String> {
+        self.commands.iter().find_map(|c| match c {
+            Command::WriteCharacteristic { admission, .. } => admission.clone(),
+            _ => None,
+        })
     }
 
     /// The `upload_id` of the upload this output started (tests only).

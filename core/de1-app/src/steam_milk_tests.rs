@@ -152,6 +152,7 @@ fn idle_only(out: &CoreOutput) -> Vec<Vec<u8>> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettingsWhenIdle,
                 data,
+                ..
             } => Some(data.clone()),
             _ => None,
         })
@@ -166,6 +167,7 @@ fn packets(out: &CoreOutput) -> Vec<ShotSettings> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                 data,
+                ..
             } => ShotSettings::decode(data).ok(),
             _ => None,
         })
@@ -180,6 +182,7 @@ fn plain_timeouts(out: &CoreOutput) -> Vec<f32> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettings,
                 data,
+                ..
             } => ShotSettings::decode(data).ok().map(|p| p.steam_timeout_s),
             _ => None,
         })

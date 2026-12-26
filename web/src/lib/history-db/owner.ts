@@ -58,6 +58,7 @@ import { CHANGES_CHANNEL, OWNER_LOCK, RPC_CHANNEL, TAB_LOCK_PREFIX } from './nam
 import type { IndexSyncLike, P3Source, SyncDeps } from './index-sync.js';
 import { runFlip, type FlipArgs, type FlipCapture, type FlipOutcome } from './flip.js';
 import { lateRows, type LateImport } from './late.js';
+import { idOf } from './pending.js';
 import { RECIPE_CAPTURE_LOCK, recipeBacklog, recipeCommitRows } from './recipe-capture.js';
 import { dbFileName, generationOf } from './marker.js';
 import { isNewer, publishHistory, readRecords, sameHistory, type HistoryId, type Records, type RecordWriter } from './authority.js';
@@ -267,6 +268,8 @@ class Owner {
 				if (this.#phase === 'owner' && !this.#releasing && this.#health === 'ok') this.#sync?.resume();
 				if (this.#phase === 'owner' && !this.#releasing && this.#health !== 'ok') {
 					this.#enqueue(async () => {
+						// Asked twice: an earlier one opened it (#1343).
+						if (this.#health === 'ok') return;
 						await this.#open();
 						// Letting go meanwhile: no `ready` just before `gone`.
 						if (this.#superseded) this.#stepAside();
@@ -1133,6 +1136,7 @@ class Owner {
 	 * - **A later edition** (`rev`, #1343), edited while it waited, goes over the
 	 *   row of an earlier one, once, under a seq of its own; its bag then takes
 	 *   only the difference.
+	 * - **A deletion** (`gone`, #1343) deletes the row, whichever edition landed.
 	 * - **An entry that takes from a bag** (X70) waits while the library and
 	 *   this file haven't agreed on the bags; the others go on.
 	 */
@@ -1171,8 +1175,19 @@ class Owner {
 		for (const e of entries) {
 			let id: string;
 			try {
-				id = e.debit ? e.debit.shotId : String(JSON.parse(e.row!).id);
+				id = idOf(e);
 			} catch {
+				continue;
+			}
+			if (e.gone) {
+				// The coffee first: once the shot is deleted, the store takes none for it.
+				if (e.debit) {
+					this.#seen.add(`debit:${id}`);
+					if ((await put(id, `debit:${id}`, 1, { kind: 'addDebit', ...e.debit })) === 'notReady') continue;
+				}
+				const own = `gone:${id}:${e.gone.at}`;
+				this.#seen.add(own);
+				await put(id, own, 1, { kind: 'delete', ids: [id] });
 				continue;
 			}
 			const write: Write = e.debit ? { kind: 'addDebit', ...e.debit } : { kind: 'upsert', rows: [{ rowJson: e.row! }] };

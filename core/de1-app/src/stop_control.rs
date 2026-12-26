@@ -18,7 +18,7 @@ use de1_domain::stop::{
     FLOW_PROOF_ML_S, FLOW_PROOF_SAMPLES, STOP_ALERT_AFTER, STOP_RETRY_CAP, StopCause, StopState,
     stop_retry_interval,
 };
-use de1_domain::{AutoStop, HOT_WATER_STOP_ON_SCALE_ML, StopConfig, StopReason, StopTargets};
+use de1_domain::{AutoStop, StopConfig, StopReason, StopTargets};
 use de1_protocol::{MachineState, StateInfo};
 
 use crate::machine_requests::Initiator;
@@ -173,8 +173,9 @@ impl CremaCore {
     /// - Hot water (`DESIGN.md` §3.5): weight under a trusted scale, the
     ///   estimate once the scale is lost after flow reached the cup, and the
     ///   volume leg when weight isn't trusted and there's no `last` to
-    ///   estimate from, but only behind the 250 ml packet: if the packet holds
-    ///   `V`, the DE1 owns the stop and an app leg would race it.
+    ///   estimate from, but only behind a backstop packet
+    ///   ([`packet_is_backstop`](Self::packet_is_backstop)): if the packet
+    ///   holds `V`, the DE1 owns the stop and an app leg would race it.
     fn leg_targets(&self, legs: StopLegs) -> (StopTargets, Option<EstimatedLeg>) {
         match legs {
             StopLegs::Espresso => {
@@ -190,10 +191,7 @@ impl CremaCore {
                     }
                     _ => None,
                 };
-                let packet_is_backstop = self
-                    .steam_hotwater_settings
-                    .as_ref()
-                    .is_some_and(|p| p.hot_water_volume_ml >= HOT_WATER_STOP_ON_SCALE_ML - 0.5);
+                let packet_is_backstop = self.packet_is_backstop();
                 let targets = StopTargets {
                     weight,
                     volume: v_ml

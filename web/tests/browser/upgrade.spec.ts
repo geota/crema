@@ -490,9 +490,9 @@ test('0.10.0, the tab killed mid-migration and mid-flip, then relaunched: every 
 });
 
 /**
- * A lost history on a launch: the recipe app can't start, and the screen that
- * says so offers the ways back (#1343). Each one has to work from there, its
- * question included, and Crema has to start on the history it made.
+ * A lost history on a launch: Crema starts without recipes, and its banner
+ * offers the ways back (#1343). Each one has to work from there, its question
+ * included, and the next start has to be on the history it made.
  */
 /** `n` shots on `history.db`, then its pool gone while the marker still says it is the history. */
 async function loseHistory(ctx: BrowserContext, site: Site, n: number, before?: (app: Page) => Promise<void>): Promise<Legacy> {
@@ -514,37 +514,38 @@ async function loseHistory(ctx: BrowserContext, site: Site, n: number, before?: 
 	return l;
 }
 
-/** The app opened on the lost history: the failed start, with the ways back. */
+/** The app opened on the lost history: it runs, with the ways back. */
 async function openLost(ctx: BrowserContext, site: Site): Promise<Page> {
 	const page = await ctx.newPage();
 	await page.goto(site.url);
 	await expect(page.getByText('storage is missing from this browser')).toBeVisible({ timeout: 60_000 });
-	await expect(page.locator('.clf-shell')).toBeVisible();
+	await expect(page.locator('.shell-content')).toBeVisible();
+	await expect(page.locator('.clf-shell')).toHaveCount(0);
 	return page;
 }
 
-/** Crema runs: its screens are there and the failed start isn't. */
-async function expectStarted(page: Page): Promise<void> {
+/** The history is there again, and Crema still runs. */
+async function expectBack(page: Page): Promise<void> {
 	await expect(page.locator('.shell-content')).toBeVisible({ timeout: 60_000 });
 	await expect(page.locator('.clf-shell')).toHaveCount(0);
 	await expect(page.getByText('storage is missing from this browser')).toHaveCount(0);
 }
 
-test('a lost history, Start empty from the failed start: asked first, then Crema starts with no shots', async ({ context }) => {
+test('a lost history, Start empty: asked first, then it is empty and Crema goes on', async ({ context }) => {
 	test.setTimeout(180_000);
 	const site = await serve();
 	try {
 		await loseHistory(context, site, 20);
 		const page = await openLost(context, site);
 		await page.getByRole('button', { name: 'Start empty' }).click();
-		const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'));
+		const dialog = page.getByRole('dialog', { name: 'Start an empty history?' });
 		await expect(dialog).toBeVisible({ timeout: 5_000 });
 		await dialog.getByRole('button', { name: 'Cancel' }).click();
 		await expect(dialog).toHaveCount(0);
-		await expect(page.locator('.clf-shell'), 'nothing chosen yet').toBeVisible();
+		await expect(page.getByText('storage is missing from this browser'), 'nothing chosen yet').toBeVisible();
 		await page.getByRole('button', { name: 'Start empty' }).click();
 		await dialog.getByRole('button', { name: 'Start empty' }).click();
-		await expectStarted(page);
+		await expectBack(page);
 		await page.close();
 		expect((await readTruth(context, site, 2)).count).toBe(0);
 	} finally {
@@ -582,9 +583,15 @@ test('a lost history, and a shot that waited since an earlier page: it goes into
 		await blank.close();
 		const page = await openLost(context, site);
 		await expect(page.getByText('only in this tab'), 'it is kept outside this tab').toHaveCount(0);
+		// History lists it, and opens it, while the rest is away.
+		await page.goto(`${site.url}/history?shot=waited`);
+		await expect(page.getByTestId('history-waiting')).toBeVisible({ timeout: 30_000 });
+		await expect(page.locator('main .hi-loading')).toHaveCount(0);
 		await page.getByRole('button', { name: 'Start empty' }).click();
-		await page.getByRole('dialog').or(page.getByRole('alertdialog')).getByRole('button', { name: 'Start empty' }).click();
-		await expectStarted(page);
+		await page.getByRole('dialog', { name: 'Start an empty history?' }).getByRole('button', { name: 'Start empty' }).click();
+		await expectBack(page);
+		// Its entry goes only once history.db has it.
+		await expect.poll(() => page.evaluate(() => localStorage.getItem('crema.history.sqlite.pending.waited')), { timeout: 30_000 }).toBeNull();
 		await page.close();
 		const truth = await readTruth(context, site, 2);
 		expect(Object.keys(truth.rows)).toEqual(['waited']);
@@ -594,7 +601,7 @@ test('a lost history, and a shot that waited since an earlier page: it goes into
 	}
 });
 
-test('a lost history, Restore a backup from the failed start: Crema starts on Settings, and the backup brings the shots back', async ({ context }, testInfo) => {
+test('a lost history, Restore a backup: Settings opens, and the backup brings the shots back', async ({ context }, testInfo) => {
 	test.setTimeout(240_000);
 	const site = await serve();
 	try {
@@ -609,10 +616,10 @@ test('a lost history, Restore a backup from the failed start: Crema starts on Se
 		});
 		const page = await openLost(context, site);
 		await page.getByRole('button', { name: 'Restore a backup' }).click();
-		const dialog = page.getByRole('dialog').or(page.getByRole('alertdialog'));
+		const dialog = page.getByRole('dialog', { name: 'Restore a backup?' });
 		await expect(dialog).toBeVisible({ timeout: 5_000 });
 		await dialog.getByRole('button', { name: 'Continue' }).click();
-		await expectStarted(page);
+		await expectBack(page);
 		await expect(page).toHaveURL(/\/settings#sharing$/);
 		const [chooser] = await Promise.all([
 			page.waitForEvent('filechooser'),

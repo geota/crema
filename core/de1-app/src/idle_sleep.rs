@@ -242,6 +242,7 @@ mod tests {
                 matches!(c, Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
+                    ..
                 } if data == &vec![MachineState::Sleep as u8])
             })
             .count()
@@ -254,6 +255,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrWrite,
                     data,
+                    ..
                 } => {
                     let addr = u32::from_be_bytes([0, data[1], data[2], data[3]]);
                     let value = u32::from_le_bytes([data[4], data[5], data[6], data[7]]);
