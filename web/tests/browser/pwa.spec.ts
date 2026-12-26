@@ -361,3 +361,104 @@ test('the service worker counts the open windows for the history flip (#310 M2)'
 		await site.close();
 	}
 });
+
+/** A page of the site that isn't Crema: it only touches the private files. */
+const outside = (site: Site) => `${site.url}/${fs.readdirSync(site.root).find((f) => f.endsWith('.png'))}`;
+
+/** Crema on its history database, closed: the second start moves to it. */
+async function onHistoryDb(page: Page, site: Site): Promise<void> {
+	test.skip(test.info().project.name !== 'chromium', 'the history database on OPFS, in Chrome');
+	await page.goto(site.url);
+	await expectShell(page);
+	await waitForController(page);
+	await expect
+		.poll(
+			async () => {
+				await page.reload();
+				await expectShell(page);
+				return page.evaluate(() => localStorage.getItem('crema.history.sqlite') ?? '');
+			},
+			{ timeout: 40_000, intervals: [2_000] }
+		)
+		.toContain('"done"');
+	await expect(page.locator('main.shell-content')).toBeVisible();
+}
+
+test('a history file that is held: Crema starts without recipes, and the history opens by itself once it is free (#1343)', async ({ context, page }) => {
+	const site = await serveCopy();
+	try {
+		await onHistoryDb(page, site);
+		await page.goto(`${site.url}/profiles`);
+		await expect(page.locator('#recipes')).toBeVisible();
+		await expect(page.getByTestId('recipes-need-history'), 'recipes run').toHaveCount(0);
+
+		await page.goto(outside(site));
+		const holder = await context.newPage();
+		await holder.goto(outside(site));
+		const held = await holder.evaluate(async () => {
+			const code = `const all = [];
+				const take = async (dir) => { for await (const h of dir.values()) {
+					if (h.kind === 'directory') await take(h);
+					else all.push(await h.createSyncAccessHandle());
+				} };
+				onmessage = async () => {
+					for (let i = 0; ; i++) {
+						try { await take(await (await navigator.storage.getDirectory()).getDirectoryHandle('.crema-history-db')); break; }
+						catch (e) { for (const h of all.splice(0)) h.close(); if (i > 50) throw e; await new Promise((r) => setTimeout(r, 200)); }
+					}
+					postMessage(all.length);
+				};`;
+			const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+			(window as unknown as { holder: Worker }).holder = worker;
+			return new Promise<number>((resolve, reject) => {
+				worker.onmessage = (e) => resolve(e.data as number);
+				worker.onerror = (e) => reject(new Error(e.message));
+				worker.postMessage(null);
+			});
+		});
+		expect(held).toBeGreaterThan(0);
+
+		await page.goto(`${site.url}/profiles`);
+		await expectShell(page);
+		await expect(page.getByTestId('recipes-need-history')).toHaveText('Recipes can’t run until your shot history opens.');
+		await expect(page.getByText('can’t be opened right now')).toBeVisible({ timeout: 40_000 });
+		await holder.evaluate(() => (window as unknown as { holder: Worker }).holder.terminate());
+		await expect(page.getByTestId('recipes-need-history')).toHaveText('Your shot history is open again. Reload Crema to run recipes.', { timeout: 60_000 });
+		await expect(page.getByText('can’t be opened right now')).toHaveCount(0);
+		await page.reload();
+		await expectShell(page);
+		await expect(page.getByTestId('recipes-need-history'), 'recipes run again').toHaveCount(0);
+	} finally {
+		await site.close();
+	}
+});
+
+test('a damaged history pool: Crema starts, and says why recipes can’t run (#1343)', async ({ page }) => {
+	const site = await serveCopy();
+	try {
+		await onHistoryDb(page, site);
+		await page.goto(outside(site));
+		await page.evaluate(async () => {
+			// A slot whose name isn't NUL-terminated: the pool refuses to open.
+			const code = `onmessage = async () => {
+				const pool = await (await navigator.storage.getDirectory()).getDirectoryHandle('.crema-history-db');
+				const slots = await pool.getDirectoryHandle('.opaque');
+				const h = await (await slots.getFileHandle('PLANTEDBADSLOT', { create: true })).createSyncAccessHandle();
+				h.write(new Uint8Array(8192).fill(0x41), { at: 0 }); h.flush(); h.close();
+				postMessage('planted');
+			};`;
+			const worker = new Worker(URL.createObjectURL(new Blob([code], { type: 'text/javascript' })));
+			await new Promise((resolve, reject) => {
+				worker.onmessage = resolve;
+				worker.onerror = (e) => reject(new Error(e.message));
+				worker.postMessage(null);
+			});
+		});
+		await page.goto(`${site.url}/profiles`);
+		await expectShell(page);
+		await expect(page.getByTestId('recipes-need-history')).toHaveText('Recipes can’t run until your shot history opens.');
+		await expect(page.getByText('can’t be opened right now')).toBeVisible({ timeout: 30_000 });
+	} finally {
+		await site.close();
+	}
+});

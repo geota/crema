@@ -1,8 +1,8 @@
 /**
  * PR 1c: the layout decides the boot before it takes any writer admission.
  * The real `+layout.ts` on a stage-2 history takes none, so the recipe app's
- * exclusive lock is available; an ordinary page holds it for life; a
- * predicted recipe boot that falls back to the facade takes it late.
+ * exclusive lock is available; an ordinary page is admitted at load and holds
+ * no lock; a predicted recipe boot that starts without recipes is admitted late.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -18,6 +18,7 @@ import { RunActionKind } from '#lib/core/crema-core.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { blankBean } from '#lib/bean/model.js';
+import { HISTORY_WAIT_MS } from './app-boot.svelte.js';
 import { APP_OWNER_LOCK, decideBootAdmission } from './boot-admission.js';
 import { countRecipeBusy, drive, explicitTicks, journalFile, plantJournal } from './local-recipe-kit.js';
 
@@ -25,6 +26,7 @@ const { bootHistoryDb, doneRecord } = vi.hoisted(() => ({ bootHistoryDb: vi.fn()
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),
 	bootHistoryDb,
+	searchHistoryAgain: () => bootHistoryDb(),
 	stagedBootActive: () => true
 }));
 // The OPFS done-record the page reads: none unless a test plants one.
@@ -73,6 +75,14 @@ describe('the boot admission decision', () => {
 	});
 	it('is the recipe boot when only a published name says so', async () => {
 		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => null, ['.crema-history-at-0-1']), staged: true, enabled: true })).toBe('recipes');
+	});
+	it('is the recipe boot when the search takes too long: the history may be there', async () => {
+		const { resetAppBootForTest } = await import('./app-boot.svelte.js');
+		resetAppBootForTest();
+		const slow = decideBootAdmission({ storage: storage(null), records: record(() => new Promise(() => {})), staged: true, enabled: true });
+		await vi.advanceTimersByTimeAsync(HISTORY_WAIT_MS);
+		expect(await slow).toBe('recipes');
+		resetAppBootForTest();
 	});
 	/** #1059: the history boot finds stage 2 from the done-record when the
 	 * marker is missing, or scans for the file when the record doesn't
@@ -202,9 +212,8 @@ test('a cold load of the Brew screen on the recipe boot reads the stores only on
 	}
 });
 
-/** #1063 review 2.1: a recipe boot that fails over a lost history still
- * shows the history's recovery choices, not only Reload. */
-test('a failed recipe boot over a lost history shows the recovery choices', { timeout: 60_000 }, async () => {
+/** #1343: over a lost history Crema starts, with the recovery choices. */
+test('over a lost history Crema starts without recipes and shows the recovery choices', { timeout: 60_000 }, async () => {
 	const page = await stage2Page(DONE);
 	await preloadBoot();
 	const { mount, unmount, flushSync, createRawSnippet } = await import('svelte');
@@ -215,17 +224,17 @@ test('a failed recipe boot over a lost history shows the recovery choices', { ti
 	const children = createRawSnippet(() => ({ render: () => '<div class="route"></div>' }));
 	const target = document.body.appendChild(document.createElement('div'));
 	let shell: ReturnType<typeof mount> | null = null;
-	// An older facade tab's admission: the recipe boot's first lease fails.
-	const facade = holdLock(page, 'facade-tab', 'shared');
+	const other = holdLock(page, 'other-writer', 'shared');
 	try {
 		const data = await page.layout();
 		shell = mount(Layout, { target, props: { data, children } as never });
-		await until(() => { flushSync(); return target.querySelector('.clf-detail') !== null; }, 10_000);
-		expect(target.querySelector('.route'), 'no screen').toBeNull();
+		await until(() => { flushSync(); return target.querySelector('.route') !== null; }, 10_000);
+		expect(target.querySelector('.route'), 'the screens').not.toBeNull();
+		expect(target.querySelector('.clf-detail'), 'no failed start').toBeNull();
 		const buttons = [...target.querySelectorAll('button')].map((b) => b.textContent?.trim());
 		expect(buttons, 'the lost history\'s recovery choices').toContain('Start empty');
 	} finally {
-		facade();
+		other();
 		lost.mockRestore();
 		if (shell) unmount(shell);
 		target.remove();
@@ -260,7 +269,7 @@ test('with the recipe boot switched off, a stage-2 page boots the facade as befo
 		const { RECIPE_BOOT_ENABLED, chooseAppBoot } = await import('./app-boot.svelte.js');
 		expect(RECIPE_BOOT_ENABLED).toBe(false);
 		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
-		expect(page.shared(), 'ordinary admission at load').toBe(true);
+		expect(page.shared(), 'admitted with no lock').toBe(false);
 		expect(page.owns(), 'one tab on this boot too (#1334)').toBe(true);
 		expect(chooseAppBoot({ client: page.tab.client, choice: { stage: 2 } })).toBe('facade');
 		const { getBeanStore } = await import('#lib/bean/index.js');
@@ -436,24 +445,79 @@ test('a change held only in memory fences the history owner, a restore and a rel
 	} finally { await page.close(); }
 });
 
-/** #1334: the app is this tab's for the page's life. A recipe boot that
- * failed (here an older build's tab still holds its admission) shows the
- * history's recovery, which writes, so no other tab may start meanwhile. */
-test('a tab keeps the app when its boot fails and when the app is torn down', async () => {
+/** #1334: the app is this tab's for the page's life. #1343: a writer that
+ * doesn't let go leaves the page without recipes, never without Crema. */
+test('a tab keeps the app when recipes don’t open and when the app is torn down', async () => {
 	const page = await stage2Page(DONE);
 	await preloadBoot();
 	try {
 		expect((await page.layout()).elsewhere).toBe(false);
 		expect(page.owns()).toBe(true);
 		const { createBootedApp } = await import('./app-boot.svelte.js');
-		const facade = holdLock(page, 'facade-tab', 'shared');
-		await expect(drive(createBootedApp(null))).rejects.toThrow('Another local writer');
-		expect(page.owns(), 'after a failed boot').toBe(true);
-		facade();
-		const app = await drive(createBootedApp(null));
-		app.dispose();
-		await drive(app.recipeStopped);
+		const { appBoot } = await import('./app-boot.svelte.js');
+		const other = holdLock(page, 'other-writer', 'shared');
+		const without = await drive(createBootedApp(null, undefined, true));
+		expect(appBoot.kind).toBe('facade');
+		expect(page.owns(), 'without recipes').toBe(true);
+		const { historyOpening } = await import('#lib/history/opening.svelte.js');
+		expect(historyOpening().phase).toBe('closed');
+		other();
+		await until(() => historyOpening().phase === 'open', 20_000);
+		expect(historyOpening().phase, 'opened late, by itself').toBe('open');
+		expect(appBoot.kind, 'the same app').toBe('facade');
+		without.dispose();
 		expect(page.owns(), 'after a teardown').toBe(true);
+	} finally { await page.close(); }
+});
+
+/** #1343: the one wait covers the recipes' own start, which reads two things
+ * more. Late, the page has one app, without recipes, and nothing of theirs is held. */
+test('a recipe route that isn’t read in time leaves one app, without recipes, whose shots are saved', async () => {
+	const page = await stage2Page(DONE);
+	await preloadBoot();
+	try {
+		await page.layout();
+		const { createBootedApp, appBoot } = await import('./app-boot.svelte.js');
+		const { historyOpening } = await import('#lib/history/opening.svelte.js');
+		const once = page.tab.client.once.bind(page.tab.client);
+		const asked: OnceName[] = [];
+		vi.spyOn(page.tab.client, 'once').mockImplementation(((name: OnceName, arg?: unknown) => {
+			asked.push(name);
+			return name === 'recipeCaptureCheckpoint' ? new Promise(() => {}) : once(name, arg);
+		}) as typeof once);
+		const from = performance.now();
+		const app = await drive(createBootedApp(null, undefined, true));
+		try {
+			expect(performance.now() - from).toBeLessThan(HISTORY_WAIT_MS + 1_000);
+			expect(appBoot.kind).toBe('facade');
+			expect(asked.filter((name) => name === 'reconcileBags'), 'the recovery isn’t done twice').toHaveLength(1);
+			expect(historyOpening().phase).toBe('open');
+			expect(await drive(page.tab.client.capture(row('shot:ordinary', 3)))).toBe('written');
+		} finally { app.dispose(); }
+	} finally { await page.close(); }
+});
+
+/** #1343: the recipe app holds the writer lock, so its page opens the
+ * history again without a second recipe writer. */
+test('a history that closes under the recipe app opens again by itself', async () => {
+	const page = await stage2Page(DONE);
+	await preloadBoot();
+	try {
+		await page.layout();
+		const { createBootedApp, appBoot, bootedRecipeApp } = await import('./app-boot.svelte.js');
+		const { getHistoryStore } = await import('#lib/history/store.svelte.js');
+		const app = await drive(createBootedApp(null, undefined, true));
+		try {
+			expect(appBoot.kind).toBe('recipes');
+			const recipe = (bootedRecipeApp() as unknown as { localRecipe: RecipeCaptureCoordinator }).localRecipe;
+			await until(() => recipe.holdingIdle);
+			(getHistoryStore() as unknown as { block(h: 'unavailable', e: string): void }).block('unavailable', 'no answer');
+			expect(getHistoryStore().health).toBe('unavailable');
+			await until(() => getHistoryStore().health === 'ok', 20_000);
+			expect(getHistoryStore().health).toBe('ok');
+			expect(recipe.holdingIdle, 'still the one recipe writer').toBe(true);
+			expect(await drive(app.armLocalRecipe(RECIPE, {}, {}))).toBeNull();
+		} finally { app.dispose(); }
 	} finally { await page.close(); }
 });
 
@@ -469,8 +533,8 @@ test.each([
 	await preloadBoot();
 	const leave = page.otherOwner();
 	try {
-		const recovery = await import('#lib/history/recipe-boot.js');
-		const recover = vi.spyOn(recovery, 'recoverRecipeCaptureAtBoot');
+		const { HistoryOpening } = await import('#lib/history/opening.svelte.js');
+		const recover = vi.spyOn(HistoryOpening.prototype, 'try');
 		const sync = JSON.stringify({ username: 'placeholder-user', password: 'placeholder-secret' });
 		localStorage.setItem('crema.beans.sync.v1', sync);
 		expect(await page.layout()).toMatchObject({ coreError: null, elsewhere: true });
@@ -555,9 +619,9 @@ test('a browser with no Web Locks boots', async () => {
 	expect(await takeAppOwner()).toBe(true);
 });
 
-/** #1323: a refused change found at an ordinary page's boot is said there too. */
+/** #1323: a refused change found as the history opens is said. */
 test('a recovery tells the person what history refused', async () => {
-	const page = await stage2Page(null);
+	const page = await stage2Page(DONE);
 	await preloadBoot();
 	await drive(plantJournal({ tab: 'recipe:example', seq: 1, atMs: 1, capture: { checkpoint: { stamp: { lineage: 'example' } } } } as never));
 	try {
@@ -566,8 +630,8 @@ test('a recovery tells the person what history refused', async () => {
 			this.onRefused('Example line');
 			return 1;
 		});
-		const { recoverRecipeCaptureAtBoot } = await import('#lib/history/recipe-boot.js');
-		expect(await drive(recoverRecipeCaptureAtBoot())).toBe(1);
+		const { historyOpening } = await import('#lib/history/opening.svelte.js');
+		await drive(historyOpening().try());
 		const { getToasts } = await import('#lib/components/shared/toast.svelte.js');
 		expect(getToasts().map((t) => t.message)).toEqual(['Example line']);
 	} finally {
@@ -575,13 +639,13 @@ test('a recovery tells the person what history refused', async () => {
 	}
 });
 
-test('an ordinary layout holds admission for the page\'s life, so the recipe lease is never available', async () => {
+test('an ordinary layout is admitted at load, and leaves the recipe lock free (#1343)', async () => {
 	const page = await stage2Page(null);
 	try {
 		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
-		expect(page.shared()).toBe(true);
-		const { createLocalRecipeApp } = await import('./app.svelte.js');
-		await expect(drive(createLocalRecipeApp(null))).rejects.toThrow('Another local writer');
+		expect(page.shared()).toBe(false);
+		const { assertOrdinaryLibraryWriter } = await import('#lib/history-db/recipe-capture.js');
+		expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
 	} finally {
 		(await import('./boot-admission.js')).releaseOrdinaryAdmission();
 		await page.close();
@@ -598,11 +662,10 @@ test('a predicted recipe boot that falls back to the facade takes admission late
 		expect(() => library.upsertBean(bag), 'no write outside the fence before admission').toThrow('admission required');
 		const { takeOrdinaryAdmission } = await import('./boot-admission.js');
 		await drive(takeOrdinaryAdmission());
-		expect(page.shared()).toBe(true);
+		expect(page.shared()).toBe(false);
 		library.upsertBean(bag);
 		expect(library.getBean('bean:example')?.remaining).toBe(40);
 		expect(await drive(takeOrdinaryAdmission()), 'taken once').toBeTypeOf('function');
-		expect(page.holds()).toBe(1);
 	} finally {
 		(await import('./boot-admission.js')).releaseOrdinaryAdmission();
 		await page.close();

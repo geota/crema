@@ -85,11 +85,12 @@
 
 	/**
 	 * Every live row, newest first, by a query (#310 W3): at once where this tab
-	 * has no index to ask, else once it answers. Until then the seeds come from
-	 * the prefill alone, and when the rows come every untouched field seeds again.
+	 * has no index to ask, else once it answers. Until then, or while the history
+	 * can't be used (#1343), the seeds come from the prefill alone, and when the
+	 * rows come every untouched field seeds again.
 	 */
 	const reads = getHistoryReads();
-	let seedSource: readonly ShotRow[] | null = reads.now(liveRows())?.value ?? null;
+	let seedSource: readonly ShotRow[] | null = history.loaded ? (reads.now(liveRows())?.value ?? null) : null;
 
 	/** History projected for the core's seeding rule, newest first. */
 	function seedRows(): BrewSeedInput[] {
@@ -209,7 +210,7 @@
 	/** The user picked a method before the rows came: theirs stays. */
 	let methodPicked = false;
 	if (seedSource === null) {
-		void reads.answer(liveRows()).then(
+		void history.whenReady().then(() => reads.answer(liveRows())).then(
 			(rows) => {
 				seedSource = rows;
 				// These seeds are the form's own, whatever was typed meanwhile.
