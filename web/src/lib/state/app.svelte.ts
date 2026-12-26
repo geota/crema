@@ -2421,7 +2421,7 @@ export class CremaApp {
 		return {
 			connected: de1State === 'ready' || de1State === 'subscribing',
 			ready: de1State === 'ready',
-			// The core tracks guided brews itself (`brew_session`).
+			// The core tracks guided brews itself (its recipe run).
 			guidedBrewActive: false,
 			powerOk: await readPowerOk()
 		};

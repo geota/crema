@@ -208,7 +208,7 @@ fn the_last_run_stays_until_the_next_one_closes() {
 
     arm(&mut core, library().remove(0), "run:two", 10_000);
     assert_eq!(last(&mut core), Some(done.clone()));
-    core.brew_session_cancel();
+    core.drop_hand_brew();
     assert_eq!(core.recipe_relay_fields(&[]).recipe_run, None);
     assert_eq!(last(&mut core), Some(done));
 
