@@ -20,6 +20,7 @@
         "foot": "",
         "phone": "",
         "warmed": "",
+        "warmedTemps": false,
         "source": "",
         "showTemps": false,
         "hasEta": false
@@ -44,6 +45,7 @@
         "foot": "Heating",
         "phone": "Heating",
         "warmed": "",
+        "warmedTemps": false,
         "source": "",
         "showTemps": true,
         "hasEta": false
@@ -68,6 +70,7 @@
         "foot": "Heating",
         "phone": "Heating",
         "warmed": "",
+        "warmedTemps": false,
         "source": "",
         "showTemps": true,
         "hasEta": false
@@ -92,6 +95,7 @@
         "foot": "Heating · ~4 min",
         "phone": "Heating · ready in 3:30",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from your last 6 cold starts",
         "showTemps": false,
         "hasEta": true
@@ -116,6 +120,7 @@
         "foot": "Heating · ~2 min",
         "phone": "Heating · ready in 2:01",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from your last 6 cold starts",
         "showTemps": false,
         "hasEta": true
@@ -140,6 +145,7 @@
         "foot": "Heating · 2:00",
         "phone": "Heating · ready in 2:00",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": true
@@ -164,6 +170,7 @@
         "foot": "Heating · 2:00",
         "phone": "Heating · ready in 1:59",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": true
@@ -188,6 +195,7 @@
         "foot": "Heating · 1:45",
         "phone": "Heating · ready in 1:45",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": true
@@ -212,6 +220,7 @@
         "foot": "Heating · 0:30",
         "phone": "Heating · ready in 0:16",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": true
@@ -236,6 +245,7 @@
         "foot": "Heating · 0:15",
         "phone": "Heating · ready in 0:15",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": true
@@ -260,6 +270,7 @@
         "foot": "Heating · 0:15",
         "phone": "Heating · ready in 0:05",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": true
@@ -284,6 +295,7 @@
         "foot": "Almost ready",
         "phone": "Almost ready",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from the live heating rate",
         "showTemps": false,
         "hasEta": false
@@ -308,6 +320,7 @@
         "foot": "Almost ready",
         "phone": "Almost ready",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from your last 4 cold starts",
         "showTemps": false,
         "hasEta": false
@@ -332,6 +345,7 @@
         "foot": "Almost ready",
         "phone": "Almost ready",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from your last 4 cold starts",
         "showTemps": false,
         "hasEta": false
@@ -356,6 +370,7 @@
         "foot": "Heating · ~5 min",
         "phone": "Heating · ready in 5:00",
         "warmed": "",
+        "warmedTemps": false,
         "source": "from your last 1 cold start",
         "showTemps": false,
         "hasEta": true
@@ -380,6 +395,33 @@
         "foot": "Ready",
         "phone": "Ready",
         "warmed": "Warmed up in 1:33",
+        "warmedTemps": false,
+        "source": "",
+        "showTemps": false,
+        "hasEta": false
+      }
+    },
+    {
+      "name": "Ready with the group still warming (#1486): that, with the temperatures",
+      "input": {
+        "status": "Ready",
+        "secs": null,
+        "readyAtMs": null,
+        "headC": 77.7,
+        "targetC": 88.0,
+        "progress": null,
+        "source": null,
+        "priorRows": 0,
+        "warmedUpInS": 33,
+        "stillWarming": true
+      },
+      "expected": {
+        "eyebrow": "Ready",
+        "value": "",
+        "foot": "Ready",
+        "phone": "Ready",
+        "warmed": "Group still warming",
+        "warmedTemps": true,
         "source": "",
         "showTemps": false,
         "hasEta": false

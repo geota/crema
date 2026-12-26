@@ -13629,7 +13629,8 @@ enum class TtrStatus(val string: String) {
 	@SerialName("AlmostReady")
 	AlmostReady("AlmostReady"),
 	/// The firmware left Heating for Ready; `warmed_up_in_s` says how long it
-	/// took. Shown for a minute, then [`TtrStatus::Inactive`].
+	/// took. Shown for a minute, or while `still_warming`, then
+	/// [`TtrStatus::Inactive`].
 	@SerialName("Ready")
 	Ready("Ready"),
 	/// Heating with no estimate: no target yet, the heating stalled, or an
@@ -13688,7 +13689,11 @@ data class TimeToReadyView (
 	/// The learned warm-ups the estimate uses.
 	val priorRows: UInt,
 	/// With [`TtrStatus::Ready`]: how long the warm-up took, seconds.
-	val warmedUpInS: UInt? = null
+	val warmedUpInS: UInt? = null,
+	/// With [`TtrStatus::Ready`]: the group is still warming to its target
+	/// (#1486). `head_c` then moves in steps of about 1 °C. `null` (also an
+	/// older hub's) is no.
+	val stillWarming: Boolean? = null
 )
 
 /// A telemetry sample tagged with its time since the shot began.
@@ -13764,8 +13769,10 @@ data class TtrCopy (
 	val foot: String,
 	/// The phone ready card and remote: "Heating · ready in 3:12".
 	val phone: String,
-	/// With Ready: "Warmed up in 0:33".
+	/// With Ready: "Warmed up in 0:33", or "Group still warming".
 	val warmed: String,
+	/// The temperatures go after `warmed`: "Group still warming · 78° → 88°".
+	val warmedTemps: Boolean,
 	/// Where the estimate comes from: "from your last 6 cold starts", "from
 	/// the live heating rate".
 	val source: String,

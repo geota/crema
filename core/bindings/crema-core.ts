@@ -13294,7 +13294,8 @@ export enum TtrStatus {
 	AlmostReady = "AlmostReady",
 	/**
 	 * The firmware left Heating for Ready; `warmed_up_in_s` says how long it
-	 * took. Shown for a minute, then [`TtrStatus::Inactive`].
+	 * took. Shown for a minute, or while `still_warming`, then
+	 * [`TtrStatus::Inactive`].
 	 */
 	Ready = "Ready",
 	/**
@@ -13366,6 +13367,12 @@ export interface TimeToReadyView {
 	priorRows: number;
 	/** With [`TtrStatus::Ready`]: how long the warm-up took, seconds. */
 	warmedUpInS?: number;
+	/**
+	 * With [`TtrStatus::Ready`]: the group is still warming to its target
+	 * (#1486). `head_c` then moves in steps of about 1 °C. `null` (also an
+	 * older hub's) is no.
+	 */
+	stillWarming?: boolean;
 }
 
 /**
@@ -13459,8 +13466,10 @@ export interface TtrCopy {
 	foot: string;
 	/** The phone ready card and remote: "Heating · ready in 3:12". */
 	phone: string;
-	/** With Ready: "Warmed up in 0:33". */
+	/** With Ready: "Warmed up in 0:33", or "Group still warming". */
 	warmed: string;
+	/** The temperatures go after `warmed`: "Group still warming · 78° → 88°". */
+	warmedTemps: boolean;
 	/**
 	 * Where the estimate comes from: "from your last 6 cold starts", "from
 	 * the live heating rate".

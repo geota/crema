@@ -24,10 +24,15 @@
 //! estimate. A telemetry gap over [`GAP_MS`] leaves the countdown running and
 //! restarts the stall's window.
 //!
+//! **After Ready.** "Warmed up in 0:33" shows for [`READY_SHOWN_MS`]. When the
+//! group is still short of its target at Ready, "Group still warming" shows
+//! instead (#1486), until it's warm, the machine does anything else (heating
+//! again included) or [`WARMING_SHOWN_MS`] pass; once per warm-up.
+//!
 //! **Events.** [`Event::TimeToReady`] goes out when the coarse words, the
 //! status or the source change, or when the rate should change noticeably
 //! and the last one is [`REPLAN_MS`] old: about one every ten seconds, never
-//! per sample.
+//! per sample. While the group is still warming, one per whole degree.
 
 use std::collections::VecDeque;
 
@@ -62,6 +67,12 @@ const STALL_FROM_MS: u64 = 30_000;
 pub const GAP_MS: u64 = 5_000;
 /// Ready ("Warmed up in 0:33") shows this long, then Inactive.
 pub const READY_SHOWN_MS: u64 = 60_000;
+
+/// "Group still warming" shows at most this long after Ready.
+pub const WARMING_SHOWN_MS: u64 = 300_000;
+/// Its temperature is sent again once it's this far from the last (°C), so a
+/// reading on the edge of a degree doesn't flicker.
+const WARMING_STEP_C: f32 = 1.0;
 
 /// Idle (or the scheduler's idle) — Decenza `machinestate.cpp:513-514`.
 fn idle(state: MachineState) -> bool {
@@ -204,6 +215,18 @@ impl Heat {
     }
 }
 
+/// Ready, as shown after a warm-up.
+#[derive(Debug, Clone, Copy)]
+struct ReadyShown {
+    /// Since when.
+    at_ms: u64,
+    /// How long the warm-up took, seconds.
+    secs: u32,
+    /// The group was short of its target at Ready: the temperature shown.
+    /// `None`: "Warmed up in" shows.
+    warming_c: Option<f32>,
+}
+
 /// The warm-up tracker [`CremaCore`](crate::CremaCore) feeds.
 #[derive(Debug, Clone, Default)]
 pub struct WarmupTracker {
@@ -225,8 +248,8 @@ pub struct WarmupTracker {
     armed: bool,
     /// The warm-up in progress.
     heat: Option<Heat>,
-    /// Ready shown: since when, and how long the warm-up took (s).
-    ready: Option<(u64, u32)>,
+    /// Ready, while it shows.
+    ready: Option<ReadyShown>,
     /// The view last emitted.
     shown: TimeToReadyView,
 }
@@ -263,6 +286,7 @@ impl WarmupTracker {
             if let Some(heat) = self.heat.as_mut() {
                 heat.odd = true;
             }
+            self.end_ready(now_ms);
         }
         self.emit(now_ms, events);
     }
@@ -317,6 +341,10 @@ impl WarmupTracker {
             self.armed = true;
         }
         if heating(info) {
+            // Heating again isn't Ready any more.
+            if self.ready.is_some_and(|r| r.warming_c.is_some()) {
+                self.ready = None;
+            }
             if self.heat.is_none() && self.armed {
                 self.armed = false;
                 self.ready = None;
@@ -352,13 +380,36 @@ impl WarmupTracker {
                 head_c,
             });
         }
-        if self
-            .ready
-            .is_some_and(|(at, _)| now_ms.saturating_sub(at) >= READY_SHOWN_MS)
+        if let Some(shown) = self.ready.as_mut().and_then(|r| r.warming_c.as_mut())
+            && (head_c - *shown).abs() >= WARMING_STEP_C
         {
+            *shown = head_c;
+        }
+        self.end_ready(now_ms);
+        self.emit(now_ms, events);
+    }
+
+    /// Ready stops showing once its time is over, or the group it says is
+    /// still warming is warm.
+    fn end_ready(&mut self, now_ms: u64) {
+        let over = self.ready.is_some_and(|r| {
+            let shown_ms = now_ms.saturating_sub(r.at_ms);
+            match r.warming_c {
+                None => shown_ms >= READY_SHOWN_MS,
+                Some(_) => shown_ms >= WARMING_SHOWN_MS || self.warming_c().is_none(),
+            }
+        });
+        if over {
             self.ready = None;
         }
-        self.emit(now_ms, events);
+    }
+
+    /// The group's temperature while it's short of its target; `None` when
+    /// it's warm, or either isn't known.
+    fn warming_c(&self) -> Option<f32> {
+        let target_c = self.target_c?;
+        self.head_c
+            .filter(|&head_c| warmup::still_warming(head_c, target_c))
     }
 
     /// The DE1 link dropped: the warm-up is discarded; the model and the
@@ -383,7 +434,11 @@ impl WarmupTracker {
         };
         let elapsed_ms = now_ms.saturating_sub(first.at_ms);
         let secs = u32::try_from(elapsed_ms.div_ceil(1000)).unwrap_or(u32::MAX);
-        self.ready = Some((now_ms, secs));
+        self.ready = Some(ReadyShown {
+            at_ms: now_ms,
+            secs,
+            warming_c: self.warming_c(),
+        });
         if let (Some(serial), Some(target_c)) = (self.serial, self.target_c)
             && !heat.odd
             && warmup::curve_s(first.head_c, warmup::ready_c(target_c, self.bengle)) >= MIN_CURVE_S
@@ -441,10 +496,12 @@ impl WarmupTracker {
             ready_c,
             ..TimeToReadyView::default()
         };
-        if let Some((_, secs)) = self.ready {
+        if let Some(ready) = self.ready {
             let view = TimeToReadyView {
                 status: TtrStatus::Ready,
-                warmed_up_in_s: Some(secs),
+                warmed_up_in_s: Some(ready.secs),
+                still_warming: ready.warming_c.map(|_| true),
+                head_c: ready.warming_c.or(base.head_c),
                 ..base
             };
             return (view, None);
@@ -534,6 +591,8 @@ fn display_key(view: &TimeToReadyView) -> impl PartialEq + use<> {
         warmup::time_to_ready_copy(view).foot,
         view.source,
         view.ready_c,
+        // The temperatures show beside "Group still warming".
+        view.still_warming.map(|_| (view.head_c, view.target_c)),
     )
 }
 
@@ -823,10 +882,127 @@ mod tests {
         assert!((rows[0].start_head_c - 60.0).abs() < 1e-3);
         assert!((rows[0].secs_to_ready - 40.0).abs() < 1e-3);
         assert_eq!(rows[0].slept_min, Some(0));
-        // Ready shows a minute, then Inactive.
-        t.on_sample(88.0, 99_000, &mut ev);
+    }
+
+    /// Woken at an 88 °C target, heated from 60 °C, and Ready at 40 s with
+    /// the head at `head_c`.
+    fn ready_at(head_c: f32) -> (WarmupTracker, Vec<Event>) {
+        let (mut t, mut ev) = woken();
+        t.on_sample(60.0, 0, &mut ev);
+        t.on_sample(head_c, 39_500, &mut ev);
+        t.on_state(Some(heat_state()), ready_state(), false, 40_000, &mut ev);
         assert_eq!(t.view().status, TtrStatus::Ready);
-        t.on_sample(88.0, 100_000, &mut ev);
+        ev.clear();
+        (t, ev)
+    }
+
+    fn warmed(t: &WarmupTracker) -> String {
+        warmup::time_to_ready_copy(t.view()).warmed
+    }
+
+    #[test]
+    fn a_group_short_of_its_target_at_ready_is_still_warming_until_it_is_warm() {
+        let (mut t, mut ev) = ready_at(77.7);
+        assert_eq!(warmed(&t), "Group still warming");
+        let v = t.view().clone();
+        assert_eq!((v.head_c, v.target_c), (Some(77.7), Some(88.0)));
+        // 0.1 °C/s with the sensor's noise: past the minute, a degree at a time.
+        let head = |at: u64| {
+            77.7 + (at - 40_000) as f32 / 10_000.0 + [0.2, -0.2, 0.0][(at / 500 % 3) as usize]
+        };
+        feed(&mut t, &mut ev, 40_500, 125_000, head);
+        assert_eq!(warmed(&t), "Group still warming");
+        feed(&mut t, &mut ev, 125_500, 150_000, head);
+        assert_eq!(t.view().status, TtrStatus::Inactive);
+        let sent = views(&ev);
+        assert!((9..=11).contains(&sent.len()), "{} events", sent.len());
+        // Ready all along, then nothing: no "Warmed up in" after it.
+        let (last, line) = sent.split_last().unwrap();
+        assert_eq!(last.status, TtrStatus::Inactive);
+        assert!(line.iter().all(|v| v.still_warming == Some(true)));
+        for pair in line.windows(2) {
+            assert!(pair[1].head_c.unwrap() - pair[0].head_c.unwrap() >= 1.0);
+        }
+        // It cools again: the line stays away.
+        ev.clear();
+        feed(&mut t, &mut ev, 150_500, 160_000, |_| 80.0);
+        assert_eq!(ev, []);
+    }
+
+    #[test]
+    fn a_group_near_its_target_at_ready_is_warmed_up_for_its_minute() {
+        for head in [87.0, 88.0, 90.0] {
+            let (mut t, mut ev) = ready_at(head);
+            assert_eq!(warmed(&t), "Warmed up in 0:40");
+            assert_eq!(t.view().still_warming, None);
+            // Falling back doesn't bring the line.
+            t.on_sample(80.0, 99_500, &mut ev);
+            assert_eq!(warmed(&t), "Warmed up in 0:40");
+            t.on_sample(80.0, 100_000, &mut ev);
+            assert_eq!(t.view().status, TtrStatus::Inactive);
+        }
+    }
+
+    #[test]
+    fn still_warming_ends_after_5_minutes() {
+        let (mut t, mut ev) = ready_at(77.7);
+        feed(&mut t, &mut ev, 40_500, 339_500, |_| 84.0);
+        assert_eq!(warmed(&t), "Group still warming");
+        t.on_sample(84.0, 340_000, &mut ev);
+        assert_eq!(t.view().status, TtrStatus::Inactive);
+    }
+
+    #[test]
+    fn a_new_target_moves_still_warming_or_ends_it() {
+        let (mut t, mut ev) = ready_at(77.7);
+        t.on_target(92.0, 45_000, &mut ev);
+        assert_eq!(views(&ev).len(), 1);
+        assert_eq!(t.view().target_c, Some(92.0));
+        assert_eq!(warmed(&t), "Group still warming");
+        // Under where the group is: warm enough, and for good.
+        t.on_target(78.0, 46_000, &mut ev);
+        assert_eq!(t.view().status, TtrStatus::Inactive);
+        t.on_target(92.0, 47_000, &mut ev);
+        t.on_sample(78.0, 47_500, &mut ev);
+        assert_eq!(t.view().status, TtrStatus::Inactive);
+    }
+
+    #[test]
+    fn anything_else_the_machine_does_ends_still_warming_for_good() {
+        let states = [
+            info(MachineState::Espresso, SubState::Heating),
+            info(MachineState::Steam, SubState::Steaming),
+            info(MachineState::HotWater, SubState::Pouring),
+            info(MachineState::HotWaterRinse, SubState::Pouring),
+            heat_state(),
+            asleep(),
+        ];
+        for state in states {
+            let (mut t, mut ev) = ready_at(77.7);
+            t.on_state(Some(ready_state()), state, false, 45_000, &mut ev);
+            assert_eq!(t.view().status, TtrStatus::Inactive, "{state:?}");
+            assert_eq!(views(&ev).len(), 1);
+            // Back to Ready, still short of the target, and a profile change.
+            t.on_state(Some(state), ready_state(), false, 80_000, &mut ev);
+            t.on_target(94.0, 80_500, &mut ev);
+            t.on_sample(80.0, 81_000, &mut ev);
+            assert_eq!(t.view().status, TtrStatus::Inactive, "{state:?}");
+        }
+        // Stabilising is Ready too.
+        let (mut t, mut ev) = ready_at(77.7);
+        let stabilising = info(MachineState::Idle, SubState::Stabilising);
+        t.on_state(Some(ready_state()), stabilising, false, 45_000, &mut ev);
+        assert_eq!(warmed(&t), "Group still warming");
+        assert_eq!(ev, []);
+    }
+
+    #[test]
+    fn link_loss_and_a_firmware_flash_end_still_warming() {
+        let (mut t, mut ev) = ready_at(77.7);
+        t.link_lost(45_000, &mut ev);
+        assert_eq!(t.view().status, TtrStatus::Inactive);
+        let (mut t, mut ev) = ready_at(77.7);
+        t.on_state(Some(ready_state()), asleep(), true, 45_000, &mut ev);
         assert_eq!(t.view().status, TtrStatus::Inactive);
     }
 

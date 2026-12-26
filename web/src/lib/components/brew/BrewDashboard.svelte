@@ -2239,7 +2239,7 @@
 	const readiness = $derived(brewReadiness(modeReady, ui.machineStateName, ui.machineSubstate));
 	/**
 	 * The time to ready (#671) at rest, while the DE1 heats after a wake and
-	 * for a minute after Ready: the core's view, which the card words and
+	 * for a while after Ready: the core's view, which the card words and
 	 * counts down.
 	 */
 	const ttrView = $derived(
@@ -3129,6 +3129,7 @@
 						{readiness}
 						ttr={ttrView}
 						ttrFromWallMs={ui.timeToReadyFromWallMs}
+						tempUnit={prefs.tempUnit}
 						group={liveTel ? `Group ${formatTemp(liveTel.temp, prefs.tempUnit)}` : 'Group —'}
 						dose={convertWeight(p.dose, prefs.weightUnit)}
 						yieldOut={yieldTarget}

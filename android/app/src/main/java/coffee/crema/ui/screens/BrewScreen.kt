@@ -150,6 +150,7 @@ import coffee.crema.ui.rememberTtrTick
 import coffee.crema.ui.timeToReadyAtWallMs
 import coffee.crema.ui.timeToReadyCopy
 import coffee.crema.ui.ttrSpoken
+import coffee.crema.ui.ttrWarmed
 import coffee.crema.ui.ttrTemps
 import coffee.crema.core.Roaster
 import coffee.crema.profiles.CremaProfile
@@ -1688,7 +1689,7 @@ private fun TimerCard(
     }
 }
 
-/** [TimerCard] while the DE1 heats after a wake, and for a minute after Ready (#671). */
+/** [TimerCard] while the DE1 heats after a wake, and for a while after Ready (#671, #1486). */
 @Composable
 private fun TimeToReadyCard(ttr: TimeToReadyView, copy: TtrCopy, tempUnit: String) {
     CremaCard(Modifier.fillMaxWidth().testTag(TTR_CARD_TAG)) {
@@ -1714,9 +1715,11 @@ private fun TimeToReadyCard(ttr: TimeToReadyView, copy: TtrCopy, tempUnit: Strin
                 )
             }
             val progress = ttr.progress
+            val warmed = ttrWarmed(ttr, copy, tempUnit)
             when {
-                copy.warmed.isNotEmpty() -> Text(
-                    copy.warmed,
+                warmed.isNotEmpty() -> Text(
+                    warmed,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -1811,6 +1811,20 @@ mod tests {
         assert!(!next(195));
         assert!(next(140));
         assert!(next(100));
+        // After Ready the group warms on, a degree at a time (#1486): the
+        // widget says Ready, and isn't written for it.
+        let warming = |head_c| TimeToReadyView {
+            status: TtrStatus::Ready,
+            still_warming: Some(true),
+            head_c: Some(head_c),
+            ..TimeToReadyView::default()
+        };
+        let mut last = idle();
+        last.time_to_ready = Some(warming(78.0));
+        let mut s = last.clone();
+        s.captured_at_ms += 5_000;
+        s.time_to_ready = Some(warming(79.0));
+        assert!(widget_record(Some(&last), s).is_none());
     }
 
     #[test]

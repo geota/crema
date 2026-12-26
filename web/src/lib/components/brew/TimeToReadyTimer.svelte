@@ -3,12 +3,13 @@
 	 * `TimeToReadyTimer` — the timer card while the DE1 heats after a wake
 	 * (#671), in the `ExtractionTimer` slot: the core's eyebrow ("Heating ·
 	 * ready in"), its readout ("3:12", a second at a time; the temperatures
-	 * with no estimate), a 4 px bar, and "Warmed up in m:ss" for a minute after Ready.
+	 * with no estimate), a 4 px bar, and after Ready "Warmed up in m:ss" or "Group still
+	 * warming · 78° → 88°" (#1486).
 	 * Android's `TimeToReadyCard`; the words are the core's
 	 * (`time_to_ready_copy`).
 	 */
 	import type { TimeToReadyView } from '#lib/core/crema-core.js';
-	import { ttrBar, ttrTemps } from '#lib/brew/time-to-ready.js';
+	import { ttrBar, ttrTemps, ttrWarmed } from '#lib/brew/time-to-ready.js';
 	import { ttrTicker } from '#lib/brew/ttr-ticker.svelte.js';
 	import type { TempUnit } from '#lib/settings/store.svelte.js';
 
@@ -30,6 +31,7 @@
 	const copy = $derived(ticker.current?.copy);
 	const readout = $derived(copy?.value || (copy?.showTemps ? (ttrTemps(view, tempUnit) ?? '') : ''));
 	const bar = $derived(ttrBar(view));
+	const warmed = $derived(copy ? ttrWarmed(view, copy, tempUnit) : '');
 </script>
 
 <div class="crema-timer ttr" data-testid="ttr-timer">
@@ -40,8 +42,8 @@
 	{:else if readout}
 		<div class="crema-timer-val ttr-val">{readout}</div>
 	{/if}
-	{#if copy?.warmed}
-		<div class="ttr-warmed">{copy.warmed}</div>
+	{#if warmed}
+		<div class="ttr-warmed">{warmed}</div>
 	{:else if bar != null}
 		<div class="ttr-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(bar * 100)} aria-label="Warm-up">
 			<span style:width="{bar * 100}%"></span>
@@ -54,6 +56,7 @@
 		font-size: 48px;
 	}
 	.ttr-warmed {
+		text-align: center;
 		font-family: var(--font-sans);
 		font-size: 12px;
 		color: var(--fg-3);

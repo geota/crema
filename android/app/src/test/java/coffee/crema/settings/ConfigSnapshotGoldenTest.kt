@@ -146,6 +146,26 @@ class ConfigSnapshotGoldenTest {
         kotlin.test.assertNull(older.timeToReady)
     }
 
+    /** #1486: "Group still warming" is the hub's, each degree of it, in the remote's own unit; an older hub's Ready has none. */
+    @Test
+    fun `a remote shows the hub's still warming group`() {
+        fun view(head: Float) = TimeToReadyView(status = TtrStatus.Ready, headC = head, targetC = 88f, priorRows = 0u, warmedUpInS = 33u, stillWarming = true)
+        fun sent(view: TimeToReadyView) = coreJson.decodeFromString(
+            ConfigSnapshot.serializer(),
+            coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(timeToReady = MainUiState(timeToReady = view, timeToReadyFromWallMs = 0L).timeToReadyAt(60_000))),
+        )
+        fun line(m: MirroredSettings, unit: String): String {
+            val shown = kotlin.test.assertNotNull(MainUiState(mirror = m).effective().timeToReady)
+            return coffee.crema.ui.ttrWarmed(shown, kotlin.test.assertNotNull(coffee.crema.ui.timeToReadyCopy(shown)), unit)
+        }
+        val first = MirroredSettings().applied(sent(view(77.7f)), null, null)
+        kotlin.test.assertEquals("Group still warming · 78° → 88°", line(first, "C"))
+        kotlin.test.assertEquals("Group still warming · 172° → 190°", line(first, "F"))
+        val next = first.applied(sent(view(78.8f)), null, null)
+        kotlin.test.assertEquals("Group still warming · 79° → 88°", line(next, "C"))
+        kotlin.test.assertEquals("Warmed up in 0:33", line(next.applied(sent(view(78.8f).copy(stillWarming = null)), null, null), "C"))
+    }
+
     /** #1485: the hub sends the seconds left as it sends them; the remote counts from when it gets them, whatever its clock says. */
     @Test
     fun `a remote counts the hub's time to ready on its own clock`() {

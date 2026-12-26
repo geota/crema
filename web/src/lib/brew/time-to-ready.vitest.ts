@@ -12,6 +12,7 @@ import {
 	timeToReadyCopy,
 	timeToReadyTick,
 	ttrBar,
+	ttrWarmed,
 	ttrTemps
 } from './time-to-ready.js';
 
@@ -67,6 +68,18 @@ describe('time to ready', () => {
 		expect(becameReady(ready, ready)).toBe(false);
 		expect(becameReady(null, ready)).toBe(false);
 		expect(becameReady(view(TtrStatus.Estimating), view(TtrStatus.Inactive))).toBe(false);
+	});
+
+	it('says the group is still warming, in the person\'s unit, without another Ready (#1486)', () => {
+		const warming = (headC: number): TimeToReadyView =>
+			view(TtrStatus.Ready, { warmedUpInS: 33, stillWarming: true, headC });
+		const line = (unit: 'C' | 'F'): string => ttrWarmed(warming(77.7), timeToReadyCopy(warming(77.7))!, unit);
+		expect(line('C')).toBe('Group still warming · 78° → 88°');
+		expect(line('F')).toBe('Group still warming · 172° → 190°');
+		// Each degree is an event: only the first is the moment it became ready.
+		const events = [view(TtrStatus.AlmostReady), warming(77.7), warming(78.8), warming(79.9), view(TtrStatus.Inactive)];
+		expect(events.filter((v, i) => becameReady(events[i - 1], v))).toEqual([events[1]]);
+		expect(ttrBar(warming(77.7))).toBeNull();
 	});
 
 	it('puts "Ready ·" on the title once and takes it off', () => {

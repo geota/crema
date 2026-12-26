@@ -109,6 +109,22 @@ describe('TimeToReadyTimer', () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	it('after Ready says how long it took, or that the group is still warming (#1486)', () => {
+		const ready: TimeToReadyView = { status: TtrStatus.Ready, warmedUpInS: 33, priorRows: 0, headC: 77.7, targetC: 88 };
+		const { el, props } = render({ ...ready, stillWarming: true });
+		const line = (): string | null | undefined => el.querySelector('.ttr-warmed')?.textContent;
+		expect(line()).toBe('Group still warming · 78° → 88°');
+		expect(el.querySelector('.crema-timer-step')?.textContent).toBe('Ready');
+		expect(value(el)).toBeUndefined();
+		Object.assign(props, { view: { ...ready, stillWarming: true, headC: 79, targetC: 92 } });
+		flushSync();
+		expect(line()).toBe('Group still warming · 79° → 92°');
+		Object.assign(props, { view: ready });
+		flushSync();
+		expect(line()).toBe('Warmed up in 0:33');
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	it('shows the temperatures while there is no estimate', () => {
 		const { el } = render({ status: TtrStatus.NoEstimate, priorRows: 0, headC: 72, targetC: 88 });
 		expect(value(el)).toBe('72° → 88°');

@@ -51,6 +51,12 @@ export function ttrTemps(view: TimeToReadyView, unit: TempUnit): string | null {
 	return view.targetC == null ? deg(view.headC) : `${deg(view.headC)} → ${deg(view.targetC)}`;
 }
 
+/** The line under Ready: "Warmed up in 0:33", or "Group still warming · 78° → 88°". Empty with none. */
+export function ttrWarmed(view: TimeToReadyView, copy: TtrCopy, unit: TempUnit): string {
+	const temps = copy.warmedTemps ? ttrTemps(view, unit) : null;
+	return temps ? `${copy.warmed} · ${temps}` : copy.warmed;
+}
+
 /** The warm-up bar's fill, 0–1, or `null` when the bar doesn't show. */
 export function ttrBar(view: TimeToReadyView | null | undefined): number | null {
 	const copy = timeToReadyCopy(view);

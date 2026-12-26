@@ -1384,6 +1384,7 @@ private fun RestingBody(
                     remote = ui.offersReadyNotify,
                     requested = ui.readyNotifyRequested,
                     onRequestReady = onRequestReady,
+                    tempUnit = ui.tempUnit,
                 )
                 // Another hub holds the machine: say how to get it here.
                 if (!connected) HubHoldsMachineNotice(ui, onConnectThrough = onConnectThrough)

@@ -111,13 +111,45 @@ class TimeToReadyVmTest {
         ).assertCountEquals(1)
         compose.onAllNodesWithTag(TTR_BAR_TAG, useUnmergedTree = true).assertCountEquals(1)
         compose.onAllNodesWithTag(WARMUP_CHART_TAG, useUnmergedTree = true).assertCountEquals(1)
-        // The firmware says Ready: "Warmed up in 0:11" in place of the bar.
+        // The firmware says Ready with the group at 87.5 °C: "Warmed up in 0:11" in place of the bar.
+        feed(vm, NotificationSource.DE1_SHOT_SAMPLE, sample(87.5f), 20_500)
         feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 21_000)
         compose.waitForIdle()
         assertEquals(TtrStatus.Ready, vm.ui.value.timeToReady?.status)
         compose.onAllNodesWithText("Warmed up in 0:11", useUnmergedTree = true).assertCountEquals(1)
         compose.onAllNodesWithTag(TTR_BAR_TAG, useUnmergedTree = true).assertCountEquals(0)
         compose.onAllNodesWithTag(WARMUP_CHART_TAG, useUnmergedTree = true).assertCountEquals(0)
+    }
+
+    /** #1486: Ready with the group 10 °C short of its target. */
+    @Test
+    fun `the timer card says the group is still warming until a shot starts`() {
+        val vm = build()
+        wake(vm)
+        heat(vm, 10) { 67.5f + it }
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 21_000)
+        compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        fun line(text: String, count: Int = 1) {
+            compose.waitForIdle()
+            compose.onAllNodesWithText(text, useUnmergedTree = true).assertCountEquals(count)
+        }
+        line("Group still warming · 78° → 88°")
+        line("READY")
+        feed(vm, NotificationSource.DE1_SHOT_SAMPLE, sample(79f), 22_000)
+        line("Group still warming · 79° → 88°")
+        // Past the minute "Warmed up in" has.
+        feed(vm, NotificationSource.DE1_SHOT_SAMPLE, sample(80f), 90_000)
+        line("Group still warming · 80° → 88°")
+        vm.setTempUnit("F")
+        VmHarness.idle()
+        line("Group still warming · 176° → 190°")
+        // A shot, and Ready again after it.
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(4, 1), 91_000)
+        feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 92_000)
+        feed(vm, NotificationSource.DE1_SHOT_SAMPLE, sample(80f), 93_000)
+        assertEquals(TtrStatus.Inactive, vm.ui.value.timeToReady?.status)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Group still warming", substring = true, useUnmergedTree = true).assertCountEquals(0)
     }
 
     @Test
@@ -222,7 +254,7 @@ class TimeToReadyVmTest {
         compose.setContent {
             CremaTheme {
                 androidx.compose.foundation.layout.Column {
-                    PhoneTtrExtras(shown, heating = heating, remote = remote, requested = false, onRequestReady = {})
+                    PhoneTtrExtras(shown, heating = heating, remote = remote, requested = false, onRequestReady = {}, tempUnit = "C")
                 }
             }
         }
@@ -239,6 +271,10 @@ class TimeToReadyVmTest {
         heating = false
         compose.waitForIdle()
         compose.onAllNodesWithText("Warmed up in 1:33").assertCountEquals(1)
+        shown = shown.copy(stillWarming = true)
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Group still warming · 80° → 88°").assertCountEquals(1)
+        compose.onAllNodesWithText("Warmed up", substring = true).assertCountEquals(0)
         compose.onAllNodesWithTag(READY_NOTIFY_TAG).assertCountEquals(0)
     }
 
@@ -259,6 +295,10 @@ class TimeToReadyVmTest {
         assertEquals(0, notifications.allNotifications.size)
         feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 0), 30_000)
         assertEquals(false, vm.ui.value.readyNotifyRequested)
+        assertEquals(1, notifications.allNotifications.size)
+        // The group warms on (#1486): more views, no more notifications.
+        for (i in 1..5) feed(vm, NotificationSource.DE1_SHOT_SAMPLE, sample(70f + i), 30_000L + i * 1_000)
+        assertEquals(75f, vm.ui.value.timeToReady?.headC)
         assertEquals(1, notifications.allNotifications.size)
         // Cleared: the next Ready posts nothing more.
         feed(vm, NotificationSource.DE1_STATE, byteArrayOf(2, 1), 40_000)

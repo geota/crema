@@ -204,6 +204,18 @@ fn with_nothing_learned_the_countdown_is_within_10_s_and_smooth() {
         .expect("a Ready view");
     let warmed = ready.warmed_up_in_s.expect("warmed up in");
     assert!(u64::from(warmed).abs_diff(run.actual_s()) <= 2);
+    // The group is at 77.7 of 88 °C then, and still warming when the shot
+    // starts 14 s later: a few events, a degree apart, then none.
+    let after: Vec<&TimeToReadyView> = run
+        .views
+        .iter()
+        .filter(|(at, _)| *at >= run.ready_at)
+        .map(|(_, v)| v)
+        .collect();
+    let (last, line) = after.split_last().expect("views after Ready");
+    assert_eq!(last.status, TtrStatus::Inactive);
+    assert!((3..=6).contains(&line.len()), "{} events", line.len());
+    assert!(line.iter().all(|v| v.still_warming == Some(true)));
     // No serial: nothing learned.
     assert_eq!(core.warmup_model_json(), r#"{"v":1,"machines":{}}"#);
 }

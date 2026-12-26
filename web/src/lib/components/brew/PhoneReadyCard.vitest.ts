@@ -109,6 +109,13 @@ describe('PhoneReadyCard time to ready', () => {
 		expect(badge(el)).toBe('Ready to brew');
 		expect(el.querySelector('.pready-warmed')?.textContent).toBe('Warmed up in 1:33');
 	});
+
+	it('ready with the group still warming: the badge stays Ready to brew (#1486)', () => {
+		const view = { status: TtrStatus.Ready, warmedUpInS: 93, stillWarming: true, headC: 77.7, targetC: 88, priorRows: 0 };
+		const el = render(view, 'ready');
+		expect(badge(el)).toBe('Ready to brew');
+		expect(el.querySelector('.pready-warmed')?.textContent).toBe('Group still warming · 78° → 88°');
+	});
 });
 
 describe('the dose scale on the ready card (#666)', () => {

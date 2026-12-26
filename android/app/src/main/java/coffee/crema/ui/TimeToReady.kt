@@ -108,6 +108,13 @@ fun ttrTemps(view: TimeToReadyView, tempUnit: String): String? {
     return "${deg(head)} → ${deg(target)}"
 }
 
+/** The line under Ready: "Warmed up in 0:33", or "Group still warming ·
+ *  78° → 88°" (#1486). Empty with none. */
+fun ttrWarmed(view: TimeToReadyView, copy: TtrCopy, tempUnit: String): String {
+    val temps = if (copy.warmedTemps) ttrTemps(view, tempUnit) else null
+    return if (temps != null) "${copy.warmed} · $temps" else copy.warmed
+}
+
 /** The 4 dp warm-up bar: how far the head has come to where the machine is ready. */
 @Composable
 fun TtrBar(progress: Float, modifier: Modifier = Modifier, color: Color = HeatingAmber) {
@@ -255,7 +262,7 @@ fun Modifier.ttrSpoken(copy: TtrCopy?): Modifier =
 
 /**
  * Under the phone ready card's badge (#671): the 4 dp warm-up bar while an
- * estimate shows, "Warmed up in m:ss" for a minute after Ready, and on a
+ * estimate shows, [ttrWarmed] after Ready, and on a
  * remote while the DE1 heats, "Tell me when ready".
  */
 @Composable
@@ -265,6 +272,7 @@ fun PhoneTtrExtras(
     remote: Boolean,
     requested: Boolean,
     onRequestReady: () -> Unit,
+    tempUnit: String,
 ) {
     val copy = timeToReadyCopy(ttr)
     val progress = ttr?.progress
@@ -273,9 +281,10 @@ fun PhoneTtrExtras(
     ) {
         TtrBar(progress)
     }
-    if (copy != null && copy.warmed.isNotEmpty()) {
+    val warmed = if (ttr != null && copy != null) ttrWarmed(ttr, copy, tempUnit) else ""
+    if (warmed.isNotEmpty()) {
         androidx.compose.material3.Text(
-            copy.warmed,
+            warmed,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

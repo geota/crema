@@ -6,9 +6,10 @@
 	 */
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import type { BrewReadiness } from '#lib/brew/phone-brew.js';
-	import { isHeating, ttrBar } from '#lib/brew/time-to-ready.js';
+	import { isHeating, ttrBar, ttrWarmed } from '#lib/brew/time-to-ready.js';
 	import { ttrTicker } from '#lib/brew/ttr-ticker.svelte.js';
 	import type { TimeToReadyView } from '#lib/core/crema-core.js';
+	import type { TempUnit } from '#lib/settings/store.svelte.js';
 	import type { ProfileSegment } from '#lib/profiles/index.js';
 	import ProfilePreview from '#lib/components/profiles/ProfilePreview.svelte';
 	import PhoneStat from './PhoneStat.svelte';
@@ -29,7 +30,8 @@
 		pressure,
 		estTime,
 		ttr = null,
-		ttrFromWallMs = null
+		ttrFromWallMs = null,
+		tempUnit = 'C'
 	}: {
 		readiness: BrewReadiness;
 		/**
@@ -39,6 +41,8 @@
 		ttr?: TimeToReadyView | null;
 		/** When `ttr` came, wall clock: the badge counts from here (#1485). */
 		ttrFromWallMs?: number | null;
+		/** For "Group still warming · 78° → 88°" (#1486). */
+		tempUnit?: TempUnit;
 		/** `Group 72.5 °C`, or `Group —`. */
 		group: string;
 		dose: Measure;
@@ -75,6 +79,7 @@
 	const badge = $derived(
 		heatingCopy?.phone ? { text: heatingCopy.phone, tone: BADGE.heating.tone } : BADGE[readiness]
 	);
+	const warmed = $derived(ttr && copy ? ttrWarmed(ttr, copy, tempUnit) : '');
 	const bar = $derived(readiness === 'heating' ? ttrBar(ttr) : null);
 </script>
 
@@ -88,8 +93,8 @@
 			<span style:width="{bar * 100}%"></span>
 		</div>
 	{/if}
-	{#if copy?.warmed}
-		<p class="pready-warmed">{copy.warmed}</p>
+	{#if warmed}
+		<p class="pready-warmed">{warmed}</p>
 	{/if}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>

@@ -20,6 +20,10 @@
 //! - **Pace:** one number per machine, its time against the curve's, learned
 //!   from earlier warm-ups ([`learned_pace`]) and refined during this one
 //!   ([`live_pace`]).
+//! - **After Ready:** a DE1's group goes on warming to its target, another 84 s
+//!   to within 0.5 °C of it in one of decentespresso/decaid#1396's
+//!   recordings. A quiet line says so ([`still_warming`], #1486); Ready is
+//!   Ready all the same.
 //! - **Copy:** the words every surface shows ([`time_to_ready_copy`]), the
 //!   conformance-pinned rule both shells call, and the seconds between two
 //!   updates ([`time_to_ready_tick`]).
@@ -40,6 +44,8 @@ pub const KNEE_C: f32 = 63.0;
 pub const FAST_C_PER_S: f64 = 0.72;
 /// Above [`KNEE_C`], °C/s.
 pub const SLOW_C_PER_S: f64 = 0.30;
+/// After Ready the group counts as warm this close to its target, °C.
+pub const WARM_WITHIN_C: f32 = 1.0;
 /// How long the head stands still before it heats, seconds.
 pub const START_DELAY_S: f64 = 10.0;
 /// While the head hasn't moved, at least this much of the delay is still to
@@ -90,7 +96,8 @@ pub enum TtrStatus {
     /// already (no `secs` then: how long the firmware still takes isn't known).
     AlmostReady,
     /// The firmware left Heating for Ready; `warmed_up_in_s` says how long it
-    /// took. Shown for a minute, then [`TtrStatus::Inactive`].
+    /// took. Shown for a minute, or while `still_warming`, then
+    /// [`TtrStatus::Inactive`].
     Ready,
     /// Heating with no estimate: no target yet, the heating stalled, or an
     /// estimate over [`MAX_ETA_S`]. "Heating" plus the temperatures.
@@ -149,6 +156,10 @@ pub struct TimeToReadyView {
     pub prior_rows: u32,
     /// With [`TtrStatus::Ready`]: how long the warm-up took, seconds.
     pub warmed_up_in_s: Option<u32>,
+    /// With [`TtrStatus::Ready`]: the group is still warming to its target
+    /// (#1486). `head_c` then moves in steps of about 1 °C. `null` (also an
+    /// older hub's) is no.
+    pub still_warming: Option<bool>,
 }
 
 /// One group-head reading.
@@ -169,6 +180,12 @@ pub fn ready_c(target_c: f32, bengle: bool) -> f32 {
     } else {
         target_c - READY_OFFSET_C
     }
+}
+
+/// Whether a group at `head_c` still has some way to its target after Ready.
+#[must_use]
+pub fn still_warming(head_c: f32, target_c: f32) -> bool {
+    target_c - head_c > WARM_WITHIN_C
 }
 
 /// Seconds the usual curve takes from `head_c` to `ready_c`, without the
@@ -300,8 +317,10 @@ pub struct TtrCopy {
     pub foot: String,
     /// The phone ready card and remote: "Heating · ready in 3:12".
     pub phone: String,
-    /// With Ready: "Warmed up in 0:33".
+    /// With Ready: "Warmed up in 0:33", or "Group still warming".
     pub warmed: String,
+    /// The temperatures go after `warmed`: "Group still warming · 78° → 88°".
+    pub warmed_temps: bool,
     /// Where the estimate comes from: "from your last 6 cold starts", "from
     /// the live heating rate".
     pub source: String,
@@ -333,6 +352,7 @@ pub fn time_to_ready_copy(view: &TimeToReadyView) -> TtrCopy {
         show_temps: true,
         ..TtrCopy::default()
     };
+    let warming = view.still_warming == Some(true);
     let almost = |source: String| TtrCopy {
         eyebrow: "Almost ready".to_owned(),
         foot: "Almost ready".to_owned(),
@@ -364,10 +384,14 @@ pub fn time_to_ready_copy(view: &TimeToReadyView) -> TtrCopy {
             eyebrow: "Ready".to_owned(),
             foot: "Ready".to_owned(),
             phone: "Ready".to_owned(),
-            warmed: view
-                .warmed_up_in_s
-                .map(|s| format!("Warmed up in {}", clock(s)))
-                .unwrap_or_default(),
+            warmed: if warming {
+                "Group still warming".to_owned()
+            } else {
+                view.warmed_up_in_s
+                    .map(|s| format!("Warmed up in {}", clock(s)))
+                    .unwrap_or_default()
+            },
+            warmed_temps: warming,
             ..TtrCopy::default()
         },
     }
