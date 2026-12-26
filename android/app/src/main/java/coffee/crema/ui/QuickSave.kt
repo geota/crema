@@ -111,6 +111,14 @@ internal interface BrewSaveCore {
     /** Tell the core stored recipe [doc] is a Save's, planned with [cup], or
      *  with [undo] the one from before it. */
     suspend fun recipeSaved(doc: String, cup: JsonElement, undo: Boolean)
+
+    /** Store [doc] as the person's own recipe called [name] (a built-in's
+     *  copy, #1215): its id, or null when it couldn't be stored. */
+    fun copyRecipe(doc: String, name: String): String?
+
+    /** Show recipe [id] on Brew, called [name], the copy a Save made of
+     *  [from]. What to finish first when it can't be picked; null once it is. */
+    fun pickCopy(id: String, name: String, from: String): String?
 }
 
 /** What a Save reads: this cup, and what of it is the armed recipe's. */

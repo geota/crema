@@ -10,7 +10,7 @@ data class UndoNotice(val message: String, val seq: Long)
  * one a shot or guided brew held back. The message offers "Load now", which
  * loads [profileId] through the core's load verdict.
  */
-data class LoadNowOffer(val message: String, val profileId: String, val seq: Long)
+data class LoadNowOffer(val message: String, val profileId: String, val seq: Long, /** A saved recipe instead (#1215). */ val recipeId: String? = null)
 
 /**
  * An Add grinder that answered "already yours" (#488 follow-up 18): the

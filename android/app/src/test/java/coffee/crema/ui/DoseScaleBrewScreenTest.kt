@@ -183,11 +183,12 @@ class DoseScaleBrewScreenTest {
     /** Beans on the dose scale: the card's pours follow them, and Start runs those (#861). */
     private fun weighsTheBeans(vm: MainViewModel) {
         val pours = { listOf("to 49 g", "to 270 g") }
-        shown("recipe-brew-note").assertDoesNotExist()
+        compose.onNodeWithText("WEIGHED").assertDoesNotExist()
         inside("recipe-run-ready", "to 45 g").assertExists()
         link(vm, up = true)
         repeat(3) { weigh(vm, 16.2) }
-        compose.onNodeWithText("Coffee 16.2 g weighed for this cup. Targets \u00d7 1.08 from the recipe\u2019s 15 g: bloom 49 g, total 270 g.").assertExists()
+        compose.onNodeWithText("WEIGHED").assertExists()
+        compose.onNodeWithText("Water follows: 270 g", substring = true).assertExists()
         pours().forEach { inside("recipe-run-ready", it).assertExists() }
         compose.onNodeWithTag("recipe-main").performClick()
         VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }

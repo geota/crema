@@ -609,4 +609,4 @@ const val NOT_RELAYED = "not-relayed"
 /** The relayed methods that act on what the remote's session showed: a tap on
  *  the hub's recipe run (#860), and a pick of the container on its scale
  *  (#677). None goes out on, or runs for, another session. */
-val SESSION_METHODS: Set<String> = setOf("recipeStep", "endRecipe", "setSteamStep", "pickContainer")
+val SESSION_METHODS: Set<String> = setOf("recipeStep", "endRecipe", "setSteamStep", "setBrewDose", "pickContainer")

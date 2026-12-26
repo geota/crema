@@ -51,8 +51,9 @@ class ControlVerbGoldenTest {
         // R4); Brew's grind is SetGrind, as text (#488 round 2).
         // SetActiveRecipe: RemoteRecipesTest sends it from the picker (#859).
         // RecipeStep, EndRecipe: no screen sends one yet (#860).
+        // SetBrewDose: RemoteRecipesTest sends it from the hub's run (#1215).
         // SetSteamStep: RemoteSteamMilkTest sends it from the Steam card (#1207).
-        val elsewhere = setOf(MachineCommand.Wake::class, MachineCommand.SetQc::class, MachineCommand.SetActiveRecipe::class, MachineCommand.RecipeStep::class, MachineCommand.EndRecipe::class, MachineCommand.SetSteamStep::class)
+        val elsewhere = setOf(MachineCommand.Wake::class, MachineCommand.SetQc::class, MachineCommand.SetActiveRecipe::class, MachineCommand.RecipeStep::class, MachineCommand.EndRecipe::class, MachineCommand.SetSteamStep::class, MachineCommand.SetBrewDose::class)
         assertEquals(relayable - elsewhere, decoded, "relayable commands vs the samples a secondary sends")
     }
 
@@ -93,7 +94,7 @@ class ControlVerbGoldenTest {
     /** `control/` holds exactly the live verbs' fixtures, and the retired
      *  take-over has none any more (relay v4 R2, AC-41). */
     @Test
-    fun `control holds the 47 live fixtures and no retired ones`() {
+    fun `control holds the 52 live fixtures and no retired ones`() {
         // 21: relay v4 R4 removed the seven read-only Quick Controls verbs' 8 fixtures;
         // 26: #488 added setActiveGrinder (2) and quickSave (3); 27: a text grind (setQcGrind.text).
         // 30: #663's adjustCup (grams, no pre-infusion, ratio, dose only) and resetCup (2).
@@ -102,7 +103,8 @@ class ControlVerbGoldenTest {
         // 40: #1301 gave Wake its own verb.
         // 44: #1390's quickSave.profile; #1207's setSteamStep (3).
         // 47: #677's pickContainer (3).
-        assertEquals(47, Golden.list("control").size, "${Golden.list("control").sorted()}")
+        // 52: #1215's setBrewDose (4) and quickSave.recipe.
+        assertEquals(52, Golden.list("control").size, "${Golden.list("control").sorted()}")
         assertEquals(emptySet(), Golden.list("control/retired"))
     }
 }
