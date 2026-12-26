@@ -34,7 +34,6 @@ export const prerender = false;
 // unstyled fallback page. The failure is passed to the layout through `data`,
 // which renders the "Failed to load the core" screen instead (review 03 P3-7).
 import { loadCore } from '#lib/core/index.js';
-import { recoverRecipeCaptureAtBoot } from '#lib/history/recipe-boot.js';
 import { requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { decideBootAdmission, letAppGoWhenKept, releaseAppOwner, releaseOrdinaryAdmission, takeAppOwner, takeOrdinaryAdmission, type BootAdmission } from '#lib/state/boot-admission.js';
 import { describeError } from '#lib/utils/error.js';
@@ -70,16 +69,12 @@ try {
 	if (elsewhere || admission === 'recipes') requireLocalRecipeWriterAdmission();
 	if (!elsewhere) {
 		letAppGoWhenKept();
-		// A capture a killed recipe page left is delivered first, on any page:
-		// its backlog fences the admission below (#1040 review 2). A failure
-		// leaves it fenced, and admission says so.
-		await recoverRecipeCaptureAtBoot().catch((err: unknown) => {
-			console.error('[Crema] Recipe capture recovery at startup failed:', err);
-		});
 		// On an ordinary boot, admission covers all ordinary local inputs and
 		// synchronous library writes before any route or the orchestrator is
-		// constructed. A predicted recipe boot takes none here; its facade
-		// fallback takes it late.
+		// constructed. A predicted recipe boot takes none here; an app that
+		// starts without recipes takes it late. Nothing here waits for the
+		// history: a recipe change a killed page left is delivered as it opens
+		// (`history/opening.svelte.ts`, #1343).
 		if (admission === 'ordinary') await takeOrdinaryAdmission();
 	}
 	await loadCore();

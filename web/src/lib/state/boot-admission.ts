@@ -1,8 +1,9 @@
 /**
- * Which writer admission this page takes at load (PR 1c). An ordinary page
- * holds shared admission (`holdOrdinaryRecipeWriter`) for its whole life;
- * the recipe app must not, or its own exclusive capture lock is never
- * available. So `+layout.ts` decides before it takes any admission, from the
+ * Which boot this page expects, and so when its library writes are admitted
+ * (PR 1c): an ordinary page at load; a recipe boot only once the app is built,
+ * so nothing writes the library before a waiting recipe change is recovered.
+ * Neither holds the capture lock, which the history may need at any time to
+ * write that change (#1343). `+layout.ts` decides first, from the
  * history marker (`crema.history.sqlite` says `done`: stage 2 is the truth),
  * or with no such marker from the durable records in OPFS the history boot
  * would find stage 2 from too (#1059):
@@ -10,15 +11,15 @@
  * - **ordinary**: admission is taken at load, as before. Always, while the
  *   recipe boot's switch (`VITE_RECIPE_BOOT`) is off.
  * - **recipes**: none is taken at load. The recipe boot runs under its own
- *   lock. If the history store turns out unavailable on this load, the
- *   facade boots instead and takes admission late (`takeOrdinaryAdmission`).
+ *   lock. If the history doesn't open in time, the app starts without recipes
+ *   and is admitted then (`takeOrdinaryAdmission`).
  */
 import { readMarker, type MarkerStorage } from '#lib/history-db/marker.js';
 import { findHistory, opfsRecords, type RecordReader } from '#lib/history-db/authority.js';
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
-import { RECIPE_BOOT_ENABLED } from './app-boot.svelte.js';
+import { RECIPE_BOOT_ENABLED, withinHistoryWait } from './app-boot.svelte.js';
 
 export type BootAdmission = 'recipes' | 'ordinary';
 
@@ -43,13 +44,14 @@ function defaultDeps(): BootAdmissionDeps {
  * the durable records, or scans for the file when one is cut short (`stage.ts`),
  * so either predicts the recipe boot too: this page then settles who owns
  * the recipe app before it recovers anything or takes ordinary admission
- * (#1059). Records that can't be read are stage 2 too, unavailable. Only a
+ * (#1059). Records that can't be read, or not in time ({@link withinHistoryWait}),
+ * are stage 2 too, unavailable. Only a
  * window with no private file system boots stage 1, so it predicts ordinary.
  */
 export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Promise<BootAdmission> {
 	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
 	if (readMarker(deps.storage)?.state === 'done') return 'recipes';
-	const { kind } = await findHistory(deps.storage, deps.records);
+	const { kind } = await withinHistoryWait(findHistory(deps.storage, deps.records), { kind: 'late' as const });
 	return kind === 'none' || kind === 'noFiles' ? 'ordinary' : 'recipes';
 }
 
@@ -63,6 +65,11 @@ export const APP_OWNER_LOCK = 'crema-recipe-app-owner';
 /** Another tab has the app: this one shows so and writes nothing. */
 export class OpenElsewhereError extends Error {
 	constructor() { super('Crema is open in another tab'); }
+}
+
+/** Recipes didn't open, and nothing of them runs: Crema starts without (#1343). */
+export class RecipesNotOpen extends Error {
+	constructor(cause: unknown) { super('Recipes did not open', { cause }); }
 }
 
 let owner: Promise<boolean> | null = null;

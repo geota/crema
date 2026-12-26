@@ -220,6 +220,32 @@ class RecipeCaptureVmTest {
         assertEquals(listOf("b" to 100f), VmHarness.ownState(vm).beans.map { it.id to it.remaining })
     }
 
+    /** The same over a start on which the history won't open (#860): the bag is deleted while it is
+     * closed, and the shot is written once it opens again. */
+    @Test fun `a shot whose bag was deleted while the history was closed is saved, and takes from none`() {
+        val vm = setup(others = listOf(newBean("Bag b", null, null, null, 1).copy(id = "b", remaining = 100f, bagSize = 250f)))
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(waits(VmHarness.library(vm)))
+        VmHarness.end(viewModels)
+        SafeFile.beforeRename = {}
+        val marker = File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_MARKER_NAME)
+        val saved = marker.readBytes()
+        assertTrue(marker.delete() && marker.mkdirs(), "a directory: its read fails with an I/O error")
+        fun next() = VmHarness.build(viewModels).also { VmHarness.awaitStartupLoaded(it); VmHarness.idle() }
+        val closed = next()
+        assertEquals(coffee.crema.history.HistoryHealth.UNAVAILABLE, VmHarness.library(closed).historyHealthForTest)
+        VmHarness.onMain("the bag deleted") { closed.deleteBean(bagId) }
+        VmHarness.idleUntil("the delete saved") { VmHarness.onMain("the file") { LibraryStore(VmHarness.app(), coreJson).load() }.beans.none { it.id == bagId } }
+        VmHarness.end(viewModels)
+        assertTrue(marker.delete())
+        marker.writeBytes(saved)
+        val open = next()
+        VmHarness.idleUntil("the shot written") { !waits(VmHarness.library(open)) }
+        assertEquals(1, VmHarness.rows(open).size)
+        assertEquals(listOf("b" to 100f), VmHarness.ownState(open).beans.map { it.id to it.remaining })
+    }
+
     /** A shot written late never puts its grind back over one saved after it finished; one saved
      * before it, or by the shot ahead of it, it replaces as ever. */
     @Test fun `a shot that waited leaves a grind saved after it alone`() {
