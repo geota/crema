@@ -287,6 +287,54 @@ class RecipeCaptureVmTest {
 
     @Test fun `so does one whose bag was deleted meanwhile`() = comesBackWithAShotWaiting(deleted = true)
 
+    /** The history is lost while a recipe's shot waits to be written (#860): whatever the person
+     * chooses, the shot is kept as an ordinary one, its bag pays once, and recipes come back. */
+    private fun lostWithAShotWaiting(choice: LibraryController.LostChoice, past: List<String>) {
+        val vm = setup()
+        // An earlier shot, and with it today's daily copy.
+        kotlinx.coroutines.runBlocking {
+            VmHarness.library(vm).historyStoreForTest.save(listOf(coffee.crema.history.StoredShot(id = "past", completedAtMs = 50_000, durationMs = 28_000)))
+        }
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(waits(VmHarness.library(vm)))
+        VmHarness.end(viewModels)
+        SafeFile.beforeRename = {}
+        val database = File(File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_DIR), "history.db")
+        for (end in listOf("", "-wal", "-shm")) File(database.path + end).delete()
+        val lost = VmHarness.build(viewModels).also { VmHarness.awaitStartupLoaded(it) }
+        val controller = VmHarness.library(lost)
+        assertEquals(coffee.crema.history.HistoryHealth.LOST, controller.historyHealthForTest)
+        assertEquals(listOf("shot"), controller.recipeInboxKindsForTest.take(1), "it still waits")
+
+        lost.resolveLostHistory(choice)
+        VmHarness.idleUntil("$choice: recipes back") { controller.recipeRouteReadyNow }
+        assertNull(VmHarness.ownState(lost).recipeRun.off)
+        assertFalse("shot" in controller.recipeInboxKindsForTest)
+        VmHarness.settleBags(lost)
+        val row = VmHarness.rows(lost).single { it.id != "past" }
+        assertEquals(past, VmHarness.rows(lost).map { it.id } - row.id)
+        assertNull(row.run, "an ordinary shot")
+        assertEquals(18f, row.bagDebitG)
+        assertEquals(22f, remaining(lost), "off the bag once")
+        waitWork(controller)
+        // And at the next start.
+        VmHarness.end(viewModels)
+        val next = VmHarness.build(viewModels).also { VmHarness.awaitStartupLoaded(it) }
+        VmHarness.settleBags(next)
+        assertEquals((past + row.id).toSet(), VmHarness.rows(next).map { it.id }.toSet())
+        assertEquals(22f, remaining(next))
+    }
+
+    @Test fun `a lost history started empty keeps the waiting recipe shot as an ordinary one`() =
+        lostWithAShotWaiting(LibraryController.LostChoice.START_EMPTY, emptyList())
+
+    @Test fun `so does one restored from the daily copy`() =
+        lostWithAShotWaiting(LibraryController.LostChoice.SNAPSHOT, listOf("past"))
+
+    @Test fun `so does one recovered from the old copy`() =
+        lostWithAShotWaiting(LibraryController.LostChoice.OLD_COPY, emptyList())
+
     /** A shot written late never puts its grind back over one saved after it finished; one saved
      * before it, or by the shot ahead of it, it replaces as ever. */
     @Test fun `a shot that waited leaves a grind saved after it alone`() {

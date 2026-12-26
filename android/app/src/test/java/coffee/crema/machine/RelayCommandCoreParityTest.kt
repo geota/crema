@@ -2,6 +2,7 @@ package coffee.crema.machine
 
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.RelayRecipeStepAction
+import coffee.crema.core.RelayBrewDoseSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.ScaleRole
 import coffee.crema.profiles.ProfileBounds
@@ -103,10 +104,10 @@ class RelayCommandCoreParityTest {
                     listOf("dose", "yield", "ratio", "brewTemp", "preinf", "steamS").filter { random.nextBoolean() }
                         .joinToString(",", "{", "}") { k -> "\"$k\":${random.nextDouble(-5.0, 120.0).toFloat()}" }
                 }
-                "recipeStep", "endRecipe", "setSteamStep" -> List(random.nextInt(2, 5)) {
+                "recipeStep", "endRecipe", "setSteamStep", "setBrewDose" -> List(random.nextInt(2, 5)) {
                     when (random.nextInt(3)) {
                         0 -> random.nextLong(0, 1_000_000).toString()
-                        1 -> (Oracle.STEP_ACTIONS.keys + listOf("150g", "25s", "reset", "65536g", "g")).random(random)
+                        1 -> (Oracle.STEP_ACTIONS.keys + listOf("150g", "25s", "reset", "65536g", "g", "205", "200keep", "200scale", "65536", "keep")).random(random)
                         else -> text(if (random.nextInt(20) == 0) 140 else 8)
                     }
                 }.joinToString(",")
@@ -126,7 +127,7 @@ class RelayCommandCoreParityTest {
     @Test
     fun `random commands are refused and encoded as they were`() {
         repeat(5_000) {
-            val cmd: MachineCommand.Relayable = when (random.nextInt(13)) {
+            val cmd: MachineCommand.Relayable = when (random.nextInt(14)) {
                 0 -> MachineCommand.SetActiveProfile(text())
                 1 -> MachineCommand.SetActiveBean(if (random.nextBoolean()) text() else null)
                 11 -> MachineCommand.PickContainer(ScaleRole.entries.random(random), if (random.nextBoolean()) text(140) else null)
@@ -149,8 +150,13 @@ class RelayCommandCoreParityTest {
                     listOf(null, RelaySteamStepSet.MilkG(random.nextInt(65_536).toUShort()), RelaySteamStepSet.SteamS(random.nextInt(65_536).toUShort())).random(random),
                     random.nextLong().toULong(),
                 )
+                12 -> MachineCommand.SetBrewDose(
+                    text(), text(140),
+                    if (random.nextInt(4) == 0) null else RelayBrewDoseSet(random.nextInt(65_536).toUShort(), listOf(null, true, false).random(random)),
+                    random.nextLong().toULong(),
+                )
                 9 -> MachineCommand.EndRecipe(text(), text(140), random.nextLong().toULong())
-                6 -> (if (random.nextBoolean()) text(140) else null).let { MachineCommand.QuickSave(it, random.nextBoolean(), it != null || random.nextBoolean()) }
+                6 -> (if (random.nextBoolean()) text(140) else null).let { MachineCommand.QuickSave(it, random.nextBoolean(), random.nextBoolean()) }
                 else -> listOf(MachineCommand.SetStopOnWeight(random.nextBoolean()), MachineCommand.SetAutoTare(random.nextBoolean()), MachineCommand.Wake).random(random)
             }
             assertEquals(Oracle.refusal(cmd), cmd.refusal(), "refusal of $cmd")
@@ -226,6 +232,10 @@ class RelayCommandCoreParityTest {
                     is RelaySteamStepSet.SteamS -> "${s.seconds}s"
                 }},${cmd.tappedMs}",
             )
+            is MachineCommand.SetBrewDose -> MachineCommandCodec.Wire(
+                SET_BREW_DOSE,
+                "${cmd.run},${cmd.step},${cmd.set?.let { "${it.tenthsG}${when (it.keepWater) { null -> ""; true -> "keep"; false -> "scale" }}" } ?: "reset"},${cmd.tappedMs}",
+            )
             is MachineCommand.EndRecipe -> MachineCommandCodec.Wire(END_RECIPE, "${cmd.run},${cmd.step},${cmd.tappedMs}")
             is MachineCommand.SetActiveBean -> MachineCommandCodec.Wire(SET_ACTIVE_BEAN, cmd.id.orEmpty())
             is MachineCommand.SetActiveGrinder ->
@@ -235,7 +245,8 @@ class RelayCommandCoreParityTest {
                 when {
                     cmd.copyName == null -> if (cmd.toProfile) "profile" else ""
                     cmd.asNew -> "$SAVE_AS_NEW${cmd.copyName}"
-                    else -> "$SAVE_COPY${cmd.copyName}"
+                    cmd.toProfile -> "$SAVE_COPY${cmd.copyName}"
+                    else -> "recipe:${cmd.copyName}"
                 },
             )
             is MachineCommand.SetStopOnWeight -> MachineCommandCodec.Wire(SET_STOP_ON_WEIGHT, cmd.on.toString())
@@ -257,7 +268,7 @@ class RelayCommandCoreParityTest {
         }
 
         val METHODS: Set<String> = setOf(
-            START_SHOT, MACHINE_STATE, WAKE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, PICK_CONTAINER, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE, SET_STEAM_STEP,
+            START_SHOT, MACHINE_STATE, WAKE, CANCEL_MAINTENANCE, TARE_SCALE, TARE_DOSE_SCALE, PICK_CONTAINER, SET_ACTIVE_PROFILE, SET_ACTIVE_RECIPE, RECIPE_STEP, END_RECIPE, SET_STEAM_STEP, SET_BREW_DOSE,
             SET_ACTIVE_BEAN, SET_STOP_ON_WEIGHT, SET_AUTO_TARE, ADJUST_CUP, RESET_CUP,
             SET_ACTIVE_GRINDER, QUICK_SAVE, SET_QC_GRIND,
         )
@@ -284,6 +295,7 @@ class RelayCommandCoreParityTest {
             is MachineCommand.RecipeStep -> tapRefusal(cmd.run, cmd.step)
             is MachineCommand.EndRecipe -> tapRefusal(cmd.run, cmd.step)
             is MachineCommand.SetSteamStep -> tapRefusal(cmd.run, cmd.step)
+            is MachineCommand.SetBrewDose -> tapRefusal(cmd.run, cmd.step)
             is MachineCommand.SetActiveBean -> cmd.id?.let(::idRefusal)
             is MachineCommand.PickContainer -> cmd.containerId?.let(::idRefusal)
             is MachineCommand.SetActiveGrinder -> when {
@@ -347,6 +359,13 @@ class RelayCommandCoreParityTest {
                     else -> null
                 }
             }
+            if (method == SET_BREW_DOSE) {
+                val value = f[f.size - 2]
+                if (value == "reset") return MachineCommand.SetBrewDose(f[0], step, null, at)
+                val keep = if (value.endsWith("keep")) true else if (value.endsWith("scale")) false else null
+                val n = value.removeSuffix("keep").removeSuffix("scale").takeIf { t -> t.isNotEmpty() && t.all { it in '0'..'9' } }?.toUShortOrNull()
+                return n?.let { MachineCommand.SetBrewDose(f[0], step, RelayBrewDoseSet(it, keep), at) }
+            }
             return if (method == END_RECIPE) MachineCommand.EndRecipe(f[0], step, at)
             else STEP_ACTIONS[f[f.size - 2]]?.let { MachineCommand.RecipeStep(f[0], step, it, at) }
         }
@@ -385,7 +404,7 @@ class RelayCommandCoreParityTest {
             }
             SET_ACTIVE_PROFILE -> MachineCommand.SetActiveProfile(args)
             SET_ACTIVE_RECIPE -> MachineCommand.SetActiveRecipe(args)
-            RECIPE_STEP, END_RECIPE, SET_STEAM_STEP -> recipeTap(method, args)
+            RECIPE_STEP, END_RECIPE, SET_STEAM_STEP, SET_BREW_DOSE -> recipeTap(method, args)
             SET_ACTIVE_BEAN -> MachineCommand.SetActiveBean(args.ifEmpty { null })
             SET_ACTIVE_GRINDER -> {
                 val cut = args.indexOf(GRINDER_NAME)
@@ -400,6 +419,7 @@ class RelayCommandCoreParityTest {
                 args.isEmpty() -> MachineCommand.QuickSave(copyName = null, asNew = false)
                 args == "profile" -> MachineCommand.QuickSave(copyName = null, asNew = false, toProfile = true)
                 args.startsWith(SAVE_COPY) -> MachineCommand.QuickSave(args.removePrefix(SAVE_COPY), asNew = false)
+                args.startsWith("recipe:") -> MachineCommand.QuickSave(args.removePrefix("recipe:"), asNew = false, toProfile = false)
                 args.startsWith(SAVE_AS_NEW) -> MachineCommand.QuickSave(args.removePrefix(SAVE_AS_NEW), asNew = true)
                 else -> null
             }
@@ -421,7 +441,8 @@ class RelayCommandCoreParityTest {
             method == RECIPE_STEP -> "recipeStep takes <run>,<step>,<action>,<tapped ms>"
             method == END_RECIPE -> "endRecipe takes <run>,<step>,<tapped ms>"
             method == SET_STEAM_STEP -> "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>"
-            method == QUICK_SAVE -> "quickSave takes nothing, profile, copy:<name> or new:<name>"
+            method == SET_BREW_DOSE -> "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>"
+            method == QUICK_SAVE -> "quickSave takes nothing, profile, copy:<name>, recipe:<name> or new:<name>"
             method in METHODS -> "$method takes no arguments"
             else -> "unknown relayed control: ${method.take(32)}"
         }
@@ -468,6 +489,7 @@ class RelayCommandCoreParityTest {
         private const val RECIPE_STEP = "recipeStep"
         private const val END_RECIPE = "endRecipe"
         private const val SET_STEAM_STEP = "setSteamStep"
+        private const val SET_BREW_DOSE = "setBrewDose"
         private const val SET_ACTIVE_RECIPE = "setActiveRecipe"
         private const val SET_ACTIVE_BEAN = "setActiveBean"
         private const val SET_STOP_ON_WEIGHT = "setStopOnWeight"

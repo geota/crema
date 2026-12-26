@@ -1,5 +1,8 @@
 package coffee.crema.settings
 
+import coffee.crema.core.BrewDoseView
+import coffee.crema.core.CupDoseFrom
+import coffee.crema.core.RelayBrewDoseSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.SteamStepView
 import coffee.crema.core.SteamTimeSource
@@ -77,6 +80,8 @@ data class MirroredSettings(
     val recipeTapping: Boolean = false,
     /** The hub's Steam step as last set from here, until its snapshot shows it (#1207). */
     val steamStep: SteamStepEdit? = null,
+    /** The hand brew's dose of the hub's run as last typed here, until its snapshot shows it (#1215). */
+    val brewDose: BrewDoseEdit? = null,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {
@@ -97,6 +102,7 @@ data class MirroredSettings(
         cupHeld = false,
         recipes = recipes,
         steamStep = steamStep?.takeUnless { it.answered },
+        brewDose = brewDose?.takeUnless { it.answered },
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
@@ -141,7 +147,7 @@ data class MirroredSettings(
      *  run may be over, so its recipes wait for this session's first snapshot. */
     fun welcomed(hubName: String): MirroredSettings =
         copy(
-            reconnecting = false, lostAtMs = null, recipes = null, steamStep = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
+            reconnecting = false, lostAtMs = null, recipes = null, steamStep = null, brewDose = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
             vessels = null, vesselsRev = null,
             hubName = hubName.ifBlank { this.hubName },
         )
@@ -165,6 +171,19 @@ data class MirroredSettings(
         val edit = steamStep?.takeIf { it.generation == generation } ?: return this
         val shown = snapshot?.steamMilk?.view?.step?.let { it == edit.over(it) } == true
         return copy(steamStep = edit.copy(answered = true).takeIf { accepted && !shown })
+    }
+
+    /** Show the hand brew's dose of the hub's run [runId] as [set] until the hub answers; with the edit's generation. */
+    fun withBrewDose(runId: String, set: RelayBrewDoseSet?): Pair<MirroredSettings, Long> {
+        val gen = generation + 1
+        return copy(generation = gen, brewDose = BrewDoseEdit(runId, set, gen)) to gen
+    }
+
+    /** The hub answered the dose typed at [generation], as [steamStepSettled]. */
+    fun brewDoseSettled(generation: Long, accepted: Boolean): MirroredSettings {
+        val edit = brewDose?.takeIf { it.generation == generation } ?: return this
+        val shown = recipes?.recipeRun?.let { run -> run.brewDose?.let(edit::shownBy) } == true
+        return copy(brewDose = edit.copy(answered = true).takeIf { accepted && !shown })
     }
 
     /** The hub answered the edit of [key] made at [generation]. A later edit of
@@ -192,6 +211,21 @@ data class SteamStepEdit(val stepId: String, val set: RelaySteamStepSet?, val ge
             setS = seconds,
             time = if (seconds == null) step.time else step.time.copy(seconds = seconds, source = SteamTimeSource.Typed),
         )
+    }
+}
+
+/** A remote's dose for the hand brew of the hub's run, on its way or waiting for the hub's snapshot. */
+data class BrewDoseEdit(val runId: String, val set: RelayBrewDoseSet?, val generation: Long, val answered: Boolean = false) {
+    private val g: Float? get() = set?.let { it.tenthsG.toInt() / 10f }
+
+    /** [dose] with this edit's number; what the water does with it is the hub's to say. */
+    fun over(dose: BrewDoseView): BrewDoseView =
+        g?.takeUnless { shownBy(dose) }?.let { dose.copy(g = it, from = CupDoseFrom.Typed, line = null, waterAction = null, backLabel = null) } ?: dose
+
+    /** [dose], the hub's, has it. */
+    fun shownBy(dose: BrewDoseView): Boolean {
+        val typed = g ?: return dose.from != CupDoseFrom.Typed
+        return dose.from == CupDoseFrom.Typed && kotlin.math.abs(dose.g - typed) < 0.05f
     }
 }
 
