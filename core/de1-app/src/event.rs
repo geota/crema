@@ -1134,6 +1134,9 @@ pub enum Event {
         reason: de1_domain::CupEndReason,
         /// The changes it cleared.
         ended: de1_domain::CupChanges,
+        /// The hand brew's typed dose it cleared, grams (#1215).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brew_g: Option<f32>,
     },
     /// The resolved hot-water target changed (the dose, the target yield a
     /// ratio applies to, or whether a scale is operational). The shells

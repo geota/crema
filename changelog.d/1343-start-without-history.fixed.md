@@ -1,0 +1,5 @@
+- **Crema starts even when your shot history can't be opened** — espresso, steam, water, the scale and profiles work. New shots are kept aside and show in History, and only recipes, past shots and bag weights wait (#1343). Web.
+- **Crema opens your shot history again by itself** — it tries after 15 seconds, after 30 seconds, then every minute, and when you come back to it. Reload Crema once it is open to run recipes (#1343). Web.
+- Brew and the Library say why recipes can't run. The old timed pour-over guide no longer starts in their place. Web.
+- A lost shot history can also be recovered from the old copy, when there is one. Web.
+- A shot you deleted while the history was closed stays deleted when it opens. Web.

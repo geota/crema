@@ -34,6 +34,22 @@ export function draftRefForBean(beanId: string, nowMs = Date.now()): string {
 	return `${refForBean(beanId)}#${nowMs.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 }
 
+/**
+ * The key `bean`'s photo is under among the stored `keys`, or `null`: its
+ * `imageRef`. A bag restored before the restore set that reference itself can
+ * still carry another device's (Android's `file:bean-image:<id>`), which is
+ * never a key here; its photo is under its own key ({@link refForBean}).
+ * Another browser's `idb:` reference looks like one of ours, so that one is
+ * not taken for the bag's own key: an older photo could be there.
+ */
+export function photoKey(bean: { id: string; imageRef: string | null }, keys: ReadonlySet<string>): string | null {
+	const ref = bean.imageRef;
+	if (!ref) return null;
+	if (keys.has(ref)) return ref;
+	const own = refForBean(bean.id);
+	return !ref.startsWith(refForBean('')) && keys.has(own) ? own : null;
+}
+
 /** Open (or create / upgrade) the bean-images database. */
 function openDb(): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {

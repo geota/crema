@@ -45,7 +45,7 @@ import { summarize as summarizeShot } from './summary';
 export type SqliteClient = Pick<
 	HistoryDbClient,
 	'read' | 'write' | 'once' | 'addDebit' | 'writing' | 'onBagsNotReady' | 'resendWrites' | 'status' | 'onStatus' | 'onChange' | 'onRecipeBusy' | 'importLate' | 'recover' | 'snapshot' | 'snapshotInfo'
->;
+> & Partial<Pick<HistoryDbClient, 'acquire' | 'drain'>>;
 
 /** How long `open` waits for the owner to answer before the store is `unavailable`. */
 export const OPEN_WAIT_MS = 15_000;
@@ -365,6 +365,8 @@ export function sqliteJournal(storage: JournalStorage, revs: Map<string, number>
 		drop(ids) {
 			for (const id of ids) {
 				try {
+					// A deletion waits until the store confirms it (`drainPending`).
+					if (parseEntry(storage.getItem(pendingKey(id)) ?? '')?.gone) continue;
 					storage.removeItem(pendingKey(id));
 				} catch {
 					// It stays; the drain finds the row there and leaves it.

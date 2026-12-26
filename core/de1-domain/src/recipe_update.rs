@@ -36,14 +36,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use typeshare::typeshare;
 
-use crate::container::{Target, TargetMode};
+use crate::brew_dose::brew_dose_edits;
+use crate::container::Target;
 use crate::cup_lines::{num, weight};
 use crate::recipe::{
-    HandWaterTarget, ManualKind, ManualStep, RecipeDoc, RecipeEntry, RecipeStep, ShotStep,
-    SteamStep, StepKind, WaterAmountKind, WaterStep,
+    HandWaterTarget, ManualStep, RecipeDoc, RecipeEntry, RecipeStep, ShotStep, SteamStep, StepKind,
+    WaterAmountKind, WaterStep,
 };
 use crate::recipe_edit::{BrewChange, RecipeEditOp, RecipeEditResult, StepField, recipe_edits};
-use crate::recipe_rules::{CupDoseFrom, ResolveCup, resolve_steps, step_end};
+use crate::recipe_rules::{CupDoseFrom, ResolveCup, is_pour, resolve_steps, step_end};
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::{ViewUnits, WaterMode, mmss, step_views};
 use crate::run_record::{PartDetail, PartStatus, RunPart, RunRecord};
@@ -79,6 +80,11 @@ pub struct RecipeUpdateDiff {
     pub rows: Vec<RecipeUpdateRow>,
     /// The line under the rows; `None` when there are none.
     pub note: Option<String>,
+    /// The typed dose didn't do what the recipe's water mode says: with it
+    /// ticked, the water and the pours scale (`true`) or stay (`false`), as
+    /// this cup had them. `None` = as the mode says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_water: Option<bool>,
 }
 
 const NOTE_TICKED: &str = "Grind isn\u{2019}t on a recipe: it stays on the bag. Nothing is written until you tap Update recipe.";
@@ -397,7 +403,7 @@ impl Rows<'_> {
         let target = now.target.as_ref().map(|t| t.target);
         if let (Some(t), Some(reached)) = (target, usable(reached_g)) {
             // Back to the recipe's own dose, as the target is stored.
-            let factor = if follows_dose(now, t) {
+            let factor = if is_pour(now.kind) {
                 match dose {
                     Follows::Not => Some(1.0),
                     Follows::By(f) => Some(f),
@@ -447,16 +453,12 @@ impl Rows<'_> {
 /// How this cup's Bloom and Pour totals relate to the recipe's.
 #[derive(Clone, Copy)]
 enum Follows {
-    /// Grams mode: as stored.
+    /// As stored: grams mode with no typed dose, or the water was kept.
     Not,
-    /// Ratio mode: this cup's dose ÷ the recipe's dose now.
+    /// They followed it: this cup's dose ÷ the recipe's dose now.
     By(f32),
     /// Ratio mode, and the run doesn't say what dose it used.
     Unknown,
-}
-
-fn follows_dose(m: &ManualStep, t: Target) -> bool {
-    matches!(m.kind, ManualKind::Bloom | ManualKind::Pour) && t.mode == TargetMode::Total
 }
 
 /// Whether the hand brew's water is a ratio, so its totals follow the dose.
@@ -498,12 +500,18 @@ pub fn recipe_update_diff(
     } else {
         Follows::Not
     };
+    let mut scale_water = None;
     if let (Some(now), Some(asked), Some(cup)) = (&doc.brew, &frozen.brew, &run.resolved_brew)
         && let Some(dose) = usable(Some(cup.dose_g))
     {
-        if by_ratio(doc)
-            && let Some(d) = usable(Some(now.dose_g))
-        {
+        if cup.dose_from == CupDoseFrom::Typed {
+            let scaled = !ResolveCup::of_brew(cup).keep_water;
+            scale_water = (scaled != by_ratio(doc)).then_some(scaled);
+        }
+        let scaled = scale_water.unwrap_or_else(|| by_ratio(doc));
+        if !scaled {
+            follows = Follows::Not;
+        } else if let Some(d) = usable(Some(now.dose_g)) {
             follows = Follows::By(dose / d);
         }
         let to = tenth(dose);
@@ -520,7 +528,9 @@ pub fn recipe_update_diff(
                 label: "Coffee".to_owned(),
                 from: out.w(now.dose_g),
                 to: out.w(to),
-                note: if by_ratio(doc) {
+                note: if scale_water == Some(true) {
+                    format!("{by}; the water and pours go with it")
+                } else if scaled {
                     format!("{by}; the pours already follow it in ratio mode")
                 } else {
                     by.to_owned()
@@ -616,7 +626,11 @@ pub fn recipe_update_diff(
     } else {
         Some(NOTE_NONE_TICKED.to_owned())
     };
-    Ok(RecipeUpdateDiff { rows, note })
+    Ok(RecipeUpdateDiff {
+        rows,
+        note,
+        scale_water,
+    })
 }
 
 /// Rows with the same name say which step they are on.
@@ -641,8 +655,8 @@ fn name_twins(rows: &mut [RecipeUpdateRow], doc: &RecipeDoc) {
 /// one edit with one undo. As for any edit, Save is the caller's. A step that
 /// has gone since refuses the whole edit.
 ///
-/// With the dose ticked on a recipe whose water is a ratio, its Bloom and
-/// Pour totals move with the dose, so the recipe makes the cup this run made.
+/// With the dose ticked, the water and the Bloom and Pour targets that
+/// followed it move with it, so the recipe makes the cup this run made.
 ///
 /// # Errors
 /// `ticked` doesn't match the rows.
@@ -669,36 +683,12 @@ pub fn apply_recipe_update(
         } => Some(*g),
         _ => None,
     });
-    if let Some(dose) = dose
-        && by_ratio(&doc)
-    {
+    if let Some(dose) = dose {
         // The other ticks first: a total ticked too is at the old dose.
-        let others = ops
-            .iter()
-            .filter(|op| !matches!(op, RecipeEditOp::SetBrew { .. }))
-            .cloned()
-            .collect();
-        let edited = recipe_edits(doc.clone(), others, facts, units).doc;
-        let cup = ResolveCup {
-            dose_g: Some(dose),
-            ..ResolveCup::default()
-        };
-        for (step, r) in edited.steps.iter().zip(resolve_steps(&edited, &cup).steps) {
-            if let StepKind::Manual(m) = &step.kind
-                && let Some(stored) = &m.target
-                && let Some(t) = r.target.filter(|t| t.scaled)
-            {
-                ops.push(RecipeEditOp::SetStepField {
-                    id: r.id,
-                    field: StepField::Target {
-                        target: Some(Target {
-                            g: t.g,
-                            ..stored.target
-                        }),
-                    },
-                });
-            }
-        }
+        ops.retain(|op| !matches!(op, RecipeEditOp::SetBrew { .. }));
+        let edited = recipe_edits(doc.clone(), ops.clone(), facts, units).doc;
+        let scaled = diff.scale_water.unwrap_or_else(|| by_ratio(&doc));
+        ops.extend(brew_dose_edits(&edited, dose, !scaled));
     }
     Ok(recipe_edits(doc, ops, facts, units))
 }

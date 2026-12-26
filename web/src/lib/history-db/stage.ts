@@ -3,19 +3,23 @@
  * (#310 SPEC §11 "When the flip may run", Marker, Done-record; PLAN W5, M2,
  * M8, S9). Run once at a fresh page boot, before the history client starts:
  *
- * 1. **Marker `done`**: stage 2 on the file it names.
- * 2. **No marker, a done-record**: the marker is rebuilt from it, stage 2.
- *    One that doesn't parse never allows a flip: it exists only after a file
- *    said `done`, so the Worker looks for that file. Found: the marker, stage
- *    2. None `done` in a pool that listed: `history.db`, which is `lost`
- *    (never a re-migration). A scan skipped or failed: nothing is persisted,
- *    and the boot is `unavailable` until the next one looks again. A read
- *    that throws is no OPFS this boot: stage 1, nothing written (REVIEW-473 B2).
+ * 1. **A history is recorded** (`authority.ts` reads the durable records and
+ *    the marker, and the higher pair wins): stage 2 on that file, and a marker
+ *    that was missing or older is corrected. The records can't be read: the
+ *    boot is `unavailable`, as there may be a history and the marker may name
+ *    an older one. Only a window with no private file system, and no marker,
+ *    is stage 1, with nothing written (REVIEW-473 B2).
+ * 2. **Only a done-record that doesn't parse**: it exists only after a file
+ *    said `done`, so it never allows a flip, and the Worker looks for that
+ *    file. Found: the marker, stage 2. None `done` in a pool that listed:
+ *    `history.db`, which is `lost` (never a re-migration). A scan skipped or
+ *    failed: nothing is persisted, and the boot is `unavailable` until the
+ *    next one looks again.
  * 3. **Otherwise, when the flip may run** (a fresh boot, never a handover;
  *    the backoff allows; `crema-history-stage` exclusive with `ifAvailable`;
  *    the service worker's `clients.matchAll` shows one window, this one): a
  *    Worker started for it takes the owner lock and runs `flip.ts`. Its
- *    `found` or `done` writes the marker (after the done-record, which the
+ *    `found` or `done` writes the marker (after the durable records, which the
  *    Worker wrote) and broadcasts `flipped`; then stage 2. A failure writes
  *    the backoff into the marker, and the tab stays on stage 1 with the P3
  *    store as the truth. A Worker that dies, errs or hangs after it reached
@@ -38,13 +42,12 @@ import {
 	afterFailure,
 	dbFileName,
 	mayTry,
-	readDoneRecord,
 	readMarker,
 	writeMarker,
-	type DoneRecordReader,
 	type Marker,
 	type MarkerStorage
 } from './marker.js';
+import { findHistory, type HistoryId, type RecordReader } from './authority.js';
 import { PROTOCOL_VERSION, type Expect, type Journal, type RpcMessage, type Stage, type Target } from './protocol.js';
 
 /** How long the flip may take before this boot gives up on it and stays on stage 1. */
@@ -55,7 +58,7 @@ export const WINDOW_COUNT_MS = 2_000;
 export interface StageDeps {
 	storage: MarkerStorage;
 	locks: LockManagerLike;
-	doneRecord: DoneRecordReader | null;
+	records: RecordReader | null;
 	/** How many Crema windows the service worker sees (`clients.matchAll`), or null with none. */
 	windowCount(): Promise<number | null>;
 	/** A history Worker for the flip alone. */
@@ -79,7 +82,7 @@ export interface StageChoice {
 	stage: Stage;
 	target: Target;
 	expect: Expect;
-	/** Why this stage, for diagnostics: `marker`, `doneRecord`, `flipped`, `found`, `noFlip`, `waiting:…`, `failed:…`. */
+	/** Why this stage, for diagnostics: `marker`, `doneRecord` (the durable records), `flipped`, `found`, `noFlip`, `waiting:…`, `failed:…`. */
 	reason: string;
 	/** The flip ran this boot: its outcome. */
 	flip?: FlipOutcome;
@@ -139,29 +142,20 @@ function holdShared(locks: LockManagerLike): Promise<void> {
 
 /** Chooses this tab's stage, flipping first when it may (see the module's doc). */
 export async function chooseStage(d: StageDeps, captures?: { attach(sink: FlipCaptureSink | null): void }): Promise<StageChoice> {
-	let marker = readMarker(d.storage);
-	if (marker?.state === 'done') return stage2(d, marker, 'marker', marker);
-
-	const record = await readDoneRecord(d.doneRecord);
-	if (record.kind === 'done') {
-		marker = { state: 'done', ...record.record, at: d.now(), rebuilt: 'doneRecord' };
-		trySetMarker(d, marker);
-		return stage2(d, marker, 'doneRecord', marker);
-	}
-	if (!d.allowFlip) return stage1(d, 'noFlip', marker);
-	// The read itself threw: as with no OPFS, no flip this boot, nothing written (REVIEW-473 B2).
-	if (record.kind === 'readFailed') return stage1(d, `doneRecordReadFailed:${record.error}`, marker);
-	if (record.kind === 'unreadable') {
+	const at = await recorded(d);
+	if (at.choice) return at.choice;
+	const marker = readMarker(d.storage);
+	if (at.found.kind === 'search') {
 		// Some file said `done`: find it, never copy (M8), and write the
 		// marker only for what the scan found (REVIEW-473 B2).
-		const m0 = marker;
-		return scanBoot(d, { doneRecordSaysDone: true, marker: m0, onNothing: () => stage1(d, 'scan:nothing', m0) }, captures);
+		return scanBoot(d, { doneRecordSaysDone: true, marker, onNothing: () => stage1(d, 'scan:nothing', marker) }, captures);
 	}
+	if (!d.allowFlip) return stage1(d, 'noFlip', marker);
+	// No private file system in this window: no flip, nothing written (REVIEW-473 B2).
+	if (at.found.kind === 'noFiles') return stage1(d, `noPrivateFiles:${at.found.error}`, marker);
 	if (!mayTry(marker, d.now())) {
 		await holdShared(d.locks);
-		const again = readMarker(d.storage);
-		if (again?.state === 'done') return stage2(d, again, 'marker', again);
-		return stage1(d, 'backoff', again);
+		return (await recorded(d)).choice ?? stage1(d, 'backoff', readMarker(d.storage));
 	}
 
 	let choice: StageChoice | null = null;
@@ -173,12 +167,26 @@ export async function chooseStage(d: StageDeps, captures?: { attach(sink: FlipCa
 		await holdShared(d.locks);
 		return choice;
 	}
-	// Another tab is open, or flipping: wait for it, then read the marker.
+	// Another tab is open, or flipping: wait for it, then look again.
 	noteWaiting(d, 'another window is open');
 	await holdShared(d.locks);
-	const again = readMarker(d.storage);
-	if (again?.state === 'done') return stage2(d, again, 'marker', again);
-	return stage1(d, 'waiting:otherTab', again);
+	return (await recorded(d)).choice ?? stage1(d, 'waiting:otherTab', readMarker(d.storage));
+}
+
+/**
+ * The boot the records give (`authority.ts`), and a stale marker corrected:
+ * null when they name no history, and `found` says why.
+ */
+async function recorded(d: StageDeps): Promise<{ choice: StageChoice | null; found: Awaited<ReturnType<typeof findHistory>> }> {
+	const found = await findHistory(d.storage, d.records);
+	const marker = readMarker(d.storage);
+	// There may be a history, and what could be read may name an older one.
+	if (found.kind === 'unknown') return { found, choice: unavailable(d, `records:${found.error}`, marker, undefined, found.known ?? undefined) };
+	if (found.kind !== 'history') return { found, choice: null };
+	if (found.by === 'marker') return { found, choice: stage2(d, found.id, 'marker', marker) };
+	const m: Marker = { state: 'done', ...found.id, at: d.now(), rebuilt: 'doneRecord' };
+	trySetMarker(d, m);
+	return { found, choice: stage2(d, found.id, 'doneRecord', m) };
 }
 
 /** Inside the exclusive stage lock: the window count, then the flip. */
@@ -187,9 +195,9 @@ async function underStageLock(
 	marker: Marker | null,
 	captures?: { attach(sink: FlipCaptureSink | null): void }
 ): Promise<StageChoice> {
-	// The marker may have been written while this tab waited to boot.
-	const now = readMarker(d.storage);
-	if (now?.state === 'done') return stage2(d, now, 'marker', now);
+	// Another tab may have finished a flip while this one waited to boot.
+	const now = await recorded(d);
+	if (now.choice) return now.choice;
 	// Tabs of builds before W1 hold no stage lock: the service worker sees them (M2).
 	const windows = await withTimeout(d.windowCount().catch(() => null), WINDOW_COUNT_MS, null);
 	if (windows !== 1) {
@@ -207,8 +215,8 @@ async function underStageLock(
 				at: d.now(),
 				...(out.outcome === 'found' ? { rebuilt: 'file' as const } : {})
 			};
-			// After the done-record, which the Worker wrote (M8). If storage
-			// refuses, the done-record rebuilds it at the next boot.
+			// After the durable records, which the Worker wrote (M8). If storage
+			// refuses, they rebuild it at the next boot.
 			trySetMarker(d, m);
 			broadcastFlipped(d, out.generation);
 			return stage2(d, m, out.outcome === 'done' ? 'flipped' : 'found', m, out);
@@ -243,8 +251,8 @@ async function underStageLock(
 }
 
 /** Stage 2 with its truth unknown this boot: nothing written, the next boot scans again. */
-function unavailable(d: StageDeps, reason: string, marker: Marker | null, flip?: FlipOutcome): StageChoice {
-	return { ...stage2(d, { generation: 0, poolGeneration: d.poolGeneration ?? 0 }, `unavailable:${reason}`, marker, flip), unavailable: reason };
+function unavailable(d: StageDeps, reason: string, marker: Marker | null, flip?: FlipOutcome, id?: HistoryId): StageChoice {
+	return { ...stage2(d, id ?? { generation: 0, poolGeneration: d.poolGeneration ?? 0 }, `unavailable:${reason}`, marker, flip), unavailable: reason };
 }
 
 /**
@@ -278,7 +286,7 @@ function trySetMarker(d: StageDeps, m: Marker): void {
 	try {
 		writeMarker(d.storage, m);
 	} catch (e) {
-		d.log?.(`the marker couldn't be written (${(e as Error).name}); the done-record keeps it`);
+		d.log?.(`the marker couldn't be written (${(e as Error).name}); the durable records keep it`);
 	}
 }
 

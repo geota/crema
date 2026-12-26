@@ -277,17 +277,14 @@ export function journalSourceId(item: RecipeJournalItem): string {
 }
 
 /**
- * Ordinary app pages hold shared admission before constructing any core input,
- * library or history writers, until the page dies. An attributed mode must boot separately;
- * it cannot upgrade a live ordinary page or write under it.
- * Browsers without OPFS/Web Locks cannot capture attributed recipes at all.
+ * Admit a page without the recipe app: its library writes, until the answer
+ * is called. A waiting recipe change doesn't keep it out (#1343): the history's
+ * Worker writes nothing before that change. It holds no lock, or the change
+ * could never be written while the page lives.
  */
 export async function holdOrdinaryRecipeWriter(): Promise<() => void> {
 	requireLocalRecipeWriterAdmission();
-	if (typeof navigator === 'undefined' || !navigator.locks || !navigator.storage?.getDirectory) return enterLibraryWriter();
-	return new Promise((resolve, reject) => {
-		void withOrdinaryRecipeWriter(recipeCapturePending, () => new Promise<void>((release) => resolve(release))).catch(reject);
-	});
+	return enterLibraryWriter();
 }
 
 /**

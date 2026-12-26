@@ -638,7 +638,11 @@ fn a_save_leaves_a_big_brews_beans_as_they_were() {
         let beans = if typed_since {
             (20.0, None, crate::DoseFollowStatus::Typed)
         } else {
-            (20.0, Some(31.0), crate::DoseFollowStatus::Captured)
+            (
+                20.0,
+                Some(de1_domain::BrewDose::weighed(31.0)),
+                crate::DoseFollowStatus::Captured,
+            )
         };
         assert_eq!(before, beans);
         let (recipe, plan, _) = save(&mut core, &stored);
@@ -688,6 +692,7 @@ fn a_remote_hears_where_save_writes() {
     let target = de1_domain::RecipeSaveTarget {
         name: stored.name.clone(),
         changed: true,
+        copy: false,
     };
     assert_eq!(names(&mut core, &stored), Some(target));
     let (recipe, ..) = save(&mut core, &stored);

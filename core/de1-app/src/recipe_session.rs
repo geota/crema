@@ -18,6 +18,8 @@ mod run_slot;
 mod scale_next_tests;
 mod shot_prepare;
 mod steam_one_off;
+#[cfg(test)]
+mod water_limit_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod write_behind_tests;
 
@@ -706,6 +708,7 @@ impl CremaCore {
     /// The run begins: the cup's unspent dose reading is its own.
     pub(crate) fn recipe_take_dose_reading(&mut self) {
         self.user_session.recipe_reading_seq = self.run_reading_seq();
+        self.drop_replaced_brew_dose();
     }
 
     pub(crate) fn recipe_shot_lost(&mut self, now: Duration) {

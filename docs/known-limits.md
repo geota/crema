@@ -32,8 +32,6 @@ that issue and in #965, #1015 and #1017.
 - **Web, a browser that dies between a waiting shot's two writes** keeps the
   shot without its curve. A shot waits only while the history can't take it
   (#1343).
-- **Web, a waiting shot deleted in the moment the history takes it in** can come
-  back, maybe without its curve. It can be deleted again (#1343).
 - **Web, going back to an older version while an edited shot waits** can lose the
   edit (#1343).
 - **Web, not yet on `history.db`:** a shot's row is written a moment after the
@@ -44,6 +42,14 @@ that issue and in #965, #1015 and #1017.
 
 ## History
 
+- **Web, going back to an older version and recovering there** after the
+  browser lost the history files: the next newer version still looks for the
+  file it had before and says the history is lost. The shots saved meanwhile
+  stay in the older version's file (#1343).
+- **Safari, the private file system failing for a moment at the start, with the
+  browser's local storage cleared too,** looks the same as a private window, so
+  Crema can open the older store for that visit. The next start looks again
+  (#1343).
 - **A weight of exactly 0.0 g** before the first drops shows as "—" in the chart
   readout, and the weight line starts at the first other sample. Yield and every
   stored number are unchanged (#1293).
@@ -128,6 +134,9 @@ that issue and in #965, #1015 and #1017.
   unattended sleep enforcement (#1015).
 - **A sleep Crema sends by itself** isn't checked again just before it goes, so
   one still queued could reach the DE1 after a flow has started (#1029).
+- **Android, a Stop behind an unanswered read:** a Stop goes ahead of waiting
+  writes, but not of a read already sent to the DE1. If the DE1 doesn't answer
+  that read, the Stop waits for it, up to 3 seconds (#1438).
 - **Android, a wake sent just as the connection drops:** with no app open, the
   background service and its notification can stay up to ten minutes longer than
   needed. Nothing is sent to the DE1 in that time (#1352).

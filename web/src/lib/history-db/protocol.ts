@@ -31,9 +31,11 @@
  * v3 fences both readers and writers before active linked recipe capture,
  * since an old tab must not export a partial active group (X42). 5: the bags'
  * weights are in history.db (X70), and a row may take from one (`debitNow`):
- * an older owner would store that field and take nothing.
+ * an older owner would store that field and take nothing. 6: which file is the
+ * history is told by its folder, then its file, and published by name
+ * (`authority.ts`): an older owner compares files only.
  */
-export const PROTOCOL_VERSION = 5;
+export const PROTOCOL_VERSION = 6;
 
 /** 1: the index beside the P3 store. 2: `history.db` is the truth (SPEC §3). */
 export type Stage = 1 | 2;
@@ -251,6 +253,8 @@ export interface JournalEntry {
 	row?: string;
 	/** Coffee a shot with no row used (X70), instead of a row. */
 	debit?: BagDebit;
+	/** The shot was deleted while it waited (#1343): delete it, once {@link debit}, if any, is taken. */
+	gone?: { id: string; at: number };
 	tab?: string;
 	wseq?: number;
 	/** The row's edition, from 2: one edited while it waited. It goes over an earlier edition that landed. */

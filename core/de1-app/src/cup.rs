@@ -196,7 +196,7 @@ impl CremaCore {
     /// Whether the last cup end's Undo is still open at wall time `now_ms`
     /// ([`CUP_UNDO_WINDOW`]); open when either wall time is unknown, as the
     /// Undo itself judges on the core's clock.
-    fn cup_undo_open_at_wall(&self, now_ms: u64) -> bool {
+    pub(crate) fn cup_undo_open_at_wall(&self, now_ms: u64) -> bool {
         let Some(at) = self.cup_ended_at else {
             return true;
         };
@@ -457,6 +457,7 @@ impl CremaCore {
             out.events.push(Event::CupEnded {
                 reason: de1_domain::CupEndReason::Saved,
                 ended,
+                brew_g: None,
             });
         }
         if persisted(&self.user_session.cup) != before {
@@ -496,6 +497,7 @@ impl CremaCore {
         out.events.push(Event::CupEnded {
             reason: ended.reason,
             ended: ended.ended,
+            brew_g: None,
         });
         out.events.push(Event::CupChanged);
         Some(SavedShot {
@@ -692,6 +694,7 @@ impl CremaCore {
             changed_at_ms: self.user_session.cup.changed_at_ms,
             ended,
             grind: input.grind.clone(),
+            brew: self.cup_brew_input(input.now_ms),
             now_ms: input.now_ms,
             tz_offset_min: input.tz_offset_min,
             temp_unit: input.temp_unit.clone(),
@@ -751,6 +754,7 @@ impl CremaCore {
             out.events.push(Event::CupEnded {
                 reason: ended.reason,
                 ended: ended.ended,
+                brew_g: ended.brew_g,
             });
         }
         if let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) {
@@ -835,6 +839,7 @@ impl CremaCore {
             out.events.push(Event::CupEnded {
                 reason: ended.reason,
                 ended: ended.ended,
+                brew_g: ended.brew_g,
             });
         }
         if let Some(p) = profile {
@@ -859,6 +864,7 @@ impl CremaCore {
                 dose_typed_seq: pending.dose_typed_seq,
                 changed_at_ms: pending.changed_at_ms,
                 reason: Some(de1_domain::CupEndReason::Saved),
+                brew: None,
             });
             out.events.push(Event::CupChanged);
         }
@@ -878,6 +884,7 @@ impl CremaCore {
             out.events.push(Event::CupEnded {
                 reason: ended.reason,
                 ended: ended.ended,
+                brew_g: ended.brew_g,
             });
         }
         if persisted(&self.user_session.cup) != before {

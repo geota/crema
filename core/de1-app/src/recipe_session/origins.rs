@@ -470,4 +470,4 @@ impl CremaCore {
 
 #[cfg(test)]
 #[path = "origins_tests.rs"]
-mod tests;
+pub(super) mod tests;

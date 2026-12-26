@@ -14,7 +14,8 @@ import { HistoryDbClient, type PageEvents, type WorkerLike } from './client.js';
 import { HISTORY_JOURNAL } from './journal.js';
 import { INDEX_FILE } from './names.js';
 import { chooseStage, type StageChoice } from './stage.js';
-import { dbFileName, opfsDoneRecordReader, readMarker, writeMarker } from './marker.js';
+import { dbFileName, generationOf, writeMarker } from './marker.js';
+import { findHistory, isNewer, opfsRecords } from './authority.js';
 import { serviceWorkerWindowCount } from '#lib/pwa/window-count.js';
 import { HistoryDb } from '#lib/history/history-db.js';
 import { idbDetails } from '#lib/history-source/details.js';
@@ -106,7 +107,15 @@ export function stagedBootActive(): boolean {
 	return HISTORY_FLIP_ENABLED && supported();
 }
 
-let booting: Promise<{ client: HistoryDbClient | null; choice: StageChoice } | null> | null = null;
+/** What this tab's staged boot chose; no client when which file is the history couldn't be told. */
+export interface HistoryBoot {
+	client: HistoryDbClient | null;
+	choice: StageChoice;
+}
+
+let booting: Promise<HistoryBoot | null> | null = null;
+/** {@link stopHistoryDb} ran: no new client from here. */
+let stopped = false;
 
 /**
  * W5's boot, once per tab: the stage this tab runs on, flipping first when it
@@ -114,28 +123,50 @@ let booting: Promise<{ client: HistoryDbClient | null; choice: StageChoice } | n
  * shell or the history store; the shell's options are used when it asks
  * first (it always does in the app).
  */
-export function bootHistoryDb(opts: StartOptions = {}): Promise<{ client: HistoryDbClient | null; choice: StageChoice } | null> {
+export function bootHistoryDb(opts: StartOptions = {}): Promise<HistoryBoot | null> {
 	if (!stagedBootActive()) return Promise.resolve(null);
 	booting ??= (async () => {
-		const choice = await chooseStage({
-			storage: localStorage,
-			locks: navigator.locks as unknown as LockManagerLike,
-			doneRecord: opfsDoneRecordReader(),
-			windowCount: () => serviceWorkerWindowCount(),
-			makeWorker,
-			channel,
-			now: () => Date.now(),
-			build: __APP_VERSION__,
-			journal: HISTORY_JOURNAL,
-			allowFlip: !opts.existingAuthorityOnly,
-			log: (line) => console.info(`history-stage: ${line}`)
-		});
+		const choice = await choose(!opts.existingAuthorityOnly);
 		// The truth couldn't be told this boot: no client, the store is unavailable (REVIEW-473).
 		if (choice.unavailable) return { client: null, choice };
 		client = clientFor(choice);
 		client.start();
 		return { client, choice };
 	})();
+	return booting;
+}
+
+function choose(allowFlip: boolean): Promise<StageChoice> {
+	return chooseStage({
+		storage: localStorage,
+		locks: navigator.locks as unknown as LockManagerLike,
+		records: opfsRecords(),
+		windowCount: () => serviceWorkerWindowCount(),
+		makeWorker,
+		channel,
+		now: () => Date.now(),
+		build: __APP_VERSION__,
+		journal: HISTORY_JOURNAL,
+		allowFlip,
+		log: (line) => console.info(`history-stage: ${line}`)
+	});
+}
+
+/**
+ * Look for the history again, where the boot couldn't tell which file it is
+ * (#1343). It never makes one, as this page's shots wait for the one there is:
+ * with none found the answer stays, and the next start decides.
+ */
+export async function searchHistoryAgain(): Promise<HistoryBoot | null> {
+	const booted = await bootHistoryDb();
+	if (!booted?.choice.unavailable || stopped) return booted;
+	const choice = await choose(false);
+	// Stopped meanwhile: a factory reset removes what this found.
+	if (stopped || choice.unavailable || choice.stage !== 2) return booted;
+	client = clientFor(choice);
+	client.start();
+	booting = Promise.resolve({ client, choice });
+	moved(client);
 	return booting;
 }
 
@@ -146,36 +177,45 @@ export function bootHistoryDb(opts: StartOptions = {}): Promise<{ client: Histor
  * after the flip (rule 3).
  */
 export async function historyStage(): Promise<Stage2 | null> {
-	const booted = await bootHistoryDb();
+	return stage2Of(await bootHistoryDb());
+}
+
+/** {@link historyStage} of `booted`. */
+export function stage2Of(booted: HistoryBoot | null): Stage2 | null {
 	if (!booted || booted.choice.stage !== 2) return null;
 	return {
 		// Stage 2 with its truth unknown this boot: the store is unavailable, shots to the journal.
 		client: booted.client ?? unavailableClient(booted.choice.unavailable ?? 'unknown'),
 		details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }),
 		storage: localStorage,
-		file: booted.choice.target.file,
-		restage: (generation) => restageHistoryDb(generation)
+		restage: restageHistoryDb
 	};
 }
 
 /**
- * After a recovery into `history-<n>.db` (S9, W5c): the marker names it (the
- * owner wrote the done-record first), and this tab's client moves to it. The
- * old client lets the database go first, so the new one's Worker takes it.
+ * After a recovery into `history-<n>.db` (S9, W5c): moves this tab's client to
+ * the file the records name (`authority.ts`; the owner published it), or null
+ * when they name none newer than this tab's. The old client lets the database
+ * go first, so the new one's Worker takes it.
  */
-export async function restageHistoryDb(generation: number): Promise<Stage2> {
+export async function restageHistoryDb(): Promise<Stage2 | null> {
 	const booted = await bootHistoryDb();
 	if (!booted || booted.choice.stage !== 2) throw new Error('not on stage 2');
-	const poolGeneration = booted.choice.target.generation;
-	// Never back to an older file than the marker names (REVIEW-476 B1).
-	const now = readMarker(localStorage);
-	if (now?.state === 'done' && now.generation > generation) throw new Error(`the marker names a newer history file (${now.generation})`);
-	if (!(now?.state === 'done' && now.generation === generation)) writeMarker(localStorage, { state: 'done', generation, poolGeneration, at: Date.now() });
+	const { target } = booted.choice;
+	const found = await findHistory(localStorage, opfsRecords());
+	if (found.kind !== 'history') throw new Error("can't tell which file is the history");
+	const { generation, poolGeneration } = found.id;
+	if (!isNewer(found.id, { poolGeneration: target.generation, generation: generationOf(target.file) ?? 0 })) return null;
+	try {
+		writeMarker(localStorage, { state: 'done', generation, poolGeneration, at: Date.now() });
+	} catch {
+		// A copy: the next start corrects it from the durable records.
+	}
 	const choice: StageChoice = {
 		...booted.choice,
 		reason: 'recovered',
 		unavailable: undefined,
-		target: { ...booted.choice.target, file: dbFileName(generation) },
+		target: { ...target, generation: poolGeneration, file: dbFileName(generation) },
 		expect: { role: 'authority', file: dbFileName(generation), generation: poolGeneration }
 	};
 	await client?.stop();
@@ -183,13 +223,7 @@ export async function restageHistoryDb(generation: number): Promise<Stage2> {
 	client.start();
 	booting = Promise.resolve({ client, choice });
 	moved(client);
-	return {
-		client,
-		details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }),
-		storage: localStorage,
-		file: dbFileName(generation),
-		restage: (g) => restageHistoryDb(g)
-	};
+	return stage2Of({ client, choice });
 }
 
 /** This tab's history store, if it started. */
@@ -202,5 +236,6 @@ export function historyDb(): HistoryDbClient | null {
  * database again in this tab. Safe to call when it never started.
  */
 export async function stopHistoryDb(): Promise<void> {
+	stopped = true;
 	await client?.stop();
 }

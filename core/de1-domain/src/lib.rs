@@ -77,6 +77,7 @@ pub mod brand;
 pub mod brew;
 pub mod brew_builtin;
 pub mod brew_custom;
+pub mod brew_dose;
 pub mod brew_layers;
 pub mod brew_selection;
 pub mod brew_session;
@@ -348,6 +349,11 @@ pub use brew_custom::{
     custom_method_preset, is_custom_method_id, resolve_brew_method_preset,
     validate_custom_method_label, validate_custom_method_label_json,
 };
+pub use brew_dose::{
+    BREW_DOSE_LOCKED, BREW_DOSE_MAX_G, BREW_DOSE_MIN_G, BREW_DOSE_OTHER_RECIPE, BREW_DOSE_STEP_G,
+    BrewDose, BrewDoseView, BrewWaterAction, brew_dose_edits, brew_dose_label, brew_dose_view,
+    recipe_brew_step, typed_brew_dose,
+};
 pub use brew_layers::{
     CupInputs, DoseReading, HubCup, Level, ResolvedCup, SourceNote, Sourced, cup_dose, resolve_cup,
     resolve_cup_json,
@@ -414,13 +420,14 @@ pub use crema_profile::{
     default_segments_json, from_wire, to_wire, with_ratio_yield_json,
 };
 pub use cup_end::{
-    BrewReading, CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded, CupEvent,
-    CupField, CupState, EndedCup, cup_end_json,
+    BrewReading, BrewTyped, CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded,
+    CupEvent, CupField, CupState, EndedCup, cup_end_json,
 };
 pub use cup_lines::{
-    CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupClearedInput, CupClearedLine, CupGrindInput,
-    CupItem, CupLine, CupLineAction, CupLineKind, CupView, CupViewInput, CupViewRequest,
-    cup_cleared_line, cup_cleared_line_json, cup_values, cup_values_text, cup_view, cup_view_json,
+    CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupBrewInput, CupBrewItem, CupClearedInput,
+    CupClearedLine, CupGrindInput, CupItem, CupLine, CupLineAction, CupLineKind, CupView,
+    CupViewInput, CupViewRequest, cup_cleared_line, cup_cleared_line_json, cup_values,
+    cup_values_text, cup_view, cup_view_json,
 };
 pub use decent_applog::{
     APPLOG_UPLOAD_PATH, DecentAppLogBody, DecentAppLogInput, DecentAppLogReply, decent_applog_body,
@@ -511,7 +518,7 @@ pub use hot_water::{
     HotWaterBounds, HotWaterClamp, HotWaterContext, HotWaterDose, HotWaterFirmware, HotWaterMode,
     HotWaterTarget, StepRange, StoredHotWater, hot_water_bounds, hot_water_bounds_json,
     initial_hot_water_dose, initial_hot_water_dose_json, resolve_hot_water, resolve_hot_water_json,
-    sanitize_hot_water_dose,
+    sanitize_hot_water_dose, water_limit_ml,
 };
 pub use ids::{
     new_container_id, new_custom_method_id, new_handoff_id, new_profile_id, new_recipe_id,

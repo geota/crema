@@ -26,14 +26,18 @@ import type { StoredShot } from '#lib/history/model.js';
 import type { Bean } from '#lib/bean/model.js';
 import { idbDetails } from '#lib/history-source/details.js';
 import { historyWasmBuilt } from '#lib/history-source/sqlite-kit.js';
-import { openTab, STAGE1, type Env, type Tab } from './test-kit.js';
-import { flipDisk, flipEnv, stageDeps, type DoneRecordBox, type FlipDisk } from './flip-kit.js';
+import { FakeRecords, openTab, STAGE1, type Env, type Tab } from './test-kit.js';
+import { findHistory } from './authority.js';
+import { flipDisk, flipEnv, stageDeps, type FlipDisk } from './flip-kit.js';
 import { seedP3, p3Db, indexReady } from './w2-kit.js';
 import { chooseStage, type StageChoice } from './stage.js';
 import { canonical } from './flip.js';
 import type { HistoryBags } from './protocol.js';
 import { dbFileName, parseDoneRecord } from './marker.js';
 import { MARKER_KEY } from './names.js';
+import { HistoryOpening, type OpeningDeps } from '#lib/history/opening.svelte.js';
+import type { HistoryBags as OpeningBags } from '#lib/history/history-bags.js';
+import type { HistoryBoot } from './start.js';
 import { RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
 
 const realIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
@@ -45,19 +49,21 @@ afterAll(() => {
 });
 
 let disk: FlipDisk;
-let done: DoneRecordBox;
+let done: FakeRecords;
 let env: Env;
 let lastPage: string | null = null;
 const tabs: Tab[] = [];
+const openers: HistoryOpening[] = [];
 
 beforeEach(() => {
 	freshStorage();
 	lastPage = null;
 	disk = flipDisk();
-	done = { text: null };
+	done = new FakeRecords();
 	env = flipEnv(disk, done);
 });
 afterEach(async () => {
+	for (const o of openers.splice(0)) o.stop();
 	for (const t of tabs.splice(0)) {
 		await t.client.stop().catch(() => {});
 		t.close();
@@ -96,8 +102,8 @@ const curves = () => idbDetails(new HistoryDb({ expectExisting: () => true }), {
 const waitingPlaces = (): Waiting => ({ storage: journalStorage(), details: curves() });
 const entryOf = (id: string) => env.storage.getItem(PENDING_KEY_PREFIX + id);
 
-function stage2Of(t: Tab, file = 'history.db'): Stage2 {
-	return { client: t.client, details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }), storage: journalStorage(), file };
+function stage2Of(t: Tab): Stage2 {
+	return { client: t.client, details: idbDetails(new HistoryDb({ expectExisting: () => true }), { bump: false }), storage: journalStorage() };
 }
 
 /** A store on stage 2 over `t`'s client. */
@@ -494,7 +500,7 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		for (const landed of [false, true]) {
 			freshStorage();
 			disk = flipDisk();
-			done = { text: null };
+			done = new FakeRecords();
 			env = flipEnv(disk, done);
 			lastPage = null;
 			const { t } = await flipped(3);
@@ -592,6 +598,202 @@ describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 		expect(JSON.parse(entryOf('goes')!)).toMatchObject({ debit: { shotId: 'goes', doseG: 18 } });
 		expect(store.unsavedShots).toEqual([]);
 	});
+
+	it('the shots that wait can be listed and read whole while the history can’t be used, and past ones aren’t missing', async () => {
+		await seedP3(shots(2));
+		const store = await shutOut();
+		expect(store.waitingRows).toEqual([]);
+		store.recordCaptured(pull('listed'), took);
+		expect(store.waitingRows.map((s) => s.id)).toEqual(['listed']);
+		expect(store.get('listed')?.id).toBe('listed');
+		expect(store.get('past')).toBeUndefined();
+		expect((await store.loadShot('listed'))?.record.samples.length).toBe(9);
+	});
+
+	it('the file found later: this page moves to it, its shot lands once and takes from the bag once', async () => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const store = await shutOut();
+		store.recordCaptured(pull('found-later'), took);
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		expect(await store.openWith(stage2Of(t))).toBe('ok');
+		await store.flushed();
+		expect(store.health).toBe('ok');
+		expect(store.waitingRows).toEqual([]);
+		expect((await dbRows(t)).size).toBe(4);
+		expect((await dbRows(t)).get('found-later')).toMatchObject({ bagDebit: 18 });
+		expect(await held(t)).toBe(42);
+		const t2 = await reboot(t);
+		await agree(t2);
+		expect((await dbRows(t2)).size).toBe(4);
+		expect(await held(t2)).toBe(42);
+	});
+
+	it.each([['before', true], ['after', false]] as const)('a waiting shot deleted %s the history took it in stays deleted when the history opens', async (_, first) => {
+		const { t } = await flipped(3);
+		await agree(t);
+		const store = await shutOut();
+		store.recordCaptured(pull('deleted'), took);
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		const { row } = JSON.parse(entryOf('deleted')!) as { row: string };
+		const take = async () => {
+			await t.client.write({ kind: 'upsert', rows: [{ rowJson: row }] });
+			env.storage.removeItem(PENDING_KEY_PREFIX + 'deleted');
+		};
+		if (!first) await take();
+		store.purgeTombstone('deleted');
+		if (first) await take();
+		expect(await store.openWith(stage2Of(t))).toBe('ok');
+		await store.flushed();
+		expect(store.get('deleted')).toBeUndefined();
+		expect((await dbRows(t)).has('deleted')).toBe(false);
+		expect(await held(t), 'its coffee is used').toBe(42);
+		const again = await storeOn(await reboot(t));
+		await again.ready;
+		expect(again.get('deleted')).toBeUndefined();
+	});
+
+	/** The app's store and the opener that opens it, over `t`'s client; `client` stands in for it. */
+	const openerPage = (t: Tab, over: Partial<OpeningDeps> = {}, client: Tab['client'] = t.client) => {
+		const store = new HistoryStore({ waiting: waitingPlaces(), opener: true, stage2: async () => null });
+		const opener = new HistoryOpening({
+			boot: async () => ({ client, choice: { stage: 2, reason: 'done' } }) as unknown as HistoryBoot,
+			agree: async () => void (await agree(t)),
+			rows: (next) => store.openWith(next && { ...stage2Of(t), client: next.client }),
+			pageBags: () => ({}) as OpeningBags,
+			changeWaits: async () => false,
+			visible: () => false,
+			...over
+		});
+		store.prepare = (c) => opener.prepare(c as Tab['client']);
+		store.reopen = () => opener.try();
+		store.onClosed = () => opener.closed();
+		openers.push(opener);
+		return { store, opener };
+	};
+	/** `t`'s client, with `drain` in its place. */
+	const drainedBy = (t: Tab, drain: () => Promise<unknown>) => new Proxy(t.client, {
+		get(c, k) {
+			if (k === 'drain') return drain;
+			const v = Reflect.get(c, k, c) as unknown;
+			return typeof v === 'function' ? v.bind(c) : v;
+		}
+	});
+
+	it('opener: while a recipe change can’t be written no past shot shows, and a shot pulled then outlives the page', async () => {
+		const { t } = await flipped(3);
+		const { store, opener } = openerPage(t, { agree: async () => { throw new Error('Another local writer is active'); } });
+		expect(await opener.try()).toBe(false);
+		expect([opener.phase, store.health, store.loaded]).toEqual(['closed', 'unavailable', false]);
+		store.recordCaptured(pull('ordinary'), took);
+		expect(entryOf('ordinary'), 'kept at once').not.toBeNull();
+		await expect.poll(() => store.hasUnsaved).toBe(false);
+		const t2 = await reboot(t);
+		const next = openerPage(t2);
+		expect(next.store.loaded, 'nothing shows before the opener is done').toBe(false);
+		expect(await next.opener.try()).toBe(true);
+		expect(next.store.get('ordinary')).toBeDefined();
+		expect((await dbRows(t2)).size).toBe(4);
+		expect((await detailsOf(['ordinary'])).get('ordinary')?.samples.length).toBe(9);
+		expect(await held(t2)).toBe(42);
+	});
+
+	it.each([['once the drain took it in', true], ['before it', false]])('opener: a shot deleted during the drain, %s, stays deleted after a restart', async (_, landed) => {
+		const { t } = await flipped(3);
+		let store: HistoryStore | null = null;
+		const deleted = new Promise<void>((done) => {
+			const page = openerPage(t, {}, drainedBy(t, async () => {
+				if (landed) await t.client.drain();
+				else store!.recordCaptured(pull('deleted'), took);
+				store!.purgeTombstone('deleted');
+				done();
+				// The page goes here.
+				return new Promise(() => {});
+			}));
+			store = page.store;
+			if (landed) store.recordCaptured(pull('deleted'), took);
+			void page.opener.try();
+		});
+		await deleted;
+		expect((await dbRows(t)).has('deleted')).toBe(landed);
+		const t2 = await reboot(t);
+		const next = openerPage(t2);
+		expect(await next.opener.try()).toBe(true);
+		expect(next.store.get('deleted')).toBeUndefined();
+		expect((await dbRows(t2)).has('deleted')).toBe(false);
+		expect(entryOf('deleted'), 'the store confirmed it').toBeNull();
+		expect(await held(t2), 'its coffee is used, once').toBe(42);
+	});
+
+	it.each([['stays out', false], ['is back after an Undo', true]])('opener: a shot deleted while the rows load %s', async (_, undo) => {
+		const { t } = await flipped(3);
+		let page!: ReturnType<typeof openerPage>;
+		let deletes = 0;
+		const client: Tab['client'] = new Proxy(t.client, {
+			get(c, k) {
+				if (k === 'write') return (w: Parameters<typeof c.write>[0]) => {
+					if (w.kind === 'delete') deletes++;
+					return c.write(w);
+				};
+				if (k === 'read') return async (name: string, arg?: unknown) => {
+					const out = await c.read(name as 'get', arg);
+					// The last answer the load waits for.
+					if (name === 'metaValue' && arg === 'p3_migration' && page.store.get('deleted')) {
+						page.store.purgeTombstone('deleted');
+						if (undo) page.store.recordCaptured(pull('deleted'), took);
+					}
+					return out;
+				};
+				const v = Reflect.get(c, k, c) as unknown;
+				return typeof v === 'function' ? v.bind(c) : v;
+			}
+		});
+		page = openerPage(t, {}, client);
+		page.store.recordCaptured(pull('deleted'), took);
+		expect(await page.opener.try()).toBe(true);
+		expect(page.store.get('deleted') !== undefined, 'as the rows show').toBe(undo);
+		await page.store.flushed();
+		expect(deletes, 'an Undo leaves nothing to delete').toBe(undo ? 0 : 1);
+		expect(page.store.get('deleted') !== undefined).toBe(undo);
+		expect((await dbRows(t)).has('deleted')).toBe(undo);
+		expect(entryOf('deleted')).toBeNull();
+		expect(await held(t)).toBe(42);
+	});
+
+	it.each([['fails', null], ['leaves a shot waiting', { waiting: ['kept'] }]])('opener: a drain that %s leaves the history closed', async (_, answer) => {
+		const { t } = await flipped(3);
+		let left: unknown = answer;
+		const { store, opener } = openerPage(t, {}, drainedBy(t, async () => (left === 'done' ? t.client.drain() : left)));
+		store.recordCaptured(pull('kept'), took);
+		expect(await opener.try()).toBe(false);
+		expect([opener.phase, store.health, store.loaded]).toEqual(['closed', 'unavailable', false]);
+		expect(store.get('kept')).toBeDefined();
+		left = 'done';
+		expect(await opener.try()).toBe(true);
+		expect([opener.phase, store.health]).toEqual(['open', 'ok']);
+		expect((await dbRows(t)).size).toBe(4);
+		expect(await held(t)).toBe(42);
+	});
+
+	it('opener: a history first found lost on a retry offers its recovery, with the old copy', async () => {
+		const { t } = await flipped(5);
+		await t.client.stop();
+		t.close();
+		tabs.splice(tabs.indexOf(t), 1);
+		disk.files.db.delete('history.db');
+		const t2 = tabOn(await boot());
+		await expect.poll(() => t2.client.status.health, { timeout: 20_000 }).toBe('lost');
+		const { store, opener } = openerPage(t2, {
+			boot: async (again) => (again
+				? { client: t2.client, choice: { stage: 2, reason: 'done' } }
+				: { client: null, choice: { stage: 2, reason: 'done', unavailable: 'scan:timeout' } }) as unknown as HistoryBoot
+		});
+		expect(await opener.try()).toBe(false);
+		expect([opener.phase, store.health]).toEqual(['closed', 'unavailable']);
+		expect(await opener.try()).toBe(false);
+		expect([opener.phase, store.health]).toEqual(['lost', 'lost']);
+		expect(store.oldCopy?.rows).toBe(5);
+	}, 60_000);
 
 	it('stage 1 after all: rows that waited move to P3’s store with their curves; what history.db is owed stays', async () => {
 		await seedP3(shots(2));
@@ -784,24 +986,26 @@ describe.runIf(historyWasmBuilt)('older builds after the flip (SPEC §11 "Downgr
 });
 
 describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled duplicates', () => {
-	const STAGE2_OF = (g: number) => {
+	const STAGE2_OF = (g: number, folder = 0) => {
 		const file = dbFileName(g);
 		return {
 			stage: 2 as const,
-			expect: { role: 'authority' as const, file, generation: 0 },
-			target: { pool: 'db' as const, generation: 0, file, role: 'authority' as const, create: false, journal: 'exclusiveWal' as const }
+			expect: { role: 'authority' as const, file, generation: folder },
+			target: { pool: 'db' as const, generation: folder, file, role: 'authority' as const, create: false, journal: 'exclusiveWal' as const }
 		};
 	};
-	/** As `start.ts`'s `restageHistoryDb`: the marker, then a client of the new file. */
-	function restageFrom(old: Tab): (g: number) => Promise<Stage2> {
-		return async (g) => {
-			const m = JSON.parse(env.storage.getItem(MARKER_KEY) ?? 'null');
-			if (m?.generation > g) throw new Error('the marker names a newer file');
-			env.storage.setItem(MARKER_KEY, JSON.stringify({ state: 'done', generation: g, poolGeneration: 0, at: Date.now() }));
+	/** As `start.ts`'s `restageHistoryDb`: the file the records name, the marker, then a client of it. */
+	function restageFrom(old: Tab, from = 0): () => Promise<Stage2 | null> {
+		return async () => {
+			const found = await findHistory(env.storage, done);
+			if (found.kind !== 'history') throw new Error('no history');
+			const { generation: g, poolGeneration } = found.id;
+			if (g <= from) return null;
+			env.storage.setItem(MARKER_KEY, JSON.stringify({ state: 'done', generation: g, poolGeneration, at: Date.now() }));
 			await old.client.stop();
-			const t = openTab(env, STAGE2_OF(g));
+			const t = openTab(env, STAGE2_OF(g, poolGeneration));
 			tabs.push(t);
-			return { ...stage2Of(t, dbFileName(g)), restage: restageFrom(t) };
+			return { ...stage2Of(t), restage: restageFrom(t, g) };
 		};
 	}
 	/** Flipped, then `history.db` gone: a stage-2 store that is `lost`. */
@@ -833,6 +1037,153 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 		expect(t.client.status.owner?.file).toBe('history-1.db');
 		expect((await dbRows(t)).size).toBe(0);
 		expect(await oldCopyBytes()).toBe(before);
+	});
+
+	describe('which file is right (#1343)', () => {
+		const markerSays = (generation: number, poolGeneration = 0) =>
+			env.storage.setItem(MARKER_KEY, JSON.stringify({ state: 'done', generation, poolGeneration, at: 1 }));
+		const names = () => [...done.published].sort();
+
+		it('a recovery whose marker was never saved is still the history at the next start', async () => {
+			const { store } = await lostStore();
+			expect(await store.startEmpty()).toBe(true);
+			expect(names()).toEqual(['.crema-history-at-0-0', '.crema-history-at-0-1']);
+			markerSays(0);
+			const t = await reboot(currentTab());
+			expect(t.client.status.owner?.file).toBe('history-1.db');
+		}, 60_000);
+
+		it('a recovery that can’t be published fails, isn’t the history, and can be tried again', async () => {
+			const { store } = await lostStore();
+			done.failNames = 1;
+			await expect(store.startEmpty()).rejects.toThrow();
+			expect(store.health).toBe('lost');
+			// Its file is there and finished, but nothing names it.
+			expect(disk.files.db.has('history-1.db')).toBe(true);
+			expect(await findHistory(env.storage, done)).toMatchObject({ id: { generation: 0 } });
+			expect(await store.startEmpty()).toBe(true);
+			expect(await findHistory(env.storage, done)).toMatchObject({ id: { generation: 2 } });
+			expect(currentTab().client.status.owner?.file).toBe('history-2.db');
+		}, 60_000);
+
+		it('a recovery whose answer was lost goes on with the file it published', async () => {
+			const { store, t } = await lostStore();
+			const recover = t.client.recover.bind(t.client);
+			vi.spyOn(t.client, 'recover').mockImplementation(async (...a) => {
+				await recover(...a);
+				throw new Error('no answer');
+			});
+			expect(await store.startEmpty()).toBe(true);
+			expect(currentTab().client.status.owner?.file).toBe('history-1.db');
+		}, 60_000);
+
+		it('no recovery while the records can’t be read', async () => {
+			const { store } = await lostStore();
+			done.unreadable = new DOMException('broken', 'InvalidStateError');
+			await expect(store.startEmpty()).rejects.toThrow(/can't tell which file/);
+			expect([...disk.files.db].filter((f) => /^history(-\d+)?\.db$/.test(f))).toEqual([]);
+		}, 60_000);
+
+		it('a lost numbered file that is gone from the pool: the recovery takes the number after it', async () => {
+			const { store } = await lostStore();
+			expect(await store.startEmpty()).toBe(true);
+			const old = currentTab();
+			await old.client.stop();
+			old.close();
+			tabs.splice(tabs.indexOf(old), 1);
+			disk.files.db.delete('history-1.db');
+			const t = tabOn(await boot());
+			const again = new HistoryStore({ stage2: async () => ({ ...stage2Of(t), restage: restageFrom(t, 1) }) });
+			await expect.poll(() => again.health, { timeout: 20_000 }).toBe('lost');
+			expect(await again.startEmpty()).toBe(true);
+			expect(currentTab().client.status.owner?.file).toBe('history-2.db');
+		}, 60_000);
+
+		it('a recovery inside a repaired folder opens again at each later start', async () => {
+			const { t } = await flipped(5);
+			await t.client.stop();
+			t.close();
+			tabs.splice(tabs.indexOf(t), 1);
+			done.published.add('.crema-history-at-1-0');
+			disk.files.db.delete('history.db');
+			const choice = await boot();
+			expect(choice.target.generation).toBe(1);
+			const t2 = tabOn(choice);
+			const store = new HistoryStore({ stage2: async () => ({ ...stage2Of(t2), restage: restageFrom(t2) }) });
+			await expect.poll(() => store.health, { timeout: 20_000 }).toBe('lost');
+			expect(await store.startEmpty()).toBe(true);
+			expect(names()).toContain('.crema-history-at-1-1');
+			for (let start = 0; start < 2; start++) {
+				const now = await reboot(currentTab());
+				expect(now.client.status).toMatchObject({ health: 'ok', owner: { file: 'history-1.db', generation: 1 } });
+			}
+		}, 60_000);
+
+		it('opening a history that an older build left unnamed records it, and never writes over a newer record', async () => {
+			const { t } = await flipped(3);
+			done.published.clear();
+			done.text = null;
+			const t2 = await reboot(t);
+			expect(names()).toEqual(['.crema-history-at-0-0']);
+			expect(parseDoneRecord(done.text!)).toMatchObject({ generation: 0, poolGeneration: 0 });
+			await t2.client.stop();
+			done.published = new Set(['.crema-history-at-0-1']);
+			const text = (done.text = JSON.stringify({ v: 1, state: 'done', generation: 1, poolGeneration: 0, at: 9 }));
+			const stale = openTab(env, STAGE2_OF(0));
+			tabs.push(stale);
+			// Its file opens, but isn't the history any more: not served.
+			await expect.poll(() => stale.client.status.reason, { timeout: 20_000 }).toBe('owner:unavailable:notHistory');
+			expect(stale.client.status.health).toBe('unavailable');
+			expect(names()).toEqual(['.crema-history-at-0-1']);
+			expect(done.text).toBe(text);
+		}, 60_000);
+
+		it('a Worker that waited for the lock while another recovered lets the recovered file’s Worker have it', async () => {
+			const { store } = await lostStore();
+			const stale = openTab(env, STAGE2_OF(0));
+			tabs.push(stale);
+			// The old file opens again, with its old rows.
+			disk.files.db.add('history.db');
+			const served: string[] = [];
+			stale.client.onStatus((s) => { if (s.ownerHere) served.push(s.health); });
+			expect(await store.startEmpty()).toBe(true);
+			await expect.poll(() => store.health, { timeout: 20_000 }).toBe('ok');
+			expect(currentTab().client.status.owner?.file).toBe('history-1.db');
+			expect(served).not.toContain('ok');
+			expect(served).not.toContain('lost');
+			expect(await findHistory(env.storage, done)).toMatchObject({ id: { generation: 1 } });
+		}, 60_000);
+
+		it('a Worker that finds a newer history only when it tries again steps aside too', async () => {
+			const { store } = await lostStore();
+			expect(await store.startEmpty()).toBe(true);
+			const right = currentTab();
+			await right.client.stop();
+			done.badDone = new DOMException('broken', 'InvalidStateError');
+			done.published.delete('.crema-history-at-0-1');
+			const stale = openTab(env, STAGE2_OF(0));
+			tabs.push(stale);
+			await expect.poll(() => stale.client.status.reason, { timeout: 20_000 }).toBe('owner:unavailable:recordsUnread');
+			done.badDone = null;
+			const next = openTab(env, STAGE2_OF(1));
+			tabs.push(next);
+			stale.client.acquire();
+			await indexReady(next.client);
+			expect(next.client.status.owner?.file).toBe('history-1.db');
+		}, 60_000);
+
+		it('a Worker that can’t read the records once it has the lock serves nothing until it can', async () => {
+			const { t } = await flipped(3);
+			await t.client.stop();
+			done.badDone = new DOMException('broken', 'InvalidStateError');
+			const late = openTab(env, STAGE2_OF(0));
+			tabs.push(late);
+			await expect.poll(() => late.client.status.reason, { timeout: 20_000 }).toBe('owner:unavailable:recordsUnread');
+			done.badDone = null;
+			late.client.acquire();
+			await indexReady(late.client);
+			expect((await dbRows(late)).size).toBe(3);
+		}, 60_000);
 	});
 
 	/** The curve of `id` as stored. */
@@ -878,6 +1229,8 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 
 	it('the old copy: history-1.db holds the P3 store’s rows', async () => {
 		const { store } = await lostStore(7);
+		expect(store.oldCopy, 'offered').toMatchObject({ rows: 7 });
+		expect(store.oldCopy!.at).toBeGreaterThan(0);
 		expect(await store.recoverOldCopy()).toBe(true);
 		expect((await dbRows(currentTab())).size).toBe(7);
 		const t = await reboot(currentTab());
@@ -916,7 +1269,7 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 		expect(((await now.client.read('info')) as { generation: number }).generation).toBe(1);
 	}, 60_000);
 
-	it('a recovery whose move failed after the marker goes on with that file at the next choice, and makes no second one', async () => {
+	it('a recovery whose move failed after it was published goes on with that file at the next choice, and makes no second one', async () => {
 		const { t } = await flipped(5);
 		disk.files.db.delete('history.db');
 		await t.client.stop();
@@ -924,13 +1277,12 @@ describe.runIf(historyWasmBuilt)('W5c: recovery files, the rows snapshot, pulled
 		tabs.splice(tabs.indexOf(t), 1);
 		const t2 = tabOn(await boot());
 		let failures = 1;
-		const restage = async (g: number): Promise<Stage2> => {
+		const restage = async (): Promise<Stage2 | null> => {
 			if (failures-- > 0) {
-				env.storage.setItem(MARKER_KEY, JSON.stringify({ state: 'done', generation: g, poolGeneration: 0, at: Date.now() }));
 				await t2.client.stop();
 				throw new Error('no worker');
 			}
-			return restageFrom(t2)(g);
+			return restageFrom(t2)();
 		};
 		const store = new HistoryStore({ stage2: async () => ({ ...stage2Of(t2), restage }) });
 		await expect.poll(() => store.health, { timeout: 20_000 }).toBe('lost');

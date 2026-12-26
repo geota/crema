@@ -13,8 +13,9 @@ import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { HistoryDb, ROWS, META, type RowRecord } from '#lib/history/history-db.js';
 import type { StoredShot } from '#lib/history/model.js';
 import { historyWasmBuilt, callDb } from '#lib/history-source/sqlite-kit.js';
-import { openTab, type Env, type Tab } from './test-kit.js';
-import { flipDisk, flipEnv, stageDeps, type DoneRecordBox, type FlipDisk } from './flip-kit.js';
+import { FakeRecords, openTab, type Env, type Tab } from './test-kit.js';
+import { NoPrivateFiles, publishHistory } from './authority.js';
+import { flipDisk, flipEnv, stageDeps, type FlipDisk } from './flip-kit.js';
 import { seedP3, p3Db, indexReady } from './w2-kit.js';
 import { chooseStage, type StageChoice } from './stage.js';
 import { FLIP_RETRY_MS, readMarker, parseDoneRecord } from './marker.js';
@@ -31,7 +32,7 @@ afterAll(() => {
 });
 
 let disk: FlipDisk;
-let done: DoneRecordBox;
+let done: FakeRecords;
 let env: Env;
 const tabs: Tab[] = [];
 
@@ -39,7 +40,7 @@ beforeEach(() => {
 	freshStorage();
 	lastPage = null;
 	disk = flipDisk();
-	done = { text: null };
+	done = new FakeRecords();
 	env = flipEnv(disk, done);
 });
 afterEach(async () => {
@@ -265,7 +266,7 @@ describe.runIf(historyWasmBuilt)('verify (SPEC §11 step 7): each check has a mu
 			{
 				engine: disk.engine('direct'),
 				source: p3Source(),
-				writeDoneRecord: async (t) => void (done.text = t),
+				publish: (id) => publishHistory(done, id, Date.now()),
 				captured: () => captures,
 				now: () => Date.now(),
 				at: tamper
@@ -365,7 +366,7 @@ describe.runIf(historyWasmBuilt)('verify (SPEC §11 step 7): each check has a mu
 			return { ...db, call: async (m, a) => (m === method ? answer : db.call(m, a)), close: () => db.close() };
 		};
 		const out = await runFlip(
-			{ engine, source: p3Source(), writeDoneRecord: async (t) => void (done.text = t), captured: () => [], now: () => Date.now() },
+			{ engine, source: p3Source(), publish: (id) => publishHistory(done, id, Date.now()), captured: () => [], now: () => Date.now() },
 			{ indexGeneration: 0, poolGeneration: 0, journal: 'exclusiveWal', rebuildIndex: false }
 		);
 		expect(out.outcome).toBe('failed');
@@ -398,9 +399,10 @@ describe.runIf(historyWasmBuilt)('crashes and leftovers (M8)', () => {
 	async function cleanCalls(): Promise<number> {
 		freshStorage();
 		const d = flipDisk();
-		const e = flipEnv(d, { text: null });
+		const r = new FakeRecords();
+		const e = flipEnv(d, r);
 		await seedP3(shots(12));
-		const c = await chooseStage(stageDeps(e, { text: null }));
+		const c = await chooseStage(stageDeps(e, r));
 		expect(c.stage).toBe(2);
 		return d.calls.length;
 	}
@@ -411,7 +413,7 @@ describe.runIf(historyWasmBuilt)('crashes and leftovers (M8)', () => {
 		for (let k = 1; k <= n; k++) {
 			freshStorage();
 			disk = flipDisk();
-			done = { text: null };
+			done = new FakeRecords();
 			env = flipEnv(disk, done);
 			await seedP3(shots(12));
 			disk.fault = (at, i) => {
@@ -442,7 +444,7 @@ describe.runIf(historyWasmBuilt)('crashes and leftovers (M8)', () => {
 		for (const step of steps) {
 			freshStorage();
 			disk = flipDisk();
-			done = { text: null };
+			done = new FakeRecords();
 			env = flipEnv(disk, done);
 			await seedP3(shots(8));
 			const deps = stageDeps(env, done, {
@@ -507,38 +509,114 @@ describe.runIf(historyWasmBuilt)('crashes and leftovers (M8)', () => {
 		expect(marker()).toMatchObject({ state: 'done', rebuilt: 'doneRecord' });
 	});
 
+	it('a marker older than the published name: stage 2 on the newer file, and the marker corrected (#1343)', async () => {
+		await seedP3(shots(4));
+		await boot();
+		done.published.add('.crema-history-at-0-1');
+		const stale = env.storage.getItem(MARKER_KEY)!;
+		expect(await boot()).toMatchObject({ stage: 2, reason: 'doneRecord', target: { file: 'history-1.db' } });
+		expect(marker()).toMatchObject({ state: 'done', generation: 1 });
+		// A marker that can't be saved changes nothing.
+		env.storage.setItem(MARKER_KEY, stale);
+		const deps = stageDeps(env, done);
+		deps.storage.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+		env.kill(lastPage!);
+		lastPage = deps.page;
+		expect(await chooseStage(deps)).toMatchObject({ stage: 2, target: { file: 'history-1.db' } });
+	});
+
+	it('a history in a repaired folder, with no marker: that folder, never a scan of the old one or a copy (#1343)', async () => {
+		await seedP3(shots(4));
+		done.published.add('.crema-history-at-1-0');
+		const calls = disk.calls.length;
+		expect(await boot()).toMatchObject({ stage: 2, target: { file: 'history.db', generation: 1 }, expect: { generation: 1 } });
+		expect(marker()).toMatchObject({ poolGeneration: 1, generation: 0 });
+		expect(disk.calls.length).toBe(calls);
+	});
+
+	it('records that can’t be read, with a marker: unavailable, nothing written, and the next boot reads them (#1343)', async () => {
+		await seedP3(shots(4));
+		await boot();
+		done.published.add('.crema-history-at-0-1');
+		const before = env.storage.getItem(MARKER_KEY);
+		done.unreadable = new DOMException('broken', 'InvalidStateError');
+		const calls = disk.calls.length;
+		expect(await boot()).toMatchObject({ stage: 2, unavailable: 'records:InvalidStateError' });
+		expect(env.storage.getItem(MARKER_KEY)).toBe(before);
+		expect(disk.calls.length).toBe(calls);
+		done.unreadable = null;
+		expect(await boot()).toMatchObject({ stage: 2, target: { file: 'history-1.db' } });
+	});
+
 	it('marker and done-record gone: the finished file rebuilds both, never a new copy (S9)', async () => {
 		await seedP3(shots(6));
 		await boot();
 		env.storage.removeItem(MARKER_KEY);
 		done.text = null;
+		done.published.clear();
 		const again = await boot();
 		expect(again).toMatchObject({ stage: 2, reason: 'found', flip: { outcome: 'found', generation: 0 } });
 		expect(disk.calls.filter((c) => c.endsWith(':flipCopyTo'))).toHaveLength(1);
 		expect(done.text).not.toBeNull();
 	});
 
-	it('the marker rebuild picks the highest finished generation (a recovery file)', async () => {
-		await seedP3(shots(4));
-		await boot();
-		// A recovery file, as the `lost` banner's choice makes it.
+	/** A recovery that stopped before it was published: `history-<n>.db` says `done`, whatever rows it has. */
+	async function unpublishedRecovery(n: number) {
 		const mod = await import('#lib/history-source/sqlite-kit.js').then((m) => m.historyWasm());
 		const rec = await mod.HistoryDb.createRecovery(
 			JSON.stringify({
 				place: 'memory',
-				file: disk.nameOf('db', 'history-2.db'),
-				generation: 2,
+				file: disk.nameOf('db', `history-${n}.db`),
+				generation: n,
 				journal: 'truncate',
 				recovery: { migrationSource: [], lateBaseline: '{}' }
 			})
 		);
 		rec.close();
 		rec.free();
-		disk.files.db.add('history-2.db');
+		disk.files.db.add(`history-${n}.db`);
+	}
+	const forgetRecords = (text: string | null) => {
 		env.storage.removeItem(MARKER_KEY);
-		done.text = null;
-		const again = await boot();
-		expect(again).toMatchObject({ stage: 2, target: { file: 'history-2.db' } });
+		done.text = text;
+		done.published.clear();
+	};
+
+	it.each([['gone', null], ['cut short', '{"v":1']])('records %s: a recovery nothing names never counts, the finished file before it does (#1343)', async (_, text) => {
+		await seedP3(shots(4));
+		await boot();
+		await unpublishedRecovery(2);
+		forgetRecords(text);
+		expect(await boot()).toMatchObject({ stage: 2, target: { file: 'history.db' } });
+		expect([...done.published]).toEqual(['.crema-history-at-0-0']);
+	});
+
+	it.each([['gone', null], ['cut short', '{"v":1']])('records %s, and only a recovery nothing names: the file it was made for, lost, and no new copy (#1343)', async (_, text) => {
+		await seedP3(shots(4));
+		await boot();
+		await unpublishedRecovery(1);
+		disk.unusable.set('db/history.db', 'corrupt');
+		forgetRecords(text);
+		const copies = () => disk.calls.filter((c) => c.endsWith(':flipCopyTo')).length;
+		const before = copies();
+		const choice = await boot();
+		expect(choice).toMatchObject({ stage: 2, target: { file: 'history.db' } });
+		expect(copies()).toBe(before);
+		expect(done.published.size).toBe(0);
+		const t = tabOn(choice);
+		await expect.poll(() => t.client.status.health, { timeout: 10_000 }).toBe('lost');
+	}, 30_000);
+
+	it('a snapshot copied for a recovery that stopped there never counts (#1343)', async () => {
+		await seedP3(shots(4));
+		await boot();
+		const from = await disk.look('history.db');
+		await callDb(from, 'copyTo', { place: 'memory', file: disk.nameOf('db', 'history-1.db'), journal: 'truncate' });
+		from.close();
+		from.free();
+		disk.files.db.add('history-1.db');
+		forgetRecords(null);
+		expect(await boot()).toMatchObject({ stage: 2, target: { file: 'history.db' } });
 	});
 
 	it('a done-record that doesn’t read never allows a flip', async () => {
@@ -565,7 +643,7 @@ describe.runIf(historyWasmBuilt)('crashes and leftovers (M8)', () => {
 		for (const code of ['foreign', 'corrupt']) {
 			freshStorage();
 			disk = flipDisk();
-			done = { text: null };
+			done = new FakeRecords();
 			env = flipEnv(disk, done);
 			await seedP3(shots(4));
 			await boot();
@@ -624,7 +702,7 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 		const all = shots(6);
 		await seedP3(all);
 		env.storage.setItem(MARKER_KEY, JSON.stringify({ state: 'pending', failures: 2, nextTryAt: 0, lastError: 'quota', rebuildIndex: false }));
-		done.failNext = true;
+		done.failNames = 1;
 		const first = await boot();
 		expect(first).toMatchObject({ stage: 2, reason: 'flipped', flip: { outcome: 'done' } });
 		expect(marker()).toMatchObject({ state: 'done', generation: 0 });
@@ -639,7 +717,7 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 			freshStorage();
 			lastPage = null;
 			disk = flipDisk();
-			done = { text: null };
+			done = new FakeRecords();
 			env = flipEnv(disk, done);
 			await seedP3(shots(5));
 			const deps = stageDeps(env, done, {
@@ -659,12 +737,26 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 		}
 	}, 30_000);
 
-	it('B2a: a done-record read that throws, on a profile that never flipped: stage 1, nothing written, never lost', async () => {
+	it('B2a: a window with no private file system: stage 1, nothing written, never lost', async () => {
 		await seedP3(shots(4));
-		const choice = await boot({ doneRecord: { read: async () => Promise.reject(new DOMException('denied', 'SecurityError')) } });
-		expect(choice).toMatchObject({ stage: 1, reason: 'doneRecordReadFailed:SecurityError' });
+		const refused = async () => Promise.reject(new NoPrivateFiles('SecurityError'));
+		const choice = await boot({ records: { names: refused, doneRecord: refused } });
+		expect(choice).toMatchObject({ stage: 1, reason: 'noPrivateFiles:SecurityError' });
 		expect(marker()).toBeNull();
 		expect(disk.files.db.size).toBe(0);
+	});
+
+	it('records that can’t be read and no marker: unavailable, never the older store, whether or not it may flip (#1343)', async () => {
+		await seedP3(shots(4));
+		await boot();
+		env.storage.removeItem(MARKER_KEY);
+		done.unreadable = new DOMException('broken', 'InvalidStateError');
+		for (const allowFlip of [true, false]) {
+			expect(await boot({ allowFlip })).toMatchObject({ stage: 2, unavailable: 'records:InvalidStateError' });
+			expect(marker()).toBeNull();
+		}
+		done.unreadable = null;
+		expect(await boot()).toMatchObject({ stage: 2, reason: 'doneRecord' });
 	});
 
 	it('B2b: an unreadable done-record and a copying leftover: never served as the truth', async () => {
@@ -697,6 +789,8 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 		const owner = tabOn(first);
 		await indexReady(owner.client);
 		env.storage.removeItem(MARKER_KEY);
+		// As a build from before the published names leaves it.
+		done.published.clear();
 		done.text = '{"v":1,"state":"do';
 		const second = await boot({ keep: true });
 		expect(second.flip).toMatchObject({ outcome: 'skipped', reason: 'ownerLock' });
