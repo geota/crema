@@ -141,6 +141,7 @@ fn machine_writes(out: &CoreOutput) -> Vec<Option<u8>> {
             Command::WriteCharacteristic {
                 target: crate::WriteTarget::De1RequestedState,
                 data,
+                ..
             } => Some(data.first().copied()),
             Command::Stop => Some(None),
             _ => None,
@@ -664,7 +665,7 @@ fn a_held_request_is_timed_from_its_write() {
     assert!(machine_writes(&out).is_empty(), "held");
     // The upload completes at 2 s; the request goes out past the guard.
     for c in &upload.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 crate::WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 crate::WriteTarget::De1ProfileFrame => Source::De1FrameAck,

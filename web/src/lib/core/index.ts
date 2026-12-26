@@ -1173,13 +1173,14 @@ export interface CremaCore {
 	 */
 	requestWake(): Promise<HeadlessAnswer>;
 	/**
-	 * Whether the wake or sleep the core prepared under `token`
-	 * (`PowerAdmission`) may be written now, as it leaves the GATT queue.
+	 * Whether the request the core prepared under `token` (a wake, a sleep,
+	 * the water after a shot)
+	 * (its write's `admission`) may be written now, as it leaves the GATT queue.
 	 * `latestState`: the state byte the link last reported, which can be
 	 * ahead of the core's. Synchronous, so nothing comes between the answer
-	 * and the write. `CremaCore::accept_power_at`.
+	 * and the write. `CremaCore::accept_request`.
 	 */
-	acceptPower(token: string, nowMs: number, latestState: number | null): boolean;
+	acceptRequest(token: string, nowMs: number, latestState: number | null): boolean;
 	/**
 	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
 	 * only to a DE1 still asleep, so it never stops a shot as Stop's Idle
@@ -2162,8 +2163,8 @@ async function createCore(): Promise<CremaCore> {
 		async requestWake() {
 			return JSON.parse(bridge.request_wake()) as HeadlessAnswer;
 		},
-		acceptPower(token, nowMs, latestState) {
-			return bridge.accept_power(token, nowMs, latestState ?? undefined);
+		acceptRequest(token, nowMs, latestState) {
+			return bridge.accept_request(token, nowMs, latestState ?? undefined);
 		},
 		async headlessWake(nowMs, unattended) {
 			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;

@@ -182,7 +182,7 @@ class MainViewModel @JvmOverloads constructor(
         // Every wake or sleep the core admits is admitted again at the BLE
         // transport entry, so a write queued behind another never outlives
         // its intent (B1-4 review 2).
-        bridge.setPowerTransportAdmission(true)
+        bridge.setTransportAdmission(true)
         // The schedule's occurrence latch kept from earlier runs: an
         // occurrence that fired never fires again (B1-4 review 3).
         runCatching { bridge.restoreScheduleLatch(coffee.crema.headless.WakeAlarms.latch(app)) }
@@ -231,7 +231,7 @@ class MainViewModel @JvmOverloads constructor(
             if (delivered == null) bridge.shotSettingsWriteUnknown(data) else bridge.shotSettingsWriteResult(data, delivered)
         },
         // The link can know the DE1 pours before the core has read it.
-        acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
+        acceptRequest = { token -> bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
         afterOutputApplied = {
             library.afterCoreOutputApplied()

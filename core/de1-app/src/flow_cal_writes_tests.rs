@@ -40,6 +40,7 @@ fn writes(out: &CoreOutput) -> Vec<u32> {
         let Command::WriteCharacteristic {
             target: WriteTarget::De1MmrWrite,
             data,
+            ..
         } = c
         else {
             continue;
@@ -55,6 +56,7 @@ fn writes(out: &CoreOutput) -> Vec<u32> {
                 Some(Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrRequest,
                     data: r,
+                    ..
                 }) if r[1..4] == [0x80, 0x38, 0x3C]
             ),
             "a write is followed by its read-back: {out:?}"
@@ -73,6 +75,7 @@ fn register_reads(out: &CoreOutput) -> usize {
             matches!(c, Command::WriteCharacteristic {
                 target: WriteTarget::De1MmrRequest,
                 data,
+                ..
             } if data[1..4] == [0x80, 0x38, 0x3C])
         })
         .count();
@@ -886,6 +889,7 @@ fn writes_hold_their_invariants_over_random_runs() {
                             Command::WriteCharacteristic {
                                 target: WriteTarget::De1RequestedState,
                                 data,
+                                ..
                             } if !matches!(data.first(), Some(0 | 2))
                         )
                     });
@@ -1042,7 +1046,7 @@ fn a_ledger_seeded_after_the_connect_checks_before_writing() {
 fn ack_uploads(core: &mut CremaCore, out: &CoreOutput, t: u64) -> CoreOutput {
     let mut all = CoreOutput::default();
     for c in &out.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,

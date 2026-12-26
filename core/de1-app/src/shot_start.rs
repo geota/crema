@@ -1181,7 +1181,7 @@ mod tests {
     fn ack(core: &mut CremaCore, writes: &CoreOutput, at_ms: u64) -> CoreOutput {
         let mut all = CoreOutput::default();
         for c in &writes.commands {
-            if let Command::WriteCharacteristic { target, data } = c {
+            if let Command::WriteCharacteristic { target, data, .. } = c {
                 let source = match target {
                     WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                     WriteTarget::De1ProfileFrame => Source::De1FrameAck,
