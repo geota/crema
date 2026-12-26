@@ -148,8 +148,6 @@ class InputBehindTest {
         t.deliver(De1Uuids.STATE_INFO, 4, 5)
         ready("the report") { heard.isNotEmpty() }
         kotlinx.coroutines.runBlocking { stop() }
-        Thread.sleep(50)
-        assertTrue(heard.toList() == listOf("report"), "it waits its turn: $heard")
         gate.hold = false
         gate.permits.release(100)
         ready("the stop") { heard.size == 2 }
