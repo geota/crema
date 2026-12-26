@@ -58,12 +58,15 @@ type Site = { url: string; close: () => Promise<void> };
 async function serve(): Promise<Site> {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crema-upgrade-'));
 	fs.cpSync(build, root, { recursive: true });
+	let closed = false;
 	const server = http.createServer((req, res) => {
+		if (closed) return void res.destroy();
 		const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
 		let file = path.join(root, path.normalize(pathname));
 		if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
 		res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
-		fs.createReadStream(file).pipe(res);
+		// Read now: a test may remove the file, or the site, before it is sent.
+		res.end(fs.readFileSync(file));
 	});
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address() as AddressInfo;
@@ -71,9 +74,13 @@ async function serve(): Promise<Site> {
 		url: `http://127.0.0.1:${port}`,
 		close: () =>
 			new Promise<void>((resolve) => {
+				// A request still open ends here, and the files go last: neither may fail the next test.
+				closed = true;
+				server.close(() => {
+					fs.rmSync(root, { recursive: true, force: true });
+					resolve();
+				});
 				server.closeAllConnections();
-				server.close(() => resolve());
-				fs.rmSync(root, { recursive: true, force: true });
 			})
 	};
 }
@@ -233,30 +240,51 @@ async function stores(page: Page): Promise<{ legacy: string; series: string; p3:
 	});
 }
 
-/** The app, launched, until its history has settled: P3 done, and, when `flipped`, the marker done. */
+/**
+ * The app, launched, until its history has settled: P3 done, and, when
+ * `flipped`, the marker done. A launch decides once whether it flips. One that
+ * put it off (`stage.ts`: no service worker yet to count the windows, which a
+ * busy machine is still installing when the launch before closes) stays on the
+ * P3 store, and the next one flips: so this launches again, as a person would.
+ * A flip that hangs or fails is never launched over.
+ */
 async function launch(ctx: BrowserContext, site: Site, until: 'p3' | 'flipped', killWhen?: (page: Page) => Promise<boolean>): Promise<Page | null> {
-	const page = await ctx.newPage();
-	await page.goto(site.url);
-	const settled = async () => {
-		const s = await page.evaluate(() => ({
-			p3: JSON.parse(localStorage.getItem('crema.history.store') ?? 'null')?.state ?? null,
-			sqlite: JSON.parse(localStorage.getItem('crema.history.sqlite') ?? 'null')?.state ?? null
-		}));
-		return until === 'p3' ? s.p3 === 'done' : s.sqlite === 'done';
-	};
+	const look = (page: Page) =>
+		page.evaluate(async () => {
+			// The tab's own lock is taken once the launch has decided: asked first, so the marker read after is its answer.
+			const decided = !!(await navigator.locks.query()).held?.some((l) => l.name?.startsWith('crema-history-tab:'));
+			return {
+				decided,
+				p3: JSON.parse(localStorage.getItem('crema.history.store') ?? 'null')?.state ?? null,
+				sqlite: JSON.parse(localStorage.getItem('crema.history.sqlite') ?? 'null') as { state: string; failures?: number; waiting?: string | null } | null
+			};
+		});
 	const t0 = Date.now();
-	for (;;) {
-		if (killWhen && (await killWhen(page).catch(() => false))) {
-			await page.close();
-			return null;
+	for (let launches = 1; ; launches++) {
+		const page = await ctx.newPage();
+		await page.goto(site.url);
+		for (;;) {
+			if (killWhen && (await killWhen(page).catch(() => false))) {
+				await page.close();
+				return null;
+			}
+			const s = await look(page).catch(() => null);
+			if (until === 'p3' ? s?.p3 === 'done' : s?.sqlite?.state === 'done') {
+				// Let the boot's own writes land (a recorded capture, its curve).
+				await page.waitForTimeout(1_500);
+				return page;
+			}
+			if (until === 'flipped' && launches < 3 && s?.decided && s.sqlite?.waiting && !s.sqlite.failures) break;
+			if (Date.now() - t0 > 120_000) {
+				const text = await page.evaluate(() => document.body.innerText.slice(0, 200)).catch(() => '');
+				throw new Error(`the history never reached ${until} in ${launches} launches: ${JSON.stringify(s)}; the page says: ${text}`);
+			}
+			await page.waitForTimeout(killWhen ? 5 : 200);
 		}
-		if (await settled().catch(() => false)) break;
-		if (Date.now() - t0 > 120_000) throw new Error(`the history never reached ${until}`);
-		await page.waitForTimeout(killWhen ? 5 : 200);
+		// Not for ever: with no worker the next launch puts it off too, and the error above says so.
+		await page.evaluate(() => Promise.race([navigator.serviceWorker.ready.then(() => {}), new Promise<void>((r) => setTimeout(r, 20_000))]));
+		await page.close();
 	}
-	// Let the boot's own writes land (a recorded capture, its curve).
-	await page.waitForTimeout(1_500);
-	return page;
 }
 
 /** `history.db` (or the stage-1 index), read through the build's Worker with the app closed. */
