@@ -716,14 +716,14 @@ fn a_suggestion_waits_for_the_recipe_to_end() {
         "steps": [{"kind": "wait", "durationS": 30, "advance": "manual"}],
         "favourite": false, "createdAt": 0, "updatedAt": 0
     }"#;
-    let _ = core.brew_session_arm(recipe, false);
-    let _ = core.brew_session_begin(3_000);
+    core.arm_hand_brew(recipe);
+    core.tap_hand_brew(de1_domain::RunActionKind::Start, 3_000);
     batch(&mut core, "b", 1.0, 1.12, 1352, "t");
     activate(&mut core, "b");
     assert!(suggested(&core, "a"), "it was there before the run");
     assert!(!suggested(&core, "b"));
     let _ = core.on_tick(4_000);
-    let _ = core.brew_session_finish(5_000);
+    core.tap_hand_brew(de1_domain::RunActionKind::End, 5_000);
     assert!(suggested(&core, "b"));
     assert!(
         changed(&core.on_tick(6_000)),
