@@ -22,7 +22,7 @@ import kotlin.test.assertEquals
 /** What the person hears of a command that didn't surely reach its device. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LostCommandTest {
-    private val link = TestLink()
+    private var link = TestLink()
     private val told = mutableListOf<Pair<String, Boolean>>()
     private var writeDe1: suspend (List<Byte>) -> Boolean = { true }
     private var writeScale: suspend (List<Byte>) -> Unit = {}
@@ -39,6 +39,9 @@ class LostCommandTest {
         dispatcher = StandardTestDispatcher(testScheduler),
     )
 
+    /** Applied at once: on the links there are. */
+    private fun CoreLane.applyOutput(output: CoreOutput, asked: Asked? = null) = applyOutput(output, currentLinks(), asked = asked)
+
     private fun state(byte: Int) = CoreOutput(
         emptyList(),
         listOf(
@@ -54,7 +57,7 @@ class LostCommandTest {
     private val tare = Asked("the tare")
 
     private fun ended(mayHaveArrived: Boolean = false): Nothing {
-        link.ended = true
+        link.end()
         throw LinkEndedException("gone", mayHaveArrived)
     }
 
@@ -67,7 +70,7 @@ class LostCommandTest {
         assertEquals(listOf("The scale lost its connection, so the tare wasn\u2019t sent." to true), told)
 
         told.clear()
-        link.ended = false
+        link = TestLink()
         writeScale = { if (it != listOf<Byte>(1)) ended() }
         lane.applyOutput(scale(1, 2, 3), asked = tare)
         advanceUntilIdle()
@@ -126,7 +129,7 @@ class LostCommandTest {
         lane.applyOutput(state(5), asked = Asked("Steam"))
         advanceUntilIdle()
         assertEquals(emptyList(), told)
-        link.ended = true
+        link.end()
         lane.applyOutput(state(5), asked = Asked("Steam"))
         advanceUntilIdle()
         assertEquals(listOf("The DE1 lost its connection, so Steam wasn\u2019t sent."), told.map { it.first })
@@ -156,7 +159,7 @@ class LostCommandTest {
     @Test
     fun `a result is told once`() {
         val lost = LostCommand(LostCommand.STOP, "DE1") { text, remotes -> told += text to remotes }
-        link.ended = true
+        link.end()
         lost.failed(link)
         lost.settle()
         lost.failed(link, IllegalStateException())
@@ -176,11 +179,11 @@ class LostCommandTest {
         assertEquals(listOf("The DE1 lost its connection, so Stop wasn\u2019t sent. $byHand"), told.map { it.first })
 
         told.clear()
-        link.ended = false
+        link = TestLink()
         writeDe1 = { CompletableDeferred<Boolean>().await() }
         lane.applyOutput(stop)
         runCurrent()
-        link.ended = true
+        link.end()
         lane.applyOutput(CoreOutput(emptyList(), listOf(Command.CancelStop)))
         advanceUntilIdle()
         assertEquals(listOf("The DE1 lost its connection. Stop may not have arrived. $byHand"), told.map { it.first })

@@ -374,13 +374,16 @@ class GrinderBleManager(
             onStatus("Cannot write to grinder — not connected")
             return false
         }
+        val link = transport.linkFor(d)
         return try {
-            UrgentWriteGate.preemptible(coroutineContext[Job], "grinder write") {
-                withTimeout(WRITE_TIMEOUT_MS) {
-                    transport.write(
-                        d, UUID.fromString(u.service), UUID.fromString(u.write), data,
-                        withoutResponse = !u.write_with_response,
-                    )
+            link.carry {
+                UrgentWriteGate.preemptible(coroutineContext[Job], "grinder write") {
+                    withTimeout(WRITE_TIMEOUT_MS) {
+                        transport.write(
+                            d, UUID.fromString(u.service), UUID.fromString(u.write), data,
+                            withoutResponse = !u.write_with_response,
+                        )
+                    }
                 }
             }
             // A request's reply deadline runs from its last frame written:
@@ -408,6 +411,7 @@ class GrinderBleManager(
     }
 
     private fun feedCore(notification: BleTransport.Notification) {
+        if (notification.link.ended) return // it waited here while its link went
         runCatching {
             val fed = bridge.onGrinderNotification(notification.data, notification.atMs.toULong())
             // What the core recorded for it (redacted), at the delivery time it was fed with.

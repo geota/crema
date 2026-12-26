@@ -1437,6 +1437,8 @@ export interface BrewDoseView {
 	label: string;
 	/** Grams. */
 	g: number;
+	/** The water it makes, grams. */
+	waterG: number;
 	/** The badge. */
 	from: CupDoseFrom;
 	/** It can still change: show the stepper. Else show [`Self::locked_line`]. */
@@ -10210,11 +10212,6 @@ export interface RecipeRunView {
 	 * water. `None` for a recipe without one.
 	 */
 	brew?: ResolvedBrew;
-	/**
-	 * Before it starts, what this cup's own dose does to the hand brew
-	 * ([`recipe_brew_note`]).
-	 */
-	brewNote?: string;
 	/**
 	 * This cup's dose for the hand brew, and what can be done to it (#1215).
 	 * `None` for a recipe without one.

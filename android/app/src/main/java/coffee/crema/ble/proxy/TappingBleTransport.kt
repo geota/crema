@@ -115,7 +115,7 @@ class TappingBleTransport(
     ): Flow<BleTransport.Notification> =
         delegate.observe(device, service, characteristic).onEach { n ->
             // Non-suspending tee — never blocks the manager's collection.
-            if (isRelayedDevice(device.address) && isRelayedService(service)) {
+            if (!n.link.ended && isRelayedDevice(device.address) && isRelayedService(service)) {
                 hub.onInbound(device.address, service, characteristic, n.data, n.atMs)
             }
         }

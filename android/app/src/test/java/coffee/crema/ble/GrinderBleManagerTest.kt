@@ -1,5 +1,6 @@
 package coffee.crema.ble
 
+import kotlinx.coroutines.async
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.GrinderLinkDeadReason
@@ -102,6 +103,20 @@ class GrinderBleManagerTest {
         r.manager.connect(FakeGrinder.Handle, FakeGrinder.NAME)
         until("the handshake") { r.fake.writes.size == 4 }
         until("subscribed") { r.manager.state.value == GrinderBleManager.State.READY }
+    }
+
+    /** The write went through, and its link was lost before it said so. */
+    @Test
+    fun `a write that ends after its link counts as not sent`() {
+        val r = rig()
+        connected(r)
+        val link = TestLink()
+        r.fake.link = link
+        r.fake.onWrite = { link.end() }
+        val sent = CoroutineScope(dispatcher).async { r.manager.writeCommand(byteArrayOf(1)) }
+        until("the write ends") { sent.isCompleted }
+        assertFalse(sent.getCompleted())
+        assertEquals(5, r.fake.writes.size)
     }
 
     @Test

@@ -56,9 +56,6 @@ that issue and in #965, #1015 and #1017.
 - **A curve with no frame numbers** reads back as frame 0 (#1293).
 - **A device whose move to `history.db` never passed** keeps the older way of
   saving shots until that path is retired (#483, #1297).
-- **Android, a damaged `history.db` while a finished recipe shot waits:** every
-  recovery choice says "History recovery waits for the recipe capture". Nothing
-  is deleted, but don't use Erase all (#1373).
 
 ## Recipes
 
@@ -72,6 +69,9 @@ that issue and in #965, #1015 and #1017.
   back when a backup from the other is merged. It can be taken out again (#1225).
 - **A guided run saved by an older version** has no record of the target its shot
   stopped at, so hot water × that shot uses the step's own profile (#1370).
+- **A recipe shot waiting when the history is lost** can take its dose from the
+  bag twice, only if the daily copy that is restored has the bag's weight from
+  after the shot but not the shot (#1343).
 - **Web, the core restarting while Undo of an aborted recipe shot is on offer:**
   the Undo fails (#1361).
 
@@ -150,6 +150,11 @@ that issue and in #965, #1015 and #1017.
   the reconnect. So the scale's own timer can keep running or show an old time, a
   scheduled sleep can be missed, and a shot whose automatic tare was lost isn't
   stopped at its weight; its volume and time limits still work.
+- **Android, a phone that stalls across a quick reconnect** may drop a good link
+  once more, skip a connect sweep or answer a remote's read from the new
+  connection (#1465).
+- **Android, a device that changes its Bluetooth services while connected** is
+  reconnected (#1465).
 - **Start, then Stop, then a drop before the machine reports the start:** the Stop
   isn't sent after the reconnect. The machine's own control stops it.
 - **A Stop lost to a drop, and another pour of the same kind started meanwhile:**

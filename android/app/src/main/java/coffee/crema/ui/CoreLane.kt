@@ -91,7 +91,7 @@ internal class CoreLane(
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
     /** The devices' links now. */
-    private val currentLinks: () -> OutputLinks = ::OutputLinks,
+    val currentLinks: () -> OutputLinks = ::OutputLinks,
     /** Tell the person, and the remotes or not, of a command that may not have
      *  reached its device ([LostCommand]). */
     private val tellLost: (text: String, toRemotes: Boolean) -> Unit = { _, _ -> },
@@ -175,11 +175,20 @@ internal class CoreLane(
         val links = currentLinks()
         val settle = powerWritten?.let(::PowerSettle)
         scope.launch(dispatcher) {
-            runCatching { applyJson(raw, beforeDe1Write, links, settle, asked) }
+            runCatching { applyJson(raw, links, beforeDe1Write, settle, asked) }
                 .onFailure {
                     log("Core output application failed: ${failureLabel(it)}")
                     settle?.invoke(false)
                 }
+        }
+    }
+
+    /** [deliver] for an output already decoded. */
+    fun deliver(output: CoreOutput) {
+        val links = currentLinks()
+        scope.launch(dispatcher) {
+            runCatching { applyOutput(output, links) }
+                .onFailure { log("Core output application failed: ${failureLabel(it)}") }
         }
     }
 
@@ -215,7 +224,7 @@ internal class CoreLane(
             runCatching { block() }
                 .onFailure { log("$label failed: ${it.message}") }
                 .onSuccess { raw ->
-                    runCatching { applyJson(raw, links = links, asked = asked) }
+                    runCatching { applyJson(raw, links, asked = asked) }
                         .onFailure { log("Core output application failed: ${failureLabel(it)}") }
                 }
             then?.let { runCatching(it).onFailure { log("$label: ${failureLabel(it)}") } }
@@ -223,8 +232,8 @@ internal class CoreLane(
     }
 
     /** Apply [raw] now, on the caller — which must already be on the lane.
-     *  [links]: those the core produced it on. */
-    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null, links: OutputLinks = currentLinks(), settle: PowerSettle? = null, asked: Asked? = null) {
+     *  [links]: those the core produced it on, taken before the call. */
+    fun applyJson(raw: String, links: OutputLinks, beforeDe1Write: (() -> Boolean)? = null, settle: PowerSettle? = null, asked: Asked? = null) {
         val output: CoreOutput = runCatching {
             json.decodeFromString(CoreOutput.serializer(), raw)
         }.getOrElse {
@@ -232,13 +241,13 @@ internal class CoreLane(
             settle?.invoke(false)
             return
         }
-        applyOutput(output, beforeDe1Write, links, settle, asked)
+        applyOutput(output, links, beforeDe1Write, settle, asked)
     }
 
     /** Apply [output] now, on the caller — which must already be on the lane.
      *  [links]: those the core produced it on; its writes go only to them,
      *  and its state reports say nothing of a later one. */
-    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, links: OutputLinks = currentLinks(), settle: PowerSettle? = null, asked: Asked? = null) {
+    fun applyOutput(output: CoreOutput, links: OutputLinks, beforeDe1Write: (() -> Boolean)? = null, settle: PowerSettle? = null, asked: Asked? = null) {
         applying = true
         output.events.forEach { event ->
             if (event is Event.MachineStateChanged) machineState = links.de1 to event.content.state
@@ -475,7 +484,9 @@ internal class CoreLane(
                         val settled = delivered || place?.dropped == Drop.SUPERSEDED
                         mmrWriteResult?.let { deliver(it(bytes, settled)) }
                     }
-                    if (idleOnly) {
+                    // With its link, the core forgot this packet; the same one
+                    // may be waiting for its outcome on the next.
+                    if (idleOnly && !link.lost) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer packet: null, so the core sends
                         // the settings it wants now once more, never these.

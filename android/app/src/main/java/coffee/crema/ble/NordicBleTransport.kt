@@ -9,9 +9,9 @@ import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
@@ -175,8 +175,12 @@ class NordicBleTransport(context: Context) : BleTransport {
         /** Set by the record as it lets go of the link. */
         @Volatile override var ended = false
 
-        /** Completed once, as the link ends: what waits on it ends. */
-        val over = CompletableDeferred<LinkEnd>()
+        override val over = CompletableDeferred<LinkEnd>()
+
+        /** What this link's own discovery found. Every operation uses these
+         *  and no later ones: they stop working with the connection they were
+         *  discovered on, even if Android reconnects the same client. */
+        val services = CompletableDeferred<List<RemoteService>>()
     }
 
     /**
@@ -585,18 +589,33 @@ class NordicBleTransport(context: Context) : BleTransport {
      * is collected from before the connect. The state is watched too, for a
      * drop just as the link comes up; alone it isn't enough, as a quick
      * Connecting → Connected can be skipped.
+     *
+     * The link also ends when its services do, which a device may change while
+     * connected: Nordic has then ended every subscription, and nothing else
+     * would start them again.
+     *
+     * Unconfined: it hears of the drop within Nordic's own handling of it, so
+     * the link has ended, and what waits on it is cancelled, before Nordic
+     * handles a reconnect. [retire] doesn't suspend.
      */
     private fun watch(handle: NordicDeviceHandle, record: LinkRecord, link: Link): Job =
-        scope.launch(CoroutineName("link watch"), CoroutineStart.UNDISPATCHED) {
-            launch(start = CoroutineStart.UNDISPATCHED) {
-                link.peripheral.disconnections.collect { if (link.up) retire(handle, link, LinkEnd.LOST) }
+        scope.launch(Dispatchers.Unconfined) {
+            launch { link.peripheral.disconnections.collect { if (link.up) retire(handle, link, LinkEnd.LOST) } }
+            launch {
+                val mine = link.services.await()
+                link.peripheral.services().first { (it as? RemoteServices.Discovered)?.services != mine }
+                retire(handle, link, LinkEnd.LOST)
             }
             // The state left by the last link is no news of this one.
             val before = link.peripheral.state.value as? ConnectionState.Disconnected
             link.peripheral.state.dropWhile { it === before }.collect {
                 val gone = it is ConnectionState.Connecting || it is ConnectionState.Disconnected
                 if (it is ConnectionState.Connected) link.up = true
-                if (link.up && gone) retire(handle, link, LinkEnd.LOST) else record.report(link, it.toConnState())
+                when {
+                    !gone -> record.report(link, it.toConnState())
+                    link.up -> retire(handle, link, LinkEnd.LOST)
+                    // Else it never came up: its connect says how that ended.
+                }
             }
         }
 
@@ -655,18 +674,15 @@ class NordicBleTransport(context: Context) : BleTransport {
     ): T {
         val serviceUuid = service.toKotlinUuid()
         val charUuid = characteristic.toKotlinUuid()
-        val services = merge(
-            link.peripheral.services().mapNotNull { (it as? RemoteServices.Discovered)?.services },
-            link.over::await.asFlow().map { null },
-        ).first()
-        // The same peripheral may already serve the next link.
-        if (services == null || link.ended) throw LinkEndedException("${link.handle.address}: its connection ended")
-        val remote = services
+        val remote = link.whileUp { link.services.await() }
             .firstOrNull { it.uuid == serviceUuid }
             ?.characteristics
             ?.firstOrNull { it.uuid == charUuid }
             ?: error("Characteristic $characteristic not found in service $service")
-        return op(remote)
+        link.checkUp()
+        // Nordic checks that the characteristic is still valid, then waits for
+        // the radio, and doesn't check again: the link's end cancels that wait.
+        return link.whileUp(mayHaveArrived = true) { op(remote) }.also { link.checkUp(mayHaveArrived = true) }
     }
 
     /**
@@ -703,6 +719,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             is RemoteServices.Failed -> error("Service discovery failed: ${resolved.reason}")
             is RemoteServices.Discovered -> {
                 if (link.ended) throw BleLinkException("${handle.address} dropped during service discovery")
+                link.services.complete(resolved.services)
                 // Capture the discovered service UUIDs for scale identification
                 // (a distinctive service names the codec when the advertised
                 // name can't — Acaia generation, rebrand, mixed-case).
@@ -889,12 +906,13 @@ class NordicBleTransport(context: Context) : BleTransport {
                 .onEach { value ->
                     val at = SystemClock.elapsedRealtime()
                     // Liveness stamp for the advert-while-connected probe.
-                    lastNotifyAtMs[handle] = at
+                    if (!link.ended) lastNotifyAtMs[handle] = at
                     trySend(
                         BleTransport.Notification(
                             characteristic = characteristic,
                             data = value,
                             atMs = at,
+                            link = link,
                         ),
                     )
                 }
@@ -937,9 +955,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         service: UUID,
         characteristic: UUID,
     ): ByteArray {
-        val link = linkFor(device)
-        // What an ended link answered says nothing of the device now.
-        return onCharacteristic(link, service, characteristic) { it.read() }.also { link.checkUp() }
+        return onCharacteristic(linkFor(device), service, characteristic) { it.read() }
     }
 
     // ---- Lifecycle --------------------------------------------------------

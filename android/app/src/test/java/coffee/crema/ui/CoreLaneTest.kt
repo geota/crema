@@ -4,6 +4,7 @@ import coffee.crema.ble.BleLink
 import coffee.crema.ble.LinkEndedException
 import coffee.crema.ble.TestLink
 import coffee.crema.ble.checkUp
+import coffee.crema.ble.whileUp
 import coffee.crema.core.Command
 import coffee.crema.core.CommandWriteCharacteristicInner
 import coffee.crema.core.CommandWriteScaleInner
@@ -46,8 +47,14 @@ class CoreLaneTest {
     private var de1Link = TestLink()
     private val links = { OutputLinks(de1 = de1Link) }
 
+    /** Applied at once: on the links there are. */
+    private fun CoreLane.applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, settle: CoreLane.PowerSettle? = null) =
+        applyOutput(output, currentLinks(), beforeDe1Write, settle)
+
+    private fun CoreLane.applyJson(raw: String, settle: CoreLane.PowerSettle? = null) = applyJson(raw, currentLinks(), settle = settle)
+
     private fun newDe1Link() {
-        de1Link.ended = true
+        de1Link.end()
         de1Link = TestLink()
     }
 
@@ -238,7 +245,7 @@ class CoreLaneTest {
         gate.removeAt(0).complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(false, false, true), landed)
-        assertEquals(listOf<Boolean?>(false, false, true), reported)
+        assertEquals(listOf<Boolean?>(false, true), reported, "none for the lost link's: the core forgot it with the link")
     }
 
     /** #1095: an idle-only packet that passed its guard and then failed may
@@ -319,7 +326,7 @@ class CoreLaneTest {
         gate.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(WriteTarget.De1MmrWrite to false), de1, "the stalled write was already on its way")
-        assertEquals(listOf<Boolean?>(false), reported, "surely not written")
+        assertEquals(emptyList(), reported, "the core forgot it with the link")
         de1.clear()
         // A batch for the new link goes out.
         lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 148, 60))))
@@ -360,6 +367,35 @@ class CoreLaneTest {
         advanceUntilIdle()
         assertEquals(emptyList(), de1)
         assertEquals(listOf<Boolean?>(false), reported)
+    }
+
+    /** The same packet may wait for its outcome on the next link: a lost
+     *  link's write has none, though its write was already out. */
+    @Test
+    fun `a setting written as its link is lost has no outcome`() = runTest {
+        val reported = mutableListOf<Boolean?>()
+        val turn = CompletableDeferred<Unit>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, _, _ -> currentCoroutineContext()[BleLink]!!.whileUp(mayHaveArrived = true) { turn.await(); true } },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            currentLinks = links,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val packet = CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 40)))
+        lane.applyOutput(packet)
+        runCurrent()
+        newDe1Link()
+        lane.applyOutput(packet)
+        advanceUntilIdle()
+        assertEquals(emptyList(), reported)
+        turn.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf<Boolean?>(true), reported)
     }
 
     /** The BLE queue as `De1BleManager` runs it: one write at a time, 100 ms
@@ -565,7 +601,7 @@ class CoreLaneTest {
         advanceUntilIdle()
         assertEquals(listOf("De1WaterLevels 5", "De1WaterLevels 6"), landed)
         assertEquals(listOf("4 1 1 1 100 false"), mmr)
-        assertEquals(listOf<Boolean?>(false), packets)
+        assertEquals(emptyList(), packets, "the core forgot it with the link")
     }
 
     /** Asked of the lane while it was busy, answered by the core after the

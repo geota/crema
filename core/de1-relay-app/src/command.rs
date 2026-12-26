@@ -111,6 +111,14 @@ pub enum RelayCommand {
         /// The value; `None` goes back to the recipe's (↺).
         set: Option<SteamStepSet>,
     },
+    /// Type the hand brew's dose of the hub's run for this cup (#1215),
+    /// applied as a [`Self::RecipeStep`] is.
+    SetBrewDose {
+        /// The run and step shown, and when it was tapped.
+        tap: RecipeTap,
+        /// The dose; `None` goes back to the weighed one or the recipe's.
+        set: Option<BrewDoseSet>,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id; `None` for no bean.
@@ -165,7 +173,7 @@ pub enum RelayCommand {
         /// Save as new rather than a built-in's copy.
         as_new: bool,
         /// To the profile, also with a recipe armed ("Save to profile
-        /// instead…"). Always so with a `copy_name`.
+        /// instead…"). With a `copy_name`, `false` is a built-in recipe's copy.
         to_profile: bool,
     },
 }
@@ -192,6 +200,16 @@ pub enum SteamStepSet {
     MilkG(u16),
     /// Steam time, s.
     SteamS(u16),
+}
+
+/// What a [`RelayCommand::SetBrewDose`] sets. The hub's core checks the range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BrewDoseSet {
+    /// Coffee, in tenths of a gram.
+    pub tenths_g: u16,
+    /// Keep the recipe's water, or scale it with the dose; `None` leaves
+    /// that as it is on the hub.
+    pub keep_water: Option<bool>,
 }
 
 /// What a [`RelayCommand::RecipeStep`] asks.
@@ -288,8 +306,12 @@ const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
 const RECIPE_STEP: &str = "recipeStep";
 const END_RECIPE: &str = "endRecipe";
 const SET_STEAM_STEP: &str = "setSteamStep";
-/// A `setSteamStep` back to the recipe's own value.
+/// A `setSteamStep` or `setBrewDose` back to the recipe's own value.
 const STEAM_STEP_RESET: &str = "reset";
+const SET_BREW_DOSE: &str = "setBrewDose";
+/// A `setBrewDose` that keeps the recipe's water, and one that scales it.
+const BREW_WATER_KEEP: &str = "keep";
+const BREW_WATER_SCALE: &str = "scale";
 /// Splits a recipe tap's arguments. A run id holds none; a step id may.
 const TAP_FIELD: char = ',';
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
@@ -303,11 +325,12 @@ const SET_QC_GRIND: &str = "setQcGrind";
 /// Splits a grinder pick's id from its name; neither may hold a control character.
 const GRINDER_NAME: char = '\n';
 const SAVE_COPY: &str = "copy:";
+const SAVE_RECIPE_COPY: &str = "recipe:";
 const SAVE_AS_NEW: &str = "new:";
 const SAVE_TO_PROFILE: &str = "profile";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 20] = [
+pub const METHODS: [&str; 21] = [
     START_SHOT,
     MACHINE_STATE,
     WAKE,
@@ -320,6 +343,7 @@ pub const METHODS: [&str; 20] = [
     RECIPE_STEP,
     END_RECIPE,
     SET_STEAM_STEP,
+    SET_BREW_DOSE,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
@@ -440,6 +464,28 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
                 format!("{},{},{value},{}", tap.run, tap.step, tap.tapped_ms),
             )
         }
+        // `<run>,<step>,<value>,<tapped ms>`: `205` (20.5 g), `205keep`,
+        // `205scale` or `reset`.
+        RelayCommand::SetBrewDose { tap, set } => {
+            let value = match set {
+                None => STEAM_STEP_RESET.to_owned(),
+                Some(BrewDoseSet {
+                    tenths_g,
+                    keep_water,
+                }) => {
+                    let water = match keep_water {
+                        None => "",
+                        Some(true) => BREW_WATER_KEEP,
+                        Some(false) => BREW_WATER_SCALE,
+                    };
+                    format!("{tenths_g}{water}")
+                }
+            };
+            wire(
+                SET_BREW_DOSE,
+                format!("{},{},{value},{}", tap.run, tap.step, tap.tapped_ms),
+            )
+        }
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
         // `<id>\n<name>`: the hub checks it is the same record (follow-up 19).
@@ -453,7 +499,7 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
             },
         ),
         // `` = Save; `profile` = to the profile; `copy:<name>` = a built-in's
-        // copy; `new:<name>` = Save as new.
+        // copy; `recipe:<name>` = a built-in recipe's; `new:<name>` = Save as new.
         RelayCommand::QuickSave {
             copy_name,
             as_new,
@@ -464,7 +510,8 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
                 None if *to_profile => SAVE_TO_PROFILE.to_owned(),
                 None => String::new(),
                 Some(name) if *as_new => format!("{SAVE_AS_NEW}{name}"),
-                Some(name) => format!("{SAVE_COPY}{name}"),
+                Some(name) if *to_profile => format!("{SAVE_COPY}{name}"),
+                Some(name) => format!("{SAVE_RECIPE_COPY}{name}"),
             },
         ),
         RelayCommand::SetStopOnWeight { on } => wire(SET_STOP_ON_WEIGHT, on.to_string()),
@@ -523,6 +570,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         RECIPE_STEP => recipe_step(args),
         END_RECIPE => recipe_tap(args).map(|tap| RelayCommand::EndRecipe { tap }),
         SET_STEAM_STEP => set_steam_step(args),
+        SET_BREW_DOSE => set_brew_dose(args),
         SET_ACTIVE_BEAN => Some(RelayCommand::SetActiveBean {
             id: (!args.is_empty()).then(|| args.to_owned()),
         }),
@@ -554,7 +602,13 @@ fn parse_refusal(method: &str, args: &str) -> String {
         SET_STEAM_STEP => {
             "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>".to_owned()
         }
-        QUICK_SAVE => "quickSave takes nothing, profile, copy:<name> or new:<name>".to_owned(),
+        SET_BREW_DOSE => {
+            "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>"
+                .to_owned()
+        }
+        QUICK_SAVE => {
+            "quickSave takes nothing, profile, copy:<name>, recipe:<name> or new:<name>".to_owned()
+        }
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
     }
@@ -591,16 +645,44 @@ fn recipe_step(args: &str) -> Option<RelayCommand> {
     })
 }
 
+/// `digits` alone, with no sign or point.
+fn whole(digits: &str) -> Option<u16> {
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())?
+}
+
+/// `<run>,<step>,<value>,<tapped ms>`; a value is tenths of a gram, and what
+/// the water does when the tap says so.
+fn set_brew_dose(args: &str) -> Option<RelayCommand> {
+    let (rest, tapped) = args.rsplit_once(TAP_FIELD)?;
+    let (place, value) = rest.rsplit_once(TAP_FIELD)?;
+    let set = if value == STEAM_STEP_RESET {
+        None
+    } else {
+        let (tenths, keep_water) = if let Some(tenths) = value.strip_suffix(BREW_WATER_KEEP) {
+            (tenths, Some(true))
+        } else if let Some(tenths) = value.strip_suffix(BREW_WATER_SCALE) {
+            (tenths, Some(false))
+        } else {
+            (value, None)
+        };
+        Some(BrewDoseSet {
+            tenths_g: whole(tenths)?,
+            keep_water,
+        })
+    };
+    Some(RelayCommand::SetBrewDose {
+        tap: tap_at(place, tapped)?,
+        set,
+    })
+}
+
 /// `<run>,<step>,<value>,<tapped ms>`; a value is digits and its unit.
 fn set_steam_step(args: &str) -> Option<RelayCommand> {
     let (rest, tapped) = args.rsplit_once(TAP_FIELD)?;
     let (place, value) = rest.rsplit_once(TAP_FIELD)?;
-    let whole = |digits: &str| {
-        digits
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| digits.parse().ok())?
-    };
     let set = if value == STEAM_STEP_RESET {
         None
     } else if let Some(grams) = value.strip_suffix('g') {
@@ -661,17 +743,22 @@ fn grinder_pick(args: &str) -> RelayCommand {
     }
 }
 
-/// `` = Save, `profile` = to the profile, `copy:<name>` = a named copy, `new:<name>` = Save as new.
+/// `` = Save, `profile` = to the profile, `copy:<name>` = a named copy,
+/// `recipe:<name>` = the recipe's, `new:<name>` = Save as new.
 fn quick_save(args: &str) -> Option<RelayCommand> {
+    let mut to_profile = !args.is_empty();
     let (copy_name, as_new) = if args.is_empty() || args == SAVE_TO_PROFILE {
         (None, false)
+    } else if let Some(name) = args.strip_prefix(SAVE_RECIPE_COPY) {
+        to_profile = false;
+        (Some(name.to_owned()), false)
     } else if let Some(name) = args.strip_prefix(SAVE_COPY) {
         (Some(name.to_owned()), false)
     } else {
         (Some(args.strip_prefix(SAVE_AS_NEW)?.to_owned()), true)
     };
     Some(RelayCommand::QuickSave {
-        to_profile: !args.is_empty(),
+        to_profile,
         copy_name,
         as_new,
     })
@@ -747,7 +834,8 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         }
         RelayCommand::RecipeStep { tap, .. }
         | RelayCommand::EndRecipe { tap }
-        | RelayCommand::SetSteamStep { tap, .. } => tap_refusal(tap),
+        | RelayCommand::SetSteamStep { tap, .. }
+        | RelayCommand::SetBrewDose { tap, .. } => tap_refusal(tap),
         RelayCommand::SetActiveBean { id } | RelayCommand::PickContainer { id, .. } => {
             id.as_deref().and_then(id_refusal)
         }

@@ -1,5 +1,6 @@
 package coffee.crema.ui.components
 
+import coffee.crema.core.QuickSavePlan
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -13,11 +14,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
 /** Which name prompt Quick Controls' Save has open: a built-in's copy, or "Save as new…". */
-enum class QuickSavePrompt { Copy, AsNew }
+enum class QuickSavePrompt { Copy, AsNew, RecipeCopy }
+
+/** The prompt a [plan]'s Save opens. */
+fun savePromptOf(plan: QuickSavePlan): QuickSavePrompt = if (plan.recipe?.copy == true) QuickSavePrompt.RecipeCopy else QuickSavePrompt.Copy
+
+/** What its field asks for. */
+val QuickSavePrompt.fieldLabel: String get() = if (this == QuickSavePrompt.RecipeCopy) "Recipe name" else "Profile name"
 
 /** The prompt's title. */
 val QuickSavePrompt.title: String get() = when (this) {
-    QuickSavePrompt.Copy -> "Save a copy"
+    QuickSavePrompt.Copy, QuickSavePrompt.RecipeCopy -> "Save a copy"
     QuickSavePrompt.AsNew -> "Save as new profile"
 }
 
@@ -31,6 +38,7 @@ fun QuickSaveNameDialog(
     seed: String,
     onSave: (String) -> Unit,
     onDismiss: () -> Unit,
+    label: String = "Profile name",
 ) {
     var name by remember { mutableStateOf(seed) }
     AlertDialog(
@@ -40,7 +48,7 @@ fun QuickSaveNameDialog(
             OutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text("Profile name") },
+                label = { Text(label) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )

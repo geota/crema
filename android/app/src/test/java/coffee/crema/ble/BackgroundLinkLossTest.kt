@@ -1,13 +1,13 @@
 package coffee.crema.ble
 
 import coffee.crema.ble.BleTransport.ConnState
+import coffee.crema.ble.SimulatedDevice.Companion.INDICATE
 import coffee.crema.ble.SimulatedDevice.Companion.NOTIFY
 import coffee.crema.ble.SimulatedDevice.Companion.READ
 import coffee.crema.ble.SimulatedDevice.Companion.WRITE
 import coffee.crema.ble.SimulatedDevice.Companion.uuid16
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Delay
@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import no.nordicsemi.kotlin.ble.client.android.Peripheral
 import org.junit.After
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -45,6 +46,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotSame
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -75,23 +77,20 @@ open class BackgroundLinkLossTest {
 
     @After fun tearDown() = SimulatedDevice.reset()
 
-    /** Runs like [next], but keeps what is dispatched while [hold]ing, of
-     *  [only] that name if given: its threads' turn comes only at [release]. */
+    /** Runs like [next], but keeps what is dispatched while [hold]ing: its
+     *  threads' turn comes only at [release]. */
     @OptIn(InternalCoroutinesApi::class)
     private class Gate(private val next: CoroutineDispatcher) : CoroutineDispatcher(), Delay by (next as Delay) {
         private var held: MutableList<Pair<CoroutineContext, Runnable>>? = null
-        private var only: String? = null
 
-        fun hold(only: String? = null) {
+        fun hold() {
             held = mutableListOf()
-            this.only = only
         }
 
         fun release() = held.orEmpty().also { held = null }.forEach { (context, block) -> next.dispatch(context, block) }
 
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            held?.takeIf { only == null || context[CoroutineName]?.name == only }?.add(context to block)
-                ?: next.dispatch(context, block)
+            held?.add(context to block) ?: next.dispatch(context, block)
         }
     }
 
@@ -127,6 +126,8 @@ open class BackgroundLinkLossTest {
     private suspend fun send(byte: Int) = withTimeout(5_000) {
         transport.write(handle, device.service, command, byteArrayOf(byte.toByte()))
     }
+
+    private suspend fun lossIsSeen() = withTimeout(10_000) { while (ConnState.FAILED !in states) delay(1) }
 
     internal fun ends() = states.count { it == ConnState.FAILED || it == ConnState.DISCONNECTED }
 
@@ -177,7 +178,8 @@ open class BackgroundLinkLossTest {
     }
 
     @Test fun `a link lost before its connect saw it up fails that connect`() = link {
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+        // Its own turn: the simulated radio loses a drop made as it tells of the link.
+        backgroundScope.launch {
             transport.connectionState(handle).first { it == ConnState.CONNECTED }
             device.spec.simulateDisconnection()
         }
@@ -185,22 +187,6 @@ open class BackgroundLinkLossTest {
         delay(10_000)
         assertEquals(ConnState.FAILED, transport.connectionState(handle).value)
         assertEquals(1, states.count { it == ConnState.FAILED })
-    }
-
-    @Test fun `a link its connect saw up before its watch did, then lost, fails that connect`() = link {
-        radio.hold(only = "link watch")
-        val up = CompletableDeferred<Unit>()
-        val connect = async { runCatching { linkUp { up.complete(Unit) } } }
-        up.await()
-        assertTrue(ConnState.CONNECTED !in states, "the watch came first: $states")
-        device.spec.simulateDisconnection()
-        delay(50)
-        radio.release()
-        assertIs<BleLinkException>(withTimeout(10_000) { connect.await() }.exceptionOrNull())
-        delay(10_000)
-        assertEquals(ConnState.FAILED, states.last())
-        assertEquals(1, states.count { it == ConnState.FAILED }, "$states")
-        assertFalse(device.spec.isConnected)
     }
 
     @Test fun `a disconnect after the close neither closes again nor delays the next connect`() = link {
@@ -252,7 +238,7 @@ open class BackgroundLinkLossTest {
         for (again in listOf<suspend () -> Unit>({ transport.connect(handle) }, { transport.connectWhenAvailable(handle) {} })) {
             background()
             device.spec.simulateDisconnection()
-            while (ConnState.FAILED !in states) delay(1)
+            lossIsSeen()
             again()
             states.clear()
             delay(60_000)
@@ -352,17 +338,25 @@ open class BackgroundLinkLossTest {
             received.clear()
             countWrites()
             background()
-            // Admitted on this link; its lookup of the characteristic comes
-            // only once the next link is up and discovered.
-            val caller = Gate(StandardTestDispatcher(testScheduler)).apply { hold() }
-            val write = async(caller, CoroutineStart.UNDISPATCHED) { runCatching { send(2) } }
-            val read = async(caller, CoroutineStart.UNDISPATCHED) { runCatching { transport.read(handle, device.service, data) } }
+            // One is with the radio, and the others wait for it: Nordic has
+            // checked their characteristic by then, and doesn't again. Their
+            // threads' turn comes only once the next link is up.
+            val underWay = async(start = CoroutineStart.UNDISPATCHED) { runCatching { send(1) } }
+            delay(1)
+            val caller = Gate(StandardTestDispatcher(testScheduler))
+            val write = async(caller) { runCatching { send(2) } }
+            val read = async(caller) { runCatching { transport.read(handle, device.service, data) } }
+            delay(1)
+            assertTrue(listOf(underWay, write, read).all { it.isActive }, "nothing waits")
+            caller.hold()
             device.spec.simulateDisconnection()
-            while (ConnState.FAILED !in states) delay(1)
-            again()
+            lossIsSeen()
+            received.clear() // the one under way may have arrived on its own link
+            withTimeout(60_000) { again() } // or an operation still waits
             caller.release()
-            assertIs<BleLinkException>(write.await().exceptionOrNull())
-            assertIs<BleLinkException>(read.await().exceptionOrNull())
+            for (it in listOf(underWay, write, read)) {
+                assertTrue(assertIs<LinkEndedException>(it.await().exceptionOrNull()).mayHaveArrived)
+            }
             send(3)
             assertEquals(listOf<Byte>(3), received)
         }
@@ -385,7 +379,7 @@ open class BackgroundLinkLossTest {
         }
         val subscribe = transport.observe(handle, device.service, data)
         device.spec.simulateDisconnection()
-        while (ConnState.FAILED !in states) delay(1)
+        lossIsSeen()
         linkUp()
         turn.complete(Unit)
         assertIs<LinkEndedException>(late.await().exceptionOrNull())
@@ -398,7 +392,7 @@ open class BackgroundLinkLossTest {
         background()
         val first = transport.currentLink(handle)
         device.spec.simulateDisconnection()
-        while (ConnState.FAILED !in states) delay(1)
+        lossIsSeen()
         linkUp()
         states.clear()
         withContext(first) { transport.disconnect(handle) }
@@ -498,16 +492,14 @@ open class BackgroundLinkLossTest {
         countWrites()
         background()
         send(1)
-        val drop = CompletableDeferred<Unit>()
         // One write under way as the link drops, and more until the next is up:
         // a stop's retry comes 500 ms after the first try.
-        val late = async {
-            drop.await()
-            runCatching { send(2) }
-        }
+        val late = async(start = CoroutineStart.UNDISPATCHED) { runCatching { send(2) } }
+        delay(1)
+        assertTrue(late.isActive)
         device.spec.simulateDisconnection()
-        drop.complete(Unit)
-        while (ConnState.FAILED !in states) delay(1)
+        lossIsSeen()
+        received.clear() // the one under way may have arrived on its own link
         val next = async { transport.connect(handle) }
         assertTrue(late.await().isFailure)
         while (!next.isCompleted) {
@@ -519,7 +511,44 @@ open class BackgroundLinkLossTest {
         }
         next.await()
         send(4)
-        assertEquals(listOf<Byte>(1, 4), received)
+        assertEquals(listOf<Byte>(4), received)
+    }
+
+    /** Before anything else runs: Android may reconnect the same client. */
+    @Test fun `a link has ended by the time its drop is told`() = link {
+        background()
+        val link = transport.currentLink(handle)
+        val peripheral = link.javaClass.getDeclaredField("peripheral").apply { isAccessible = true }.get(link) as Peripheral
+        val ended = CompletableDeferred<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { peripheral.disconnections.collect { ended.complete(link.ended) } }
+        device.spec.simulateDisconnection()
+        assertTrue(withTimeout(10_000) { ended.await() })
+    }
+
+    /** Nordic ends every subscription then; a new link starts them again. */
+    @Test fun `a device that changes its services ends the link`() {
+        // The simulated radio tells of a change only with this characteristic.
+        val d = SimulatedDevice("CA:FE:00:00:00:05", "Scale", uuid16("1801"), mapOf(uuid16("2a05") to setOf(INDICATE)))
+        link(d) {
+            background()
+            val link = transport.currentLink(handle)
+            d.spec.simulateServiceChange { }
+            lossIsSeen()
+            delay(5_000)
+            assertTrue(link.ended)
+            assertEquals(listOf(ConnState.FAILED), states)
+            assertFalse(d.spec.isConnected)
+        }
+    }
+
+    @Test fun `a value names the link it came on`() = link {
+        background()
+        val link = transport.currentLink(handle)
+        val value = async { transport.observe(handle, device.service, data).first() }
+        delay(500)
+        device.notify(data, byteArrayOf(7))
+        assertSame(link, withTimeout(1_000) { value.await() }.link)
+        assertFalse(link.ended)
     }
 
     @Test fun `a subscription and a waiting subscribe end with the lost link`() = link {

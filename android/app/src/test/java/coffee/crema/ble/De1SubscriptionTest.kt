@@ -292,7 +292,7 @@ class De1SubscriptionTest {
                     // has heard it.
                     t.stateByte = state
                     m.readState()
-                    lane.applyOutput(CoreOutput(listOf(idle), listOf(packet)))
+                    lane.applyOutput(CoreOutput(listOf(idle), listOf(packet)), lane.currentLinks())
                     assertEquals(delivered, kotlinx.coroutines.withTimeout(5_000) { reported.receive() }, "state $state")
                 }
             }

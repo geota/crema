@@ -593,10 +593,11 @@ internal class ScaleController(
     fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<coffee.crema.machine.CommandOutcome> =
         scope.async(lane.dispatcher) {
             try {
+                val links = lane.currentLinks()
                 when (val pick = bridge.hubPickContainer(role.toRelay(), containerId, scaleUp = scaleReady(role))) {
                     is coffee.crema.core.RelayedPick.Picked -> {
                         // The core has it by now, whatever showing it does.
-                        runCatching { lane.applyJson(pick.output) }.onFailure { appendLog("Pick container: ${it.message}") }
+                        runCatching { lane.applyJson(pick.output, links) }.onFailure { appendLog("Pick container: ${it.message}") }
                         coffee.crema.machine.CommandOutcome.Accepted
                     }
                     is coffee.crema.core.RelayedPick.Refused -> coffee.crema.machine.CommandOutcome.Refused(pick.reason)

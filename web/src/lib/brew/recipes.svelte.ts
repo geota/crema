@@ -638,6 +638,15 @@ export class RecipeStore {
 		}
 	}
 
+	/**
+	 * Store `row` as the person's own recipe called `name`, by {@link duplicateDoc}'s
+	 * rule: Brew's Save on a built-in (#1215). Its id, or null when storage refused.
+	 */
+	saveCopy(row: RecipeRow, name: string): string | null {
+		const copy = call<RecipeRow & { id: string }>('recipe_row_copy', { row, id: recipeId(), now: Date.now() });
+		return this.putDoc({ ...copy, name }) ? copy.id : null;
+	}
+
 	/** Set top-level times on the row `id` (core `recipe_row_set`). */
 	private setRow(id: string, set: { lastUsedAt?: number; deletedAt?: number }): boolean {
 		const idx = this.indexOf(id);

@@ -315,6 +315,7 @@ class ThermometerBleManager(
     private fun stream(link: CoroutineScope, device: BleTransport.DeviceHandle, service: UUID, char: UUID, source: NotificationSource) {
         transport.observe(device, service, char)
             .onEach {
+                if (it.link.ended) return@onEach // it waited here while its link went
                 if (source == NotificationSource.THERMOMETER_NOTIFY) {
                     val answer = advertisedName?.let { name -> device.address to name }
                     // With the end of the session under one lock: a reading

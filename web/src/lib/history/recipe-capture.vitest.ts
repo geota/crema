@@ -39,12 +39,26 @@ async function pass(ms: number): Promise<void> {
 }
 
 let id = 0;
+/** The `lost` banner's choices. */
+type Choice = 'startEmpty' | 'oldCopy' | 'snapshot';
 type Fault = { name: OnceName; when: 'before' | 'after'; times: number };
 
 async function fixture(capacity?: number) {
 	const { HistoryDb } = await historyWasm();
 	let file = `web-recipe-${++id}.db`;
-	const create = async (): Promise<Db> => await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file, generation: 0, journal: 'exclusiveWal', recovery: { migrationSource: [], lateBaseline: '{}' } })) as Db;
+	const recovery = { migrationSource: [], lateBaseline: '{}' };
+	const openFile = async (of: string, role: 'index' | 'authority'): Promise<Db> =>
+		await HistoryDb.open(JSON.stringify({ place: 'memory', file: of, role, create: role === 'index', generation: 0, journal: 'exclusiveWal' })) as Db;
+	/** A history no recovery made, as the flip makes it. */
+	const flipped = async (): Promise<Db> => {
+		const index = await openFile(`index-${file}`, 'index');
+		await callDb(index, 'flipCopyTo', { place: 'memory', file, journal: 'exclusiveWal', init: { ...recovery, generation: 0, sourceSeq: 0, sourceCount: 0 } });
+		index.close(); index.free();
+		const made = await openFile(file, 'authority');
+		await callDb(made, 'setMigrationDone', '1');
+		return made;
+	};
+	const create = async (): Promise<Db> => await HistoryDb.createRecovery(JSON.stringify({ place: 'memory', file, generation: 0, journal: 'exclusiveWal', recovery })) as Db;
 	let db = await create();
 	/** Every request that reached the store, in order. */
 	const names: OnceName[] = [];
@@ -143,7 +157,23 @@ async function fixture(capacity?: number) {
 		async eraseHistory() {
 			db.close(); db.free();
 			file = `web-recipe-${++id}.db`;
-			db = await create();
+			db = await flipped();
+			own = 0;
+		},
+		/** The rows snapshot, as the store is now. */
+		async snapshot() { await callDb(db, 'copyTo', { place: 'memory', file: `snapshot-${file}`, journal: 'exclusiveWal' }); },
+		/** The file is lost, and the person makes `choice`. */
+		async loseHistory(choice: Choice) {
+			db.close(); db.free();
+			const snapshot = `snapshot-${file}`;
+			if (choice === 'snapshot') {
+				db = await openFile(snapshot, 'authority');
+				await callDb(db, 'setRecovery', { generation: 1, recovery });
+			} else {
+				file = `web-recipe-${++id}.db`;
+				db = await create();
+				if (choice === 'oldCopy') await callDb(db, 'upsert', [{ rowJson: JSON.stringify(ordinary) }]);
+			}
 			own = 0;
 		},
 		async open() {
@@ -808,6 +838,39 @@ test('a change from an erased history is discarded, and brings no shot back', as
 		expect(left(f)).toBe(60);
 		expect(await f.inbox.entries()).toEqual([]);
 	} finally { await f.close(); }
+});
+
+test.each(['startEmpty', 'oldCopy', 'snapshot'] as const)('a recipe change waiting when the history is lost completes after "%s", its shot kept and charged once (#1343)', async (choice) => {
+	const f = await fixture();
+	try {
+		await onShotStep(f);
+		await f.snapshot();
+		const capture = await pull(f, 3);
+		f.fail('recipeEntryTake', 'before', Infinity);
+		complete(f, capture);
+		await settle();
+		const ids = await inboxShots(f);
+		expect(ids).toHaveLength(1);
+		await f.kill();
+		f.heal();
+		await f.loseHistory(choice);
+		// The store keeps it, and the page dies before the inbox lets go of it.
+		const update = vi.spyOn(f.inbox, 'update').mockRejectedValue(new Error('killed'));
+		await expect(f.open()).rejects.toThrow('killed');
+		update.mockRestore();
+		await f.kill();
+		await f.open();
+		const [row, ...more] = f.rows(ids);
+		expect(more).toEqual([]);
+		expect([row.run, row.recipeName, row.bagDebit]).toEqual([undefined, undefined, 18]);
+		expect((row.record as { samples: unknown[] }).samples.length, 'its curve').toBeGreaterThan(0);
+		expect([await f.held(), left(f)]).toEqual([42, 42]);
+		expect(await f.inbox.entries()).toEqual([]);
+		// The run isn't restored, and the next recipe works.
+		expect(f.coordinator.view?.runId ?? null).toBeNull();
+		await armed(f);
+		expect(await f.revision()).toBe(1);
+	} finally { vi.restoreAllMocks(); await f.close(); }
 });
 
 test('refused entries are kept up to a limit, the session\'s own going first (#1187)', async () => {

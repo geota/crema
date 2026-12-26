@@ -16,6 +16,8 @@ import coffee.crema.ble.SimulatedDevice.Companion.WRITE
 import coffee.crema.ble.SimulatedDevice.Companion.WRITE_NO_RESPONSE
 import coffee.crema.ble.SimulatedDevice.Companion.uuid16
 import coffee.crema.persist.SafeFile
+import kotlin.test.assertFalse
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +37,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -86,6 +89,7 @@ class BackgroundLinkLossAppTest {
     @Before fun openStoreSaves() = SafeFile.openAllForTest()
 
     @After fun tearDown() {
+        releaseLane()
         devices.cancel()
         VmHarness.end(store)
         SimulatedDevice.reset()
@@ -97,13 +101,32 @@ class BackgroundLinkLossAppTest {
     private var lastLog = emptyList<String>()
     private var lastStatus = ""
 
+    /** Set while a test keeps the core lane busy. */
+    private var laneTurn: CountDownLatch? = null
+
+    private fun holdLane() {
+        val turn = CountDownLatch(1)
+        val busy = CountDownLatch(1)
+        CoroutineScope(lane).launch {
+            busy.countDown()
+            turn.await()
+        }
+        busy.await()
+        laneTurn = turn
+    }
+
+    private fun releaseLane() {
+        laneTurn?.countDown()
+        laneTurn = null
+    }
+
     private fun step(ms: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
         scheduler.advanceTimeBy(ms)
         scheduler.runCurrent()
         // The core lane runs on a real thread, in order: what this step gave
         // it is done before the clock moves on.
-        runBlocking(lane) {}
+        if (laneTurn == null) runBlocking(lane) {}
         val log = VmHarness.log(vm) // the newest first
         val new = log.indices.firstOrNull { n -> lastLog.isNotEmpty() && log.drop(n) == lastLog.take(log.size - n) } ?: log.size
         logged += log.take(new).asReversed()
@@ -148,7 +171,19 @@ class BackgroundLinkLossAppTest {
         return p
     }
 
+    /** Whether the DE1 answers which model it is: without it no profile can
+     *  be uploaded, so no shot starts. */
+    private var namesItsModel = false
+
     private fun startDevices() {
+        val registers = uuid16("a005")
+        devices.launch {
+            de1.characteristic(registers).writes.collect { w ->
+                val asked = w.value.copyOf(4)
+                if (!namesItsModel || !asked.drop(1).toByteArray().contentEquals(MODEL)) return@collect
+                de1.notify(registers, asked + byteArrayOf(1) + ByteArray(15))
+            }
+        }
         de1.characteristic(uuid16("a001")).setValue(ByteArray(18) { 1 })
         de1.characteristic(state).setValue(byteArrayOf(2, 0))
         de1.characteristic(uuid16("a00b")).setValue(byteArrayOf(0, 150.toByte(), 120, 85, 100, 60, 200.toByte(), 0x58, 0))
@@ -302,6 +337,40 @@ class BackgroundLinkLossAppTest {
         steamAsTheLinkDrops()
     }
 
+    @Test fun `reading what the DE1 is ends with its link`() {
+        openDe1()
+        val session = MainViewModel::class.java.declaredFields.single { it.type == MachineSessionController::class.java }
+            .apply { isAccessible = true }.get(vm) as MachineSessionController
+        session.readMachineInfo() // the one of the connect may be done
+        fun reading() = (MachineSessionController::class.java.getDeclaredField("machineInfoJob").apply { isAccessible = true }.get(session) as Job).isActive
+        assertTrue(reading())
+        de1.leave()
+        runUntil("the drop is noticed", 2_000) { !de1Ready() }
+        assertFalse(reading())
+    }
+
+    /** Coffee's output is made at the tap and waits for the core lane: the
+     *  DE1 drops and is back before its turn. */
+    @Test fun `a coffee tapped on a lost link never starts on the next one`() {
+        namesItsModel = true
+        openDe1()
+        run(20_000) // the profile is on the DE1, and its guard is over
+        holdLane()
+        vm.startShot()
+        assertEquals(null, vm.ui.value.shotStartError)
+        de1.leave()
+        runUntil("the drop is noticed", 2_000) { !de1Ready() }
+        de1.comeBack()
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+        releaseLane()
+        run(25_000)
+        assertTrue(ESPRESSO !in requested, "$requested")
+        assertEquals(1, told().count { "the shot wasn\u2019t sent" in it }, "${vm.ui.value.userMessages}")
+        vm.startShot()
+        run(1_000)
+        assertTrue(ESPRESSO in requested, "$requested; ${logged.takeLast(20)}")
+    }
+
     @Test fun `a tare and a timer start as the scale's link drops never go out later`() {
         fun ready() = vm.ui.value.scaleState == ScaleBleManager.State.READY
         fun taresAndTimers() = scaleCommands.filter { it[1] == 0x0A && it[2] in 1..7 }
@@ -375,6 +444,10 @@ class BackgroundLinkLossAppTest {
 
     private companion object {
         const val STEAM = 5
+        const val ESPRESSO = 4
+
+        /** The register that names the machine's model. */
+        val MODEL = byteArrayOf(0x80.toByte(), 0, 0x0C)
         const val ML_PER_S = 3
         const val IDLE = 2
 
