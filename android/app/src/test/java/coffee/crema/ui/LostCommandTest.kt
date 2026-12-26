@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.De1WriteFailedException
 import coffee.crema.ble.LinkEndedException
 import coffee.crema.ble.TestLink
 import coffee.crema.ble.UrgentWriteGate
@@ -134,14 +135,33 @@ class LostCommandTest {
     @Test
     fun `a start that a Stop replaced isn't told of`() = runTest {
         val lane = lane()
-        val busy = CompletableDeferred<Unit>()
-        writeDe1 = { if (it == listOf<Byte>(1)) busy.await(); it == listOf<Byte>(1) || it == listOf<Byte>(2) || ended() }
+        val stopped = CompletableDeferred<Unit>()
+        // Steam is at the DE1 when the stop pushes it aside.
+        writeDe1 = {
+            if (it == listOf<Byte>(5)) {
+                stopped.await()
+                throw De1WriteFailedException("dropped", UrgentWriteGate.WritePreempted("a stop"))
+            }
+            true
+        }
         lane.applyOutput(state(5), asked = Asked("Steam"))
         runCurrent()
         lane.applyOutput(stop)
-        busy.complete(Unit)
+        stopped.complete(Unit)
         advanceUntilIdle()
         assertEquals(emptyList(), told)
+    }
+
+    /** A stop's own write and its cancel may both find the link gone. */
+    @Test
+    fun `a result is told once`() {
+        val lost = LostCommand(LostCommand.STOP, "DE1") { text, remotes -> told += text to remotes }
+        link.ended = true
+        lost.failed(link)
+        lost.settle()
+        lost.failed(link, IllegalStateException())
+        lost.settle()
+        assertEquals(1, told.size, "$told")
     }
 
     /** The core cancels a stop with the link it was on, and that says nothing
