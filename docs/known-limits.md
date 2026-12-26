@@ -113,7 +113,8 @@ that issue and in #965, #1015 and #1017.
 - **A stop pressed before the drop** can rarely reach a shot started at the
   machine meanwhile, when Crema can't tell the two apart (X82).
 - **A scale that restarts with coffee already in the cup** during the shot's
-  first tare can end the shot late.
+  first tare can end the shot late. One that drops while the DE1 heats can be
+  tared on its first reading back, before it has settled again.
 
 ## Steam
 

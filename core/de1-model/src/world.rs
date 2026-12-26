@@ -3606,6 +3606,9 @@ impl World {
         }
         let ended = ActiveMode::of(self.de1.state) != self.open_mode
             || sub.is_some_and(de1_domain::session::is_wind_down);
+        if sub.is_some_and(de1_domain::session::is_wind_down) {
+            self.tap_for_current = false;
+        }
         if ended {
             self.owed_last = None;
             self.stops_in_episode = 0;

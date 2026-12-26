@@ -1122,6 +1122,94 @@ fn a_stop_pressed_after_the_return_is_for_the_shot_running() {
     }
 }
 
+/// Anything heard from the DE1 says the link is back, whatever ran before:
+/// the version read comes before the first state, and a sample can too.
+#[test]
+fn a_stop_pressed_once_anything_is_heard_is_for_what_runs() {
+    for before in [[4, 5], [5, 7], [6, 5]] {
+        for (heard, data) in [
+            (Source::De1Version, vec![0; 18]),
+            (Source::De1ShotSample, sample(2_000).to_vec()),
+        ] {
+            for back in [[4, 1], [4, 5]] {
+                let name = format!("{before:?}, {heard:?}, {back:?}");
+                let mut core = core_with_cup();
+                core.on_notification(Source::De1State, &[2, 0], 10);
+                core.on_notification(Source::De1State, &before, 20);
+                let mut f = sample(50);
+                f[17] = 4;
+                core.on_notification(Source::De1ShotSample, &f, 500);
+                core.de1_link_lost();
+                core.on_notification(heard, &data, 20_000);
+                let _ = core.request_machine_state(MachineState::Idle);
+                let mut outs = vec![core.on_notification(Source::De1State, &back, 20_100)];
+                for t in (20_200..24_000).step_by(200) {
+                    let n = u16::try_from(t / 10).unwrap();
+                    outs.push(core.on_notification(Source::De1ShotSample, &sample(n), t));
+                    outs.push(core.on_tick(t + 10));
+                }
+                assert!(
+                    outs.iter()
+                        .all(|o| !o.commands.contains(&Command::CancelStop)),
+                    "{name}: not called off"
+                );
+                assert!(
+                    outs.iter().any(|o| !state_writes(o).is_empty()),
+                    "{name}: sent again"
+                );
+            }
+        }
+    }
+}
+
+/// The machine winds down for the Stop before the sample that shows a new
+/// shot: the Stop is honoured, and nothing more is sent.
+#[test]
+fn a_stop_honoured_before_the_frame_check_is_not_sent_again() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 20);
+    let mut f = sample(50);
+    f[17] = 4;
+    core.on_notification(Source::De1ShotSample, &f, 500);
+    core.de1_link_lost();
+    core.on_notification(Source::De1State, &[4, 5], 20_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    let mut outs = vec![core.on_notification(Source::De1State, &[4, 6], 20_200)];
+    for t in (20_300..24_000).step_by(200) {
+        let mut f = sample(u16::try_from(t / 10).unwrap());
+        f[17] = 1;
+        outs.push(core.on_notification(Source::De1ShotSample, &f, t));
+        outs.push(core.on_tick(t + 10));
+    }
+    assert!(outs.iter().all(|o| state_writes(o).is_empty()));
+}
+
+/// A raw Espresso request needs a state from this link, as every start does:
+/// it's refused, not sent or held. Idle still goes out.
+#[test]
+fn a_raw_espresso_request_needs_a_state_from_this_link() {
+    let mut core = CremaCore::new();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.de1_link_lost();
+    let out = core.request_machine_state(MachineState::Espresso);
+    assert!(state_writes(&out).is_empty());
+    assert!(!core.request_held());
+    assert!(out.events.contains(&Event::MachineRequestRefused {
+        state: MachineState::Espresso,
+        reason: crate::MachineRequestRefusal::MachineStateUnknown,
+    }));
+    assert_eq!(
+        state_writes(&core.request_machine_state(MachineState::Idle)),
+        [2]
+    );
+    core.on_notification(Source::De1State, &[2, 0], 5_000);
+    assert_eq!(
+        state_writes(&core.request_machine_state(MachineState::Espresso)),
+        [4]
+    );
+}
+
 /// Once the returning flow is known, a later Stop is only for that one.
 #[test]
 fn a_stop_pressed_once_the_flow_is_known_ends_with_its_shot() {

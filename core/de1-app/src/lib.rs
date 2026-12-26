@@ -1007,9 +1007,6 @@ pub struct CremaCore {
     /// The frame the last espresso sample heard in flow was on, for the frame
     /// checks. Before a link's first state, a sample only raises it.
     last_frame: Option<u8>,
-    /// This shot's last samples came on a link with no state yet, so the
-    /// flow they and any stop owed on them belong to is unknown.
-    samples_without_state: bool,
     /// The person pressed Stop since the link came back, before the core knew
     /// which flow runs: it's for that one, whichever it turns out to be. Any
     /// other stop is for the flow it was made on
@@ -1807,7 +1804,6 @@ impl CremaCore {
             accepted_dispensed_ml: None,
             outage_check: None,
             last_frame: None,
-            samples_without_state: false,
             stop_for_current: false,
             flow_proof: 0,
             flush_timeout: None,
@@ -2639,6 +2635,15 @@ impl CremaCore {
         power: Option<u32>,
         out: &mut CoreOutput,
     ) -> Option<bool> {
+        // A start needs a state from this link (`start_refusal`), a raw
+        // request too.
+        if state == MachineState::Espresso && !self.link.state_seen && !self.read_only {
+            out.events.push(Event::MachineRequestRefused {
+                state,
+                reason: MachineRequestRefusal::MachineStateUnknown,
+            });
+            return None;
+        }
         let current = self.last_state.map(|info| info.state);
         if state == MachineState::Espresso && current == Some(MachineState::Espresso) {
             return None;
@@ -4350,6 +4355,7 @@ impl CremaCore {
 
     /// The decode side of [`on_notification`](Self::on_notification).
     fn decode_notification(&mut self, source: Source, data: &[u8], now_ms: u64) -> CoreOutput {
+        self.link.heard |= source.is_from_de1();
         let now = ms_to_duration(now_ms);
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
@@ -4664,7 +4670,6 @@ impl CremaCore {
         out.commands.push(Command::CancelStop);
         // A new connection generation: what was pushed is forgotten.
         self.link_lost_session(&mut out);
-        self.samples_without_state = false;
         self.milk_link_lost(&mut out);
         self.stop_scale_timer_for_link_loss(&mut out);
         if self.shot_started.is_some()
@@ -5319,8 +5324,7 @@ impl CremaCore {
         // first state, samples are still the outage's and may be another
         // flow's: they only raise it, since the same shot's frame never goes
         // back (#427: hot water's frame 0, heard with its states lost, matched
-        // the next shot's). They mark the session too, so a stop owed on them
-        // survives the return (`settle_outage_on_sample`). Only a sample in
+        // the next shot's). Only a sample in
         // flow counts, by its own pressure and flow as well as the substate:
         // the DE1 reports the last shot's frame until flow begins on frame 0
         // (the captures: frame 3 or 4 in FinalHeating, at 0 bar), and an
@@ -5333,9 +5337,7 @@ impl CremaCore {
             if in_flow {
                 self.last_frame = Some(sample.frame_number);
             }
-            self.samples_without_state = false;
         } else if self.monitor.is_shot_in_progress() {
-            self.samples_without_state = true;
             if in_flow && self.last_frame.is_none_or(|f| sample.frame_number > f) {
                 self.last_frame = Some(sample.frame_number);
             }
@@ -7987,7 +7989,6 @@ impl CremaCore {
                 // Reset the arming reporter so the NEXT shot re-announces its
                 // targets.
                 self.last_frame = None;
-                self.samples_without_state = false;
                 self.reported_stop_targets = None;
                 // End-of-shot latch reset (review #26). The software zero
                 // stays until the drip settles: the readings in the settle

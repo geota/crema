@@ -364,8 +364,8 @@ impl CremaCore {
     /// flow runs, it's for the flow running now, whichever that is.
     pub(crate) fn user_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         self.milk_user_stopped();
-        let back = self.link.settled || self.samples_without_state;
-        self.stop_for_current |= self.outage_check.is_some() || (!self.link.state_seen && back);
+        self.stop_for_current |=
+            self.outage_check.is_some() || (self.link.heard && !self.link.state_seen);
         self.owe_stop(StopCause::User, now, out);
     }
 
@@ -428,6 +428,7 @@ impl CremaCore {
             }
             StopState::Owed { cause, .. } if wind_down => {
                 session.stop = StopState::Honoured { cause: Some(cause) };
+                self.stop_for_current = false;
                 out.commands.push(Command::CancelStop);
             }
             StopState::Honoured { cause: Some(cause) } if flowing && !steam => {

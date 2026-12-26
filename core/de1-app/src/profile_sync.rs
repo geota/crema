@@ -661,6 +661,7 @@ impl CremaCore {
         self.power_link_lost();
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
+        self.link.heard = false;
         self.link.state_seen = false;
         self.link.headless_written = false;
         self.packet_sync_new_generation();
