@@ -546,6 +546,12 @@ test('a lost history, Start empty: asked first, then it is empty and Crema goes 
 		await page.getByRole('button', { name: 'Start empty' }).click();
 		await dialog.getByRole('button', { name: 'Start empty' }).click();
 		await expectBack(page);
+		await expect(page.getByText('History starts empty.'), 'said before anything reloads').toBeVisible();
+		// Crema had started without recipes: they come back with one reload, by itself (#1343).
+		await page.waitForEvent('load', { timeout: 30_000 });
+		await page.goto(`${site.url}/profiles`);
+		await expect(page.locator('#recipes')).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByTestId('recipes-need-history')).toHaveCount(0);
 		await page.close();
 		expect((await readTruth(context, site, 2)).count).toBe(0);
 	} finally {

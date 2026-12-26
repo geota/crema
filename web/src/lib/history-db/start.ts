@@ -128,7 +128,8 @@ export function bootHistoryDb(opts: StartOptions = {}): Promise<HistoryBoot | nu
 	booting ??= (async () => {
 		const choice = await choose(!opts.existingAuthorityOnly);
 		// The truth couldn't be told this boot: no client, the store is unavailable (REVIEW-473).
-		if (choice.unavailable) return { client: null, choice };
+		// Stopped meanwhile: a factory reset removes what this found.
+		if (choice.unavailable || stopped) return { client: null, choice };
 		client = clientFor(choice);
 		client.start();
 		return { client, choice };
@@ -141,7 +142,8 @@ function choose(allowFlip: boolean): Promise<StageChoice> {
 		storage: localStorage,
 		locks: navigator.locks as unknown as LockManagerLike,
 		records: opfsRecords(),
-		windowCount: () => serviceWorkerWindowCount(),
+		// `vite dev` has no service worker, so it counts its own window only.
+		windowCount: () => (import.meta.env.DEV ? Promise.resolve(1) : serviceWorkerWindowCount()),
 		makeWorker,
 		channel,
 		now: () => Date.now(),

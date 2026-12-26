@@ -566,6 +566,8 @@ export class HistoryStore {
 	private fromLost = false;
 	/** Told that the store can't be used now. */
 	onClosed: (() => void) | null = null;
+	/** The person's choice for a lost history was made: how the store stands on the new file. */
+	onRecovered: ((health: HistoryHealth) => void) | null = null;
 	/** Settles once the rows have loaded, on either backend. */
 	readonly ready: Promise<void>;
 
@@ -2015,7 +2017,9 @@ export class HistoryStore {
 		this.healthState = 'loading';
 		this.oldCopyInfo = null;
 		this.fromLost = true;
-		return this.load(db);
+		const open = await this.load(db);
+		this.onRecovered?.(this.healthState);
+		return open;
 	}
 
 	private recovering = false;

@@ -1,3 +1,4 @@
+import { readInTime, ReadTimedOut } from './read-in-time.js';
 import type { BagDebit, BagMoves } from './protocol.js';
 
 /** Local-only wire contracts: row bodies and capture plans are produced by Rust. */
@@ -73,17 +74,9 @@ export const RECIPE_CAPTURE_LOCK = 'crema-recipe-local-writer';
 
 /** Only absence is recoverable as no entry. Malformed/unreadable data blocks. */
 export async function readRecipeJournal(): Promise<RecipeJournalItem | null> {
-	const root = await navigator.storage.getDirectory();
-	let handle: FileSystemFileHandle;
-	try {
-		handle = await root.getFileHandle(RECIPE_JOURNAL_NAME);
-	} catch (e) {
-		if ((e as DOMException)?.name === 'NotFoundError') return null;
-		throw e;
-	}
-	const text = await (await handle.getFile()).text();
-	// Created, but its writer died before the atomic close: never durable.
-	if (text === '') return null;
+	const text = await readWhole(RECIPE_JOURNAL_NAME);
+	// Empty: created, but its writer died before the atomic close, so never durable.
+	if (!text) return null;
 	const item = JSON.parse(text) as RecipeJournalItem;
 	if (!item || typeof item.tab !== 'string' || !item.tab || !Number.isSafeInteger(item.seq) || item.seq < 1 ||
 		!Number.isSafeInteger(item.atMs) || !validPayload(item)) throw new Error('Invalid local recipe journal');
@@ -94,6 +87,18 @@ function validPayload(item: RecipeJournalItem): boolean {
 	if (!isUnownedItem(item)) return !!(item as Partial<CaptureItem>).capture?.checkpoint?.stamp;
 	const { rowJson, debit } = item.unowned ?? {};
 	return (rowJson === null || typeof rowJson === 'string') && (debit === null || (typeof debit === 'object' && typeof debit.beanId === 'string'));
+}
+
+/** A whole OPFS text file; absent reads as `null`. One that hangs is a read that failed. */
+function readWhole(name: string): Promise<string | null> {
+	return readInTime(async () => {
+		const root = await navigator.storage.getDirectory();
+		try { return await (await (await root.getFileHandle(name)).getFile()).text(); }
+		catch (e) {
+			if ((e as DOMException)?.name === 'NotFoundError') return null;
+			throw e;
+		}
+	});
 }
 
 /** The OPFS writable stream replaces the old file only on successful close. */
@@ -109,16 +114,8 @@ async function writeWhole(name: string, text: string): Promise<void> {
 	}
 }
 
-/** A whole OPFS text file; absent reads as `null`. */
 const opfsFile = (name: string): InboxFile => ({
-	async read() {
-		const root = await navigator.storage.getDirectory();
-		try { return await (await (await root.getFileHandle(name)).getFile()).text(); }
-		catch (e) {
-			if ((e as DOMException)?.name === 'NotFoundError') return null;
-			throw e;
-		}
-	},
+	read: () => readWhole(name),
 	write(text) {
 		if (writesStopped) return Promise.reject(new Error('Crema is being erased'));
 		const write = writeWhole(name, text);
@@ -307,8 +304,8 @@ export async function recipeBacklog(journal: () => Promise<RecipeJournalItem | n
  * no local capture can run on it: the page is admitted as an ordinary writer. */
 export async function recipeCapturePending(): Promise<boolean> {
 	if (recipeChangesHeld()) return true;
-	try { await navigator.storage.getDirectory(); }
-	catch { return false; }
+	try { await readInTime(() => navigator.storage.getDirectory()); }
+	catch (e) { return e instanceof ReadTimedOut; }
 	return recipeBacklog(readRecipeJournal, recipeInbox.entries, recipeChangesHeld);
 }
 

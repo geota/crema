@@ -890,6 +890,15 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'sessionStorage',
+		name: 'crema.recipesReload.v1',
+		what: 'that Crema reloaded by itself for recipes, so it does so once',
+		backup: { not: 'this tab only' },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'sessionStorage',
 		// Not a `crema.` key, so the reset's sweep leaves it.
 		name: 'crema-reset-report',
 		what: "a factory reset's report, for after the reload",

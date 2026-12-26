@@ -1,0 +1,3 @@
+- Recipes come back by themselves: when the shot history couldn't be opened at the start and opens later, Crema reloads once. With a machine or scale connected it leaves the connection alone and shows "Recipes are ready" with a Reload button. Web.
+- Recipes work on the very first visit: Crema sets itself up and reloads once before it shows. On a slow connection it starts without them, and they follow a little later. Web.
+- When the browser's storage doesn't answer, "Try again" looks for the shot history again instead of waiting for the first try. Web.

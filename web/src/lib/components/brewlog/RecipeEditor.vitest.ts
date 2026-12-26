@@ -21,6 +21,7 @@ import { BrewStepKind, StepAdvance } from '#lib/core/crema-core.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { changeEveryField } from '#lib/testing/edit-every-field.js';
 import { dismissConfirm, getActiveDialog } from '#lib/components/shared/confirm-dialog.svelte.js';
+import { hasUnsavedEdits } from '#lib/beans/unsaved-guard.js';
 import { newRecipeFor } from '#lib/brew/recipes.svelte.js';
 import RecipeEditor from './RecipeEditor.svelte';
 
@@ -104,6 +105,16 @@ afterEach(() => {
 });
 
 describe('the recipe editor asks before dropping a draft', () => {
+	it('its changes hold a reload while it is open (#1343)', () => {
+		const root = open();
+		expect(hasUnsavedEdits()).toBe(false);
+		editStep(root);
+		expect(hasUnsavedEdits()).toBe(true);
+		unmount(component!);
+		component = null;
+		expect(hasUnsavedEdits()).toBe(false);
+	});
+
 	for (const [way, close] of ways) {
 		it(`${way} with no changes closes at once`, async () => {
 			const root = open();
