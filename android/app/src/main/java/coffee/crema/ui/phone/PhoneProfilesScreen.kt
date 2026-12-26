@@ -42,7 +42,6 @@ import coffee.crema.ui.formatRatio
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.*
 import coffee.crema.ui.screens.CanvasProfilePreview
-import coffee.crema.brew.newRecipeFor
 import coffee.crema.core.BrewRecipe
 import coffee.crema.ui.brewlog.BrewRecipeCard
 import coffee.crema.ui.brewlog.visibleBrewRecipes
@@ -120,14 +119,10 @@ fun PhoneProfilesScreen(
     val defaultRecipeIds = recipes.map { it.method }.distinct()
         .mapNotNull { m -> vm.defaultBrewRecipeFor(m)?.id }.toSet()
     // The editor opens in place over a VM-held draft: a pushed `recipe-edit`
-    // route here on the phone (see RecipeEditorScreen).
+    // route here on the phone (see RecipeDocEditorScreen).
     var newRecipe by rememberSaveable { mutableStateOf(false) }
-    val editRecipe: (BrewRecipe, Boolean) -> Unit = { r, isNew ->
-        when {
-            // The recipe boot (R11): the step editor over the stored document.
-            ui.recipeRun.onRecipes -> vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
-            else -> vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.PROFILES, r, isNew)
-        }
+    val editRecipe: (BrewRecipe) -> Unit = { r ->
+        vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
         onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
     }
     val recipeImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -215,20 +210,15 @@ fun PhoneProfilesScreen(
                                     style = MaterialTheme.typography.titleLarge,
                                     modifier = Modifier.weight(1f),
                                 )
-                                if (ui.recipeRun.onRecipes) {
-                                    CremaButton(
-                                        onClick = { recipeImportLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
-                                        variant = CremaButtonVariant.Text,
-                                        icon = "upload-simple",
-                                        label = "Import",
-                                        modifier = Modifier.testTag("recipes-import"),
-                                    )
-                                }
                                 CremaButton(
-                                    onClick = {
-                                        if (ui.recipeRun.onRecipes) newRecipe = true
-                                        else editRecipe(newRecipeFor("pourover", System.currentTimeMillis()), true)
-                                    },
+                                    onClick = { recipeImportLauncher.launch(arrayOf("application/json", "text/*", "*/*")) },
+                                    variant = CremaButtonVariant.Text,
+                                    icon = "upload-simple",
+                                    label = "Import",
+                                    modifier = Modifier.testTag("recipes-import"),
+                                )
+                                CremaButton(
+                                    onClick = { newRecipe = true },
                                     variant = CremaButtonVariant.Text,
                                     icon = "plus",
                                     label = "New recipe",
@@ -241,7 +231,6 @@ fun PhoneProfilesScreen(
                             coffee.crema.ui.brewlog.RecipeMigrationNotice(
                                 notice,
                                 onDismiss = vm::dismissRecipeMigrationNotice,
-                                recipeBoot = ui.recipeRun.onRecipes,
                             )
                         }
                     }
@@ -253,9 +242,9 @@ fun PhoneProfilesScreen(
                         BrewRecipeCard(
                             recipe = r,
                             isDefault = r.id in defaultRecipeIds,
-                            onEdit = { editRecipe(r, false) },
+                            onEdit = { editRecipe(r) },
                             onDuplicate = {
-                                vm.duplicateBrewRecipe(r.id)?.let { editRecipe(it, false) }
+                                vm.duplicateBrewRecipe(r.id)?.let { editRecipe(it) }
                             },
                             onMakeDefault = { vm.setDefaultBrewRecipe(r) },
                             onDelete = { vm.deleteBrewRecipe(r.id) },
@@ -263,29 +252,27 @@ fun PhoneProfilesScreen(
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
-                            onShare = { vm.shareRecipe(r.id) }.takeIf { ui.recipeRun.onRecipes },
+                            onShare = { vm.shareRecipe(r.id) },
                         )
                     }
                     // Recipes only the step editor can show (R11).
-                    if (ui.recipeRun.onRecipes) {
-                        items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
-                            coffee.crema.ui.recipes.DocRecipeCard(
-                                r,
-                                onBrew = { vm.pickRecipe(r.id); onNav("brew") },
-                                onDuplicate = {
-                                    vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
-                                    onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
-                                },
-                                onDelete = { vm.deleteBrewRecipe(r.id) },
-                                onShare = { vm.shareRecipe(r.id) },
-                            ) {
-                                vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+                    items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                        coffee.crema.ui.recipes.DocRecipeCard(
+                            r,
+                            onBrew = { vm.pickRecipe(r.id); onNav("brew") },
+                            onDuplicate = {
+                                vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
                                 onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
-                            }
+                            },
+                            onDelete = { vm.deleteBrewRecipe(r.id) },
+                            onShare = { vm.shareRecipe(r.id) },
+                        ) {
+                            vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
+                            onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
                         }
-                        items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
-                            coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
-                        }
+                    }
+                    items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                        coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
                     }
                     if (hiddenRecipeCount > 0) {
                         item(key = "recipes-hidden-toggle") {

@@ -13,7 +13,7 @@
  * | 5a | A full diff brings the index up to date (M4), after a whole rebuild when the last verify failed |
  * | 4, 5b | Copy the index into `history.db` (or the next generation when a leftover there doesn't open, M8): `flipCopyTo` writes `role = 'authority'`, `migration = copying`, `migration_source` and both late-row baselines in one transaction (S13) |
  * | 5c | Rebuild the copy's search index, so verify checks the copy's own (M6) |
- * | 7 | Verify (below); pass: `done` in the file, then the done-record. Fail: `failed`, the copy left `copying` |
+ * | 7 | Verify (below); pass: `done` in the file, then the durable records. Fail: `failed`, the copy left `copying` |
  *
  * **Verify** requires all of: the id sets of the P3 store, the copy and
  * `migration_source` equal both ways; each `row_json` equal to its P3 row,
@@ -34,7 +34,8 @@
 import { engineError, type Engine, type EngineDb } from './engine.js';
 import { fullDiff, type P3Source } from './index-sync.js';
 import { INDEX_FILE } from './names.js';
-import { dbFileName, doneRecordText, generationOf } from './marker.js';
+import { dbFileName, generationOf } from './marker.js';
+import type { HistoryId } from './authority.js';
 import type { Journal } from './protocol.js';
 
 /** The highest database generation the flip tries before it gives up (crema-db's capacity is 16). */
@@ -72,7 +73,7 @@ export interface FlipCapture {
 export type FlipOutcome =
 	/** Step 1: a finished file is there, the marker was missing. */
 	| { outcome: 'found'; generation: number; poolGeneration: number }
-	/** Verify passed: the file says `done` and the done-record is written. */
+	/** Verify passed: the file says `done`, and the durable records name it (`authority.ts`). */
 	| { outcome: 'done'; generation: number; poolGeneration: number; captured: string[] }
 	/** Not this boot, and not a failure (the P3 store not ready, the lock busy). */
 	| { outcome: 'skipped'; reason: string }
@@ -89,8 +90,8 @@ export interface FlipDeps {
 	engine: Engine;
 	/** The P3 store, read only (`p3-source.ts`). */
 	source: P3Source;
-	/** Writes the done-record's text at the OPFS root, durably. */
-	writeDoneRecord(text: string): Promise<void>;
+	/** Records `id` as the history, durably (`authority.ts`). */
+	publish(id: HistoryId): Promise<void>;
 	/** `navigator.storage.estimate()`; null where unknown. */
 	estimate?(): Promise<{ quota?: number; usage?: number } | null>;
 	/** This tab's captures so far (M9). */
@@ -109,6 +110,18 @@ class Mismatch extends Error {
 	) {
 		super(reason);
 	}
+}
+
+/**
+ * Whether `history-<g>.db`, which says `done`, was made by a recovery: the
+ * core marks one so before its rows are in (`create_recovery`), and a copied
+ * snapshot still has the number of the file it was taken from. Only a record
+ * makes such a file the history, and the flip runs only when none names one.
+ */
+async function madeByRecovery(db: EngineDb, g: number): Promise<boolean> {
+	if (Number(await db.call('metaValue', 'generation')) !== g) return true;
+	const { source } = JSON.parse(String(await db.call('metaValue', 'migration'))) as { source?: unknown };
+	return source === 'recovery' || source === 'snapshot';
 }
 
 /** `v` with every object's keys sorted, as text: equal for deep-equal JSON. */
@@ -166,6 +179,16 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 		opened.push(db);
 		return db;
 	};
+	// A `done` file is the history whether or not this lands: the marker still
+	// names it, a scan finds it again, and its first open records it.
+	const publish = async (generation: number, step?: string) => {
+		try {
+			if (step) await at(step);
+			await d.publish({ poolGeneration: a.poolGeneration, generation });
+		} catch (e) {
+			d.log?.(`flip: ${dbFileName(generation)} is done, but not recorded (${engineError(e).code}); the marker keeps it`);
+		}
+	};
 	const shut = (db: EngineDb) => {
 		const i = opened.indexOf(db);
 		if (i >= 0) opened.splice(i, 1);
@@ -191,6 +214,7 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 		await at('scan');
 		const listed = pool.files.map((f) => ({ f, g: generationOf(f) })).filter((x): x is { f: string; g: number } => x.g !== null);
 		listed.sort((x, y) => y.g - x.g);
+		const recoveries = new Set<number>();
 		for (const { g } of listed) {
 			let db: EngineDb;
 			try {
@@ -206,13 +230,23 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 			let state: unknown;
 			try {
 				state = await db.call('migrationState');
+				if (state === 'done' && (await madeByRecovery(db, g))) {
+					d.log?.(`flip: ${dbFileName(g)} is a recovery that no record names; passed over`);
+					recoveries.add(g);
+					continue;
+				}
 			} finally {
 				shut(db);
 			}
 			if (state === 'done') {
-				await d.writeDoneRecord(doneRecordText({ generation: g, poolGeneration: a.poolGeneration, at: d.now() }));
+				await publish(g);
 				return { outcome: 'found', generation: g, poolGeneration: a.poolGeneration };
 			}
+		}
+		// A recovery is only made for a history that was lost: that file again,
+		// for the person to choose once more, never a new copy of the P3 store.
+		if (recoveries.size > 0) {
+			return { outcome: 'found', generation: listed.find(({ g }) => !recoveries.has(g))?.g ?? 0, poolGeneration: a.poolGeneration };
 		}
 		if (a.scanOnly) return { outcome: 'nothing' };
 
@@ -294,11 +328,9 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 			} catch (e) {
 				const err = engineError(e);
 				// The file says it's a finished truth, though step 1 couldn't open
-				// it: it was the truth. Never copy past it (`lost` decides).
+				// it: it was the truth. Never copy past it (`lost` decides), nor
+				// record a file nobody could open.
 				if (err.code === 'refused') {
-					await d
-						.writeDoneRecord(doneRecordText({ generation: g, poolGeneration: a.poolGeneration, at: d.now() }))
-						.catch(() => {});
 					return { outcome: 'found', generation: g, poolGeneration: a.poolGeneration };
 				}
 				if (!UNUSABLE.has(err.code)) throw e;
@@ -347,15 +379,9 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 		}
 		// From here the file is the truth: nothing may turn this into a failure,
 		// or this boot would run on the P3 store and its edits be lost at the
-		// next try (REVIEW-473 B1). The done-record is the backup record; if it
-		// can't be written, the marker still is, and step 1 finds the file again.
+		// next try (REVIEW-473 B1).
 		shut(copy);
-		try {
-			await at('doneRecord');
-			await d.writeDoneRecord(doneRecordText({ generation: g, poolGeneration: a.poolGeneration, at: d.now() }));
-		} catch (e) {
-			d.log?.(`flip: history.db is done, but the done-record wasn't written (${engineError(e).code}); the marker keeps it`);
-		}
+		await publish(g, 'doneRecord');
 		return passed();
 	} catch (e) {
 		const err = engineError(e);

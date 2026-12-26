@@ -93,6 +93,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -170,7 +171,7 @@ import coffee.crema.ui.pickerDocRecipes
 import coffee.crema.ui.pickerHub
 import coffee.crema.ui.estimateLabel
 import coffee.crema.ui.headerLine
-import coffee.crema.ui.manualRecipe
+import coffee.crema.ui.selectedRecipe
 import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.selectedDocRecipe
 import androidx.compose.ui.platform.testTag
@@ -259,8 +260,8 @@ fun BrewScreen(
     )
     var quickOpen by remember { mutableStateOf(false) }
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
-    val manualRecipe = ui.manualRecipe()
-    // The recipe boot's runner brews any recipe, one only it can run too (#1066).
+    val manualRecipe = ui.selectedRecipe()
+    // The runner brews any recipe, one with no hand-brew form too (#1066).
     val runnerRecipe = ui.runnerRecipe()
     // Its shot shows on the espresso page (#856, X56), with the step's own targets.
     val shotSteps = coffee.crema.ui.brewlog.rememberRecipeShot(vm, ui, runnerRecipe)
@@ -277,21 +278,12 @@ fun BrewScreen(
     val pickRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes) {
         coffee.crema.ui.brewlog.visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes)
     }
+    var newRecipe by rememberSaveable { mutableStateOf(false) }
     // Manual's "Duplicate to edit" (a built-in) or "Edit recipe" (the user's
     // own), here and in the picker's foot: the editor opens over Brew and
     // Save comes back with the saved recipe selected.
     val editRecipe: (coffee.crema.core.BrewRecipe) -> Unit = { r ->
-        if (ui.recipeRun.onRecipes) {
-            // The recipe boot (R11): the step editor; a built-in opens as its copy.
-            vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, r.id)
-        } else if (vm.isBuiltinRecipe(r.id)) {
-            vm.duplicateBrewRecipe(r.id)?.let { copy ->
-                vm.pickRecipe(copy.id, origin = null)
-                vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.BREW, copy)
-            }
-        } else {
-            vm.openRecipeEdit(coffee.crema.ui.brewlog.RecipeEditOwner.BREW, r)
-        }
+        vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, r.id)
     }
 
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -330,17 +322,10 @@ fun BrewScreen(
                     coffee.crema.ui.brewlog.RecipeMigrationNotice(
                         ui.recipeMigrationNotice,
                         onDismiss = vm::dismissRecipeMigrationNotice,
-                        recipeBoot = ui.recipeRun.onRecipes,
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
                 },
-                onNewRecipe = {
-                    vm.openRecipeEdit(
-                        coffee.crema.ui.brewlog.RecipeEditOwner.BREW,
-                        coffee.crema.brew.newRecipeFor(manualRecipe?.method ?: "pourover", System.currentTimeMillis()),
-                        isNew = true,
-                    )
-                },
+                onNewRecipe = { newRecipe = true },
                 onEditRecipe = {
                     manualRecipe?.let(editRecipe) ?: docPick?.let { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, it.id) }
                 },
@@ -381,8 +366,6 @@ fun BrewScreen(
             )
             if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
-            // Manual's page (brew-modes §3), the guided-brew engine.
-            val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
             // The espresso page has no banner of its own for a lost hub.
             if (hubRun != null && hubPage == null && ui.hubLinkDown()) Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { coffee.crema.ui.brewlog.HubRunBanner(ui) }
             if (hubPage != null) coffee.crema.ui.brewlog.HubRunBody(
@@ -397,13 +380,6 @@ fun BrewScreen(
                 curve = if (!ui.recipeCurve()) null else { m ->
                     Surface(m.testTag("recipe-curve"), MaterialTheme.shapes.medium, MaterialTheme.colorScheme.surfaceContainer) { ShotCurve(vm, ui) }
                 },
-            ) else if (manualRecipe != null && !recipeShot) ManualBody(
-                vm = vm,
-                ui = ui,
-                recipe = manualRecipe,
-                nowRealtime = guidedNow,
-                scaleConnected = scaleConnected,
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
             ) else Row(
                 modifier = Modifier
                     .weight(1f)
@@ -678,20 +654,7 @@ fun BrewScreen(
                     onCoffee = vm::coffeeTap,
                     // Manual (§3): Steam and Flush go, Hot water stays, and
                     // Coffee becomes Start brew (the session's controls while it runs).
-                    manualControls = runnerRecipe?.let { r -> { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) } } ?: manualRecipe?.let { r ->
-                        {
-                            val setup by vm.guidedSetup.collectAsStateWithLifecycle()
-                            coffee.crema.ui.brewlog.ManualControls(
-                                vm = vm,
-                                m = coffee.crema.ui.brewlog.manualModel(
-                                    ui.guidedBrew, r, scaleConnected, live.scaleWeightG, live.scaleFlowGPerS, guidedNow,
-                                ),
-                                recipe = r,
-                                startOnPour = setup.startOnPour,
-                                summaryOpen = ui.guidedBrew.phase == "done",
-                            )
-                        }
-                    },
+                    manualControls = runnerRecipe?.let { r -> { coffee.crema.ui.brewlog.RecipeRunnerControls(vm, ui, r) } },
                     coffeePlace = hubPage?.takeIf { !espressoActive && !ui.shotStarting }?.let { run -> { coffee.crema.ui.brewlog.HubRunFoot(vm, ui, run) } },
                     // A temporary message's strip sits on top of this bar.
                     modifier = Modifier.messageAnchor(MessageAnchorSlot.Controls),
@@ -775,90 +738,9 @@ fun BrewScreen(
             }
         }
     }
-    // Manual's side sheets on this tab (brew-modes §3): the recipe editor
-    // (Duplicate to edit, + New recipe) and the finished brew's log form.
-    coffee.crema.ui.brewlog.RecipeEditorSheet(vm, owner = coffee.crema.ui.brewlog.RecipeEditOwner.BREW)
+    // The recipe editor on this tab: Duplicate to edit, + New recipe.
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.BREW)
-    coffee.crema.ui.brewlog.LogBrewSheet(vm, owner = coffee.crema.ui.brewlog.BrewLogOwner.BREW)
-}
-
-/**
- * Brew's Manual page on the tablet (brew-modes §3, board WideModePourOver):
- * the left column is today's timer card over the recipe's steps; the right
- * has the Weight tile beside a "Step n of N" tile, over the weight chart
- * against the step targets. A finished brew's summary takes the chart's
- * place until it is saved or discarded.
- */
-@Composable
-private fun ManualBody(
-    vm: MainViewModel,
-    ui: coffee.crema.ui.MainUiState,
-    recipe: coffee.crema.core.BrewRecipe,
-    nowRealtime: Long,
-    scaleConnected: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val setup by vm.guidedSetup.collectAsStateWithLifecycle()
-    val series by vm.liveBrewSeries.collectAsStateWithLifecycle()
-    val session = ui.guidedBrew
-    Row(modifier.testTag("manual-page"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val m = coffee.crema.ui.brewlog.manualModel(session, recipe, scaleConnected, null, null, nowRealtime)
-            TimerCard(
-                running = m.elapsedMs > 0 || session.phase == "running",
-                elapsedMs = m.elapsedMs,
-                phase = null,
-                modeLabel = when (session.phase) {
-                    "armed" -> "Pour to start"
-                    "running" -> "Brewing"
-                    "paused" -> "Paused"
-                    "done" -> "Brewed"
-                    else -> null
-                },
-            )
-            coffee.crema.ui.brewlog.ManualStepsCard(
-                vm = vm,
-                m = m,
-                startOnPour = setup.startOnPour,
-                soundOn = coffee.crema.ui.brewlog.BrewCueDefaults.soundOn(ui.brewCueSound),
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
-        }
-        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            LiveReadouts(vm.live) { live ->
-                val m = coffee.crema.ui.brewlog.manualModel(session, recipe, scaleConnected, live.scaleWeightG, live.scaleFlowGPerS, nowRealtime)
-                val weight = convertWeight(live.scaleWeightG?.coerceAtLeast(0f), ui.weightUnit)
-                Row(Modifier.fillMaxWidth().height(94.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                    ChannelCard(
-                        Modifier.weight(1f).fillMaxHeight(),
-                        primLabel = "Weight", primIcon = "scales", primColor = CremaTheme.telemetry.weight,
-                        primValue = weight.value, primUnit = weight.unit,
-                        secLabel = "Flow", secColor = CremaTheme.telemetry.weight2,
-                        secValue = fmt(live.scaleFlowGPerS), secUnit = "g/s",
-                        target = "water ${formatWeight(recipe.waterG, ui.weightUnit)}",
-                        // Tap-to-tare, as on Espresso, but not mid-brew.
-                        onTap = if (scaleConnected && session.phase != "running") vm::tareScale else null,
-                    )
-                    coffee.crema.ui.brewlog.ManualStepTile(m, Modifier.weight(3f).fillMaxHeight())
-                }
-                if (session.phase == "done") {
-                    Surface(
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                    ) {
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                            coffee.crema.ui.brewlog.GuidedDoneSummary(vm) {
-                                vm.openGuidedLogBrew(coffee.crema.ui.brewlog.BrewLogOwner.BREW)
-                            }
-                        }
-                    }
-                } else {
-                    coffee.crema.ui.brewlog.ManualChart(m, series, Modifier.weight(1f).fillMaxWidth())
-                }
-            }
-        }
-    }
+    if (newRecipe) coffee.crema.ui.recipes.NewRecipeSheet(vm, coffee.crema.ui.recipes.RecipeDocOwner.BREW, onClose = { newRecipe = false })
 }
 
 // Which weight feeds the Ratio card: the live scale weight while running (floored
@@ -881,7 +763,7 @@ private fun BrewHeader(
     recipe: coffee.crema.core.BrewRecipe?,
     /** The Manual tab's rows. */
     recipes: List<coffee.crema.core.BrewRecipe>,
-    /** The selected recipe when only the recipe boot's runner brews it (#1066): Manual too. */
+    /** The selected recipe when it has no hand-brew form (#1066): Manual too. */
     docRecipe: coffee.crema.ui.DocRecipe? = null,
     /** The rows after [recipes]: the recipes only the runner brews. */
     docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
@@ -1195,12 +1077,14 @@ private fun ProfileBlock(
                 // The foot acts on the mode Brew is in: profiles, or recipes.
                 if (recipe != null || docRecipe != null) {
                     PickerFootRow(
+                        "recipe",
                         onOpenLibrary = { open = false; onOpenRecipes() },
                         onNew = { open = false; onNewRecipe() },
                         onEdit = { open = false; onEditRecipe() },
                     )
                 } else {
                     PickerFootRow(
+                        "profile",
                         onOpenLibrary = { open = false; onOpenLibrary() },
                         onNew = { open = false; onNew() },
                         onEdit = { open = false; onEdit() },
@@ -1335,6 +1219,7 @@ private fun BeanBlock(
                     }
                 }
                 PickerFootRow(
+                    "bag",
                     onOpenLibrary = { open = false; onOpenLibrary() },
                     onNew = { open = false; onNew() },
                     onEdit = { open = false; onEdit() },
@@ -1434,7 +1319,7 @@ private fun GrinderBlock(vm: MainViewModel, ui: coffee.crema.ui.MainUiState, onN
                     }
                     Spacer(Modifier.weight(1f))
                     CremaButton(onClick = { open = false; vm.openDevicesTab("grinder"); onNav("scale") }, variant = CremaButtonVariant.Text, label = "Devices")
-                    PopFootIcon(icon = "plus", onClick = { adding = !adding })
+                    PopFootIcon("plus", "Add a grinder", onClick = { adding = !adding })
                 }
             }
         }
@@ -1567,7 +1452,7 @@ private fun PickRow(
 // ("+" new, "✏" edit) on surfaceContainerHighest. All three are 10dp-radius,
 // 42dp tall (9dp vertical padding on the 13sp ghost label).
 @Composable
-private fun PickerFootRow(onOpenLibrary: () -> Unit, onNew: () -> Unit, onEdit: () -> Unit) {
+private fun PickerFootRow(what: String, onOpenLibrary: () -> Unit, onNew: () -> Unit, onEdit: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1597,14 +1482,14 @@ private fun PickerFootRow(onOpenLibrary: () -> Unit, onNew: () -> Unit, onEdit: 
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        PopFootIcon(icon = "plus", onClick = onNew)
-        PopFootIcon(icon = "pencil-simple", onClick = onEdit)
+        PopFootIcon("plus", "New $what", onNew)
+        PopFootIcon("pencil-simple", "Edit $what", onEdit)
     }
 }
 
 // 42dp-wide square icon button on the footer row (proto .bh-pop-icon).
 @Composable
-private fun PopFootIcon(icon: String, onClick: () -> Unit) {
+private fun PopFootIcon(icon: String, label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .width(42.dp)
@@ -1614,7 +1499,7 @@ private fun PopFootIcon(icon: String, onClick: () -> Unit) {
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        PhIcon(icon, sizeDp = 16, tint = MaterialTheme.colorScheme.onSurface)
+        PhIcon(icon, sizeDp = 16, tint = MaterialTheme.colorScheme.onSurface, contentDescription = label)
     }
 }
 
@@ -1650,7 +1535,7 @@ private fun RecipePickRow(
     )
 }
 
-/** A Manual row for a recipe only the recipe boot's runner brews (#1066): its method, else its steps, under the name. */
+/** A Manual row for a recipe with no hand-brew form (#1066): its method, else its steps, under the name. */
 @Composable
 private fun DocRecipePickRow(recipe: coffee.crema.ui.DocRecipe, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
     PickRow(

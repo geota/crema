@@ -9,6 +9,7 @@
 
 import 'fake-indexeddb/auto';
 import '#lib/testing/dom-stubs.js';
+import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { flushSync, mount, tick, unmount, type Component } from 'svelte';
 
@@ -443,7 +444,8 @@ describe('the bag photo follows Save', () => {
 
 	async function withPhoto(): Promise<{ bean: Bean; ref: string }> {
 		const ref = beanImageRefFor('bean:a');
-		await images.put(ref, new Blob(['jpeg']));
+		// jsdom's Blob doesn't survive fake-indexeddb's structured clone; Node's does.
+		await images.put(ref, new NodeBlob(['jpeg']) as Blob);
 		bag();
 		library.updateBean('bean:a', { imageRef: ref });
 		return { bean: library.getBean('bean:a')!, ref };
@@ -484,6 +486,22 @@ describe('the bag photo follows Save', () => {
 		button(root, 'Save').click();
 		await settled();
 		expect(library.getBean('bean:a')!.imageRef, 'the picked photo is saved').toMatch(/^idb:bean-image:bean:a#/);
+	});
+
+	it('another photo then Save deletes the one a restore left', async () => {
+		const { bean, ref } = await withPhoto();
+		const root = mountEditor(BeanEditPage, { bean });
+		const input = root.querySelector<HTMLInputElement>('input[type=file]')!;
+		Object.defineProperty(input, 'files', { value: [new NodeBlob(['new'])] });
+		input.dispatchEvent(new Event('change', { bubbles: true }));
+		await settled();
+		flushSync();
+		button(root, 'Save').click();
+		await settled();
+		const now = library.getBean('bean:a')!.imageRef!;
+		expect(now).toMatch(/^idb:bean-image:bean:a#/);
+		expect(await images.keys()).toEqual([now]);
+		expect(await images.get(ref)).toBeNull();
 	});
 
 	it('Remove photo then Save deletes it', async () => {

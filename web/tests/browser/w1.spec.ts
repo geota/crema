@@ -19,14 +19,14 @@ const row = (id: string, rating: number) => JSON.stringify({ id, completedAt: 1_
 /**
  * `history.db` in `crema-db` generation `g`, made through W0's harness, then
  * let go. Tests keep apart by generation, and a generation above 0 is a
- * repair generation, which the owner installs only with a `.repair-done`
- * naming the file (REVIEW-444 notes 2, 3): so it gets one.
+ * repair generation, whose file the owner opens only when it was published
+ * (`authority.ts`): so it gets its name.
  */
 async function makeTruth(t: Tab, g: number) {
 	await newTruth(t, g, { k: 3 });
 	await t.call('close', { h: 'db' });
 	await t.call('uninstall', { pool: 'db' });
-	await t.call('writeText', { path: `${dbDir(g)}/.repair-done`, text: JSON.stringify({ copied: ['/history.db'] }) });
+	await t.call('writeText', { path: `.crema-history-at-${g}-0`, text: '' });
 }
 
 async function w1(ctx: BrowserContext, stage: 1 | 2, g: number): Promise<Page> {
@@ -140,7 +140,7 @@ test('a frozen owner: the other tab goes read-only and journals a shot; thawed, 
 		await call(`window.w0.call('recover', { h: 'db', opts: { place: 'db', file: 'history.db', generation: 1, journal: 'truncate' } })`);
 		await call(`window.w0.call('close', { h: 'db' })`);
 		await call(`window.w0.call('uninstall', { pool: 'db' })`);
-		await call(`window.w0.call('writeText', { path: '.crema-history-db-${g}/.repair-done', text: ${JSON.stringify(JSON.stringify({ copied: ['/history.db'] }))} })`);
+		await call(`window.w0.call('writeText', { path: '.crema-history-at-${g}-0', text: '' })`);
 		await harness.close();
 
 		const owner = await browser.open(`${BASE}/tests/browser/w1/index.html?stage=2&g=${g}`);

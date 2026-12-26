@@ -18,6 +18,8 @@ mod run_slot;
 mod scale_next_tests;
 mod shot_prepare;
 mod steam_one_off;
+#[cfg(test)]
+mod water_limit_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod write_behind_tests;
 

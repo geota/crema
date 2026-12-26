@@ -110,6 +110,7 @@ class CoreShotAssemblyTest {
     fun `shot_edit_during_assembly_survives`() {
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.closeRoute(vm)
         pour(vm, 48)
         val first = recorded(vm, 0)
         VmHarness.library(vm).assembling = { vm.updateShot(first.id, 5, "lovely") }
@@ -130,6 +131,7 @@ class CoreShotAssemblyTest {
             .writeText(coreJson.encodeToString(coffee.crema.beans.BeanLibrary.serializer(), library))
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
+        VmHarness.closeRoute(vm)
         VmHarness.library(vm).assembling = { vm.library().updateBean(bag.id, "") { it.copy(remaining = 150f) } }
         pour(vm, 48)
         val shot = recorded(vm, 0)

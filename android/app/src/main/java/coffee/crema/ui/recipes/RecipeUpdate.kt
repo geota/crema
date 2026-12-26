@@ -226,10 +226,9 @@ class RecipeUpdates(
 /** The name of the recipe [row]'s run can update, read again when the row or the library changes. */
 @Composable
 fun rememberUpdatableRecipe(vm: MainViewModel, row: ShotRow?, ui: MainUiState): String? {
-    val on = ui.recipeRun.onRecipes
-    val name by produceState<String?>(null, row?.id, ui.brewLibrary, on) {
+    val name by produceState<String?>(null, row?.id, ui.brewLibrary) {
         value = null
-        value = if (on && row != null) vm.updatableRecipe(row) else null
+        value = if (row != null) vm.updatableRecipe(row) else null
     }
     return name
 }

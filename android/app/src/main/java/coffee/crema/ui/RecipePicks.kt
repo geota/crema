@@ -22,7 +22,7 @@ internal fun pickVerdict(request: PickRequest, ask: (String) -> String): PickVer
 }.getOrElse { PickVerdict.Refused(PickVerdictRefusedInner(reason = PickRefusal.Shot, message = "Couldn’t check what’s running")) }
 
 /**
- * Brew's picker lock on the recipe boot, from the gate as on web: every row,
+ * Brew's picker lock, from the gate as on web: every row,
  * while something is being made. A run armed or between steps locks nothing.
  */
 internal fun gatePickLock(ask: (String) -> String): BrewPickLock? =
@@ -58,7 +58,7 @@ internal fun pickAnswer(verdict: PickVerdict): PickAnswer = when (verdict) {
 internal fun pickRequestJson(request: PickRequest): JsonElement = gateJson.encodeToJsonElement(PickRequest.serializer(), request)
 
 /**
- * This device's picks on the recipe boot (recipes-unified §3.4, #1226): the
+ * This device's picks (recipes-unified §3.4, #1226): the
  * core refuses one while something is being made, and ends the run an allowed
  * one leaves, armed or between steps (`commit_pick`, X69). The pick is made in
  * the same turn, with an Undo of the selection. The run stays ended: Undo arms
@@ -90,8 +90,8 @@ internal class RecipePicks(
     private var undo: Undo? = null
     private var seq = 0L
 
-    /** The core decides this device's picks: on the recipe boot, and not on a remote, whose hub decides. */
-    val decides: Boolean get() = state().let { it.recipeRun.onRecipes && it.mirror == null }
+    /** The core decides this device's picks, except on a remote, whose hub decides. */
+    val decides: Boolean get() = state().mirror == null
 
     /** Why [request] is refused now, or null. Changes nothing. */
     fun refusal(request: PickRequest): String? = (pickAnswer(pickVerdict(request, ask)) as? PickAnswer.Refused)?.message

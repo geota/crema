@@ -23,9 +23,6 @@ object MethodEditTarget {
     /** The Log-brew form's "+ Add method…" chip. */
     const val LOG = "log"
 
-    /** The recipe editor's method selector. */
-    const val RECIPE = "recipe"
-
     /** Profiles → "Your methods" (add / rename / edit defaults). */
     const val MANAGE = "manage"
 }
@@ -66,11 +63,7 @@ data class MethodEditDraft(
 
     /** The pushed route the dialog sits on top of on the phone, if any. */
     val parentRoute: String?
-        get() = when (target) {
-            MethodEditTarget.LOG -> LOG_BREW_ROUTE
-            MethodEditTarget.RECIPE -> RECIPE_EDIT_ROUTE
-            else -> null
-        }
+        get() = LOG_BREW_ROUTE.takeIf { target == MethodEditTarget.LOG }
 
     companion object {
         const val DOSE = "dose"

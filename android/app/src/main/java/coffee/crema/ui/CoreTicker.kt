@@ -20,10 +20,8 @@ import kotlinx.coroutines.launch
  *
  * `CremaCore::on_tick` runs the profile-upload ack watchdog, the wait for the
  * machine model, the repeat of an outstanding re-upload request, the lost-scale
- * watchdog and steam eco. Its only caller used to be the guided-brew tick, so
- * an upload whose last write failed never failed. The guided-brew 250 ms tick
- * keeps running beside this one; `on_tick` computes from timestamps, so extra
- * calls are harmless.
+ * watchdog and steam eco. Without it an upload whose last write failed never
+ * failed. `on_tick` computes from timestamps, so extra calls are harmless.
  */
 internal class CoreTicker(
     private val scope: CoroutineScope,

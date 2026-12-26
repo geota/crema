@@ -159,7 +159,6 @@ import { appendPending, parseEntry, pendingDebit, pendingEntries, pendingKey, pe
 import { historyBags } from './history-bags.js';
 import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
-import { dbFileName, readMarker as readSqliteMarker } from '#lib/history-db/marker.js';
 import {
 	markerSaysDone,
 	migrationDue,
@@ -328,12 +327,11 @@ export interface Stage2 {
 	/** `localStorage`, for stage 2's pending journal (M5). */
 	storage: JournalStorage;
 	/**
-	 * After a recovery into `history-<n>.db` (S9): writes the marker for it,
-	 * and gives the client of that file (W5c). Without it, recovery isn't offered.
+	 * After a recovery into `history-<n>.db` (S9): the client of the file that
+	 * is the history now, or null while it is still this one (W5c). Without it,
+	 * recovery isn't offered.
 	 */
-	restage?(generation: number): Promise<Stage2>;
-	/** The file this client serves (`history.db`, `history-<n>.db`): a marker naming another is followed (W5c). */
-	file?: string;
+	restage?(): Promise<Stage2 | null>;
 }
 
 /** Where a shot the store can't take waits (#1343): its row, and its curve. */
@@ -1856,10 +1854,7 @@ export class HistoryStore {
 	}
 
 	/** This tab from a lost file onto `history-<n>.db`, which a recovery made (S9). */
-	private async moveTo(generation: number): Promise<boolean> {
-		const s2 = this.stage2;
-		if (!s2?.restage) return false;
-		const next = await s2.restage(generation);
+	private async moveTo(next: Stage2): Promise<boolean> {
 		this.stage2 = next;
 		const db = new SqliteRows(next.client, next.details);
 		this.sqlite = db;
@@ -3119,7 +3114,7 @@ export class HistoryStore {
 	/**
 	 * Stage 2's `lost` choices (SPEC §11, S9): the owner writes a new
 	 * `history-<n>.db` (empty, the old copy's rows, or a rows snapshot) with
-	 * its baseline, and the done-record; then the marker names it, and this tab
+	 * its baseline, and publishes it; then this tab
 	 * opens it, writing the shots only this tab held into it. The damaged file
 	 * stays where it is. Nothing is deleted.
 	 */
@@ -3134,16 +3129,17 @@ export class HistoryStore {
 			const known = readPending()
 				.map((r) => r.id)
 				.filter((id): id is string => typeof id === 'string');
-			let generation: number;
+			const failed = await s2.client.recover(kind, from, known).then(() => null, (e: unknown) => ({ e }));
+			// Even after a failure: an earlier try, or this one before its answer
+			// was lost, may have published its file, and that is the history now.
+			let next: Stage2 | null;
 			try {
-				({ generation } = await s2.client.recover(kind, from, known));
+				next = await s2.restage();
 			} catch (e) {
-				// An earlier try got as far as the marker: its file is the history now.
-				const m = readSqliteMarker(s2.storage);
-				if (m?.state !== 'done' || dbFileName(m.generation) === s2.file) throw e;
-				generation = m.generation;
+				throw failed ? failed.e : e;
 			}
-			return await this.moveTo(generation);
+			if (!next) throw failed ? failed.e : new Error('the recovered history was not found');
+			return await this.moveTo(next);
 		} finally {
 			this.recovering = false;
 		}
