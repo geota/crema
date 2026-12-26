@@ -56,7 +56,6 @@
 		font-size: 48px;
 	}
 	.ttr-warmed {
-		text-align: center;
 		font-family: var(--font-sans);
 		font-size: 12px;
 		color: var(--fg-3);
