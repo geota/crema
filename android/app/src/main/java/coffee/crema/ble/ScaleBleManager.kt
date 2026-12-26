@@ -799,19 +799,19 @@ class ScaleBleManager(
             // stop wait behind it — an urgent stop cancels us instead.
             link.carry {
                 UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
-                    writeWithOneRetry(d, service, command, data)
+                    writeWithOneRetry(d, link, service, command, data)
                 }
             }
             // Record the write as a dir:"out" SCALE_COMMAND line so tare/timer
             // writes appear in the interleaved capture. Stamp it with the same
             // elapsedRealtime() clock the recorder and inbound lines use.
             recorder.recordOutbound("SCALE_COMMAND", data, SystemClock.elapsedRealtime())
-            if (!link.ended) reportWriteResult(true)
+            reportWriteResult(true)
             true
         } catch (t: TimeoutCancellationException) {
             Log.w(TAG, "Scale command write timed out", t)
             onStatus("Scale command write timed out")
-            if (!link.ended) reportWriteResult(false)
+            reportWriteResult(false)
             false
         } catch (c: CancellationException) {
             if (c is UrgentWriteGate.WritePreempted) {
@@ -826,7 +826,7 @@ class ScaleBleManager(
         } catch (e: Exception) {
             Log.w(TAG, "Scale command write failed", e)
             onStatus("Scale command write was rejected")
-            if (!link.ended) reportWriteResult(false)
+            reportWriteResult(false)
             false
         }
     }
@@ -858,6 +858,7 @@ class ScaleBleManager(
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
+        link: BleLink,
         service: UUID,
         characteristic: UUID,
         data: ByteArray,
@@ -883,9 +884,12 @@ class ScaleBleManager(
             e
         }
         Log.i(TAG, "Scale write failed (${first.message}) — one retry in ${WRITE_RETRY_DELAY_MS}ms")
-        delay(WRITE_RETRY_DELAY_MS)
-        withTimeout(WRITE_TIMEOUT_MS) {
-            transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+        // However the first try failed, the scale may have it.
+        link.whileUp(mayHaveArrived = true) {
+            delay(WRITE_RETRY_DELAY_MS)
+            withTimeout(WRITE_TIMEOUT_MS) {
+                transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+            }
         }
     }
 
@@ -915,6 +919,7 @@ class ScaleBleManager(
      *    record it as a `SCALE_FF12` `dir:"in"` line and feed it to the core.
      */
     private fun handleNotification(notification: BleTransport.Notification) {
+        if (notification.link.ended) return // it waited here while its link went
         when (notification.characteristic) {
             weightNotifyUuid -> handleWeightNotification(notification)
             commandUuid -> handleCommandNotification(notification)

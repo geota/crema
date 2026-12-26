@@ -916,12 +916,13 @@ internal class MachineSessionController(
 
     /** Run a cup call on the lane, apply its output, and read the next cup. */
     private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, call: () -> String) {
+        val links = lane.currentLinks() // as asked: a later link gets none of it
         scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
                 return@launch
             }
-            lane.applyJson(raw)
+            lane.applyJson(raw, links)
             refreshCupOnLane()
             scope.launch {
                 refreshStopTargetProjection()
@@ -1257,7 +1258,7 @@ internal class MachineSessionController(
             appendLog("Start shot failed: ${it.message}")
             return CommandOutcome.Refused("Can\u2019t start shot \u2014 profile conversion failed")
         }
-        lane.post { lane.applyOutput(result.output) }
+        lane.deliver(result.output)
         // The start made its profile the desired one: the targets with it.
         refreshStopTargetProjection()
         if (result.accepted) {
@@ -1294,6 +1295,7 @@ internal class MachineSessionController(
      * profile.
      */
     private fun setDesiredOnLane(cremaJson: String?, qcJson: String?): ProfileSyncStatus? {
+        val links = lane.currentLinks()
         val sync = runCatching {
             json.decodeFromString(
                 ProfileSyncOutput.serializer(),
@@ -1303,7 +1305,7 @@ internal class MachineSessionController(
             appendLog("Setting the desired profile failed: ${it.message}")
             return null
         }
-        lane.applyOutput(sync.output)
+        lane.applyOutput(sync.output, links)
         if (sync.output.events.any { it is Event.DecodeError }) return null
         return sync.status
     }
@@ -1374,7 +1376,7 @@ internal class MachineSessionController(
      *  for the next connection rather than freezing on the last machine's
      *  values. Wired as [ConnectionController]'s onDe1SessionClosed. */
     fun clearDe1SessionUi() {
-        machineInfoJob?.cancel() // stop any in-flight connect-time register sweep
+        endMachineInfo()
         // A pending start ends in the core on the drop (Decenza cancels its
         // deferred start on disconnect too).
         updateUi { it.copy(
@@ -1489,7 +1491,6 @@ internal class MachineSessionController(
                 writes.map { cmd ->
                     suspend {
                         writeDe1(cmd.content.target, cmd.content.data.map { it.toByte() }.toByteArray())
-                        Unit
                     }
                 },
                 QUIT_WRITE_BUDGET_MS,
@@ -1563,6 +1564,11 @@ internal class MachineSessionController(
         val bm = app.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
     }.getOrNull()
+
+    /** The link is gone: what is left of its identity reads isn't the next one's. */
+    fun endMachineInfo() {
+        machineInfoJob?.cancel()
+    }
 
     fun readMachineInfo() {
         // The core's identity table (web reads the same one): firmware build

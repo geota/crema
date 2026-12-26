@@ -76,6 +76,7 @@ internal class SimulatedDevice(
         val WRITE = CharacteristicProperty.WRITE
         val WRITE_NO_RESPONSE = CharacteristicProperty.WRITE_WITHOUT_RESPONSE
         val NOTIFY = CharacteristicProperty.NOTIFY
+        val INDICATE = CharacteristicProperty.INDICATE
 
         fun uuid16(short: String): UUID = UUID.fromString("0000$short-0000-1000-8000-00805f9b34fb")
 

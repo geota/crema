@@ -1,9 +1,14 @@
 package coffee.crema.ble
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -345,11 +350,14 @@ interface BleTransport {
      *   delivery — the same monotonic clock `CremaBridge.onNotification`
      *   expects. Captured here, not later, so a replayed capture decodes
      *   identically to the live session.
+     * @property link the link it came on. A value may wait in a buffer while its
+     *   link ends: who uses it drops it then ([BleLink.ended]).
      */
     data class Notification(
         val characteristic: UUID,
         val data: ByteArray,
         val atMs: Long,
+        val link: BleLink = BleLink.Always,
     ) {
         override fun equals(other: Any?): Boolean {
             if (this === other) return true
@@ -411,33 +419,72 @@ open class BleLinkException(message: String, cause: Throwable? = null) : java.io
 abstract class BleLink : AbstractCoroutineContextElement(BleLink) {
     abstract val ended: Boolean
 
+    /** It was up, and has ended: [None] never was. */
+    val lost: Boolean get() = ended && this !== None
+
+    /** Completes as the link ends, [ended] already set: cuts what runs [whileUp]. */
+    internal abstract val over: Job
+
     /** The device had no link: what is submitted now never waits for one. */
     object None : BleLink() {
         override val ended get() = true
+        override val over: Job = Job().apply { complete() }
     }
 
     /** For a transport with no links to tell apart. */
     object Always : BleLink() {
         override val ended get() = false
+        override val over: Job = Job()
     }
 
     companion object Key : CoroutineContext.Key<BleLink>
 }
 
-/** The operation's link has ended, and nothing of it was sent. No failure of
- *  the link the device has now, and never tried again there. */
-class LinkEndedException(message: String) : BleLinkException(message)
+/** The operation's link has ended. No failure of the link the device has now,
+ *  and never tried again there. [mayHaveArrived]: some of it was handed to the
+ *  radio, so the device may have it; else nothing was sent. */
+class LinkEndedException(message: String, val mayHaveArrived: Boolean = false) : BleLinkException(message)
 
 /** The link the caller's work on [device] was submitted on, else the one it has now. */
 internal suspend fun BleTransport.linkFor(device: BleTransport.DeviceHandle): BleLink =
     currentCoroutineContext()[BleLink] ?: currentLink(device)
 
-internal fun BleLink.checkUp() {
-    if (ended) throw LinkEndedException("its connection ended")
+internal fun BleLink.checkUp(mayHaveArrived: Boolean = false) {
+    if (ended) throw LinkEndedException("its connection ended", mayHaveArrived)
 }
 
-/** Run [block] on this link; throws [LinkEndedException] if it has ended. */
-internal suspend fun <T> BleLink.carry(block: suspend () -> T): T {
-    checkUp()
-    return withContext(this) { block() }
+/** What [whileUp] cancels its block with. */
+private class LinkGone : CancellationException("its connection ended")
+
+/**
+ * Run [block], cut short as soon as this link ends: whatever it waits for then,
+ * and whatever it failed with, it throws [LinkEndedException], with
+ * [mayHaveArrived] if [block] is past handing something to the radio.
+ */
+internal suspend fun <T> BleLink.whileUp(mayHaveArrived: Boolean = false, block: suspend () -> T): T {
+    checkUp(mayHaveArrived)
+    try {
+        return coroutineScope {
+            val job = coroutineContext.job
+            val cut = over.invokeOnCompletion { job.cancel(LinkGone()) }
+            try {
+                block()
+            } finally {
+                cut.dispose()
+            }
+        }
+    } catch (e: Exception) {
+        // The caller's own cancellation stays one.
+        if (!ended || (e is CancellationException && e !is LinkGone && !currentCoroutineContext().isActive)) throw e
+        val arrived = mayHaveArrived || (e as? LinkEndedException)?.mayHaveArrived == true
+        throw LinkEndedException("its connection ended", arrived)
+    }
 }
+
+/**
+ * Run [block] as this link's: everything sent in it goes to this link only, and
+ * it ends with the link ([whileUp]). A result that comes as the link has just
+ * ended is none: it says nothing of the device now.
+ */
+internal suspend fun <T> BleLink.carry(block: suspend () -> T): T =
+    withContext(this) { whileUp { block() } }.also { checkUp(mayHaveArrived = true) }

@@ -1433,7 +1433,8 @@ class MainViewModel @JvmOverloads constructor(
     internal suspend fun coreTick() = kotlinx.coroutines.withContext(lane.dispatcher) {
         val now = SystemClock.elapsedRealtime().toULong()
         bridge.setWallClock(now, System.currentTimeMillis().toULong())
-        lane.applyJson(bridge.onTick(now))
+        val links = lane.currentLinks()
+        lane.applyJson(bridge.onTick(now), links)
         refreshWeightChip()
     }
 
@@ -1443,7 +1444,8 @@ class MainViewModel @JvmOverloads constructor(
     private val wake by lazy {
         WakeTimer(viewModelScope, { SystemClock.elapsedRealtime() }, { at ->
             kotlinx.coroutines.withContext(lane.dispatcher) {
-                lane.applyJson(bridge.onTick(at.toULong()))
+                val links = lane.currentLinks()
+                lane.applyJson(bridge.onTick(at.toULong()), links)
             }
         })
     }
@@ -2209,6 +2211,7 @@ class MainViewModel @JvmOverloads constructor(
             // A shot can't run on without the link: the waiting connects go.
             proxy.transport.setShotActive(false)
             firmwareCtl.setupDone = false
+            session.endMachineInfo()
             session.sweepRunner.onDropped()
             presence.linkIdleSleep(false)
             // A steam-timeout packet still queued was for this link (#847).
@@ -6323,7 +6326,7 @@ class MainViewModel @JvmOverloads constructor(
         steamMilk.eraseInMemory()
         milkStop.eraseInMemory()
         // This cup goes with the rest (#662): the core starts an empty one.
-        lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
+        lane.route("New cup") { bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong()) }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.

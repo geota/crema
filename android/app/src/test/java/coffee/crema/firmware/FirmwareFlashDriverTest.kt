@@ -93,7 +93,7 @@ class FirmwareFlashDriverTest {
         fun maybeThrow(name: String) { if (name in throwOn) error("boom in $name") }
     }
 
-    private class FakeIo(val failWrites: Boolean = false, val failReads: Boolean = false) : FlashIoPort {
+    private class FakeIo(var failWrites: Boolean = false, val failReads: Boolean = false) : FlashIoPort {
         val writes = mutableListOf<Pair<WriteTarget, List<Int>>>()
         val events = mutableListOf<String>()
         val exclusive = mutableListOf<Boolean>()
@@ -115,13 +115,14 @@ class FirmwareFlashDriverTest {
             links += currentCoroutineContext()[BleLink]
             inFlight++
             maxInFlight = maxOf(maxInFlight, inFlight)
+            val fails = failWrites
             hold?.let {
                 hold = null
                 it.await()
             }
             kotlinx.coroutines.delay(5)
             inFlight--
-            if (failWrites) error("GATT 133")
+            if (fails) error("GATT 133")
             writes += target to data.map { it.toInt() and 0xFF }
             events += "write"
         }
@@ -139,20 +140,39 @@ class FirmwareFlashDriverTest {
 
     private val ok = FlashShellConditions(connected = true, ready = true, guidedBrewActive = false, powerOk = true)
 
-    /** An action waiting behind a slow write stays the link's it was queued on. */
+    /** The answer to a flash write comes once its link is lost and the next
+     *  one flashes: it is no news of that flash. */
     @Test
-    fun `each action goes out on the link it was queued for`() = runTest {
-        fun write(n: Int) = coffee.crema.core.FlashAction.Write(coffee.crema.core.FlashActionWriteInner(WriteTarget.De1MmrWrite, listOf(n.toUByte())))
-        val core = ScriptedCore(mutableMapOf("start" to ArrayDeque(listOf(FlashStep(listOf(write(1), write(2)), null)))))
-        val io = FakeIo()
-        val first = TestLink().also { io.link = it }
-        val slow = CompletableDeferred<Unit>().also { io.hold = it }
-        driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(16), ok)
-        runCurrent()
-        io.link = TestLink()
-        slow.complete(Unit)
-        advanceTimeBy(100); runCurrent()
-        assertEquals(listOf<BleLink?>(first, first), io.links)
+    fun `a late answer from a lost link leaves the next link's flash alone`() {
+        for (fails in listOf(false, true)) for (heard in listOf(true, false)) runTest {
+            fun step(vararg n: Int) = FlashStep(n.map { write(WriteTarget.De1MmrWrite, it) }, status(FlashPhase.Uploading))
+            val core = ScriptedCore(mutableMapOf(
+                "start" to ArrayDeque(listOf(FlashStep(listOf(FlashAction.SubscribeFwMap) + step(1, 2).actions, status(FlashPhase.Uploading)))),
+                "restored" to ArrayDeque(listOf(step(3, 4))),
+            ))
+            val io = FakeIo(failWrites = fails)
+            val old = TestLink().also { io.link = it }
+            val late = CompletableDeferred<Unit>().also { io.hold = it }
+            val d = driver(core, io, mutableListOf(), mutableListOf())
+            d.start(ByteArray(32), ok)
+            runCurrent()
+            assertEquals(1, io.attempts)
+            val oldFrames = io.frames!!
+            old.end()
+            if (heard) d.onLinkLost() // else its loss is still on its way
+            io.link = TestLink()
+            d.onLinkRestored()
+            runCurrent()
+            core.calls.clear()
+            io.failWrites = false
+            io.hold = CompletableDeferred() // the next link's first write takes a while
+            oldFrames(byteArrayOf(0, 0, 0, 1, -1, -1, -3))
+            late.complete(Unit)
+            advanceTimeBy(100); runCurrent()
+            assertEquals(emptyList(), core.calls - "tick", "fails $fails, heard $heard")
+            // What waited behind it isn't sent; the next link's flash goes on.
+            assertEquals(listOf<BleLink?>(old, io.link), io.links)
+        }
     }
 
     @Test
