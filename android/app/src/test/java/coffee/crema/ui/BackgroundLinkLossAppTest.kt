@@ -91,8 +91,11 @@ class BackgroundLinkLossAppTest {
         SimulatedDevice.reset()
     }
 
-    /** Every line the app logged so far (it keeps only the last ones). */
-    private val logged = LinkedHashSet<String>()
+    /** Every line the app logged so far (it keeps only the last ones), one
+     *  repeated within the same second too. */
+    private val logged = mutableListOf<String>()
+    private var lastLog = emptyList<String>()
+    private var lastStatus = ""
 
     private fun step(ms: Long) {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
@@ -101,10 +104,13 @@ class BackgroundLinkLossAppTest {
         // The core lane runs on a real thread, in order: what this step gave
         // it is done before the clock moves on.
         runBlocking(lane) {}
-        logged += VmHarness.log(vm).asReversed()
+        val log = VmHarness.log(vm) // the newest first
+        val new = log.indices.firstOrNull { n -> lastLog.isNotEmpty() && log.drop(n) == lastLog.take(log.size - n) } ?: log.size
+        logged += log.take(new).asReversed()
+        lastLog = log
         // The DE1's reconnect lines are its status line, not the log; a step
         // may bring two, the later one is kept.
-        logged += vm.ui.value.status
+        vm.ui.value.status.let { if (it != lastStatus) logged += it; lastStatus = it }
     }
 
     private fun run(ms: Long, stepMs: Long = 20) = repeat((ms / stepMs).toInt()) { step(stepMs) }
