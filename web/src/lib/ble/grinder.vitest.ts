@@ -69,6 +69,7 @@ const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, '0')
 /** A scripted Motto 80: a `BleDevice` stand-in plus the stream it sends. */
 function fakeGrinder(id = 'grinder-A') {
 	const cbs: {
+ended?: () => void;
 		state?: (s: string) => void;
 		attempt?: (n: number) => void;
 		reconnected?: () => void;
@@ -86,6 +87,7 @@ function fakeGrinder(id = 'grinder-A') {
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: (l: (s: string) => void) => (cbs.state = l),
+		onLinkEnded: (l: () => void) => (cbs.ended = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		onAdvertisement: () => undefined,
@@ -100,6 +102,7 @@ function fakeGrinder(id = 'grinder-A') {
 		/** Drop GATT without a user disconnect: the transport starts its loop. */
 		recycle: vi.fn(() => {
 			device.connectionState = 'reconnecting';
+			cbs.ended?.();
 			cbs.state?.('reconnecting');
 		})
 	};
@@ -116,6 +119,7 @@ function fakeGrinder(id = 'grinder-A') {
 		/** The link drops on its own. */
 		drop() {
 			device.connectionState = 'reconnecting';
+			cbs.ended?.();
 			cbs.state?.('reconnecting');
 			cbs.attempt?.(1);
 		},

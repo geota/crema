@@ -46,24 +46,25 @@ function slowCore() {
 
 function fakeDevice() {
 	let sink: ((n: Notification) => void) | undefined;
-	let state: ((s: string) => void) | undefined;
+	let ended: (() => void) | undefined;
 	const device = {
 		name: 'dev',
 		id: 'dev-A',
 		disconnect: nothing,
 		setSink: (s: (n: Notification) => void) => (sink = s),
 		onDisconnected: nothing,
+		onLinkEnded: (l: () => void) => (ended = l),
 		onReconnectAttempt: nothing,
 		onReconnected: nothing,
 		setReconnectTimeline: nothing,
 		setConnectRole: nothing,
-		onStateChanged: (s: (state: string) => void) => (state = s),
+		onStateChanged: nothing,
 		onAdvertisement: nothing,
 		onNotificationOverflow: nothing
 	};
 	const send = (characteristic: string, ...data: number[]) =>
 		sink!({ characteristic, data: new Uint8Array(data), atMs: 1 } as Notification);
-	return { device, send, state: (s: string) => state!(s) };
+	return { device, send, endLink: () => ended!() };
 }
 
 describe('an input the core has not handled', () => {
@@ -118,7 +119,7 @@ describe('an input the core has not handled', () => {
 			},
 			runtime
 		);
-		const { device, send, state } = fakeDevice();
+		const { device, send, endLink } = fakeDevice();
 		void (manager as unknown as { attach(d: BleDevice): Promise<void> }).attach(
 			device as unknown as BleDevice
 		);
@@ -133,10 +134,15 @@ describe('an input the core has not handled', () => {
 		// Its link's loss too, which ends that water in the core.
 		connected();
 		await settle();
-		state('reconnecting');
+		endLink();
 		expect(manager.inputBehind, 'the link is lost').toBe(true);
 		waiting[1].ok();
 		await settle();
+		expect(manager.inputBehind).toBe(false);
+		// Of a scale since disconnected, the core hears otherwise.
+		await manager.disconnect();
+		endLink();
+		expect(waiting).toHaveLength(2);
 		expect(manager.inputBehind).toBe(false);
 	});
 });

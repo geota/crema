@@ -13,6 +13,7 @@ import {
 	GATT_TIMEOUTS,
 	GattTimeoutError,
 	KICK_DEBOUNCE_MS,
+	LinkEndedError,
 	RECONNECT_LADDER,
 	abortableSleep,
 	advertisingStatus,
@@ -752,9 +753,10 @@ describe('BleDevice GATT time limits', () => {
 		expect(await hung).toBeInstanceOf(GattTimeoutError);
 		expect(t.gatt.disconnect).toHaveBeenCalledOnce();
 		expect(t.ble.connectionState).toBe('reconnecting');
-		// The queued write ran instead of waiting forever behind the hung one.
-		await next;
-		expect(t.characteristic.writeValueWithResponse).toHaveBeenCalledTimes(2);
+		// The queued write ended with its link instead of waiting forever
+		// behind the hung one.
+		expect(await next).toBeInstanceOf(LinkEndedError);
+		expect(t.characteristic.writeValueWithResponse).toHaveBeenCalledOnce();
 		t.ble.disconnect();
 	});
 
@@ -775,6 +777,354 @@ describe('BleDevice GATT time limits', () => {
 		await vi.advanceTimersByTimeAsync(0);
 		await expect(second).resolves.toBeUndefined();
 		expect(t.gatt.disconnect).not.toHaveBeenCalled();
+		t.ble.disconnect();
+	});
+});
+
+describe('BleDevice: an operation ends with the link it was asked for on', () => {
+	const bytes = (t: ReturnType<typeof watchingSetup>) =>
+		t.characteristic.writeValueWithResponse.mock.calls.map(([v]) => [...new Uint8Array(v)][0]);
+	const outcome = (p: Promise<unknown>) => p.catch((e: unknown) => e);
+
+	/** A device whose link came up and whose first write waits for `finish`. */
+	async function busy() {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		let finish!: () => void;
+		t.characteristic.writeValueWithResponse.mockImplementationOnce(
+			() => new Promise<undefined>((_, reject) => (finish = () => reject(new Error('GATT server disconnected'))))
+		);
+		const first = outcome(t.ble.write('a000', 'a00d', new Uint8Array([1])));
+		await vi.advanceTimersByTimeAsync(0);
+		return { ...t, first, finish: () => finish() };
+	}
+
+	async function reconnect(t: ReturnType<typeof watchingSetup>) {
+		expect(t.ble.kick('foreground')).toBe('kicked');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+	}
+
+	it('what waits in the queue as the link drops never goes out on the next one', async () => {
+		const t = await busy();
+		const events: string[] = [];
+		const waiting = [
+			t.ble.write('a000', 'a00d', new Uint8Array([2])),
+			t.ble.writeUrgent('a000', 'a00d', new Uint8Array([3]), () => true),
+			t.ble.writeIf(
+				'a000',
+				'a00d',
+				new Uint8Array([4]),
+				() => (events.push('guard'), true),
+				(ok) => events.push(`settled ${ok}`)
+			),
+			t.ble.readCharacteristic('a000', 'a00d'),
+			t.ble.startNotifications('a000', 'a00d'),
+			t.ble.getCharacteristic('a000', 'a00d')
+		].map(outcome);
+		t.drop();
+		t.finish();
+		await reconnect(t);
+		for (const result of await Promise.all(waiting)) expect(result).toBeInstanceOf(LinkEndedError);
+		expect(events).toEqual(['settled false']);
+		expect(bytes(t)).toEqual([1]);
+
+		await t.ble.write('a000', 'a00d', new Uint8Array([5]));
+		expect(bytes(t)).toEqual([1, 5]);
+		t.ble.disconnect();
+	});
+
+	it('one asked for with no link fails at once, before any reconnect', async () => {
+		const t = watchingSetup();
+		expect(await outcome(t.ble.write('a000', 'a00d', new Uint8Array([1])))).toBeInstanceOf(LinkEndedError);
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		t.drop();
+		const settled = vi.fn();
+		const asked = [
+			t.ble.writeUrgent('a000', 'a00d', new Uint8Array([2]), () => true),
+			t.ble.writeIf('a000', 'a00d', new Uint8Array([3]), () => true, settled)
+		].map(outcome);
+		for (const result of await Promise.all(asked)) expect(result).toBeInstanceOf(LinkEndedError);
+		expect(settled.mock.calls).toEqual([[false]]);
+		expect(t.gatt.connect).toHaveBeenCalledOnce();
+		await reconnect(t);
+		expect(bytes(t)).toEqual([]);
+		t.ble.disconnect();
+	});
+
+	it("with no link it doesn't wait behind an operation that hangs either", async () => {
+		const t = await busy();
+		t.drop();
+		const refused = vi.fn();
+		t.ble.write('a000', 'a00d', new Uint8Array([2])).catch(refused);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(refused).toHaveBeenCalledOnce();
+		t.ble.disconnect();
+	});
+
+	it('a drop during the characteristic lookup ends the write, though the lookup answers', async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		let found!: () => void;
+		t.service.getCharacteristic.mockImplementationOnce(
+			() => new Promise((resolve) => (found = () => resolve(t.characteristic)))
+		);
+		const guard = vi.fn(() => true);
+		const write = outcome(t.ble.writeIf('a000', 'a00d', new Uint8Array([1]), guard));
+		await vi.advanceTimersByTimeAsync(0);
+		t.drop();
+		t.gatt.connected = true; // the browser shares one server: the next link is up
+		found();
+		expect(await write).toBeInstanceOf(LinkEndedError);
+		expect(guard).not.toHaveBeenCalled();
+		expect(bytes(t)).toEqual([]);
+		t.ble.disconnect();
+	});
+
+	/** A characteristic of its own, whose native calls wait to be answered. */
+	function held() {
+		const answers: (() => void)[] = [];
+		const wait = () => new Promise<void>((resolve) => answers.push(resolve));
+		const c = Object.assign(new EventTarget(), {
+			uuid: 'a00d',
+			writeValueWithResponse: vi.fn(wait),
+			writeValueWithoutResponse: vi.fn(wait),
+			startNotifications: vi.fn(() => wait().then(() => c))
+		});
+		return { c, answer: () => answers.splice(0).forEach((a) => a()) };
+	}
+
+	it.each<[string, (ble: BleDevice, settled: (ok: boolean) => void) => Promise<unknown>]>([
+		['a write', (ble) => ble.write('a000', 'a00d', new Uint8Array([1]))],
+		['one with no response', (ble) => ble.write('a000', 'a00d', new Uint8Array([1]), false)],
+		['an urgent write', (ble) => ble.writeUrgent('a000', 'a00d', new Uint8Array([1]), () => true)],
+		['a guarded write', (ble, settled) => ble.writeIf('a000', 'a00d', new Uint8Array([1]), () => true, settled)],
+		['a subscription', (ble) => ble.startNotifications('a000', 'a00d')],
+		['an optional one', (ble) => ble.startOptionalNotifications('a000', 'a00d', () => true)]
+	])('%s under way ends as its link does, holds nothing up, and a late success is no result', async (what, ask) => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		const old = held();
+		t.service.getCharacteristic.mockResolvedValueOnce(old.c as unknown as typeof t.characteristic);
+		const settled = vi.fn();
+		const heard = vi.fn();
+		const asked = outcome(ask(t.ble, settled)).then(heard);
+		await vi.advanceTimersByTimeAsync(0);
+		t.drop();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(heard.mock.calls).toEqual([[expect.any(LinkEndedError)]]);
+		await reconnect(t); // though the old link's operation still hangs
+		// A subscription that didn't come up on its link isn't replayed.
+		expect(t.characteristic.startNotifications).not.toHaveBeenCalled();
+
+		const next = t.ble.write('a000', 'a00d', new Uint8Array([2]));
+		old.answer();
+		await next;
+		await asked;
+		expect(bytes(t)).toEqual([2]);
+		expect(heard).toHaveBeenCalledOnce();
+		expect(settled.mock.calls).toEqual(what === 'a guarded write' ? [[false]] : []);
+		t.ble.disconnect();
+	});
+
+	it("a write that succeeds with GATT already down counts as none, though the browser hasn't told of the drop", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		t.characteristic.writeValueWithResponse.mockImplementationOnce(async () => {
+			t.gatt.connected = false;
+			return undefined;
+		});
+		const settled = vi.fn();
+		const write = outcome(t.ble.writeIf('a000', 'a00d', new Uint8Array([1]), () => true, settled));
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await write).toBeInstanceOf(LinkEndedError);
+		expect(settled.mock.calls).toEqual([[false]]);
+		t.ble.disconnect();
+	});
+
+	it('a drop during the service lookup looks no characteristic up', async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		let found!: () => void;
+		t.gatt.getPrimaryService.mockImplementationOnce(() => new Promise((r) => (found = () => r(t.service))));
+		const write = outcome(t.ble.write('a000', 'a00d', new Uint8Array([1])));
+		await vi.advanceTimersByTimeAsync(0);
+		t.drop();
+		await reconnect(t);
+		found();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await write).toBeInstanceOf(LinkEndedError);
+		expect(t.service.getCharacteristic).not.toHaveBeenCalled();
+		t.ble.disconnect();
+	});
+
+	it("a reconnect's link begins as it connects: refused before, on it from then, a stop ahead of the replay", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		await t.ble.startNotifications('a000', 'a00d');
+		t.drop();
+		let connect!: () => void;
+		t.gatt.connect.mockImplementationOnce(
+			() => new Promise((r) => (connect = () => ((t.gatt.connected = true), r(t.gatt))))
+		);
+		let discover!: () => void;
+		t.gatt.getPrimaryServices.mockImplementationOnce(
+			() => new Promise((r) => (discover = () => r([{ uuid: 'A000' }])))
+		);
+		expect(t.ble.kick('foreground')).toBe('kicked');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await outcome(t.ble.write('a000', 'a00d', new Uint8Array([1])))).toBeInstanceOf(LinkEndedError);
+		connect();
+		await vi.advanceTimersByTimeAsync(0);
+		const order: string[] = [];
+		t.characteristic.startNotifications.mockImplementationOnce(async () => (order.push('replay'), t.characteristic));
+		const stop = t.ble.writeUrgent('a000', 'a00d', new Uint8Array([2]), () => (order.push('stop'), true));
+		discover();
+		await stop;
+		await vi.advanceTimersByTimeAsync(0);
+		expect(order).toEqual(['stop', 'replay']);
+		expect(bytes(t)).toEqual([2]);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+	});
+
+	it("a link that drops as its last subscription is replayed isn't reported as connected", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		await t.ble.startNotifications('a000', 'a00d');
+		const reconnected = vi.fn();
+		t.ble.onReconnected(reconnected);
+		t.drop();
+		t.characteristic.startNotifications.mockImplementationOnce(async () => {
+			t.drop();
+			return t.characteristic;
+		});
+		expect(t.ble.kick('foreground')).toBe('kicked');
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('reconnecting');
+		expect(reconnected).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(1));
+		t.advertise(-50);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+		expect(reconnected).toHaveBeenCalledOnce();
+		t.ble.disconnect();
+	});
+
+	it('its end is told once, at once, whatever ended it, and not when only its setup is tried again', async () => {
+		const t = watchingSetup();
+		const ended = vi.fn();
+		t.ble.onLinkEnded(ended);
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		await t.ble.startNotifications('a000', 'a00d');
+		t.drop();
+		expect(ended).toHaveBeenCalledTimes(1);
+		// The replay fails with the link still up: the next attempt uses it.
+		t.characteristic.startNotifications.mockRejectedValueOnce(new Error('GATT operation failed'));
+		t.ble.kick('foreground');
+		await vi.advanceTimersByTimeAsync(reconnectDelayMs(1));
+		t.advertise(-50);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(t.ble.connectionState).toBe('connected');
+		expect(t.gatt.connect).toHaveBeenCalledTimes(2);
+		expect(ended).toHaveBeenCalledTimes(1);
+		// Before the browser tells of the drop, if it does so later.
+		t.gatt.disconnect.mockImplementationOnce(() => undefined);
+		t.ble.recycle();
+		expect(ended).toHaveBeenCalledTimes(2);
+		t.drop();
+		expect(ended).toHaveBeenCalledTimes(2);
+		await vi.advanceTimersByTimeAsync(KICK_DEBOUNCE_MS);
+		expect(t.ble.connectionState).toBe('connected');
+		t.ble.disconnect();
+		t.ble.disconnect();
+		expect(ended).toHaveBeenCalledTimes(3);
+	});
+
+	it.each(['the same object', 'an object of its own'])(
+		'an ended link feeds nothing, and the next is heard once, with %s for the characteristic',
+		async (which) => {
+			const t = watchingSetup();
+			const clock = vi.fn(() => 7);
+			const ble = new BleDevice(t.device as unknown as BluetoothDevice, t.recorder, clock);
+			const heard: number[][] = [];
+			ble.setSink(({ data }) => heard.push([...data]));
+			t.script.ok = true;
+			await ble.connectGatt();
+			await ble.startNotifications('a000', 'a00d');
+			await ble.startNotifications('a000', 'a00d');
+			const old = t.characteristic;
+			const next = which === 'the same object' ? old : (held().c as unknown as typeof old);
+			if (next !== old) next.startNotifications = vi.fn(async () => next);
+			const send = (from: typeof old, ...payload: number[]) => {
+				Object.assign(from, { value: new DataView(new Uint8Array(payload).buffer) });
+				from.dispatchEvent(new Event('characteristicvaluechanged'));
+			};
+			send(old, 1, 2);
+			const removed = vi.spyOn(old, 'removeEventListener');
+			t.drop();
+			expect(removed.mock.calls.map(([type]) => type)).toEqual(['characteristicvaluechanged', 'beacio:overflow']);
+			clock.mockClear();
+			send(old, 3);
+			expect(clock).not.toHaveBeenCalled();
+			t.service.getCharacteristic.mockResolvedValue(next);
+			await vi.advanceTimersByTimeAsync(reconnectDelayMs(1));
+			expect(ble.connectionState).toBe('connected');
+			if (next !== old) send(old, 4);
+			send(next, 5, 6);
+			expect(heard).toEqual([
+				[1, 2],
+				[5, 6]
+			]);
+			ble.disconnect();
+			t.ble.disconnect();
+		}
+	);
+
+	it("a read that answers after its link ended isn't reported", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		let answer!: () => void;
+		const readValue = vi.fn(() => new Promise<DataView>((r) => (answer = () => r(new DataView(new ArrayBuffer(1))))));
+		Object.assign(t.characteristic, { readValue });
+		const read = outcome(t.ble.readCharacteristic('a000', 'a00d'));
+		await vi.advanceTimersByTimeAsync(0);
+		t.drop();
+		answer();
+		expect(await read).toBeInstanceOf(LinkEndedError);
+		t.ble.disconnect();
+	});
+
+	it('the next link looks its characteristics up afresh, and gets the same writes in the same order', async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		await t.ble.startNotifications('a000', 'a00d');
+		const use = async () => {
+			t.characteristic.writeValueWithResponse.mockClear();
+			await Promise.all([
+				t.ble.write('a000', 'a00d', new Uint8Array([1])),
+				t.ble.write('a000', 'a00d', new Uint8Array([2])),
+				t.ble.writeUrgent('a000', 'a00d', new Uint8Array([3]), () => true)
+			]);
+			return bytes(t);
+		};
+		expect(await use()).toEqual([3, 1, 2]);
+		const lookups = t.service.getCharacteristic.mock.calls.length;
+		t.drop();
+		await reconnect(t);
+		expect(t.service.getCharacteristic.mock.calls.length).toBe(lookups + 1);
+		expect(await use()).toEqual([3, 1, 2]);
 		t.ble.disconnect();
 	});
 });
@@ -1082,6 +1432,31 @@ describe('BleDevice write and writeIf share one body (V3 #10)', () => {
 		answer();
 		expect(await written).toBe(true);
 		expect(acknowledged).toHaveBeenCalledExactlyOnceWith(at);
+		t.ble.disconnect();
+	});
+
+	it("a stop's write that finishes after a drop and a reconnect isn't acknowledged on the new link", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		const acknowledged = vi.fn();
+		const stop = () =>
+			t.ble
+				.writeUrgent('a000', 'a002', new Uint8Array([2]), () => true, acknowledged)
+				.catch((error: unknown) => error);
+		let answer!: () => void;
+		t.characteristic.writeValueWithResponse.mockImplementationOnce(() => new Promise<undefined>((r) => (answer = () => r(undefined))));
+		const old = stop();
+		await vi.advanceTimersByTimeAsync(0);
+		t.drop();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(t.ble.connectionState).toBe('connected');
+		answer();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await old).toBeInstanceOf(LinkEndedError);
+		expect(acknowledged).not.toHaveBeenCalled();
+		expect(await stop()).toBe(true);
+		expect(acknowledged).toHaveBeenCalledOnce();
 		t.ble.disconnect();
 	});
 

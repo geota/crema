@@ -33,6 +33,7 @@ const QUERY_B = 0xb2;
 
 function fakeScale() {
 	const cbs: {
+ended?: () => void;
 		attempt?: (n: number) => void;
 		reconnected?: () => void;
 	} = {};
@@ -55,6 +56,7 @@ function fakeScale() {
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
+		onLinkEnded: (l: () => void) => (cbs.ended = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		onAdvertisement: () => undefined,
@@ -79,6 +81,7 @@ function fakeScale() {
 		/** The link drops: Web Bluetooth's state flips before the first attempt. */
 		drop() {
 			device.connectionState = 'reconnecting';
+			cbs.ended?.();
 			cbs.attempt?.(1);
 		},
 		recover() {

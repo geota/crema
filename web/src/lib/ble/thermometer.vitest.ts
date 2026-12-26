@@ -55,6 +55,7 @@ function bengleSample(c: number): Uint8Array {
 /** A `BleDevice` stand-in plus the readings it sends. */
 function fakeThermometer(kind: { name: string; service: string } = DECENT, id = 'thermometer-a') {
 	const cbs: {
+ended?: () => void;
 		state?: (s: string) => void;
 		attempt?: (n: number) => void;
 		reconnected?: () => void;
@@ -70,6 +71,7 @@ function fakeThermometer(kind: { name: string; service: string } = DECENT, id = 
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: (l: (s: string) => void) => (cbs.state = l),
+		onLinkEnded: (l: () => void) => (cbs.ended = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		connectGatt: async () => undefined,
@@ -78,13 +80,17 @@ function fakeThermometer(kind: { name: string; service: string } = DECENT, id = 
 		readCharacteristic: vi.fn(async (_service: string, _characteristic: string) => new Uint8Array([0x08, 0x00])),
 		write: vi.fn(async () => undefined),
 		kick: () => 'ignored-idle',
-		recycle: vi.fn(() => cbs.state?.('reconnecting'))
+		recycle: vi.fn(() => {
+			cbs.ended?.();
+			cbs.state?.('reconnecting');
+		})
 	};
 	return {
 		device,
 		send: (data: Uint8Array, atMs: number, characteristic = DECENT.notify) =>
 			sink?.({ characteristic, data, atMs }),
 		drop() {
+			cbs.ended?.();
 			cbs.state?.('reconnecting');
 			cbs.attempt?.(1);
 		},
