@@ -6,8 +6,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import no.nordicsemi.kotlin.ble.client.android.CentralManager
 import no.nordicsemi.kotlin.ble.client.android.mock.mock
 import no.nordicsemi.kotlin.ble.client.mock.AddressType
+import no.nordicsemi.kotlin.ble.client.mock.MockPeripheral
 import no.nordicsemi.kotlin.ble.client.mock.PeripheralSpec
+import no.nordicsemi.kotlin.ble.client.mock.PeripheralSpecEventHandler
 import no.nordicsemi.kotlin.ble.client.mock.Proximity
+import no.nordicsemi.kotlin.ble.client.mock.ServiceDiscoveryResult
 import no.nordicsemi.kotlin.ble.core.CharacteristicProperty
 import no.nordicsemi.kotlin.ble.core.LegacyAdvertisingSetParameters
 import no.nordicsemi.kotlin.ble.core.Permission
@@ -27,12 +30,20 @@ internal class SimulatedDevice(
 ) {
     private val handles = mutableMapOf<UUID, Int>()
 
+    /** Its next service discoveries fail. */
+    @Volatile var failsDiscovery = false
+
+    private val events = object : PeripheralSpecEventHandler {
+        override fun onServiceDiscoveryRequest(peripheral: MockPeripheral, uuids: List<Uuid>) =
+            if (failsDiscovery) ServiceDiscoveryResult.Failure else ServiceDiscoveryResult.Success
+    }
+
     val spec: PeripheralSpec<String> = PeripheralSpec.simulatePeripheral(
         identifier = address,
         addressType = AddressType.PUBLIC,
         proximity = Proximity.IMMEDIATE,
     ) {
-        connectable(name = name, maxAttMtu = 247) {
+        connectable(name = name, maxAttMtu = 247, eventHandler = events) {
             Service(Uuid.parse(service.toString())) {
                 for ((uuid, properties) in characteristics) {
                     handles[uuid] = Characteristic(

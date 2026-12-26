@@ -16,12 +16,14 @@ import coffee.crema.ble.SimulatedDevice.Companion.WRITE
 import coffee.crema.ble.SimulatedDevice.Companion.WRITE_NO_RESPONSE
 import coffee.crema.ble.SimulatedDevice.Companion.uuid16
 import coffee.crema.persist.SafeFile
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
@@ -55,6 +57,7 @@ class BackgroundLinkLossAppTest {
     private val devices = CoroutineScope(SupervisorJob() + dispatcher)
     private val store = ViewModelStore()
     private lateinit var vm: MainViewModel
+    private lateinit var lane: CoroutineDispatcher
 
     private val state = uuid16("a00e")
     private val samples = uuid16("a00d")
@@ -90,7 +93,9 @@ class BackgroundLinkLossAppTest {
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
         scheduler.advanceTimeBy(ms)
         scheduler.runCurrent()
-        Thread.sleep(1) // sleep-ok: the core lane and the stores run on real threads
+        // The core lane runs on a real thread, in order: what this step gave
+        // it is done before the clock moves on.
+        runBlocking(lane) {}
         logged += VmHarness.log(vm).asReversed()
         // The DE1's reconnect lines are its status line, not the log; a step
         // may bring two, the later one is kept.
@@ -165,6 +170,8 @@ class BackgroundLinkLossAppTest {
         startDevices()
         SimulatedDevice.install(dispatcher, device)
         vm = VmHarness.build(store)
+        lane = (MainViewModel::class.java.declaredFields.single { it.type == CoreLane::class.java }
+            .apply { isAccessible = true }.get(vm) as CoreLane).dispatcher
         // The managers' waits run on test time too; nothing connects before the
         // main looper first runs.
         for (field in MainViewModel::class.java.declaredFields) {
@@ -214,7 +221,9 @@ class BackgroundLinkLossAppTest {
         pouring = true
         runUntil("the volume stop", 40_000, stepMs = 10) { !pouring }
         assertTrue(poured in 30.0..45.0, "stopped at $poured ml")
-        runUntil("the shot is saved", 20_000) { VmHarness.rows(vm).isNotEmpty() }
+        run(20_000)
+        // The store writes on IO: no clock moves while it does.
+        VmHarness.idleUntil("the shot is saved") { VmHarness.rows(vm).isNotEmpty() }
         assertEquals(1, VmHarness.rows(vm).size)
     }
 
