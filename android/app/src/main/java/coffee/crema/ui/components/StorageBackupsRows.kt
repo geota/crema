@@ -44,7 +44,7 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
                 ui.historyError?.let { "Last error: $it" },
             ).joinToString(" "),
         ) {
-            androidx.compose.material3.TextButton(onClick = { vm.retryHistory() }) { androidx.compose.material3.Text("Try again") }
+            androidx.compose.material3.TextButton(onClick = { vm.retryHistory() }, enabled = !ui.shotInProgress) { androidx.compose.material3.Text("Try again") }
         }
     }
 
@@ -53,7 +53,9 @@ fun StorageBackupsRows(vm: MainViewModel, ui: MainUiState, ds: DriveSync.UiState
         CremaSettingsRow(
             "Shot history storage",
             "Moving the shot history into its new store didn't finish, so Crema keeps using the current one. It tries again at the next launches, then once a day. Last error: $why",
-        ) {}
+        ) {
+            androidx.compose.material3.TextButton(onClick = { vm.retryHistory() }, enabled = !ui.shotInProgress) { androidx.compose.material3.Text("Try again") }
+        }
     }
 
     CremaSettingsRow(

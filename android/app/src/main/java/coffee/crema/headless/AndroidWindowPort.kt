@@ -70,7 +70,7 @@ internal class AndroidWindowPort(
      *  newer ask or state report can invalidate it while queued. */
     private fun deliverGuarded(output: String, token: String, receipt: coffee.crema.ShotSleepReceipt?) {
         deliver(output) {
-            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptPower(token, now().toULong(), latestState())
+            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptRequest(token, now().toULong(), latestState())
         }
     }
 

@@ -845,20 +845,21 @@ class LibraryController internal constructor(
      */
     internal suspend fun awaitRecipeCaptureDelivered() {
         if (!historyStore.recipeBacklog()) return
-        if (!recipeRouteReady) recoverRecipeCapturesAtBoot()
+        if (!recipeRouteReady) recoverRecipeCaptures()
         historyStore.awaitNoRecipeBacklog()
     }
 
     /**
-     * Boot recovery, whatever the route (#1040 review 2): what a kill left
-     * in the inbox (or an older version's journal) is written at startup,
-     * in order. A failure leaves it there, and the history's writes waiting;
-     * the next start or the route tries again.
+     * Recovery without the route (#1040 review 2): what a kill left in the
+     * inbox (or an older version's journal) is written at startup, or once
+     * the history opens, in order. A failure leaves it there, and the
+     * history's writes waiting; the next start, the timer or the route tries
+     * again. Whether nothing waits any more.
      */
-    internal suspend fun recoverRecipeCapturesAtBoot() {
-        if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return
+    internal suspend fun recoverRecipeCaptures(): Boolean {
+        if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return true
         awaitRows()
-        if (!historyStore.supportsRuns) return
+        if (!historyStore.supportsRuns) return false
         try {
             recipeCut(route = false, spaceRetry = { true }) { cut ->
                 recipeFifo.adoptLegacyJournal(app.filesDir)
@@ -870,8 +871,9 @@ class LibraryController internal constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            appendLog("Recipe capture recovery at startup blocked: ${e.message}")
+            appendLog("Recipe capture recovery blocked: ${e.message}")
         }
+        return !coffee.crema.history.recipeCapturePending(app.filesDir)
     }
 
     @androidx.annotation.VisibleForTesting
@@ -1691,7 +1693,7 @@ class LibraryController internal constructor(
                     rows.with(merged.rows)
                 }
             }
-            updateUi { it.copy(storedData = it.storedData.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError)) }
+            updateUi { it.copy(storedData = it.storedData.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError, historyTooNew = historyStore.tooNew)) }
             historySettled = when (load.health) {
                 // A damaged shots.json moved as nothing: its rows, pinned ones too, weren't read.
                 HistoryHealth.OK -> !historyStore.sourceDamaged
@@ -1741,37 +1743,51 @@ class LibraryController internal constructor(
      *  file). Shots made while it couldn't be stay, and go into it now. Everything
      *  that reads a series waits for this load too. */
     suspend fun reloadHistory() {
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        val load = historyStore.loadAll()
-        val dropped = land(load, landed)
+        val loaded = reloading()
+        val dropped = land(historyStore.loadAll(), loaded)
         if (dropped > 0) notify("Shot history reloaded${droppedNotice(dropped)}")
     }
 
     /**
-     * Try the store again: a failed migration (Settings' Try again), or a store
-     * that wouldn't open (the banner, and each resume). The rows in memory
+     * Try the store again: a move that didn't finish, either half (Settings' Try
+     * again), or a store that wouldn't open (the banner, the timer and each resume). The rows in memory
      * merge in, as at launch.
      */
     suspend fun retryHistory() {
         val before = historyStore.health
-        if (before == HistoryHealth.OK || before == HistoryHealth.LOST) return
-        val load = historyStore.retry()
-        if (load.health == before && load.health != HistoryHealth.LEGACY) {
-            updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError)) }
-            return
+        if (before == HistoryHealth.LOST || historyStore.tooNew) return
+        if (before != HistoryHealth.OK) {
+            val load = historyStore.retry()
+            if (load.health == before && load.health != HistoryHealth.LEGACY) {
+                updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError, historyTooNew = historyStore.tooNew)) }
+                return
+            }
+            landAgain(load)
         }
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        land(load, landed)
+        finishMove()
         // What waits to be written goes again, into the store that opened.
         retryRecipeDrain()
     }
 
+    /** The other half of a move to `history.db` that didn't finish, if there is one: recipes need it. */
+    private suspend fun finishMove() {
+        val moved = historyStore.finishMove()
+            ?: return updateUi { it.copy(storedData = it.storedData.copy(historyFlipError = historyStore.flipError)) }
+        landAgain(moved)
+    }
+
+    /** The rows are on their way again: who waits for them ([awaitRows]) waits for the one returned. */
+    private fun reloading() = CompletableDeferred<Unit>().also {
+        landed = it
+        _rowsReadyFlow.value = false
+    }
+
+    private suspend fun landAgain(load: coffee.crema.history.HistoryLoad) = land(load, reloading())
+
     /** What the user chose for a lost store: each is explicit (SPEC §6). */
     enum class LostChoice { SNAPSHOT, OLD_COPY, START_EMPTY }
 
-    /** Rebuild a lost store the way the user chose, then load it. */
+    /** Rebuild a lost store the way the user chose, then load it, and move an older one on to `history.db`. */
     suspend fun resolveLostHistory(choice: LostChoice) {
         if (historyStore.health != HistoryHealth.LOST) return
         val load = when (choice) {
@@ -1779,10 +1795,9 @@ class LibraryController internal constructor(
             LostChoice.OLD_COPY -> historyStore.recoverOldCopy()
             LostChoice.START_EMPTY -> historyStore.startEmpty()
         }
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        land(load, landed)
+        landAgain(load)
         if (load.health == HistoryHealth.OK) notify("Shot history is back: ${historyStore.rows().size} shots")
+        finishMove()
     }
 
     /**
@@ -3976,7 +3991,7 @@ class LibraryController internal constructor(
         // A lost or unreadable store's banner goes with it, but not when a file stayed:
         // a restore still refuses then, and the banner says why.
         Eraser.SHOT_HISTORY -> historyStore.erase().also { stayed ->
-            if (stayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null)) }
+            if (stayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null, historyTooNew = false)) }
         }
         Eraser.CUSTOM_PROFILES -> emptyList<String>().also { customProfileStore.erase() }
         Eraser.PINNED_PROFILES -> emptyList<String>().also { pinnedProfileStore.erase() }
