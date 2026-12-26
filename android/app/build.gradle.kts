@@ -89,7 +89,7 @@ android {
         // Whether this build may try the hot water after a shot on a kind of
         // DE1 that hasn't passed its test on hardware (#864). Only the nightly
         // says true; the core refuses it everywhere else
-        // (OnlyNightlyTriesUntestedWaterTest).
+        // (NoBuildOffersWaterAfterShotTest).
         buildConfigField("boolean", "MAY_TRY_UNTESTED_WATER", "false")
 
         // Reversed-client-id redirect scheme for the Google Drive OAuth flow,
