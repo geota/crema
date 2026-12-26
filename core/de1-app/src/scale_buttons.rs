@@ -70,7 +70,7 @@ use typeshare::typeshare;
 
 use crate::recipe_session::{RECIPE_HAS_ENDED, RecipeActionError, STILL_SAVING};
 use crate::shot_start::StartRefusal;
-use crate::{CoreOutput, CremaCore, Event, duration_to_ms};
+use crate::{CoreOutput, CremaCore, Event};
 
 /// The same `(button, long)` again within this is the same press.
 pub const BUTTON_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -283,7 +283,7 @@ impl CremaCore {
         });
         let redisables_lcd = scale.redisables_lcd_after_press();
         let model = scale.label();
-        let context = if self.brew_session_live() {
+        let context = if self.recipe_run_live() {
             ButtonContext::Manual
         } else {
             ButtonContext::Any
@@ -350,8 +350,8 @@ impl CremaCore {
         }
     }
 
-    /// A guided brew session is running or paused.
-    pub(crate) fn brew_session_live(&self) -> bool {
+    /// A recipe run is running or paused.
+    pub(crate) fn recipe_run_live(&self) -> bool {
         self.user_session
             .recipe_run
             .as_ref()
@@ -361,7 +361,7 @@ impl CremaCore {
     /// The recipe running (or paused) on this device doesn't use the DE1, so
     /// its Next step has nothing to do with the DE1's sleep.
     fn recipe_without_de1(&self) -> bool {
-        self.brew_session_live()
+        self.recipe_run_live()
             && self
                 .user_session
                 .recipe_run
@@ -425,7 +425,7 @@ impl CremaCore {
 
     /// Next step on the recipe this device runs (see the module docs).
     fn button_next_step(&mut self, out: &mut CoreOutput) -> (ButtonOutcome, Option<String>) {
-        if self.brew_session_live() && self.flow_lock().is_some() {
+        if self.recipe_run_live() && self.flow_lock().is_some() {
             let reason = ButtonRefusal::StepRunning;
             return (ButtonOutcome::Refused { reason }, None);
         }
@@ -441,7 +441,7 @@ impl CremaCore {
             .user_session
             .recipe_run
             .as_ref()
-            .filter(|_| self.brew_session_live())
+            .filter(|_| self.recipe_run_live())
         else {
             return Err(ButtonRefusal::NotInRecipe);
         };
@@ -452,15 +452,11 @@ impl CremaCore {
         if let Some(message) = refusal {
             return Err(step(message));
         }
-        let moved = if self.user_session.recipe_attribution {
-            let at = self.recipe_now(self.clock);
-            self.recipe_action_queued(next, at).map_err(|e| match e {
-                RecipeActionError::Refused(message) => step(message),
-                RecipeActionError::Failed(_) => step(STILL_SAVING.to_owned()),
-            })?
-        } else {
-            self.brew_session_skip(duration_to_ms(self.clock))
-        };
+        let at = self.recipe_now(self.clock);
+        let moved = self.recipe_action_queued(next, at).map_err(|e| match e {
+            RecipeActionError::Refused(message) => step(message),
+            RecipeActionError::Failed(_) => step(STILL_SAVING.to_owned()),
+        })?;
         out.events.extend(moved.events);
         out.commands.extend(moved.commands);
         Ok("Next step")
@@ -468,7 +464,7 @@ impl CremaCore {
 
     fn button_tare(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
         // The app's own tare in a guided brew only before it runs.
-        if self.brew_session_live() {
+        if self.recipe_run_live() {
             return Err(ButtonRefusal::TareInRecipe);
         }
         // `tare_scale` refuses it mid-shot and while hot water pours, with
@@ -637,8 +633,8 @@ impl CremaCore {
 mod tests {
     use de1_domain::idle_sleep::IdleSleepInput;
     use de1_domain::{
-        BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, ShotCaptureContext,
-        blank_profile,
+        BrewDefaults, ConnectSweepSettings, CremaProfile, CupChanges, RunActionKind,
+        ShotCaptureContext, blank_profile,
     };
     use de1_protocol::requested_state;
 
@@ -852,17 +848,17 @@ mod tests {
             actions(&press(&mut core, 2, 2_000)),
             done(ButtonAction::ScaleTimer)
         );
-        let _ = core.brew_session_arm(&brew_recipe_json(), false);
+        core.arm_hand_brew(&brew_recipe_json());
         // Armed is not running yet: still Any.
         assert_eq!(
             actions(&press(&mut core, 2, 3_000)),
             done(ButtonAction::ScaleTimer)
         );
-        let _ = core.brew_session_begin(3_500);
+        core.tap_hand_brew(RunActionKind::Start, 3_500);
         let next = press(&mut core, 2, 4_000);
         assert_eq!(actions(&next), done(ButtonAction::NextStep));
         // Paused still counts as during the recipe, but moves nothing on.
-        let _ = core.brew_session_pause(4_100);
+        core.tap_hand_brew(RunActionKind::Pause, 4_100);
         let paused = press(&mut core, 2, 5_000);
         assert_eq!(
             message(&paused).as_deref(),
@@ -1183,7 +1179,7 @@ mod tests {
     fn start_refused_during_a_recipe_but_stop_still_works() {
         // Armed: the Manual tab hides the Coffee button already.
         let mut core = ready_to_start();
-        let _ = core.brew_session_arm(&brew_recipe_json(), false);
+        core.arm_hand_brew(&brew_recipe_json());
         let out = press(&mut core, 2, 3_000);
         assert_eq!(
             actions(&out),
@@ -1192,7 +1188,7 @@ mod tests {
         assert!(out.state_requests().is_empty());
         assert!(!core.shot_starting());
         // Running.
-        let _ = core.brew_session_begin(3_500);
+        core.tap_hand_brew(RunActionKind::Start, 3_500);
         let out = press(&mut core, 2, 4_000);
         assert_eq!(
             actions(&out),
@@ -1270,16 +1266,16 @@ mod tests {
     #[test]
     fn tare_refused_mid_guided_brew() {
         let mut core = core();
-        let _ = core.brew_session_arm(&brew_recipe_json(), false);
+        core.arm_hand_brew(&brew_recipe_json());
         // Armed: tare before the brew, as the app's own tare allows.
         assert_eq!(
             actions(&press(&mut core, 1, 2_000)),
             done(ButtonAction::Tare)
         );
-        let _ = core.brew_session_begin(2_500);
+        core.tap_hand_brew(RunActionKind::Start, 2_500);
         for (at, pause) in [(3_000, false), (4_000, true)] {
             if pause {
-                let _ = core.brew_session_pause(3_500);
+                core.tap_hand_brew(RunActionKind::Pause, 3_500);
             }
             let out = press(&mut core, 1, at);
             assert_eq!(

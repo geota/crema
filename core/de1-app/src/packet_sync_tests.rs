@@ -1735,7 +1735,7 @@ mod recipe_overlay {
         assert_eq!(run(&mut core).phase(), de1_domain::RunPhase::Armed);
     }
 
-    /// The legacy guided-brew facade counts no flows, so it has no overlay.
+    /// A run off the local route counts no flows, so it has no overlay.
     #[test]
     fn an_unattributed_run_has_no_overlay() {
         let mut core = connected(volume(150.0));

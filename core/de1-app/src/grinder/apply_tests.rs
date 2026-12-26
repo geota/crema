@@ -1261,7 +1261,7 @@ fn a_pick_for_another_grind_family_is_dropped() {
     feed(&mut core, GRINDING_900, 450);
     let out = core.grinder_apply(target(rpm(Some(1_200), None)), 500);
     assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Pending);
-    core.brew_session_arm(POUR_OVER, false);
+    core.arm_hand_brew(POUR_OVER);
     let out = feed(&mut core, IDLE_900, 600);
     assert!(setting_writes(&out).is_empty(), "{out:?}");
     assert_eq!(applies(&out)[0].status, GrinderApplyStatus::Dropped);
@@ -1314,9 +1314,9 @@ fn a_recipe_pick_sends_one_set_and_undo_puts_it_back_once() {
     assert!(applies(&out)[0].can_undo);
     // Armed, given up and armed again: nothing more.
     for t in [700, 900] {
-        core.brew_session_arm(POUR_OVER, false);
+        core.arm_hand_brew(POUR_OVER);
         writes.extend(setting_writes(&feed(&mut core, &idle(1_200), t)));
-        core.brew_session_cancel();
+        core.drop_hand_brew();
         writes.extend(setting_writes(&feed(&mut core, &idle(1_200), t + 100)));
     }
     assert_eq!(writes.len(), 1, "{writes:?}");
@@ -1328,7 +1328,7 @@ fn a_recipe_pick_sends_one_set_and_undo_puts_it_back_once() {
         &ok_reply("grindRpm", 900),
         1_200,
     )));
-    core.brew_session_arm(POUR_OVER, false);
+    core.arm_hand_brew(POUR_OVER);
     back.extend(setting_writes(&feed(&mut core, &idle(900), 1_300)));
     assert_eq!(
         back,

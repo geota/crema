@@ -814,19 +814,6 @@ pub fn recipe_planned_pour_total_g_json(recipe_json: &str) -> Result<Option<f32>
     de1_domain::recipe_planned_pour_total_g_json(recipe_json)
 }
 
-/// The stage mark (`StageMark` JSON) for step `step_index` of a recipe
-/// (`BrewRecipe` JSON) beginning at `at_ms` — the same snapshot the
-/// session engine stamps on the saved record, for the live chart. See
-/// `de1_domain::stage_mark_for`.
-#[wasm_bindgen(js_name = stageMarkForJson)]
-pub fn stage_mark_for_json(
-    recipe_json: &str,
-    step_index: u32,
-    at_ms: f64,
-) -> Result<String, String> {
-    de1_domain::stage_mark_for_json(recipe_json, u64::from(step_index), f64_to_elapsed(at_ms))
-}
-
 /// The planned-vs-poured staircase (`StairSegment[]` JSON) from a
 /// `StageMark[]` JSON, ending at `end_ms`. See
 /// `de1_domain::planned_staircase`.
@@ -5438,49 +5425,6 @@ impl CremaBridge {
             .recipe_keep_discard_json(&mut handle.inner, request)
     }
 
-    // ── Guided brew sessions (issue #10) ─────────────────────────
-
-    /// Arm a guided brew session for a JSON-encoded `BrewRecipe`.
-    /// `start_on_pour` starts the clock at the first sustained pour.
-    /// Returns a JSON-encoded [`CoreOutput`].
-    pub fn brew_session_arm(&self, recipe_json: &str, start_on_pour: bool) -> String {
-        json(
-            self.state()
-                .core
-                .brew_session_arm(recipe_json, start_on_pour),
-        )
-    }
-
-    /// Start an armed session's clock (the Start tap).
-    pub fn brew_session_begin(&self, now_ms: f64) -> String {
-        json(self.state().core.brew_session_begin(now_ms as u64))
-    }
-
-    /// Freeze a running session's clock.
-    pub fn brew_session_pause(&self, now_ms: f64) -> String {
-        json(self.state().core.brew_session_pause(now_ms as u64))
-    }
-
-    /// Resume a paused session.
-    pub fn brew_session_resume(&self, now_ms: f64) -> String {
-        json(self.state().core.brew_session_resume(now_ms as u64))
-    }
-
-    /// Advance to the next recipe step.
-    pub fn brew_session_skip(&self, now_ms: f64) -> String {
-        json(self.state().core.brew_session_skip(now_ms as u64))
-    }
-
-    /// End the session now; the output carries `BrewSessionCompleted`.
-    pub fn brew_session_finish(&self, now_ms: f64) -> String {
-        json(self.state().core.brew_session_finish(now_ms as u64))
-    }
-
-    /// Drop the session without a summary.
-    pub fn brew_session_cancel(&self) -> String {
-        json(self.state().core.brew_session_cancel())
-    }
-
     /// Discard all session state — e.g. on disconnect. Returns the teardown's
     /// `CoreOutput` JSON: a scale-timer stop when the DE1 went away mid-shot.
     pub fn reset(&self) -> String {
@@ -8876,17 +8820,6 @@ mod tests {
 // carry this file's line numbers.
 #[cfg(feature = "dev-oracle")]
 mod history_oracle;
-
-/// Whether a live guided brew holds the screen awake on a step (#636): a
-/// `StepHoldsScreenInput` JSON (`{"durationS": 900}`) in, a JSON boolean
-/// out. See `de1_domain::step_holds_screen`.
-///
-/// # Errors
-/// Throws on malformed input.
-#[wasm_bindgen(js_name = stepHoldsScreenJson)]
-pub fn step_holds_screen_json(input_json: &str) -> Result<String, String> {
-    de1_domain::step_holds_screen_json(input_json)
-}
 
 /// An action's confirm gate, the core's table (#602). See `de1_domain::confirm_gate`.
 ///
