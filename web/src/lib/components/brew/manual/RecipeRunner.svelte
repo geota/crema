@@ -14,6 +14,9 @@
 	 *   progress, and the actions the core allows on it. Its label and numbers
 	 *   are its highlighted row, so the card doesn't repeat them.
 	 * - The big clock is the run's elapsed time; the card's is the step's.
+	 * - The step card flashes when a step is about to end, when its
+	 *   time or target is reached and when the next one starts, whatever the
+	 *   sound setting.
 	 * - While its shot runs Brew shows the espresso page instead (#856, X56);
 	 *   after it, `chart` is that shot's curve, under the step card.
 	 * - Before the run moves (no run, or armed): one card, the recipe and its
@@ -360,7 +363,11 @@
 				flash={tareFlash}
 			/>
 			<div class="mb-step">
-				<div class="rr-card" aria-live="polite">
+				<div
+					class={['rr-card', { 'is-cue-step': run.flash === 'step' || run.flash === 'boundary', 'is-cue-approach': run.flash === 'approach' }]}
+					data-cue={run.flash ?? undefined}
+					aria-live="polite"
+				>
 					{#if current}
 						<!-- The step's label and numbers are its highlighted row; the card adds its clock, progress and actions. -->
 						{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
@@ -434,6 +441,38 @@
 		border-radius: var(--radius-md);
 		background: rgba(var(--tint-rgb), 0.04);
 		font-family: var(--font-sans);
+	}
+	/* Visual cues: always on, whatever the sound and vibration settings. */
+	.rr-card.is-cue-step {
+		animation: rr-cue-flash 900ms var(--ease) 1;
+	}
+	.rr-card.is-cue-approach {
+		animation: rr-cue-approach 900ms var(--ease) 1;
+	}
+	@keyframes rr-cue-flash {
+		20% {
+			background: color-mix(in srgb, var(--copper-500) 22%, var(--bg-surface));
+			box-shadow: 0 0 0 4px color-mix(in srgb, var(--copper-500) 45%, transparent);
+		}
+	}
+	@keyframes rr-cue-approach {
+		30% {
+			box-shadow: 0 0 0 3px color-mix(in srgb, var(--tel-weight) 55%, transparent);
+		}
+	}
+	/* The same colours, held still until the cue ends. */
+	@media (prefers-reduced-motion: reduce) {
+		.rr-card.is-cue-step,
+		.rr-card.is-cue-approach {
+			animation: none;
+		}
+		.rr-card.is-cue-step {
+			background: color-mix(in srgb, var(--copper-500) 22%, var(--bg-surface));
+			box-shadow: 0 0 0 4px color-mix(in srgb, var(--copper-500) 45%, transparent);
+		}
+		.rr-card.is-cue-approach {
+			box-shadow: 0 0 0 3px color-mix(in srgb, var(--tel-weight) 55%, transparent);
+		}
 	}
 	.rr-after {
 		margin: 8px 0;

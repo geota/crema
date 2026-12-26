@@ -28,7 +28,8 @@ afterEach(() => vi.useRealTimers());
 
 const RECIPE = { v: 1, id: 'recipe:water', name: 'Water', createdAt: 1, updatedAt: 1, steps: [
 	{ id: 's_setup001', kind: 'instruction', body: 'Prepare the cup' },
-	{ id: 's_water001', kind: 'water', amount: { mode: 'grams', value: 120 } }
+	{ id: 's_water001', kind: 'water', amount: { mode: 'grams', value: 120 } },
+	{ id: 's_drink001', kind: 'instruction', body: 'Enjoy' }
 ] };
 
 test('a recipe pour that never began offers no Try again; Pause while the machine pours is only a message', async () => {
@@ -123,8 +124,12 @@ test('a recipe pour that never began offers no Try again; Pause while the machin
 		expect(run.phase).toBe(RunPhase.Running);
 		expect(app.localRecipeStopped).toBe(false);
 		// Input still flows: the pour ends and the step is done.
+		app.stepCue = null;
 		await drive(core.onNotification('De1State', new Uint8Array([2, 0]), performance.now()));
 		expect(recipeFlowRunning()).toBe(false);
+		// The machine's own end moved the run on: that is the next step's cue, from the app, not from Brew's page.
+		expect(run.view?.current).toBe('s_drink001');
+		expect(app.stepCue).toEqual({ kind: 'step' });
 		expect(app.localRecipeStopped).toBe(false);
 	} finally {
 		stop();
