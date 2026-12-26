@@ -143,9 +143,6 @@ that issue and in #965, #1015 and #1017.
 - **Steam that ends while the DE1 is disconnected** gets no automatic flush
   (X82).
 
-- **Steam that ends while the DE1 is disconnected** gets no automatic flush
-  (X82).
-
 ## Hot water
 
 - **The scale drops out, and the DE1 misses the smaller limit Crema then sends**
