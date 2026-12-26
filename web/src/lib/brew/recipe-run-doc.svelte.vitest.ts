@@ -3,8 +3,7 @@
  * steps; Android #1066) on web: Brew's selection takes them, its pickers
  * list them with their steps (never a bare "Steps"), and the foot's one
  * Start arms one and starts its machine first step through the core's gate
- * (R9). The facade's guided brew can't run them, so there they aren't
- * offered. Its own file: the local recipe session is one per module load.
+ * (R9). A page without recipes shows them too, with Start off. Its own file: the local recipe session is one per module load.
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { flushSync } from 'svelte';
@@ -54,7 +53,7 @@ test('a machine-step recipe is picked, listed and started with one Start through
 	const { createBootedApp, appBoot } = await import('#lib/state/app-boot.svelte.js');
 	const apps = await import('#lib/state/app.svelte.js');
 	const app = await drive(
-		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+		createBootedApp(null, { history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
 	);
 	explicitTicks(app);
 	expect(appBoot.kind).toBe('recipes');
@@ -72,7 +71,7 @@ test('a machine-step recipe is picked, listed and started with one Start through
 	});
 	try {
 		// Listed, with its steps for a line: no method, and never "Steps".
-		const doc = selection.runnableDocRecipes.find((r) => r.id === DOC.id)!;
+		const doc = selection.docRecipes.find((r) => r.id === DOC.id)!;
 		expect(doc).toEqual({ id: DOC.id, name: 'Example Americano', method: null });
 		expect(docRecipeLine(doc)).not.toBe('');
 		expect(docRecipeLine(doc)).not.toContain('Steps');
@@ -95,11 +94,10 @@ test('a machine-step recipe is picked, listed and started with one Start through
 		expect(events.map((e) => e.type)).toContain('ShotStartProgress');
 		expect(run.current?.id).toBe('s_shot0001');
 
-		// The facade can't run it: not offered, not live.
+		// A page without recipes still shows it (its Start is off).
 		appBoot.kind = 'facade';
 		flushSync();
-		expect(selection.runnableDocRecipes).toEqual([]);
-		expect(selection.mode).toBe(BrewMode.Espresso);
+		expect(selection.runnerRecipe?.id).toBe(DOC.id);
 		appBoot.kind = 'recipes';
 	} finally {
 		stop();

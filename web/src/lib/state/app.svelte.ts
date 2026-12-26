@@ -72,7 +72,6 @@ import type {
 } from '#lib/core/crema-core.js';
 import { grindView } from '#lib/brew/grind-view.js';
 import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
-import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { playBrewCue, type BrewCueKind, type StepCueKind } from '#lib/brew/cues.js';
 import {
@@ -196,7 +195,7 @@ import {
 	shotStarted
 } from '#lib/restore/tab-safety.js';
 import { setFirmwareUnloadGuard } from '#lib/shell/wake-lock.js';
-import { getScreensaver, runHoldsSaver } from '#lib/saver/saver.svelte.js';
+import { getScreensaver } from '#lib/saver/saver.svelte.js';
 import type { FlashShellConditions } from '#lib/core/index.js';
 import {
 	DEVICE_KINDS,
@@ -787,7 +786,8 @@ export class CremaApp {
 		this.coreResetNotice = new CoreResetNotice({
 			canReload: () =>
 				canReloadNow(
-					reloadInputsOf(this.state.current, getGuidedBrewStore().phase, this.firmware?.running ?? false, recipeChangesHeld())
+					// No recipe run goes on after the reset it tells of.
+					reloadInputsOf(this.state.current, false, this.firmware?.running ?? false, recipeChangesHeld())
 				),
 			show: (apply, closed) => {
 				const id = toast.action(
@@ -1604,7 +1604,7 @@ export class CremaApp {
 			return null;
 		}
 	}
-	/** Whether this app runs recipes on the core (the stage-2 boot), not the old facade. */
+	/** Whether this app runs recipes on the core (the stage-2 boot). */
 	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
 	/** Whether local recipe input stopped and needs a reload to recover. */
 	get localRecipeStopped(): boolean { void this.#recipeRev; return this.#recipeFailed; }
@@ -2023,31 +2023,6 @@ export class CremaApp {
 			}
 			if (event.type === 'TimeToReady') {
 				this.onTimeToReady(event.content.view);
-			}
-			if (event.type === 'BrewSessionStarted') {
-				getGuidedBrewStore().started(performance.now());
-			}
-			if (event.type === 'BrewStepChanged') {
-				const store = getGuidedBrewStore();
-				store.stepChanged(event.content.step_index, event.content.at_ms);
-				// The chime for an auto-advanced boundary rides the step
-				// change itself (the Boundary cue covers hold-steps).
-				if (event.content.step_index > 0) {
-					playBrewCue('step');
-					store.cue('step');
-				}
-			}
-			if (event.type === 'BrewCueDue') {
-				const kind = event.content.cue === 'approach' ? 'approach' : 'boundary';
-				playBrewCue(kind);
-				// Visual cues are always on — the sound / haptics toggles
-				// only gate the audible and tactile legs.
-				getGuidedBrewStore().cue(kind);
-			}
-			if (event.type === 'BrewSessionCompleted') {
-				getGuidedBrewStore().completed(event.content.summary);
-				playBrewCue('done');
-				this.stopBrewTick();
 			}
 			if (event.type === 'ScaleReading') {
 				// Low-battery warning (issue #29): one toast per connection
@@ -2502,7 +2477,7 @@ export class CremaApp {
 		return {
 			connected: de1State === 'ready' || de1State === 'subscribing',
 			ready: de1State === 'ready',
-			// The core tracks guided brews itself (`brew_session`).
+			// The core tracks guided brews itself (its recipe run).
 			guidedBrewActive: false,
 			powerOk: await readPowerOk()
 		};
@@ -2872,6 +2847,13 @@ export class CremaApp {
 		rememberDevice(kind, id);
 		if (kind === 'scale' || kind === 'dose-scale') this.scaleAssignmentsVersion++;
 		if (kind === 'dose-scale') this.#patchDoseScale({ remembered: true });
+	}
+
+	/** A device is connected, being paired or on its way back, at launch too: a reload would drop it. */
+	get anyDeviceWanted(): boolean {
+		const s = this.state.current;
+		const links = [s.de1State, s.scaleState, s.doseScale.state, s.grinder.state, s.thermometer.state];
+		return this.scalePairing !== null || links.some(linkWanted) || DEVICE_KINDS.some((kind) => this.#launch.isPending(kind));
 	}
 
 	/**
@@ -4437,13 +4419,6 @@ export class CremaApp {
 		this.#applyAsked(await this.core.tareScale(), 'the tare');
 	}
 
-	// ---- Guided brew sessions (issue #10) ---------------------------------
-	//
-	// The scale-only session lane. Commands round-trip through the core's
-	// `BrewSessionMonitor`; while a session is live a 250 ms tick drives
-	// its countdowns (the core's `on_tick` is timestamp-based, so cadence
-	// jitter is harmless). No DE1 write ever originates here.
-
 	/** Tear the page down: its reactive root, timers and held recipe
 	 * handle, as closing the page does (tests reload over the same storage). */
 	dispose(): void {
@@ -4471,7 +4446,7 @@ export class CremaApp {
 	/** Set by {@link dispose}: no launch pass or retry runs after it. */
 	#disposed = false;
 
-	/** The session-countdown tick, live only while a session runs. */
+	/** The 250 ms tick that drives a recipe step's countdown, only while one runs. */
 	private brewTick: ReturnType<typeof setInterval> | null = null;
 	#localTickPending = false;
 
@@ -4487,17 +4462,9 @@ export class CremaApp {
 	private startBrewTick(): void {
 		this.brewTick ??= setInterval(() => {
 			const now = performance.now();
-			if (this.localRecipe) {
-				if (this.#localTickPending || this.#recipeFailed) return;
-				this.#localTickPending = true;
-				void this.core.onTick(now).catch(() => {}).finally(() => { this.#localTickPending = false; });
-				return;
-			}
-			void this.core.onTick(now).then((out) => this.applyTick(out));
-			// Feed the live session chart (display-only; the core records
-			// the series that gets saved).
-			const snap = this.state.current;
-			getGuidedBrewStore().sample(now, snap.scaleWeight, snap.scaleFlow);
+			if (this.#localTickPending || this.#recipeFailed) return;
+			this.#localTickPending = true;
+			void this.core.onTick(now).catch(() => {}).finally(() => { this.#localTickPending = false; });
 		}, 250);
 	}
 
@@ -4506,54 +4473,6 @@ export class CremaApp {
 			clearInterval(this.brewTick);
 			this.brewTick = null;
 		}
-	}
-
-	/** Arm a session for `recipe`; `startOnPour` starts it at first pour. */
-	async brewSessionArm(recipe: BrewRecipe, startOnPour: boolean): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		this.applyCoreOutput(
-			await this.core.brewSessionArm(JSON.stringify(recipe), startOnPour)
-		);
-		getGuidedBrewStore().armed(recipe, startOnPour);
-		this.startBrewTick();
-	}
-
-	/** Start an armed session's clock (the Start tap). */
-	async brewSessionBegin(): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		this.applyCoreOutput(await this.core.brewSessionBegin(performance.now()));
-	}
-
-	async brewSessionPause(): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		const now = performance.now();
-		this.applyCoreOutput(await this.core.brewSessionPause(now));
-		getGuidedBrewStore().paused(now);
-	}
-
-	async brewSessionResume(): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		const now = performance.now();
-		this.applyCoreOutput(await this.core.brewSessionResume(now));
-		getGuidedBrewStore().resumed(now);
-	}
-
-	async brewSessionSkip(): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		this.applyCoreOutput(await this.core.brewSessionSkip(performance.now()));
-	}
-
-	async brewSessionFinish(): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		this.applyCoreOutput(await this.core.brewSessionFinish(performance.now()));
-	}
-
-	/** Drop the session without a summary (backing out of setup). */
-	async brewSessionCancel(): Promise<void> {
-		if (this.localRecipe) throw new Error('Use the local recipe runner actions');
-		this.applyCoreOutput(await this.core.brewSessionCancel());
-		getGuidedBrewStore().reset();
-		this.stopBrewTick();
 	}
 
 	/**
@@ -4949,7 +4868,7 @@ export class CremaApp {
 					prev,
 					event.content.state,
 					this.firmware.running || this.firmware.holdsLink,
-					runHoldsSaver(this.localRecipeView?.holds.saver ?? false, getGuidedBrewStore().phase)
+					this.localRecipeView?.holds.saver ?? false
 				);
 				break;
 		}

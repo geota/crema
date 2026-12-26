@@ -5,7 +5,6 @@
  * it now and ⋯. Make it now picks the recipe and goes to Brew.
  */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 const { goto } = vi.hoisted(() => ({ goto: vi.fn() }));
 vi.mock('$app/navigation', async (importOriginal) => ({ ...(await importOriginal<typeof import('$app/navigation')>()), goto }));
 

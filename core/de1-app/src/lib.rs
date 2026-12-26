@@ -646,12 +646,8 @@ enum CaptureOwner {
 /// Link-bearing components that need a loss transition remain separate.
 #[derive(Debug)]
 struct UserSession {
-    /// The live guided-brew session, when one is armed/running — the
-    /// scale-only sibling of `monitor` (issue #10). `None` outside a
-    /// session; the shell arms one via
-    /// [`brew_session_arm`](CremaCore::brew_session_arm) and it is dropped on
-    /// completion / cancel. Deliberately NOT reset with DE1 session
-    /// state: a pourover survives a DE1 reconnect.
+    /// The recipe run on this device, armed, going or over. Deliberately NOT
+    /// reset with DE1 session state: a pourover survives a DE1 reconnect.
     recipe_run: recipe_session::RunSlot,
     /// The last closed run of a recipe no longer armed
     /// ([`CremaCore::recipe_relay_fields`]); the armed one keeps its own.
@@ -659,8 +655,8 @@ struct UserSession {
     /// The run as last relayed to the remotes, so its clocks keep their
     /// anchors.
     recipe_relayed_run: Option<de1_domain::RecipeRunView>,
-    /// Unified attribution is explicitly selected by the future gated arm
-    /// path, never by the legacy facade or a portable import. Still unbound.
+    /// The run counts the machine's flows and is saved through the local
+    /// route: set by an arm or a resume there, never by a portable import.
     recipe_attribution: bool,
     /// The dose reading owned by the recipe's current cup, not a newer
     /// weigh held for the next cup.
@@ -4606,7 +4602,6 @@ impl CremaCore {
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
-        self.tick_recipe_run(now, &mut out);
         self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
@@ -5904,10 +5899,6 @@ impl CremaCore {
             device_auto_stop: reading.auto_stop,
             net: None,
         });
-        // The guided brew session rides the same smoothed estimate the
-        // ScaleReading event carries (issue #10). No DE1 coupling: this
-        // runs identically with the machine absent.
-        self.feed_brew_session_weight(estimate.weight, estimate.flow, now, out);
         self.refresh_auto_stop_targets();
         let reason = self
             .auto_stop
@@ -8534,163 +8525,35 @@ mod tests {
         merged
     }
 
-    /// A minimal V60 recipe JSON for the guided-brew wiring tests:
-    /// pour to 50 g (auto), then wait 30 s (auto).
-    fn brew_recipe_json() -> String {
-        r#"{
-            "id": "recipe:test", "name": "Test V60", "method": "pourover",
-            "doseG": 15.0, "waterG": 250.0,
-            "steps": [
-                {"kind": "pour", "targetWaterG": 50.0, "advance": "auto"},
-                {"kind": "wait", "durationS": 30, "advance": "auto"}
-            ],
-            "favourite": false, "createdAt": 0, "updatedAt": 0
-        }"#
-        .to_owned()
-    }
+    const HAND_BREW: &str = r#"{"id": "recipe:test", "name": "Test V60",
+        "method": "pourover", "doseG": 15, "waterG": 250, "createdAt": 0, "updatedAt": 0,
+        "steps": [{"kind": "pour", "targetWaterG": 50, "advance": "auto"},
+                  {"kind": "wait", "durationS": 30, "advance": "manual"}]}"#;
 
+    /// Issue #10: no DE1 write is ever issued by a hand brew, with the DE1
+    /// there and idle.
     #[test]
-    fn guided_brew_session_runs_on_scale_and_tick_with_no_de1() {
-        let mut core = CremaCore::new();
-        core.connect_scale("BOOKOO_SC", &[]);
-
-        // Arm with start-on-pour. No DE1 state exists anywhere in this test.
-        let out = core.brew_session_arm(&brew_recipe_json(), true);
-        assert!(out.events.is_empty(), "arm is quiet: {:?}", out.events);
-
-        // A couple of baseline readings, then a sustained pour.
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 500);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(400), 1_000);
-        assert!(
-            !out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionStarted { .. })),
-            "one over-threshold reading must not start the clock"
-        );
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(600), 1_200);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionStarted { .. })),
-            "sustained pour starts the session: {:?}",
-            out.events
-        );
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewStepChanged { step_index: 0, .. })),
-        );
-
-        // Pour past the 50 g target → step 1.
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(3_000), 5_000);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(5_100), 9_000);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewStepChanged { step_index: 1, .. })),
-            "target reach advances: {:?}",
-            out.events
-        );
-
-        // The 30 s wait completes on the tick — last step, so the whole
-        // session completes with a summary carrying the weight series.
-        let out = core.on_tick(45_000);
-        let completed = out.events.iter().find_map(|e| match e {
-            Event::BrewSessionCompleted { summary } => Some(summary.clone()),
-            _ => None,
-        });
-        let summary = completed.expect("countdown end completes the session");
-        assert_eq!(summary.method, "pourover");
-        assert_eq!(summary.recipe_name, "Test V60");
-        assert!(!summary.series.samples.is_empty());
-        assert_eq!(summary.series.stage_marks.len(), 2);
-        // The monitor is gone; further commands are no-ops.
-        assert!(core.brew_session_finish(46_000).events.is_empty());
-    }
-
-    #[test]
-    fn brew_session_arm_refuses_while_running_and_reports_bad_json() {
-        let mut core = CremaCore::new();
-        let out = core.brew_session_arm("not json", false);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::DecodeError { .. })),
-        );
-        core.brew_session_arm(&brew_recipe_json(), false);
-        core.brew_session_begin(1_000);
-        let out = core.brew_session_arm(&brew_recipe_json(), false);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::DecodeError { .. })),
-            "re-arm over a running session is refused"
-        );
-        // Cancel drops it; re-arm is fine again.
-        core.brew_session_cancel();
-        let out = core.brew_session_arm(&brew_recipe_json(), false);
-        assert!(out.events.is_empty());
-    }
-
-    #[test]
-    fn a_guided_brew_session_never_issues_a_machine_command() {
-        // Spec §8 Phase 2: "No DE1 write is ever issued by a brew session."
-        // Drive every session entry point — arm, start-on-pour, scale
-        // readings, pause / resume, skip, the tick, finish — and collect
-        // every CoreOutput: none may carry a DE1 write
-        // (`Command::WriteCharacteristic`, the only path to the machine).
-        // Scale housekeeping writes from the scale driver are not the
-        // session's and are allowed. Cues surface as events for the shell.
-        let mut core = CremaCore::new();
-        core.connect_scale("BOOKOO_SC", &[]);
-        let mut outs = vec![core.brew_session_arm(&brew_recipe_json(), true)];
-        let mut t = 500;
-        for w in [0, 400, 600, 1_500, 3_000, 4_900, 5_100] {
-            outs.push(core.on_notification(Source::ScaleWeight, &bookoo_packet(w), t));
-            outs.push(core.on_tick(t));
-            t += 700;
-        }
-        outs.push(core.brew_session_pause(t));
-        outs.push(core.brew_session_resume(t + 2_000));
-        outs.push(core.brew_session_skip(t + 3_000));
-        outs.push(core.on_tick(t + 4_000));
-        outs.push(core.brew_session_finish(t + 5_000));
-        // A scale-less run too, cancelled mid-way.
-        outs.push(core.brew_session_arm(&brew_recipe_json(), false));
-        outs.push(core.brew_session_begin(100_000));
-        outs.push(core.on_tick(140_000));
-        outs.push(core.brew_session_cancel());
-        let events: usize = outs.iter().map(|o| o.events.len()).sum();
-        assert!(events > 0, "the session did emit events");
-        for o in &outs {
-            assert!(
-                !o.commands
-                    .iter()
-                    .any(|c| matches!(c, Command::WriteCharacteristic { .. })),
-                "brew session issued a DE1 write: {:?}",
-                o.commands
-            );
+    fn a_hand_brew_never_writes_to_the_de1() {
+        use de1_domain::RunActionKind::{End, Next, Pause, Resume, Start};
+        let mut core = CremaCore::new_app_start(1);
+        core.on_notification(Source::De1State, &[2, 0], 0);
+        core.arm_hand_brew(HAND_BREW);
+        for (kind, at) in [Start, Pause, Resume, Next, End].into_iter().zip(1..) {
+            let out = core.tap_hand_brew(kind, at * 1_000);
+            assert!(out.commands.is_empty(), "{kind:?}: {:?}", out.commands);
         }
     }
 
     #[test]
-    fn brew_session_survives_a_de1_reset() {
+    fn a_hand_brew_survives_a_de1_reset() {
         let mut core = CremaCore::new();
-        core.brew_session_arm(&brew_recipe_json(), false);
-        core.brew_session_begin(1_000);
-        // The BLE manager resets the core on a DE1 drop — mid-pourover.
+        core.arm_hand_brew(HAND_BREW);
+        core.tap_hand_brew(de1_domain::RunActionKind::Start, 1_000);
+        // The BLE manager resets the core on a DE1 drop, mid-pourover.
         core.reset();
-        // The session clock is still running: skipping both steps
-        // completes it rather than finding no session.
-        core.brew_session_skip(60_000);
-        let out = core.brew_session_finish(70_000);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionCompleted { .. })),
-            "session survived the reset: {:?}",
-            out.events
-        );
+        let run = core.recipe_run_view().expect("the run");
+        assert_eq!(run.phase, de1_domain::RunPhase::Running);
+        core.tap_hand_brew(de1_domain::RunActionKind::End, 2_000);
     }
 
     #[test]

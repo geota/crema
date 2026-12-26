@@ -120,13 +120,28 @@ class BackgroundLinkLossAppTest {
         laneTurn = null
     }
 
+    /**
+     * Everything due now is done, on Main, the devices and the core lane, and
+     * what each gave the others. The lane is a real thread: a command it had
+     * not made yet when the clock moved went out a step late (CI, 2026-12-26).
+     */
+    private fun settle() {
+        val main = shadowOf(Looper.getMainLooper())
+        var rounds = 0
+        do {
+            check(rounds++ < 1_000) { "work due now never ends" }
+            main.idle()
+            scheduler.runCurrent()
+            if (laneTurn == null) runBlocking(lane) {}
+        } while (rounds < 2 || !main.isIdle)
+    }
+
     private fun step(ms: Long) {
+        settle() // what the test asked for since the last step
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+        settle() // before the devices' clock moves too
         scheduler.advanceTimeBy(ms)
-        scheduler.runCurrent()
-        // The core lane runs on a real thread, in order: what this step gave
-        // it is done before the clock moves on.
-        if (laneTurn == null) runBlocking(lane) {}
+        settle()
         val log = VmHarness.log(vm) // the newest first
         val new = log.indices.firstOrNull { n -> lastLog.isNotEmpty() && log.drop(n) == lastLog.take(log.size - n) } ?: log.size
         logged += log.take(new).asReversed()
@@ -228,6 +243,9 @@ class BackgroundLinkLossAppTest {
             manager.javaClass.getDeclaredField("scope").apply { isAccessible = true }
                 .run { set(manager, CoroutineScope((get(manager) as CoroutineScope).coroutineContext + dispatcher)) }
         }
+        // The load reads on real threads and ends in the connect: on a slow
+        // machine the test's clock ran out before it.
+        VmHarness.awaitStartupLoaded(vm)
     }
 
     /** Off until the direct tries have run out, then on: the background

@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
+import { READ_MS } from './read-in-time.js';
 import { recipeInbox, recipeJournal, resumeRecipeWritesForTest, stopRecipeWrites, holdOrdinaryRecipeWriter, assertOrdinaryLibraryWriter, RECIPE_CAPTURE_LOCK, type CaptureItem } from './recipe-capture.js';
 
 import { FakeLocks } from './test-kit.js';
@@ -119,4 +120,47 @@ test('a storage without a usable OPFS root admits an ordinary page', async () =>
 	const release = await holdOrdinaryRecipeWriter();
 	expect(() => assertOrdinaryLibraryWriter()).not.toThrow();
 	release();
+});
+
+test('the private files that do not answer: a write and a removal give up on finding them, but wait for the change itself (#1343)', async () => {
+	vi.useFakeTimers();
+	try {
+		const fs = opfs();
+		plant(fs);
+		const root = await navigator.storage.getDirectory();
+		// How many lookups answer, before the rest hang.
+		let answers = 0;
+		Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: () => (answers-- > 0 ? Promise.resolve(root) : new Promise(() => {})) } });
+		const givesUp = async (change: Promise<void>) => {
+			const failed = expect(change).rejects.toThrow('did not answer');
+			await vi.advanceTimersByTimeAsync(READ_MS);
+			await failed;
+		};
+		await givesUp(recipeJournal.remove());
+		expect(fs.text).not.toBeNull();
+		fs.text = null;
+		// The inbox reads, then writes.
+		answers = 1;
+		await givesUp(recipeInbox.appendUnowned('entry:example', { rowJson: null, debit: null, present: {} }));
+		expect(fs.text).toBeNull();
+
+		answers = 1;
+		let finish!: () => void;
+		vi.spyOn(root, 'removeEntry').mockImplementation(() => new Promise<void>((r) => { finish = r; }));
+		const settled = vi.fn();
+		const removal = recipeJournal.remove().then(settled, settled);
+		await vi.advanceTimersByTimeAsync(3 * READ_MS);
+		expect(settled, 'a removal that started has no limit').not.toHaveBeenCalled();
+		finish();
+		await removal;
+		expect(settled).toHaveBeenCalledOnce();
+	} finally { vi.useRealTimers(); }
+});
+
+test('a journal that is there but can’t be read is never taken for none (#1343)', async () => {
+	const gone = async () => { throw new DOMException('gone', 'NotFoundError'); };
+	for (const file of [{ getFile: gone }, { getFile: async () => ({ text: gone }) }]) {
+		Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => ({ getFileHandle: async () => file }) } });
+		await expect(recipeJournal.read()).rejects.toThrow('gone');
+	}
 });

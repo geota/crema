@@ -15,41 +15,20 @@
 	/**
 	 * `ManualSteps` — the recipe's steps on Brew's Manual page (brew modes
 	 * §3): the current one highlighted ("Now"), and "Tap" on the steps that
-	 * wait for a tap rather than advancing on their own. The recipe runner
-	 * (R10) passes the core's rows as `items` instead of `steps`.
+	 * wait for a tap rather than advancing on their own. The rows are the
+	 * core's (`step-rows.ts`).
 	 */
-	import type { Snippet } from 'svelte';
-	import type { BrewStep } from '#lib/core/crema-core.js';
-	import { StepAdvance } from '#lib/core/crema-core.js';
-	import { kindLabel, stepNote, stepSpec } from '#lib/brew/guided-run.svelte.js';
-
 	let {
-		steps = [],
 		items,
 		current = null,
-		follow = true,
-		footer
+		follow = true
 	}: {
-		steps?: readonly BrewStep[];
-		/** Rows already drawn (the runner's); `steps` is ignored when set. */
-		items?: readonly StepRow[];
+		items: readonly StepRow[];
 		/** The current step's index; `null` = none (the brew finished). */
 		current?: number | null;
 		/** Keep the current step in view. Off under the step's card, where it would scroll that card away. */
 		follow?: boolean;
-		/** Under the list: the scale line and the setup toggles. */
-		footer?: Snippet;
 	} = $props();
-
-	const rows = $derived<readonly StepRow[]>(
-		items ??
-			steps.map((step) => ({
-				label: kindLabel(step),
-				spec: stepSpec(step),
-				note: stepNote(step),
-				tap: step.advance === StepAdvance.Manual
-			}))
-	);
 
 	/** Keep the current step in view as the brew moves on. */
 	function followCurrent(list: HTMLOListElement) {
@@ -64,7 +43,7 @@
 
 <section class="ms" aria-label="Recipe steps">
 	<ol class="ms-list" {@attach followCurrent}>
-		{#each rows as row, i (i)}
+		{#each items as row, i (i)}
 			{@const now = i === current}
 			<li class={['ms-step', { 'is-now': now }]} aria-current={now ? 'step' : undefined}>
 				<span class="ms-n">{i + 1}</span>
@@ -83,7 +62,6 @@
 			</li>
 		{/each}
 	</ol>
-	{#if footer}<div class="ms-foot">{@render footer()}</div>{/if}
 </section>
 
 <style>
@@ -155,9 +133,5 @@
 	}
 	.ms-badge.is-quiet {
 		color: var(--fg-muted);
-	}
-	.ms-foot {
-		border-top: 1px solid rgba(var(--tint-rgb), 0.08);
-		padding: 10px 16px;
 	}
 </style>

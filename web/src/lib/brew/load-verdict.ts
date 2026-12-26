@@ -26,8 +26,7 @@ import {
 } from '#lib/core/crema-core.js';
 import { profileLoadVerdictJson, saveLoadPlanJson } from '#lib/wasm/de1_wasm.js';
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
-import { getGuidedBrewStore } from './session.svelte.js';
-import { brewPickLock, getBrewSelectionStore, guidedBrewRunning } from './selection.svelte.js';
+import { brewPickLock, getBrewSelectionStore } from './selection.svelte.js';
 import { bootedRecipeApp, bootedRecipeView } from '#lib/state/app-boot.svelte.js';
 import { getRecipeStore } from './recipes.svelte.js';
 import { runLive } from './recipe-run.svelte';
@@ -42,14 +41,14 @@ export { SaveOrigin };
 
 /**
  * What runs now, as the pick lock reads it: a DE1 shot or its start (as on
- * Android: `shotInProgress || shotStarting`), and a guided brew on this device.
+ * Android: `shotInProgress || shotStarting`), and a recipe run on this device.
  */
 export function currentPickLockInput(): BrewPickLockInput {
 	const ui = getCremaUiState().current;
 	return {
 		shotRunning: ui.shotInProgress || ui.shotStarting,
-		// A guided brew on the old facade, or a recipe run on the core (armed doesn't lock, §3.4).
-		guidedBrewRunning: guidedBrewRunning(getGuidedBrewStore().phase) || runLive(bootedRecipeView())
+		// A recipe run on the core (armed doesn't lock, §3.4).
+		guidedBrewRunning: runLive(bootedRecipeView())
 	};
 }
 
@@ -206,7 +205,7 @@ function selectRecipe(id: string, origin: PickOrigin): void {
 }
 
 function recipeName(id: string): string {
-	return getRecipeStore().get(id)?.name ?? getBrewSelectionStore().runnableDocRecipes.find((r) => r.id === id)?.name ?? '';
+	return getRecipeStore().get(id)?.name ?? getBrewSelectionStore().docRecipes.find((r) => r.id === id)?.name ?? '';
 }
 
 /** Whether {@link brewRecipe} would pick now; says what to finish when not. Picks nothing. */

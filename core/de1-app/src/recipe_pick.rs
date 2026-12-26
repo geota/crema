@@ -225,7 +225,7 @@ mod tests {
                 offer_undo: false
             }
         );
-        core.brew_session_arm(RECIPE, false);
+        core.arm_hand_brew(RECIPE);
         // Armed: allowed; a recipe pick ends it, a bag resolves it.
         assert_eq!(
             pick(&core, PickTarget::Recipe),
@@ -243,7 +243,7 @@ mod tests {
         );
         // The hand clock running: every pick refused.
         core.set_wall_clock(0, 100_000);
-        core.brew_session_begin(1_000);
+        core.tap_hand_brew(RunActionKind::Start, 1_000);
         for target in [
             PickTarget::Recipe,
             PickTarget::LibraryLoad,
@@ -259,7 +259,7 @@ mod tests {
                 r#"{"kind":"refused","content":{"reason":"brew","message":"Finish the current brew first"}}"#
             );
         }
-        core.brew_session_cancel();
+        core.drop_hand_brew();
         assert_eq!(core.pick_facts(), PickFacts::default());
     }
 

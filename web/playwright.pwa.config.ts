@@ -18,7 +18,9 @@ export default defineConfig({
 	reporter: [['list']],
 	use: { trace: 'retain-on-failure', serviceWorkers: 'allow' },
 	projects: [
-		{ name: 'chromium', use: { browserName: 'chromium' } },
-		{ name: 'webkit', use: { browserName: 'webkit' } }
+		{ name: 'chromium', grepInvert: /@untouched/, use: { browserName: 'chromium' } },
+		// No trace: taking one counts as someone using the page.
+		{ name: 'chromium-untouched', grep: /@untouched/, use: { browserName: 'chromium', trace: 'off' } },
+		{ name: 'webkit', grepInvert: /@untouched/, use: { browserName: 'webkit' } }
 	]
 });

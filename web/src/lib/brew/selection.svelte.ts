@@ -3,7 +3,7 @@
  * modes spec §2, §4).
  *
  * Brew selects either a DE1 profile (**Espresso**, the DE1 dashboard) or a
- * brew recipe (**Manual**, the guided brew). The rules are the core's
+ * brew recipe (**Manual**, the recipe runner). The rules are the core's
  * (`brew_selection`); this store keeps what the shell stores:
  *
  * - the profile key it always had, `crema.profiles.activeId.v1`, owned by
@@ -40,8 +40,6 @@ import {
 	recipeSummaryJson
 } from '#lib/wasm/de1_wasm.js';
 import { getRecipeStore, type DocRecipe } from './recipes.svelte';
-import { appBoot } from '#lib/state/app-boot.svelte.js';
-import type { GuidedBrewPhase } from './session.svelte';
 
 /** The recipe Brew has selected, beside the profile key. */
 export const RECIPE_KEY = 'crema.profiles.activeRecipeId.v1';
@@ -90,17 +88,13 @@ export class BrewSelectionStore {
 		return sel?.kind === BrewSelectionKind.Recipe ? (this.recipes.get(sel.id) ?? null) : null;
 	});
 
-	/**
-	 * Stored recipes only the recipe boot's runner brews (a machine step, a
-	 * tea, mixed steps; Android #1066): all of them on the recipe boot, none
-	 * on the facade, whose guided brew can't run them.
-	 */
-	get runnableDocRecipes(): DocRecipe[] {
-		return appBoot.kind === 'recipes' ? this.recipes.docOnlyRows : [];
+	/** Stored recipes outside the old step format (a machine step, a tea, mixed steps; Android #1066). */
+	get docRecipes(): DocRecipe[] {
+		return this.recipes.docOnlyRows;
 	}
 
 	private docRecipeOf(id: string): DocRecipe | null {
-		return this.runnableDocRecipes.find((r) => r.id === id) ?? null;
+		return this.docRecipes.find((r) => r.id === id) ?? null;
 	}
 
 	/**
@@ -170,11 +164,6 @@ export function recipeSummary(recipe: BrewRecipe): RecipeSummary | null {
 	} catch {
 		return null;
 	}
-}
-
-/** A guided brew runs on this device: armed, running or paused (not done). */
-export function guidedBrewRunning(phase: GuidedBrewPhase): boolean {
-	return phase === 'armed' || phase === 'running' || phase === 'paused';
 }
 
 /**

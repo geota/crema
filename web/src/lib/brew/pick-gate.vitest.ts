@@ -33,7 +33,6 @@ async function bootRecipes(verdict: PickVerdict | null, flowRunning?: boolean) {
 	const localRecipeView = { runId: 'run:1', recipeId: 'recipe:run', recipeName: 'Example', phase: RunPhase.Running, current: 's_hand', steps: [{ id: 's_hand', group: StepGroup.Hand }], flowRunning };
 	const app = { pickVerdict, commitPick, resolveBagSelection: () => null, localRecipeView: localRecipeView as typeof localRecipeView | null };
 	await createBootedApp(null, {
-		enabled: true,
 		history: async () => ({ client: {}, choice: { stage: 2 } }),
 		recipes: async () => app as unknown as CremaApp,
 		facade: async () => {
@@ -75,7 +74,6 @@ describe('gateAnswer', () => {
 describe('on the facade', () => {
 	it('answers nothing, so the old rules decide', async () => {
 		await createBootedApp(null, {
-			enabled: false,
 			history: async () => null,
 			recipes: async () => {
 				throw new Error('not the recipe app');

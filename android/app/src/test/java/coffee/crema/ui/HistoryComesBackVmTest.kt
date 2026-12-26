@@ -116,8 +116,10 @@ class HistoryComesBackVmTest {
         val vm = startAfter(::block)
         vm.setAppForeground(false)
         assertFalse(pass(vm, 300_000), "in the background")
+        val before = vm.historyTriesForTest
         vm.setAppForeground(true)
-        assertTrue(vm.historyWorkForTest, "back in front")
+        // Started, not still running: a quick try can end inside the call.
+        assertEquals(before + 1, vm.historyTriesForTest, "back in front")
         tried(vm)
         machine(vm, 4, 5, 1_000)
         VmHarness.idleUntil("the shot") { VmHarness.ownState(vm).machineTaken() }

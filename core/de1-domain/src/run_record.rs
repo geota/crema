@@ -767,7 +767,7 @@ impl RunRecord {
             return false;
         };
         if (plan.is_none() && !series.samples.is_empty())
-            || series.samples.len() > crate::brew_session::MAX_BREW_SAMPLES
+            || series.samples.len() > crate::MAX_BREW_SAMPLES
             || series.samples.iter().any(|sample| {
                 !sample.weight_g.is_finite()
                     || sample.flow_g_s.is_some_and(|f| !f.is_finite())

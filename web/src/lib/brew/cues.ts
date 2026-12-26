@@ -1,8 +1,7 @@
 /**
  * `#lib/brew/cues.js` — guided-brew cue rendering (issue #10).
  *
- * The core decides WHEN a cue is due (`Event::BrewCueDue` /
- * `BrewStepChanged`); this module decides what it sounds and feels
+ * The core's recipe run decides WHEN a cue is due; this module decides what it sounds and feels
  * like: short WebAudio tones + a vibration pattern, each gated by its
  * Settings toggle (sound defaults OFF, haptics ON). The visual leg — the
  * step card's flash — is always on: `RecipeRun.flash` draws it.

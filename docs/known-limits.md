@@ -50,6 +50,19 @@ that issue and in #965, #1015 and #1017.
   browser's local storage cleared too,** looks the same as a private window, so
   Crema can open the older store for that visit. The next start looks again
   (#1343).
+- **Web, a shot deleted while the history is only just opening, with the
+  browser's storage full:** if the page also closes before the delete lands, the
+  shot is back at the next start (#1343).
+- **Web, Erase all in the first seconds of a start,** while Crema still looks for
+  its history: that search can keep a history file from being removed (#1343).
+- **Web, the first visit on a slow connection** (about 5 Mbps or less): Crema
+  starts without recipes after 10 seconds. They come with a reload once the app is
+  stored for offline use (#1343).
+- **Web, storage that doesn't answer on the very first visit:** once it does,
+  Crema can need one tap on Reload before recipes work (#1343).
+- **Web, tapping Reload on "Recipes are ready" while an import, export or upload
+  runs** cuts it off. Crema doesn't reload by itself once someone has used the
+  page (#1343).
 - **A weight of exactly 0.0 g** before the first drops shows as "—" in the chart
   readout, and the weight line starts at the first other sample. Yield and every
   stored number are unchanged (#1293).

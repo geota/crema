@@ -80,7 +80,6 @@ pub mod brew_custom;
 pub mod brew_dose;
 pub mod brew_layers;
 pub mod brew_selection;
-pub mod brew_session;
 pub mod builtin;
 pub mod calibration_copy;
 pub mod capture_retention;
@@ -332,7 +331,6 @@ pub use brew::{
     brew_method_presets, brew_method_presets_json, is_espresso_method, max_planned_target,
     max_planned_target_json, normalize_brew_method, planned_staircase, planned_staircase_json,
     ratio_for_method, recipe_estimated_duration_json, recipe_planned_pour_total_g_json,
-    stage_mark_for, stage_mark_for_json,
 };
 pub use brew_builtin::{
     BUILTIN_BREW_RECIPE_COUNT, BUILTIN_RECIPE_ID_PREFIX, RecipeLibrary, RecipeLibraryMigration,
@@ -365,11 +363,6 @@ pub use brew_selection::{
     brew_pick_lock, brew_pick_lock_json, brew_selection, brew_selection_view,
     brew_selection_view_json, follow_hub_profile, follow_hub_profile_json, pick_brew_selection,
     pick_brew_selection_json, recipe_summary, recipe_summary_json,
-};
-pub use brew_session::{
-    APPROACH_LEAD, BREW_SAMPLE_MIN_INTERVAL, BrewCue, BrewSessionEvent, BrewSessionMonitor,
-    BrewSessionPhase, BrewSessionSummary, LONG_STEP_S, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
-    StepHoldsScreenInput, step_holds_screen, step_holds_screen_json,
 };
 pub use builtin::{BUILTIN_PROFILE_COUNT, builtin_profiles};
 pub use calibration_copy::{
@@ -654,12 +647,13 @@ pub use recipe_rules::{
     step_end_json,
 };
 pub use recipe_run::{
-    ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority,
-    CaptureCheckpoint, CaptureRevision, ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS,
-    FlowClaim, FlowEnd, LiveBrewSummaryDraft, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease,
-    PendingShot, PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction,
-    RunActionKind, RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState,
-    SCREEN_LONG_STEP_S, SavedShot, end_reason,
+    APPROACH_LEAD, ARMED_SCREEN_HOLD_MS, AbortedGroundEffect, BREW_SAMPLE_MIN_INTERVAL, BrewCue,
+    BrewDebitBag, BrewDebitPlan, CaptureAuthority, CaptureCheckpoint, CaptureRevision,
+    ComponentDebitPlan, DETACH_WINDOW_MS, DONE_FADE_MS, FlowClaim, FlowEnd, LiveBrewSummaryDraft,
+    MAX_BREW_SAMPLES, MOVED_ON, OpenRunProjection, OwnedShot, OwnerRelease, PendingShot,
+    PendingSteam, PendingWater, RUN_TIMEOUT_MS, RecipeRun, ResumeFacts, RunAction, RunActionKind,
+    RunArm, RunClosed, RunEvent, RunNow, RunReading, RunScaleState, SCREEN_LONG_STEP_S,
+    START_ON_POUR_THRESHOLD_G, SavedShot, end_reason,
 };
 pub use recipe_save::{
     CapturedSession, RECENT_SESSIONS, SavePlan, SavePlanRow, SaveSource, TICK_WINDOW_MS,

@@ -40,8 +40,8 @@ export interface ReloadInputs {
 	readonly machineStateName: MachineState | null;
 	/** A shot is being pulled (`UiSnapshot.shotInProgress`). */
 	readonly shotInProgress: boolean;
-	/** A guided brew (pourover, AeroPress, …) is mid-session with a live timer. */
-	readonly guidedBrewLive: boolean;
+	/** A recipe run that a reload would interrupt (`RunHolds.reloadWaits`). */
+	readonly recipeLive: boolean;
 	/** A firmware update is being transferred or applied. */
 	readonly firmwareBusy: boolean;
 	/** A recipe change waits to be saved (the recipe writers' one fence). */
@@ -58,7 +58,7 @@ const PARKED_STATES: ReadonlySet<string> = new Set(['Idle', 'Sleep', 'GoingToSle
 
 /** True when applying an update now would interrupt nothing. */
 export function canReloadNow(inputs: ReloadInputs): boolean {
-	if (inputs.shotInProgress || inputs.guidedBrewLive || inputs.firmwareBusy || inputs.recipeUnsaved) return false;
+	if (inputs.shotInProgress || inputs.recipeLive || inputs.firmwareBusy || inputs.recipeUnsaved) return false;
 	// A link that is coming back is not "no machine": wait until it settles.
 	if (inputs.link === 'transient') return false;
 	if (inputs.link === 'down') return true;
@@ -86,7 +86,7 @@ export interface ReloadSnapshot {
  */
 export function reloadInputsOf(
 	snapshot: ReloadSnapshot | null | undefined,
-	guidedBrewPhase: string,
+	recipeLive: boolean,
 	firmwareRunning: boolean,
 	recipeUnsaved: boolean
 ): ReloadInputs {
@@ -94,8 +94,7 @@ export function reloadInputsOf(
 		link: reloadLinkOf(snapshot?.de1State),
 		machineStateName: snapshot?.machineStateName ?? null,
 		shotInProgress: snapshot?.shotInProgress ?? false,
-		guidedBrewLive:
-			guidedBrewPhase === 'armed' || guidedBrewPhase === 'running' || guidedBrewPhase === 'paused',
+		recipeLive,
 		firmwareBusy: firmwareRunning,
 		recipeUnsaved
 	};
