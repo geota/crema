@@ -104,6 +104,18 @@ that issue and in #965, #1015 and #1017.
   Start / stop shot would start a shot and cancel it. No scale is known to do
   this (#1446).
 
+## Dropped connections
+
+- **A scale that drops just after the shot's own tare** can leave that shot
+  without its stop at weight. Volume and time still end it (X82).
+- **A scale that drops as its timer is started** can show 0 or an old time for
+  that shot. Crema's own shot time is right (X82).
+- **A stop pressed before the drop** can rarely reach a shot started at the
+  machine meanwhile, when Crema can't tell the two apart (X82).
+- **A scale that restarts with coffee already in the cup** during the shot's
+  first tare can end the shot late. One that drops while the DE1 heats can be
+  tared on its first reading back, before it has settled again.
+
 ## Steam
 
 - **Steam pressed at the machine just after its time changed** can run with the
@@ -127,6 +139,9 @@ that issue and in #965, #1015 and #1017.
   4 s is used as it is, below the 5 s minimum (#1355).
 - **"Update from this" on a step changed from milk to a time after the run** can
   still offer that steam's length as its seconds (#1355).
+
+- **Steam that ends while the DE1 is disconnected** gets no automatic flush
+  (X82).
 
 ## Hot water
 

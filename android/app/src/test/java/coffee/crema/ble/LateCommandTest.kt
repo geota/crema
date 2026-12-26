@@ -9,6 +9,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
@@ -17,6 +18,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,6 +58,9 @@ class LateCommandTest {
         /** Writes fail and then complete it. */
         @Volatile var failing: CompletableDeferred<Unit>? = null
 
+        /** Writes are never answered. */
+        @Volatile var hung = false
+
         /** Writes complete [atTheRadio] and wait for it: a native call under way. */
         @Volatile var holding: CompletableDeferred<Unit>? = null
         @Volatile var atTheRadio = CompletableDeferred<Unit>()
@@ -66,12 +71,23 @@ class LateCommandTest {
         val state = MutableStateFlow(BleTransport.ConnState.CONNECTED)
 
         /** What the devices notify. */
+        /** The links priority was asked for on; each request then hangs. */
+        val priorities: MutableList<BleLink> = Collections.synchronizedList(mutableListOf())
+
+        override suspend fun requestConnectionPriority(device: BleTransport.DeviceHandle, high: Boolean) {
+            val asked = linkFor(device)
+            if (asked.ended) return
+            priorities += asked
+            asked.over.join()
+        }
+
         val notified = MutableSharedFlow<BleTransport.Notification>(extraBufferCapacity = 16)
 
         override fun currentLink(device: BleTransport.DeviceHandle): BleLink = link
 
         override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
             linkFor(device).whileUp(mayHaveArrived = true) {
+                if (hung) awaitCancellation()
                 holding?.let {
                     atTheRadio.complete(Unit)
                     // Android's own call can't be cut short.
@@ -119,8 +135,10 @@ class LateCommandTest {
     private val radio = FakeTransport()
     private val outputs: MutableList<String> = Collections.synchronizedList(mutableListOf())
 
+    private val lines: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
     private fun de1(test: suspend TestScope.(De1BleManager) -> Unit) {
-        val m = De1BleManager(radio, CremaBridge(), BleSessionRecorder(ContextWrapper(null)), onCoreOutput = { outputs += it }, onStatus = {})
+        val m = De1BleManager(radio, CremaBridge(), BleSessionRecorder(ContextWrapper(null)), onCoreOutput = { outputs += it }, onStatus = { lines += it })
         m.connect(Handle("DE1", "AA:BB:CC:DD:EE:10"))
         try {
             waitUntil("the DE1 is ready", 10_000) { m.state.value == De1BleManager.State.READY }
@@ -202,6 +220,38 @@ class LateCommandTest {
         lostBeforeTheRetry { assertTrue(assertFailsWith<LinkEndedException> { m.writeCommand(byteArrayOf(3, 10, 1)) }.mayHaveArrived) }
         m.writeCommand(byteArrayOf(3, 10, 1))
         assertEquals(1, radio.written.size)
+    }
+
+    @Test
+    fun `a third timeout in a row, which ends the link, may still have arrived`() = de1 { m ->
+        supervisorScope {
+            for (n in 1..3) {
+                radio.hung = true
+                val sent = async { m.writeCharacteristic(WriteTarget.De1ProfileHeader, ByteArray(5)) }
+                val e = assertFails { sent.await() }
+                if (n < 3) assertIs<De1WriteFailedException>(e) else assertTrue(assertIs<LinkEndedException>(e).mayHaveArrived)
+            }
+        }
+        assertEquals(1, radio.disconnects.get())
+    }
+
+    /** Android may take seconds to answer one, and holds the DE1 meanwhile. */
+    @Test
+    fun `a connection priority request gives way to a stop, and is only for the link it was asked on`() = de1 { m ->
+        val link = m.currentLink()
+        m.setConnectionPriority(high = true)
+        waitUntil("the request", 5_000) { radio.priorities.isNotEmpty() }
+        m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(2), urgent = true)
+        assertTrue(lines.any { "preempted: DE1 connection priority" in it }, "$lines")
+        assertEquals(listOf(listOf<Byte>(2)), radio.written)
+        assertEquals(listOf(link), radio.priorities)
+        repeat(200) {
+            val asked = m.currentLink()
+            m.setConnectionPriority(high = true)
+            radio.newLink()
+            assertTrue(radio.priorities.none { p -> p === m.currentLink() }, "asked of the next link")
+            radio.priorities.removeAll { p -> p === asked }
+        }
     }
 
     /** Three failures in a row close a link: commands of a lost one say

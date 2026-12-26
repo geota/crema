@@ -122,7 +122,7 @@ internal class FirmwareController(
                     // speed limit (~29,000 round trips), so this cuts it from
                     // Android's default ~30-50 ms to ~11-15 ms (Decenza keeps
                     // its DE1 link at HIGH). Back to BALANCED when it ends.
-                    scope.launch { ble.setConnectionPriority(high = active) }
+                    ble.setConnectionPriority(high = active)
                 },
                 transportLabel = {
                     "Android ${android.os.Build.VERSION.RELEASE} (${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}), " +

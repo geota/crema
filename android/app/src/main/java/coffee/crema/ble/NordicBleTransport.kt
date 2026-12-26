@@ -6,6 +6,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.VisibleForTesting
+import coffee.crema.diag.DiagLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -144,6 +145,9 @@ class NordicBleTransport(context: Context) : BleTransport {
     private enum class LinkEnd(val reported: BleTransport.ConnState) {
         /** It was up and went away. */
         LOST(BleTransport.ConnState.FAILED),
+
+        /** It is up, but the device changed its services. */
+        SERVICES_CHANGED(BleTransport.ConnState.FAILED),
 
         /** Its connect or its discovery failed. */
         SETUP_FAILED(BleTransport.ConnState.FAILED),
@@ -604,7 +608,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             launch {
                 val mine = link.services.await()
                 link.peripheral.services().first { (it as? RemoteServices.Discovered)?.services != mine }
-                retire(handle, link, LinkEnd.LOST)
+                retire(handle, link, LinkEnd.SERVICES_CHANGED)
             }
             // The state left by the last link is no news of this one.
             val before = link.peripheral.state.value as? ConnectionState.Disconnected
@@ -641,6 +645,8 @@ class NordicBleTransport(context: Context) : BleTransport {
             return record.closing
         }
         Log.i(TAG, "${handle.address}: link ${link.number} ended ($end); closing it")
+        // In the log a person can send: a device may do it again and again.
+        if (end == LinkEnd.SERVICES_CHANGED) DiagLog.add("bluetooth: ${shownName(handle)} changed its services while connected: reconnecting")
         link.mirror?.cancel()
         link.over.complete(end)
         close.start()
@@ -758,15 +764,17 @@ class NordicBleTransport(context: Context) : BleTransport {
         else -> null
     }
 
+    /** Its name for a log. A grinder's suffix may derive from its serial: its prefix. */
+    private fun shownName(handle: NordicDeviceHandle): String =
+        handle.name?.let { n -> coffee.crema.core.grinderShownName(n).takeIf { it != "grinder" } ?: n } ?: handle.address
+
     /**
      * Log every discovered GATT service and, under each, every characteristic
      * with its UUID and decoded properties (READ / WRITE / WRITE_NO_RESPONSE /
      * NOTIFY / INDICATE / …). Called once per connect, after discovery.
      */
     private fun logGatt(handle: NordicDeviceHandle, discovered: RemoteServices.Discovered) {
-        // A grinder's name suffix may derive from its serial: logged by its prefix.
-        val label = handle.name?.let { n -> coffee.crema.core.grinderShownName(n).takeIf { it != "grinder" } ?: n } ?: handle.address
-        Log.i(TAG, "GATT for $label (${handle.address}): ${discovered.services.size} service(s)")
+        Log.i(TAG, "GATT for ${shownName(handle)} (${handle.address}): ${discovered.services.size} service(s)")
         for (service in discovered.services) {
             Log.i(TAG, "  service ${service.uuid}")
             for (characteristic in service.characteristics) {
@@ -783,13 +791,13 @@ class NordicBleTransport(context: Context) : BleTransport {
     }
 
     override suspend fun requestConnectionPriority(device: BleTransport.DeviceHandle, high: Boolean) {
-        val peripheral = runCatching { linkFor(device) }.getOrNull()?.peripheral ?: return
+        val link = runCatching { linkFor(device) }.getOrNull() ?: return
         val priority = if (high) ConnectionPriority.HIGH else ConnectionPriority.BALANCED
         // Best-effort: the request can be refused (stack policy) or the
         // parameter-change event can simply never arrive (many stacks don't
         // report it) — neither should stall or fail the caller.
         runCatching {
-            withTimeout(5_000) { peripheral.requestConnectionPriority(priority) }
+            link.whileUp { withTimeout(5_000) { link.peripheral.requestConnectionPriority(priority) } }
         }.onSuccess {
             Log.i(TAG, "Connection priority $priority accepted for ${device.address}: $it")
         }.onFailure {
@@ -798,11 +806,11 @@ class NordicBleTransport(context: Context) : BleTransport {
     }
 
     override suspend fun requestLargeMtu(device: BleTransport.DeviceHandle): Int? {
-        val peripheral = runCatching { linkFor(device) }.getOrNull()?.peripheral ?: return null
+        val link = runCatching { linkFor(device) }.getOrNull() ?: return null
         // Nordic's public MTU call asks for the highest (517), like decaid.
         return runCatching {
-            withTimeout(5_000) { peripheral.requestHighestValueLength() }
-            peripheral.mtu.value
+            link.whileUp { withTimeout(5_000) { link.peripheral.requestHighestValueLength() } }
+            link.peripheral.mtu.value
         }.onSuccess {
             Log.i(TAG, "MTU for ${device.address}: $it")
         }.onFailure {
@@ -916,10 +924,15 @@ class NordicBleTransport(context: Context) : BleTransport {
                         ),
                     )
                 }
-                .onCompletion { close(it) }
+                .onCompletion { close(it.takeUnless { link.ended }) }
                 .launchIn(this@callbackFlow)
+            // It may still wait to turn notifications on: not on the next link.
+            val cut = link.over.invokeOnCompletion { job.cancel() }
 
-            awaitClose { job.cancel() }
+            awaitClose {
+                cut.dispose()
+                job.cancel()
+            }
         }.buffer(
             capacity = Channel.UNLIMITED,
             onBufferOverflow = BufferOverflow.SUSPEND,

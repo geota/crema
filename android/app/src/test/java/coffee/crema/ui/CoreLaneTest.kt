@@ -45,7 +45,7 @@ class CoreLaneTest {
 
     /** The DE1's link, as the BLE layer has it: [newDe1Link] ends it and brings up another. */
     private var de1Link = TestLink()
-    private val links = { OutputLinks(de1 = de1Link) }
+    private val links = { testLinks(de1Link) }
 
     /** Applied at once: on the links there are. */
     private fun CoreLane.applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, settle: CoreLane.PowerSettle? = null) =
@@ -71,6 +71,7 @@ class CoreLaneTest {
         acceptRequest: ((String) -> Boolean)? = null,
     ) = CoreLane(
         scope = this,
+        currentLinks = links,
         json = coreJson,
         log = { log += it },
         writeDe1 = { target, bytes, urgent, _, guard, _ ->
@@ -255,6 +256,7 @@ class CoreLaneTest {
         val reported = mutableListOf<Boolean?>()
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { _, _, _, _, guard, _ -> if (guard?.invoke() == false) false else false },
@@ -827,6 +829,7 @@ class CoreLaneTest {
         val written = mutableListOf<Byte>()
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { target, data, urgent, _, guard, _ ->
@@ -863,6 +866,7 @@ class CoreLaneTest {
         val bytes = mutableListOf<List<Byte>>()
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { target, data, urgent, _, _, _ -> de1 += target to urgent; bytes += data.toList(); wedged.await() },
@@ -905,6 +909,7 @@ class CoreLaneTest {
         var reads = 0
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { _, _, _, _, _, _ -> true },

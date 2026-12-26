@@ -29,6 +29,7 @@ class ScaleTimerSendsTest {
         bridge.connectScale(name, emptyList())
         val lane = CoreLane(
             scope = scope,
+            currentLinks = { testLinks() },
             json = Json { ignoreUnknownKeys = true },
             log = { log += it },
             writeDe1 = { _, _, _, _, _, _ -> false },

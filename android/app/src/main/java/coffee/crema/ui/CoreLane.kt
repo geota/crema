@@ -20,6 +20,15 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 
+/** The link each device had as the core made an output: its writes belong to
+ *  these, and end with them ([BleLink]). */
+internal class OutputLinks(
+    val de1: BleLink,
+    val scale: BleLink,
+    val doseScale: BleLink,
+    val grinder: BleLink,
+)
+
 /**
  * The core lane: the single-threaded home for applying every `CoreOutput` and
  * for the heavy FFI calls (review #28), plus the command path that carries an
@@ -38,19 +47,12 @@ import kotlinx.serialization.json.Json
  * any other thread changes it through [post], never directly (cohort review
  * 2026-10-25, Android P2-3).
  */
-/** The link each device had as the core made an output: its writes belong to
- *  these, and end with them ([BleLink]). */
-internal class OutputLinks(
-    val de1: BleLink = BleLink.Always,
-    val scale: BleLink = BleLink.Always,
-    val doseScale: BleLink = BleLink.Always,
-    val grinder: BleLink = BleLink.Always,
-)
-
 internal class CoreLane(
     private val scope: CoroutineScope,
     private val json: Json,
     private val log: (String) -> Unit,
+    /** The devices' links now. */
+    val currentLinks: () -> OutputLinks,
     /** One DE1 write ([coffee.crema.ble.De1BleManager.writeCharacteristic]):
      *  target, bytes, the urgent (stop) lane, the ack's upload id, the
      *  write's guard, and a setting write's place. */
@@ -90,8 +92,6 @@ internal class CoreLane(
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a Stop
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
-    /** The devices' links now. */
-    val currentLinks: () -> OutputLinks = ::OutputLinks,
     /** Tell the person, and the remotes or not, of a command that may not have
      *  reached its device ([LostCommand]). */
     private val tellLost: (text: String, toRemotes: Boolean) -> Unit = { _, _ -> },

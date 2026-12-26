@@ -88,7 +88,7 @@ internal class MachineSessionController(
     /** Presence's half of a state report, before the new state is shown. */
     private val onMachineState: (prev: MachineState?, state: MachineState, mode: Boolean) -> Unit,
     /** The DE1 link's connection priority: HIGH for the shot window. */
-    private val setLinkPriority: suspend (Boolean) -> Unit,
+    private val setLinkPriority: (Boolean) -> Unit,
     /** The library records a completed shot ([LibraryController.captureCompletedShot]). */
     private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?, UInt, UInt?, ShotStartClaim?) -> Unit,
     /** Keep a completed shot's replayable capture ([LibraryController.saveShotCapture], #645). */
@@ -331,7 +331,7 @@ internal class MachineSessionController(
             // Tighten the DE1 link for the shot window (steadier ShotSample
             // cadence + lower-latency SAW stop write); restored to BALANCED
             // on ShotCompleted. Best-effort — see De1BleManager.
-            scope.launch { setLinkPriority(true) }
+            setLinkPriority(true)
             appendLog("Shot started")
         }
         lane.on<Event.ShotPhaseChanged> { event ->
@@ -605,7 +605,7 @@ internal class MachineSessionController(
             }
             // Shot window over — release the HIGH-priority link hint
             // requested on ShotStarted.
-            scope.launch { setLinkPriority(false) }
+            setLinkPriority(false)
             captureCompletedShot(
                 c.duration.toLong(), c.final_weight, c.peak_pressure, c.peak_temp, now, shotId,
                 // Core-classified (review #40); null only on a version-skewed

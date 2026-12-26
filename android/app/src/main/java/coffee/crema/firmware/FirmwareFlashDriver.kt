@@ -147,7 +147,7 @@ internal val RUNNING_PHASES = setOf(
     FlashPhase.Verifying,
 )
 
-private data class Queued(val action: FlashAction, val gen: Int, val link: BleLink)
+private data class Queued(val action: FlashAction, val gen: Int, val flash: Int, val link: BleLink)
 
 class FirmwareFlashDriver(
     private val core: FlashCorePort,
@@ -164,6 +164,10 @@ class FirmwareFlashDriver(
     private val lock = Mutex()
     private val queue = ArrayDeque<Queued>()
     private var gen = 0
+
+    /** One per started flash. Unlike [gen], a failed write doesn't change it:
+     *  the verify's verdict may still come. */
+    private var flash = 0
     private var pumpJob: Job? = null
     private var tickJob: Job? = null
     private val tickPending = AtomicBoolean(false)
@@ -182,7 +186,7 @@ class FirmwareFlashDriver(
 
     /** Start flashing [image]; returns the core's refusal, or null once under way. */
     suspend fun start(image: ByteArray, conditions: FlashShellConditions): FlashStartError? {
-        val step = lock.withLock { core.start(image, conditions, clock()) }
+        val step = lock.withLock { core.start(image, conditions, clock()).also { if (it.error == null) flash++ } }
         step.error?.let {
             lock.withLock { apply(step, force = true) }
             return it
@@ -349,7 +353,7 @@ class FirmwareFlashDriver(
         }
         if (step.actions.isNotEmpty()) {
             val link = io.link()
-            step.actions.forEach { queue.addLast(Queued(it, gen, link)) }
+            step.actions.forEach { queue.addLast(Queued(it, gen, flash, link)) }
             if (pumpJob?.isActive != true) pumpJob = scope.launch { pump() }
         }
     }
@@ -421,7 +425,7 @@ class FirmwareFlashDriver(
             FlashAction.SubscribeFwMap -> runCatching {
                 // Best effort: the poll covers a failed subscribe (decaid).
                 io.subscribeFwMap { frame ->
-                    scope.launch { lock.withLock { if (!item.link.lost) apply(core.onFwMap(frame, clock())) } }
+                    scope.launch { lock.withLock { if (item.flash == flash && !item.link.lost) apply(core.onFwMap(frame, clock())) } }
                 }
             }.onFailure { if (it is CancellationException) throw it else onLog("Firmware: A009 subscribe failed: ${it.message}") }
             FlashAction.ReadFwMap -> {

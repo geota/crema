@@ -1,5 +1,6 @@
 package coffee.crema.faults
 
+import coffee.crema.ui.testLinks
 import android.content.ContextWrapper
 import coffee.crema.ble.BleSessionRecorder
 import coffee.crema.ble.BleTransport
@@ -80,6 +81,7 @@ class DebugFaultsTest {
 
     private fun TestScope.lane() = CoreLane(
         scope = this,
+        currentLinks = { testLinks() },
         json = coreJson,
         log = { log += it },
         writeDe1 = { target, _, urgent, _, _, _ -> de1 += target to urgent; true },

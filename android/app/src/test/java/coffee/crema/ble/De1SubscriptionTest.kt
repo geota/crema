@@ -1,5 +1,6 @@
 package coffee.crema.ble
 
+import coffee.crema.ui.testLinks
 import android.content.ContextWrapper
 import coffee.crema.core.Command
 import coffee.crema.core.CommandWriteCharacteristicInner
@@ -273,6 +274,7 @@ class De1SubscriptionTest {
             val reported = kotlinx.coroutines.channels.Channel<Boolean?>(kotlinx.coroutines.channels.Channel.UNLIMITED)
             val lane = CoreLane(
                 scope = scope,
+                currentLinks = { testLinks() },
                 json = coreJson,
                 log = {},
                 writeDe1 = { target, bytes, urgent, ack, guard, place ->

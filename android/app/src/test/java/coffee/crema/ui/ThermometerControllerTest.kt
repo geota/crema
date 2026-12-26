@@ -56,6 +56,7 @@ class ThermometerControllerTest {
     private fun controller(transport: FakeThermometer = fake, recorder: BleSessionRecorder? = null): ThermometerController {
         lane = CoreLane(
             scope = scope,
+            currentLinks = { testLinks() },
             json = Json { ignoreUnknownKeys = true },
             log = { log += it },
             writeDe1 = { _, _, _, _, _, _ -> false },

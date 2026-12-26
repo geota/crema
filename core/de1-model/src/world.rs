@@ -517,6 +517,11 @@ pub struct World {
     split_since_state: bool,
     /// The stop the core owes, by its writes: when the last `Stop` went out.
     owed_last: Option<u64>,
+    /// The person's tap began the owed episode.
+    owed_by_tap: bool,
+    /// The person tapped Stop on a link that's back before the flow running
+    /// was known: it's for that one.
+    tap_for_current: bool,
     /// `Stop`s in this owed episode.
     stops_in_episode: u32,
     /// Samples the core heard at flow since the last `Stop`.
@@ -901,6 +906,8 @@ impl World {
             heard_sub: None,
             split_since_state: false,
             owed_last: None,
+            owed_by_tap: false,
+            tap_for_current: false,
             stops_in_episode: 0,
             flow_samples_since_stop: 0,
             alerts: 0,
@@ -1949,6 +1956,8 @@ impl World {
             }
             Op::AppStart { yield_g } => self.app_start(yield_g),
             Op::UserStop => {
+                self.tap_for_current |= !self.link.down(self.now)
+                    && (self.return_check.is_some() || !self.state_heard_on_link);
                 let out = self.core.request_machine_state(MachineState::Idle);
                 self.ingest(out, Who::StopTap);
             }
@@ -2554,6 +2563,7 @@ impl World {
             self.start_from = None;
         }
         self.track_session(bytes[1]);
+        self.tap_for_current &= self.return_check.is_some();
         let out = self
             .core
             .on_notification(Source::De1State, &bytes, self.now);
@@ -2588,7 +2598,11 @@ impl World {
         if mode == self.open_mode {
             // A pre-flow state on return is a new pour, seen from its start,
             // and so is one after an espresso flowed, on any report.
-            let replaced = (first && mode.is_some() && pre_flow)
+            // Except one that owes a stop which may be for what heats now
+            // (X82): it never flowed, or it's steam the person stopped.
+            let owes = self.owed_last.is_some()
+                && (!self.flowed || (mode == Some(ActiveMode::Steam) && self.owed_by_tap));
+            let replaced = (first && mode.is_some() && pre_flow && !owes)
                 || (mode == Some(ActiveMode::Espresso) && self.flowed && pre_flow);
             self.flowed = (self.flowed || !pre_flow) && !replaced;
             if self.flowed && mode == Some(ActiveMode::Espresso) {
@@ -2609,7 +2623,7 @@ impl World {
                 self.replacing = true;
                 self.unknown_flow = false;
                 self.unseen = false;
-                self.owed_last = None;
+                self.forget_old_stop();
                 self.stops_in_episode = 0;
                 self.stopped_this_flow = false;
                 self.alerts = 0;
@@ -2922,11 +2936,13 @@ impl World {
                     self.flow_samples_since_stop += 1;
                 }
                 if let Some((before, at, outage)) = self.return_check.take() {
+                    let tap = std::mem::take(&mut self.tap_for_current);
                     if self.now.saturating_sub(at) >= 1_000 {
                         // Too late to settle it: the core's rule too.
                         self.outage_unsure();
                     } else if before.is_some_and(|b| self.de1.frame < b) {
-                        // A new shot, begun during the outage: it owes nothing.
+                        // A new shot, begun during the outage: it owes only
+                        // a tap that was for it.
                         // A mirror follows the hub, which saw it begin. The old
                         // shot's frame memory ends with it, and so does a target
                         // it held from a profile switch: the new shot runs the
@@ -2936,7 +2952,8 @@ impl World {
                         self.held_target = None;
                         self.split_since_state = true;
                         self.unseen = !self.read_only;
-                        self.owed_last = None;
+                        self.tap_for_current = tap;
+                        self.forget_old_stop();
                         self.stops_in_episode = 0;
                         self.stopped_this_flow = false;
                         self.alerts = 0;
@@ -3088,6 +3105,7 @@ impl World {
             .is_some_and(|(_, at, _)| self.now.saturating_sub(at) >= 1_000)
         {
             self.return_check = None;
+            self.tap_for_current = false;
             self.outage_unsure();
         }
         self.check_session();
@@ -3550,6 +3568,12 @@ impl World {
         }
     }
 
+    /// A new flow owes nothing of the old one's, only a tap meant for it.
+    fn forget_old_stop(&mut self) {
+        self.owed_last = std::mem::take(&mut self.tap_for_current).then_some(self.now);
+        self.owed_by_tap = self.owed_last.is_some();
+    }
+
     /// No sample settled a return, or the outage was too long to tell: with
     /// nothing owed, the core refuses the scale for the rest of the shot.
     fn outage_unsure(&mut self) {
@@ -3582,6 +3606,9 @@ impl World {
         }
         let ended = ActiveMode::of(self.de1.state) != self.open_mode
             || sub.is_some_and(de1_domain::session::is_wind_down);
+        if sub.is_some_and(de1_domain::session::is_wind_down) {
+            self.tap_for_current = false;
+        }
         if ended {
             self.owed_last = None;
             self.stops_in_episode = 0;
@@ -3615,6 +3642,9 @@ impl World {
             );
         }
         if !winding && mode.is_some() {
+            if self.owed_last.is_none() {
+                self.owed_by_tap = who == Who::StopTap;
+            }
             self.owed_last = Some(self.now);
             self.stops_in_episode += 1;
         }
@@ -4171,6 +4201,7 @@ impl World {
                 // outage check holds the first write (`DESIGN.md` §3.3): an
                 // unsure return then keeps the stop rather than refusing weight.
                 if !self.read_only && self.owed_last.is_none() {
+                    self.owed_by_tap = false;
                     self.owed_last = Some(self.now);
                 }
                 // Espresso's target; what's in the cup since the last tare a

@@ -1,5 +1,6 @@
 package coffee.crema.ble
 
+import coffee.crema.ui.testLinks
 import kotlinx.coroutines.async
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
@@ -43,6 +44,7 @@ class GrinderBleManagerTest {
         lateinit var manager: GrinderBleManager
         val lane = CoreLane(
             scope = scope,
+            currentLinks = { testLinks() },
             json = json,
             log = {},
             writeDe1 = { _, _, _, _, _, _ -> false },
