@@ -204,6 +204,12 @@ export interface Settings {
 	 */
 	flowEstimateStop: boolean;
 	/**
+	 * "Hot water after the shot" (#864), opt-in. Shared
+	 * (`CommonSettings.waterAfterShot`, unset when off). The core decides
+	 * whether this DE1 may have it. Pushed via `setWaterFollow`.
+	 */
+	waterAfterShot: boolean;
+	/**
 	 * Opt-in: refuse to start a shot when stop-at-weight would arm (a
 	 * weight target resolves) but no scale is connected — the de1app
 	 * `start_espresso_only_if_scale_connected` / reaprime `blockOnNoScale`
@@ -485,6 +491,7 @@ const COMMON_KEYS = [
 	'stopOnWeight',
 	'volumeStopWithScale',
 	'flowEstimateStop',
+	'waterAfterShot',
 	'requireScale',
 	'maxShotDurationS',
 	'idleSleepMin',
@@ -604,6 +611,7 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		volumeStopWithScale: s.volumeStopWithScale,
 		// Unset when off, like a setting never chosen.
 		flowEstimateStop: s.flowEstimateStop ? true : undefined,
+		waterAfterShot: s.waterAfterShot ? true : undefined,
 		requireScale: s.requireScale,
 		steamEco: s.steamEcoMode,
 		steamTwoTap: s.steamTwoTapStop,
@@ -744,6 +752,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		stopOnWeight: c.stopOnWeight,
 		volumeStopWithScale: c.volumeStopWithScale,
 		flowEstimateStop: c.flowEstimateStop === true,
+		waterAfterShot: c.waterAfterShot === true,
 		steamEcoMode: c.steamEco,
 		requireScale: c.requireScale,
 		steamTwoTapStop: c.steamTwoTap,

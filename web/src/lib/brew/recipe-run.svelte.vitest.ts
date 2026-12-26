@@ -125,6 +125,17 @@ test('the run clock and the step clock move together, even on a view newer than 
 	expect(runClockAt({ ...run, running: false }, 60_000)).toBe(1_600);
 });
 
+test('the wait for the water after a shot counts down in whole seconds (#864)', async () => {
+	const { waterCountdown } = await import('./recipe-run.svelte');
+	expect(waterCountdown(14_000, 10_000)).toBe('Water in 4 s');
+	expect(waterCountdown(14_000, 10_001)).toBe('Water in 4 s');
+	expect(waterCountdown(14_000, 13_999)).toBe('Water in 1 s');
+	expect(waterCountdown(14_000, 14_000)).toBe('Starting the water');
+	expect(waterCountdown(undefined, 14_000)).toBe('Starting the water');
+	// A clock far from the hub's never reads as a long wait.
+	expect(waterCountdown(900_000, 0)).toBe('Water in 8 s');
+});
+
 test('the main button follows Android: a machine step\'s Start, and who may take it (§3.7)', async () => {
 	const { runFoot, machineStartRefusal } = await import('./recipe-run.svelte');
 	const step = (id: string, group: StepGroup, status: StepStatus) => ({ id, group, status }) as unknown as StepView;
@@ -137,6 +148,13 @@ test('the main button follows Android: a machine step\'s Start, and who may take
 	expect(runFoot(view(RunPhase.Armed, [pour, shot]))).toBe('start');
 	expect(runFoot(view(RunPhase.Running, [pour, shot], 's_shot'))).toBe('startMachine');
 	expect(runFoot(view(RunPhase.Running, [pour, shot], 's_pour'))).toBe('end');
+
+	// Between the shot and its water (#864) the button is Stop, and only then.
+	const water = (kind: string, phase = RunPhase.Running) => ({ ...view(phase, [shot, pour], 's_shot'), waterFollow: { kind, stepId: 's_water' } }) as RecipeRunView;
+	expect(runFoot(water('countdown'))).toBe('stop');
+	expect(runFoot(water('waiting'))).toBe('startMachine');
+	expect(runFoot(water('follows'))).toBe('startMachine');
+	expect(runFoot(water('countdown', RunPhase.Armed))).toBe('startMachine');
 
 	expect(machineStartRefusal(view(RunPhase.Running, [pour, shot], 's_shot'), 's_shot', true)).toBeNull();
 	expect(machineStartRefusal(view(RunPhase.Armed, [shot]), undefined, true)).toBeNull();

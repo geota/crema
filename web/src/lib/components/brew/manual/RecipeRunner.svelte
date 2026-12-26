@@ -43,9 +43,9 @@
 	import HouseIcon from 'phosphor-svelte/lib/HouseIcon';
 	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
-	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
+	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, WaterFollowKind, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
-	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { previewSteps, recipeWeighsOn, waterCountdown, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
@@ -221,6 +221,10 @@
 	const rows = $derived(stepRows(view));
 	const currentIndex = $derived(currentRow(view));
 
+	/** The hot water after the shot (#864): its countdown, or why it waits. */
+	const water = $derived(run.live ? (view?.waterFollow ?? null) : null);
+	const waterCounts = $derived(water?.kind === WaterFollowKind.Countdown);
+
 	/** The current step's actions, as the core allows them. */
 	const stepActions = $derived.by(() => {
 		const a = current?.actions;
@@ -229,6 +233,8 @@
 		// While the machine pours, steams or pulls, the core takes no Pause or
 		// Skip: they wait for the flow (#1057).
 		const flowing = recipeFlowRunning();
+		// In the countdown the choice is Skip, or the big Stop.
+		if (waterCounts) return a.skip ? [{ kind: RunActionKind.Skip, label: 'Skip', waits: flowing }] : [];
 		return [
 			run.phase === RunPhase.Running && !steamDetail && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
 			run.phase === RunPhase.Paused && { kind: RunActionKind.Resume, label: 'Resume' },
@@ -332,6 +338,7 @@
 						{/each}
 					</ol>
 				{/if}
+				{#if ready?.waterFollow?.body}<p class="rr-note" data-testid="recipe-water-ready">{ready.waterFollow.body}</p>{/if}
 			</section>
 		{/if}
 		{#if run.stopped}
@@ -380,7 +387,16 @@
 								<span><b>{scaleNote.title}</b>{#if scaleNote.body}{' '}{scaleNote.body}{/if}</span>
 							</p>
 						{/if}
-						{#if steamDetail && steam?.run}
+						{#if water?.kind === WaterFollowKind.Waiting}
+							<p class="rr-scale-note" data-testid="recipe-water-waits">
+								<WarningIcon aria-hidden="true" />
+								<span><b>{water.title}</b>{' '}{water.body}</span>
+							</p>
+						{/if}
+						{#if water && waterCounts}
+							<div class="rr-clock" data-testid="recipe-water-countdown">{waterCountdown(water.endsAtMs, run.now)}</div>
+							{#if water.body}<p class="rr-body">{water.body}</p>{/if}
+						{:else if steamDetail && steam?.run}
 							{@render steaming()}
 						{:else if steamCard && steam}
 							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (askedG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
@@ -389,7 +405,7 @@
 						{:else if current.primary && !blind}
 							<div class="rr-clock">{current.primary}</div>
 						{/if}
-						{#if current.progress != null && (!blind || stepCountsDown)}
+						{#if current.progress != null && !waterCounts && (!blind || stepCountsDown)}
 							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
 								<span style="width:{Math.min(100, Math.max(0, current.progress * 100))}%"></span>
 							</div>

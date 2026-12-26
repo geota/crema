@@ -993,6 +993,14 @@ export interface CremaCore {
 	 */
 	setFlowEstimateStop(enabled: boolean): Promise<void>;
 	/**
+	 * "Hot water after the shot" (#864): a recipe's hot water right after its
+	 * shot starts by itself. Default off. The core decides which machines and
+	 * builds may have it.
+	 */
+	setWaterFollow(on: boolean): Promise<void>;
+	/** The setting's row for the DE1 connected now, a JSON `WaterFollowSetting`. */
+	waterFollowSettingJson(): string;
+	/**
 	 * The learned SAW drip model as a JSON blob — persisted by the shell
 	 * (localStorage) and re-seeded at startup via {@link loadSawModelJson}.
 	 */
@@ -2003,6 +2011,10 @@ async function createCore(): Promise<CremaCore> {
 		async setFlowEstimateStop(enabled) {
 			bridge.set_flow_estimate_stop(enabled);
 		},
+		async setWaterFollow(on) {
+			bridge.set_water_follow(on);
+		},
+		waterFollowSettingJson: () => bridge.water_follow_setting_json(),
 		async sawModelJson() {
 			return bridge.saw_model_json();
 		},

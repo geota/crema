@@ -9,7 +9,7 @@
  * (`startMachine`, R9 §3.7, #808), Back, Redo and Mark done to the runner's,
  * everything else as a hand input.
  */
-import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, type DoneCard, type RecipeEditorView, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
+import { ClockCounts, DeviceRole, RunActionKind, RunPhase, StepGroup, StepKindName, StepStatus, WaterFollowKind, type DoneCard, type RecipeEditorView, type RecipeRunView, type StepView } from '#lib/core/crema-core.js';
 import { untrack } from 'svelte';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import type { CremaApp } from '#lib/state/app.svelte.js';
@@ -58,8 +58,24 @@ const startsMachine = (step: StepView | undefined): boolean => step?.group === S
  * shot begun at the group head): Brew's own is hidden wherever this shows.
  */
 export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
+	// Between the shot and its water (#864) nothing flows, and the button is Stop.
+	if (flow === null && waterCountingDown(view)) return 'stop';
 	if (flow === 'end') return runLive(view) ? 'end' : restFoot(view, recipeId);
 	return flow ?? restFoot(view, recipeId);
+}
+
+/** The hot water after the shot is about to start by itself, or was asked for (#864). */
+export function waterCountingDown(view: RecipeRunView | null | undefined): boolean {
+	return runLive(view) && view?.waterFollow?.kind === WaterFollowKind.Countdown;
+}
+
+/** A longer wait than this isn't a countdown: a clock that differs from the hub's. */
+const WATER_WAIT_MAX_MS = 8000;
+
+/** "Water in 4 s" at `now`; past its time the DE1 is about to start it. */
+export function waterCountdown(endsAtMs: number | undefined, now: number): string {
+	const left = endsAtMs === undefined ? 0 : Math.min(endsAtMs - now, WATER_WAIT_MAX_MS);
+	return left > 0 ? `Water in ${Math.ceil(left / 1000)} s` : 'Starting the water';
 }
 
 /** {@link runFoot} with no flow to stop. */

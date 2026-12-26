@@ -3,7 +3,7 @@
  * numbers and outcome. The step page and the Shot step's page (#856) show
  * the same list.
  */
-import { StepStatus, type RecipeRunView } from '#lib/core/crema-core.js';
+import { StepStatus, WaterFollowKind, type RecipeRunView } from '#lib/core/crema-core.js';
 import { stepMilkLine } from '#lib/steam/copy.js';
 import { jugName } from '#lib/steam/jug.js';
 import type { StepRow } from './ManualSteps.svelte';
@@ -17,16 +17,18 @@ const STATUS_LABEL: Partial<Record<StepStatus, string>> = {
 };
 
 /** The steps to list: a run's, or a recipe's own with none current. */
-export type StepList = Pick<RecipeRunView, 'steps' | 'current'>;
+export type StepList = Pick<RecipeRunView, 'steps' | 'current' | 'waterFollow'>;
 
 export function stepRows(view: StepList | null | undefined): StepRow[] {
+	// The water that comes by itself after this shot (#864).
+	const follows = view?.waterFollow?.kind === WaterFollowKind.Follows ? view.waterFollow.stepId : null;
 	return (view?.steps ?? []).map((s) => ({
 		label: s.label,
 		spec: s.primary ?? '',
 		// The core leaves a Steam step's milk and jug to the shell's words.
 		note: s.detail?.type === 'steam' ? stepMilkLine(s.detail.content, jugName(s.detail.content.vesselId)) : (s.secondary ?? null),
 		tap: s.ends.holdsForTap,
-		status: STATUS_LABEL[s.status] ?? null
+		status: STATUS_LABEL[s.status] ?? (s.id === follows ? 'Follows' : null)
 	}));
 }
 
