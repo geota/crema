@@ -10214,11 +10214,6 @@ export interface RecipeRunView {
 	 */
 	brew?: ResolvedBrew;
 	/**
-	 * Before it starts, what this cup's own dose does to the hand brew
-	 * ([`recipe_brew_note`]).
-	 */
-	brewNote?: string;
-	/**
 	 * This cup's dose for the hand brew, and what can be done to it (#1215).
 	 * `None` for a recipe without one.
 	 */

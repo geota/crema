@@ -348,16 +348,18 @@ fn the_ready_view_has_the_weighed_dose_before_any_run() {
     };
     let view = ready(&core);
     assert_eq!(view.run_id, None);
-    assert_eq!((view.brew.unwrap().dose_g, view.brew_note), (15.0, None));
+    assert_eq!(view.brew.unwrap().dose_g, 15.0);
     weigh(&mut core, 16.5, 1_000);
     let view = ready(&core);
     assert_eq!(view.brew.unwrap().water_g, 264.0);
-    assert!(view.brew_note.unwrap().starts_with("Coffee 16.5 g weighed"));
-    // The same words once armed, and none while it runs.
+    let line = view.brew_dose.unwrap().line;
+    assert!(line.as_deref().unwrap().contains("264 g"), "{line:?}");
+    // The same words once armed, and no stepper to say them while it runs.
     arm(&mut core, v60("ratio"), 2_000);
-    assert!(core.recipe_run_view().unwrap().brew_note.is_some());
+    let armed = |core: &CremaCore| core.recipe_run_view().unwrap().brew_dose.unwrap();
+    assert_eq!(armed(&core).line, line);
     act(&mut core, RunActionKind::Start, 3_000);
-    assert_eq!(core.recipe_run_view().unwrap().brew_note, None);
+    assert!(!armed(&core).open);
 }
 
 // ── More than 30 g (#1216) ──────────────────────────────────────────────

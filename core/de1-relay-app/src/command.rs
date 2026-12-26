@@ -606,7 +606,9 @@ fn parse_refusal(method: &str, args: &str) -> String {
             "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>"
                 .to_owned()
         }
-        QUICK_SAVE => "quickSave takes nothing, profile, copy:<name>, recipe:<name> or new:<name>".to_owned(),
+        QUICK_SAVE => {
+            "quickSave takes nothing, profile, copy:<name>, recipe:<name> or new:<name>".to_owned()
+        }
         _ if METHODS.contains(&method) => format!("{method} takes no arguments"),
         _ => format!("unknown relayed control: {}", jvm::take_utf16(method, 32)),
     }
