@@ -572,7 +572,7 @@ mod tests {
         let mut core = ready_core();
         let recipe = de1_domain::brew_builtin::builtin_brew_recipes()[0].clone();
         let json = serde_json::to_string(&recipe).unwrap();
-        core.brew_session_arm(&json, false);
+        core.arm_hand_brew(&json);
         assert!(core.idle_sleep_busy());
         for m in 1..200 {
             assert_eq!(sleep_writes(&tick(&mut core, T0 + m * MIN)), 0);

@@ -6807,9 +6807,9 @@ impl CremaBridge {
     }
 
     /// Resume the session blob at startup, before connect (recipes-unified
-    /// §3.14, session-holder §7.2): the cup, and a run that isn't
-    /// attributed, rebased on `now_wall_ms`. The old cup-only blob is
-    /// accepted too. It sends nothing to the machine. Returns a
+    /// §3.14, session-holder §7.2): the cup. The old cup-only blob is
+    /// accepted too, and a run in the blob is left out: runs resume from the
+    /// history checkpoint. It sends nothing to the machine. Returns a
     /// `CoreOutput` JSON. See `CremaCore::session_resume`.
     ///
     /// # Errors
@@ -9296,17 +9296,6 @@ mod history_oracle;
 // The SQLite history store (#310 C3; see history.rs). Declared after the
 // oracle for the same reason.
 mod history;
-
-/// Whether a live guided brew holds the screen awake on a step (#636): a
-/// `StepHoldsScreenInput` JSON (`{"durationS": 900}`) in, a JSON boolean
-/// out. See [`de1_domain::step_holds_screen`].
-///
-/// # Errors
-/// On malformed input.
-#[uniffi::export]
-pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> {
-    de1_domain::step_holds_screen_json(&input_json).map_err(crema_err)
-}
 
 /// [`de1_domain::confirm_gate`], the confirm table (#602).
 ///

@@ -336,8 +336,8 @@ impl CremaCore {
     /// `recipe_overlay` (recipes-unified §3.6): the attributed run, whose
     /// pending Water and Steam steps' values stand in for the user's in the
     /// packet until a flow counted for them (or Skip, End, parking) moves
-    /// the run on (see the module docs). A run that doesn't count flows (the
-    /// legacy guided-brew facade) has none.
+    /// the run on (see the module docs). A run that doesn't count flows has
+    /// none.
     fn recipe_overlay(&self) -> Option<&RecipeRun> {
         if !self.user_session.recipe_attribution {
             return None;

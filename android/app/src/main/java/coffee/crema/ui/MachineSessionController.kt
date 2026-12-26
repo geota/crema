@@ -755,7 +755,11 @@ internal class MachineSessionController(
             updateUi { it.copy(shotStarting = false) }
             val end = event.content.end
             appendLog("Shot start ended: ${end::class.simpleName}")
-            event.content.message?.let(notify)
+            event.content.message?.let {
+                notify(it)
+                // Lost with the DE1's link; a remote may have asked for it.
+                if (end is coffee.crema.core.StartEnd.Cancelled) tellRemotes(it)
+            }
         }
         lane.on<Event.StartNotice> { event ->
             // No scale for a shot that stops on weight: non-blocking — the
@@ -783,6 +787,7 @@ internal class MachineSessionController(
             val text = machineRequestDropText(event.content.state, event.content.reason)
             appendLog(text)
             notify(text)
+            if (event.content.reason is coffee.crema.core.MachineRequestDrop.LinkLost) tellRemotes(text)
         }
         lane.on<Event.MachineRequestRefused> { event ->
             flowNotStarting()
@@ -1496,7 +1501,20 @@ internal class MachineSessionController(
         }
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
-        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), writeMachineState(state) ?: return null) }
+        val raw = writeMachineState(state, asked = when (state) {
+            MachineRequest.STEAM -> "Steam"
+            MachineRequest.HOT_WATER -> "Hot water"
+            MachineRequest.FLUSH -> "the flush"
+            MachineRequest.DESCALE -> "the descale"
+            MachineRequest.CLEAN -> "the cleaning"
+            MachineRequest.SKIP_TO_NEXT -> "the skip"
+            MachineRequest.STEAM_RINSE -> "the steam rinse"
+            MachineRequest.AIR_PURGE -> "the purge"
+            MachineRequest.SLEEP -> "Sleep"
+            // The lane tells of a stop itself.
+            else -> null
+        }?.let(::Asked)) ?: return null
+        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), raw) }
             .getOrNull()?.events?.firstNotNullOfOrNull { it as? Event.MachineRequestRefused }?.content
         return refused?.let { machineRequestRefusalText(it.state, it.reason) }
     }
@@ -1520,12 +1538,12 @@ internal class MachineSessionController(
      *  Never relayed: an automated write on a mirror is not a user's intent,
      *  and the primary would run it as one (a relayed Flush cancels its
      *  pending start). A mirror's read-only core drops the write. */
-    private fun writeMachineState(state: MachineRequest): String? {
+    private fun writeMachineState(state: MachineRequest, asked: Asked? = null): String? {
         val raw = runCatching { bridge.requestMachineState(state) }.getOrElse {
             appendLog("requestMachineState failed: ${it.message}")
             return null
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = asked)
         return raw
     }
 

@@ -196,8 +196,7 @@ fn session_capture(
     })
 }
 
-// Return runner cues/samples and the ordinary core output, not another
-// runner or legacy BrewSessionCompleted (which would log a second row).
+// The runner's cues and samples, for the shell's sound, flash and chart.
 fn hand_events(events: &[RunEvent]) -> Vec<Value> {
     events
         .iter()
@@ -604,7 +603,7 @@ impl CremaCore {
     pub fn recipe_run_view_json(&self) -> Result<String, String> {
         encode(&self.recipe_run_view())
     }
-    /// Whether the local runner owns recipe capture; legacy shells stay off.
+    /// Whether the local runner owns recipe capture.
     pub fn recipe_attributed_active(&self) -> bool {
         self.user_session.recipe_attribution && !self.read_only
     }
