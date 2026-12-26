@@ -124,6 +124,9 @@ pub(crate) struct IdlePending {
 pub(crate) struct LinkSession {
     pub(crate) generation: u32,
     pub(crate) settled: bool,
+    /// Anything came from the DE1 on this link: it's back, though what the
+    /// machine does may not be known yet.
+    pub(crate) heard: bool,
     /// A `StateInfo` arrived on this generation's link: the core's last state
     /// is this connection's, not one from before the drop. "Link up" means
     /// this; it comes before the on-ready sweep.
