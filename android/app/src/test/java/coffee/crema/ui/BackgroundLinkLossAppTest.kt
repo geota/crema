@@ -228,6 +228,9 @@ class BackgroundLinkLossAppTest {
             manager.javaClass.getDeclaredField("scope").apply { isAccessible = true }
                 .run { set(manager, CoroutineScope((get(manager) as CoroutineScope).coroutineContext + dispatcher)) }
         }
+        // The load reads on real threads and ends in the connect: on a slow
+        // machine the test's clock ran out before it.
+        VmHarness.awaitStartupLoaded(vm)
     }
 
     /** Off until the direct tries have run out, then on: the background
