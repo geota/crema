@@ -5970,6 +5970,13 @@ impl CremaBridge {
         self.core().disconnect_scale();
     }
 
+    /// The cup scale's link dropped and the shell will connect it anew: no
+    /// water follows the shot (#864). Returns a `CoreOutput` JSON. See
+    /// `CremaCore::scale_link_lost_for_water`.
+    pub fn scale_link_lost_for_water(&self) -> String {
+        self.emit(self.core().scale_link_lost_for_water())
+    }
+
     /// Identify and connect a grinder from its BLE `advertised_name` and
     /// discovered GATT `service_uuids`. Returns its model id, or `None` if
     /// nothing matched. A second connect replaces the first. See

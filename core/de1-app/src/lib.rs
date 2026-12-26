@@ -2136,8 +2136,20 @@ impl CremaCore {
     /// [`disconnect_scale`](Self::disconnect_scale) instead, which does the
     /// same.
     pub fn scale_link_lost(&mut self) {
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
         self.retire_scale_checks();
         self.scale.link_lost();
+    }
+
+    /// The cup scale's link dropped, for a shell that connects the scale anew
+    /// ([`connect_scale`](Self::connect_scale)) once it is back (Android): it
+    /// ends the water after a shot (#864) at once, however soon that is.
+    /// Nothing else changes until then.
+    pub fn scale_link_lost_for_water(&mut self) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
+        self.tell_water_follow(&mut out);
+        out
     }
 
     /// The shell can write to the cup scale again after

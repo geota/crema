@@ -207,10 +207,10 @@ export interface ScaleManagerOptions {
  */
 export class ScaleManager {
 	private device: BleDevice | null = null;
-	/** Readings and presses given to the core and not handled by it yet. */
+	/** Readings, presses and a lost link given to the core and not handled by it yet. */
 	private inputsWaiting = 0;
 
-	/** A reading or a button press has arrived and the core hasn't handled it
+	/** A reading, a button press or the link's loss has arrived and the core hasn't handled it
 	 * yet: it may be the cup coming off. The water after a shot asks as its
 	 * write leaves the queue (#864). */
 	get inputBehind(): boolean {
@@ -463,7 +463,13 @@ export class ScaleManager {
 		device.onStateChanged((state) => {
 			if (!current() || state !== 'reconnecting' || failInitialLink()) return;
 			// In line with the readings: after the lost link's, before the next's.
-			void this.#slot.linkLost(this.core).catch(() => undefined);
+			// Until the core has read it, it counts as input the water after a
+			// shot waits for (#864).
+			this.inputsWaiting += 1;
+			void this.#slot
+				.linkLost(this.core)
+				.catch(() => undefined)
+				.finally(() => (this.inputsWaiting -= 1));
 		});
 		// A terminal disconnect (user-initiated; auto-reconnect never gives up).
 		device.onDisconnected(() => {

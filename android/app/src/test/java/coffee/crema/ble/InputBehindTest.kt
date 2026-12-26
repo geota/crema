@@ -39,6 +39,10 @@ class InputBehindTest {
             streams.getValue(c).trySend(BleTransport.Notification(c, data, 1))
         }
 
+        val link = TestLink()
+        override fun currentLink(device: BleTransport.DeviceHandle): BleLink = link
+        fun drop() { state.value = BleTransport.ConnState.FAILED }
+
         /** Delivered, and dropped with its stream's buffer. */
         fun lose(c: UUID) { count(c).incrementAndGet() }
 
@@ -175,6 +179,33 @@ class InputBehindTest {
         gate.hold = false
         gate.permits.release(100)
         ready("it is handled") { !m.inputBehind }
+        m.disconnect()
+    }
+
+    /** #864: the core may hear of the loss after the water's write has its
+     *  turn, and a quick reconnect would hide it. */
+    @Test
+    fun `a cup scale's lost link holds the water at once, and the core hears of it`() {
+        val t = CountingTransport()
+        var lost = 0
+        val bridge = object : CremaBridge() {
+            override fun scaleLinkLostForWater(): String = super.scaleLinkLostForWater().also { lost += 1 }
+        }
+        val m = ScaleBleManager(
+            transport = t,
+            bridge = bridge,
+            recorder = BleSessionRecorder(ContextWrapper(null)),
+            onCoreOutput = {},
+            onStatus = {},
+        )
+        m.connect(Handle("BOOKOO_SC 1111", "AA:AA:AA:AA:AA:01"), "BOOKOO_SC 1111")
+        ready("the scale") { m.state.value == ScaleBleManager.State.READY }
+        assertFalse(m.inputBehind)
+        assertTrue(lost == 0)
+        t.link.end()
+        assertTrue(m.inputBehind, "before the core knows")
+        t.drop()
+        ready("the core hears of it") { lost == 1 }
         m.disconnect()
     }
 }

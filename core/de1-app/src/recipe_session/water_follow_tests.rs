@@ -406,7 +406,7 @@ type SetUp = fn(&mut CremaCore);
 /// waits. Nothing done later brings it back.
 #[test]
 fn every_exit_is_final() {
-    let anywhere: [(&str, Then); 18] = [
+    let anywhere: [(&str, Then); 20] = [
         ("Stop", |r| r.request(MachineState::Idle)),
         ("Sleep asked for", |r| {
             let _ = r.core.ask_headless_sleep_until(ms(r.t), None);
@@ -423,6 +423,14 @@ fn every_exit_is_final() {
         ("the scale lost", |r| {
             r.core.disconnect_scale();
             r.core.connect_scale("BOOKOO_SC", &[]);
+        }),
+        ("the scale's link lost and back (web)", |r| {
+            r.core.scale_link_lost();
+            r.core.scale_link_ready();
+        }),
+        ("the scale's link lost and back (Android)", |r| {
+            let out = r.core.scale_link_lost_for_water();
+            r.take(&out);
         }),
         ("another scale", |r| {
             r.core.connect_scale("BOOKOO_OTHER", &[]);
@@ -1602,7 +1610,7 @@ fn the_card_says_why_the_water_waits() {
     let button: Then = |r| {
         let _ = r.core.button_stop_running(&mut CoreOutput::default());
     };
-    let cases: [(&str, Then, &str, &str); 9] = [
+    let cases: [(&str, Then, &str, &str); 10] = [
         (
             "Stop",
             stop,
@@ -1624,6 +1632,12 @@ fn the_card_says_why_the_water_waits() {
         (
             "the scale",
             |r| r.core.disconnect_scale(),
+            "The scale dropped out, so the water didn’t start.",
+            "Tap Start when you want it.",
+        ),
+        (
+            "the scale's link",
+            |r| r.core.scale_link_lost(),
             "The scale dropped out, so the water didn’t start.",
             "Tap Start when you want it.",
         ),
