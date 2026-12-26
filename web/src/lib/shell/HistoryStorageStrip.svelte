@@ -10,7 +10,8 @@
 	 * - **not stored** (#1361): a finished shot the recipe page couldn't store.
 	 *   Only this page has it, and it is tried again until it is stored.
 	 * - **unavailable**: the store won't open now. New shots are kept aside in
-	 *   the pending journal; Try again opens it again.
+	 *   the pending journal. Crema tries again by itself (`opening.svelte.ts`),
+	 *   and Try again does it now. One a newer Crema wrote needs that Crema.
 	 * - **unsaved**: a shot's curve couldn't be written (storage full). It's
 	 *   in memory and goes with each later save; Download keeps a copy now.
 	 * - **nearly full** (95% of the browser's quota): stays while it lasts,
@@ -38,6 +39,7 @@
 	import { toast } from '#lib/components/shared/toast.svelte.js';
 	import { getStorageWatch } from '#lib/history/storage-watch.svelte.js';
 	import { getHistoryReads, shotSpan } from '#lib/history/reads.svelte.js';
+	import { historyOpening } from '#lib/history/opening.svelte.js';
 	import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 	import { recipeChangesHeld } from '#lib/history-db/recipe-capture.js';
 	import { getBackupReminder } from '#lib/backup/reminder.svelte.js';
@@ -199,9 +201,13 @@
 	<div class="hs-strip" role="alert">
 		<Icon cls="ph ph-warning-circle" aria-hidden="true" />
 		<span class="hs-label">
-			Your shot history can’t be opened right now. New shots are kept aside until it can.
+			{#if historyOpening().phase === 'newer'}
+				A newer Crema wrote your shot history. Update Crema to open it. New shots are kept aside until then.
+			{:else}
+				Your shot history can’t be opened right now. New shots are kept aside until it can. Crema keeps trying.
+			{/if}
 		</span>
-		<button type="button" class="hs-btn" disabled={busy} onclick={() => void run(() => history.retryOpen(), 'Shot history is back.')}>
+		<button type="button" class="hs-btn" disabled={busy} onclick={() => void run(() => history.tryAgain(), 'Shot history is back.')}>
 			Try again
 		</button>
 	</div>

@@ -1,7 +1,8 @@
 /** The boot selector (R10): the recipe app on the stage-2 history, else the old facade. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CremaApp } from './app.svelte.js';
-import { appBoot, chooseAppBoot, createBootedApp, resetAppBootForTest, type BootDeps, type HistoryBootChoice } from './app-boot.svelte.js';
+import { RecipesNotOpen } from './boot-admission.js';
+import { appBoot, chooseAppBoot, createBootedApp, HISTORY_WAIT_MS, resetAppBootForTest, withinHistoryWait, type BootDeps, type HistoryBootChoice } from './app-boot.svelte.js';
 
 const RECIPES = { name: 'recipes' } as unknown as CremaApp;
 const FACADE = { name: 'facade' } as unknown as CremaApp;
@@ -64,6 +65,54 @@ describe('the boot selector', () => {
 	it('the build ships with the switch off', async () => {
 		const { RECIPE_BOOT_ENABLED } = await import('./app-boot.svelte.js');
 		expect(RECIPE_BOOT_ENABLED).toBe(false);
+	});
+
+	it('starts without recipes when the history does not open in time, and once only', async () => {
+		vi.useFakeTimers();
+		try {
+			let opens!: (open: boolean) => void;
+			const d = { ...deps(stage2), open: () => new Promise<boolean>((r) => { opens = r; }), without: vi.fn() };
+			const boot = createBootedApp(null, d);
+			await vi.advanceTimersByTimeAsync(HISTORY_WAIT_MS - 1);
+			expect(d.facade).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(await boot).toBe(FACADE);
+			expect(d.without).toHaveBeenCalledOnce();
+			opens(true);
+			await vi.advanceTimersByTimeAsync(60_000);
+			expect(d.recipes, 'opened late: no second app').not.toHaveBeenCalled();
+			expect(d.facade).toHaveBeenCalledExactlyOnceWith(null, true);
+		} finally { vi.useRealTimers(); }
+	});
+
+	it('waits once in all: what the search took is gone from the opening', async () => {
+		vi.useFakeTimers();
+		try {
+			const search = withinHistoryWait(new Promise<string>((r) => setTimeout(() => r('found'), HISTORY_WAIT_MS - 1_000)), 'late');
+			await vi.advanceTimersByTimeAsync(HISTORY_WAIT_MS - 1_000);
+			expect(await search).toBe('found');
+			const d = { ...deps(stage2), open: () => new Promise<boolean>(() => {}) };
+			const boot = createBootedApp(null, d);
+			await vi.advanceTimersByTimeAsync(999);
+			expect(d.facade).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(await boot).toBe(FACADE);
+		} finally { vi.useRealTimers(); }
+	});
+
+	it.each([[true], [false]])('a history not known in time takes where the page expected it: %s', async (hasHistory) => {
+		const d = { ...deps(null), history: () => new Promise<null>(() => {}), open: async () => false };
+		expect(await createBootedApp(null, d, hasHistory)).toBe(FACADE);
+		expect(d.facade).toHaveBeenCalledWith(null, hasHistory);
+	});
+
+	it('starts without recipes when recipe recovery fails', async () => {
+		const d = { ...deps(stage2), open: async () => true, without: vi.fn() };
+		d.recipes.mockRejectedValueOnce(new RecipesNotOpen(new Error('Another local writer is active')));
+		vi.spyOn(console, 'error').mockImplementationOnce(() => {});
+		expect(await createBootedApp(null, d)).toBe(FACADE);
+		expect(d.without).toHaveBeenCalledOnce();
+		expect(appBoot.kind).toBe('facade');
 	});
 
 	it('a recipe boot that fails is the boot failing, never a facade around it', async () => {

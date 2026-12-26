@@ -1,6 +1,7 @@
 <script lang="ts">
 	import Icon from '#lib/icons/Icon.svelte';
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
+	import { recipesOffLine } from '#lib/history/opening.svelte.js';
 	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import { menuKeyboard } from '#lib/a11y/focus.js';
 	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
@@ -954,11 +955,8 @@
 			<div class="pp-recipes-head">
 				<div>
 					<h2 class="pp-recipes-title">Recipes</h2>
-					{#if appBoot.kind === 'facade' && !appBoot.held}
-						<!-- The old facade boot (R10): no recipe runner without the history upgrade. -->
-						<p class="pp-sub" data-testid="recipes-need-history">
-							Recipes need the history upgrade to run; until then your guided brews run as before. See the history notice.
-						</p>
+					{#if recipesOffLine()}
+						<p class="pp-sub" data-testid="recipes-need-history">{recipesOffLine()}</p>
 					{/if}
 				</div>
 				<button class="pp-btn pp-btn-secondary" onclick={newRecipe}>

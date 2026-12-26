@@ -113,10 +113,9 @@ describe('F1: a seq the owner didn’t consume', () => {
 		);
 		await settle(35_000);
 		expect(a.client.status.health).toBe('unavailable');
-		// It was given up at 30 s; the handles come back, the owner retries on resume.
+		// It was given up at 30 s; the handles come back, the owner is asked again.
 		pool.holder = null;
-		a.events.hide();
-		a.events.show();
+		a.client.acquire();
 		await settle(10_000);
 		// Given up with the owner's last answer (its handles were held).
 		expect(['unavailable', 'pool.opfs']).toContain(await heard);

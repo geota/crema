@@ -32,8 +32,6 @@ that issue and in #965, #1015 and #1017.
 - **Web, a browser that dies between a waiting shot's two writes** keeps the
   shot without its curve. A shot waits only while the history can't take it
   (#1343).
-- **Web, a waiting shot deleted in the moment the history takes it in** can come
-  back, maybe without its curve. It can be deleted again (#1343).
 - **Web, going back to an older version while an edited shot waits** can lose the
   edit (#1343).
 - **Web, not yet on `history.db`:** a shot's row is written a moment after the

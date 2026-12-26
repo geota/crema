@@ -71,12 +71,12 @@ describe('the Profiles page recipes filter', () => {
 		expect(target.querySelector('#recipes')).not.toBeNull();
 	});
 
-	it('on the old facade boot, one quiet line says recipes need the history upgrade', async () => {
+	it('in a page that started without recipes, one line says why', async () => {
 		const { appBoot, resetAppBootForTest } = await import('#lib/state/app-boot.svelte.js');
 		appBoot.kind = 'facade';
 		try {
 			const target = await open('http://localhost/profiles');
-			expect(target.querySelector('[data-testid="recipes-need-history"]')?.textContent).toContain('history upgrade');
+			expect(target.querySelector('[data-testid="recipes-need-history"]')?.textContent).toBe('Recipes can’t run until your shot history opens.');
 			appBoot.kind = 'recipes';
 			flushSync();
 			expect(target.querySelector('[data-testid="recipes-need-history"]')).toBeNull();
