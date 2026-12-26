@@ -152,46 +152,6 @@ class BrewLogDraftTest {
         assertNull(parseBrewDurationMs("abc"))
     }
 
-    @Test fun aGuidedEspressoSeedsItsFinalWeightAsTheYield() {
-        // Drift bug 9: the core seeds espresso from the yield slot, so the
-        // measured weight must travel there, not in water-in.
-        val core = FakeCore(seeds("espresso", 18f, 38.4f))
-        BrewLogSeeds.open(
-            BrewLogOwner.BREW, emptyList(), activeBeanId = null,
-            guidedMethod = "espresso", guidedDoseG = 18f, guidedWeightG = 38.4f, seedsJson = core::call,
-        )
-        val espresso = core.inputs.single().prefill!!
-        assertEquals(38.4f, espresso.yieldG)
-        assertNull(espresso.waterG)
-
-        val filter = FakeCore(seeds("pourover", 15f, 251f))
-        BrewLogSeeds.open(
-            BrewLogOwner.BREW, emptyList(), activeBeanId = null,
-            guidedMethod = "pourover", guidedDoseG = 15f, guidedWeightG = 251f, seedsJson = filter::call,
-        )
-        val pour = filter.inputs.single().prefill!!
-        assertEquals(251f, pour.waterG)
-        assertNull(pour.yieldG)
-    }
-
-    @Test fun aGuidedPrefillCarriesTheSetupBagNotTheActiveOne() {
-        val core = FakeCore(seeds("pourover", 15f, 250f))
-        val d = BrewLogSeeds.open(
-            BrewLogOwner.BREW, emptyList(), activeBeanId = "active",
-            guidedMethod = "pourover", guidedDoseG = 15f, guidedBeanId = "other", seedsJson = core::call,
-        )
-        assertEquals("other", d.beanId)
-        assertEquals("other", core.inputs.single().beanId)
-        // "No bean" from the setup stays no bean — no fallback to the active bag.
-        val none = BrewLogSeeds.open(
-            BrewLogOwner.BREW, emptyList(), activeBeanId = "active",
-            guidedMethod = "pourover", guidedBeanId = null, seedsJson = FakeCore(seeds("pourover", 15f, 250f))::call,
-        )
-        assertNull(none.beanId)
-        // Other doors still open on the active bag.
-        assertEquals("active", BrewLogSeeds.open(BrewLogOwner.HISTORY, emptyList(), activeBeanId = "active", seedsJson = core::call).beanId)
-    }
-
     private val blank = BrewLogDraft(owner = BrewLogOwner.HISTORY, method = "pourover", beanId = null, dose = 15.0, water = 250.0, grind = 0.0, temp = 0.0)
 
     @Test fun anUntouchedDateMeansNowAndIsAlwaysFine() {

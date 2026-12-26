@@ -899,6 +899,9 @@ pub struct CremaCore {
     dose_follow: dose_follow::DoseFollow,
     /// The recipe picked on Brew, for what the dose scale takes (#1216).
     picked_brew: Option<recipe_session::PickedBrew>,
+    /// A recipe is picked on Brew, with a hand brew or not: a scale button
+    /// starts no shot (#700).
+    recipe_picked: bool,
     /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
     containers: Vec<de1_domain::Container>,
     /// When each container was last made active: recognition prefers the
@@ -1757,6 +1760,7 @@ impl CremaCore {
             dose_scale: scale_slot::ScaleSlot::default(),
             dose_follow: dose_follow::DoseFollow::default(),
             picked_brew: None,
+            recipe_picked: false,
             containers: Vec::new(),
             container_last_used: std::collections::HashMap::new(),
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
@@ -3613,8 +3617,8 @@ impl CremaCore {
             }
             TimerCheck::AfterStart { from_ms, .. } => {
                 if timer == 0 || from_ms.is_some_and(|from| timer <= from) {
-                    Self::push_timer_command(&self.scale.codec, TimerCommand::Reset, out);
-                    Self::push_timer_command(&self.scale.codec, TimerCommand::Start, out);
+                    self.push_timer_command(TimerCommand::Reset, out);
+                    self.push_timer_command(TimerCommand::Start, out);
                     out.events.push(Event::ScaleTimerUnresponsive {
                         stage: ScaleTimerStage::AfterStart,
                     });
@@ -3629,12 +3633,12 @@ impl CremaCore {
     /// software timer commands (the Bookoo today; weight-only scales and
     /// timer-less scales like the Acaia get an empty [`CoreOutput`]).
     /// Refused while a firmware upload is in progress.
-    pub fn start_timer(&self) -> CoreOutput {
+    pub fn start_timer(&mut self) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("start_timer") {
             return out;
         }
         let mut out = CoreOutput::default();
-        Self::push_timer_command(&self.scale.codec, TimerCommand::Start, &mut out);
+        self.push_timer_command(TimerCommand::Start, &mut out);
         out
     }
 
@@ -3642,12 +3646,12 @@ impl CremaCore {
     ///
     /// Capability-gated like [`start_timer`](Self::start_timer); refused
     /// while a firmware upload is in progress.
-    pub fn stop_timer(&self) -> CoreOutput {
+    pub fn stop_timer(&mut self) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("stop_timer") {
             return out;
         }
         let mut out = CoreOutput::default();
-        Self::push_timer_command(&self.scale.codec, TimerCommand::Stop, &mut out);
+        self.push_timer_command(TimerCommand::Stop, &mut out);
         out
     }
 
@@ -3656,27 +3660,35 @@ impl CremaCore {
     ///
     /// Capability-gated like [`start_timer`](Self::start_timer); refused
     /// while a firmware upload is in progress.
-    pub fn reset_timer(&self) -> CoreOutput {
+    pub fn reset_timer(&mut self) -> CoreOutput {
         if let Some(out) = self.refuse_if_firmware_locked("reset_timer") {
             return out;
         }
         let mut out = CoreOutput::default();
-        Self::push_timer_command(&self.scale.codec, TimerCommand::Reset, &mut out);
+        self.push_timer_command(TimerCommand::Reset, &mut out);
         out
     }
 
     /// Internal: append a scale-timer [`Command`] to `out` if a scale is
-    /// connected and supports the given timer command.
+    /// connected and supports the given timer command, and note whether the
+    /// timer runs from then on.
     ///
-    /// Shared by the three public timer methods and the auto-policy in
-    /// [`map_shot_event`](Self::map_shot_event). Returns silently when the
-    /// scale is `None` or its codec returns `None` for the command.
-    fn push_timer_command(scale: &Option<Scale>, command: TimerCommand, out: &mut CoreOutput) {
-        if let Some(scale) = scale {
-            for data in scale.timer_writes(command) {
-                out.commands.push(Command::WriteScale { data });
-            }
+    /// Every timer command to the cup scale goes through here: the shot's,
+    /// the three public timer methods' and the scale button's. So the button
+    /// knows what a shot did to the timer (#700), as de1app's
+    /// `decentscale_timer_on` does.
+    fn push_timer_command(&mut self, command: TimerCommand, out: &mut CoreOutput) {
+        let Some(scale) = &self.scale.codec else {
+            return;
+        };
+        let writes = scale.timer_writes(command);
+        if writes.is_empty() {
+            return;
         }
+        for data in writes {
+            Self::push_scale_write(out, data);
+        }
+        self.scale_buttons.timer_running = command == TimerCommand::Start;
     }
 
     /// Build a [`Command`] sequence that enables the connected scale's
@@ -4631,7 +4643,7 @@ impl CremaCore {
             && !self.scale_timer_stopped_for_drop
         {
             self.scale_timer_stopped_for_drop = true;
-            Self::push_timer_command(&self.scale.codec, TimerCommand::Stop, out);
+            self.push_timer_command(TimerCommand::Stop, out);
         }
     }
 
@@ -4778,6 +4790,7 @@ impl CremaCore {
         // Brew's pick is the user's, and the shells send it only when it
         // changes (#1216).
         let picked_brew = self.picked_brew.take();
+        let recipe_picked = self.recipe_picked;
         // The clock is the shells' monotonic time: a rebuilt core that went
         // back to zero stamped a request made before its next input from 0,
         // so the request's hold of machine writes had lapsed by then (#1090).
@@ -4786,6 +4799,7 @@ impl CremaCore {
         self.clock = clock;
         self.user_session = user_session;
         self.picked_brew = picked_brew;
+        self.recipe_picked = recipe_picked;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
@@ -7812,7 +7826,7 @@ impl CremaCore {
                 // follows on the readings.
                 self.timer_check = None;
                 if !self.shot_began_unseen {
-                    Self::push_timer_command(&self.scale.codec, TimerCommand::Reset, out);
+                    self.push_timer_command(TimerCommand::Reset, out);
                     if self.timer_check_applies() {
                         self.timer_check = Some(TimerCheck::AfterReset { at: now });
                     }
@@ -7896,7 +7910,7 @@ impl CremaCore {
                 self.timer_check = None;
                 // Stop the scale's built-in timer alongside the auto-stop.
                 if !self.shot_began_unseen {
-                    Self::push_timer_command(&self.scale.codec, TimerCommand::Stop, out);
+                    self.push_timer_command(TimerCommand::Stop, out);
                 }
                 // `record.duration` is the domain `Duration`; narrow to the
                 // u32 ms the FFI `ShotCompleted` event carries.
@@ -7967,7 +7981,7 @@ impl CremaCore {
         // leaves the scale's timer alone: it can only be wrong, and
         // the command can beep.
         if !self.shot_began_unseen {
-            Self::push_timer_command(&self.scale.codec, TimerCommand::Start, out);
+            self.push_timer_command(TimerCommand::Start, out);
             // Check that it runs (#654): this replaces the reset's check.
             self.timer_check = self
                 .timer_check_applies()

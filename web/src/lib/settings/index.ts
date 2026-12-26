@@ -16,6 +16,7 @@ export {
 	applyCommonToSettings,
 	sanitizeFlat,
 	settingsPlatformExtras,
+	upgradeSettingsLine,
 	withLegacyPlatformKeys,
 	withAsciiWebhookHost,
 	brewCueSoundOn,

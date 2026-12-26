@@ -407,6 +407,7 @@ class BagDebitVmTest {
         for (full in listOf(false, true)) {
             val vm = vmWith(listOf(bag("a", 200f, 250f)))
             try {
+                VmHarness.closeRoute(vm)
                 fullStorage(full)
                 abortedPull(vm)
                 if (full) {

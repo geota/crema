@@ -6,7 +6,6 @@ import coffee.crema.core.Bean
 import coffee.crema.core.BrewLogPrefill
 import coffee.crema.core.BrewLogSeedInput
 import coffee.crema.core.BrewSeedInput
-import coffee.crema.core.BrewSeries
 import coffee.crema.core.Grinder
 import coffee.crema.core.brewLogSeedsJson
 import coffee.crema.history.ShotMeta
@@ -29,9 +28,6 @@ import coffee.crema.core.BrewLogSeeds as CoreBrewLogSeeds
 object BrewLogOwner {
     const val HISTORY = "history"
     const val BEANS = "beans"
-
-    /** A finished guided session's "Save brew…", on Brew's Manual page (brew-modes §3). */
-    const val BREW = "brew"
 }
 
 /** The pushed phone route for the form (see [coffee.crema.ui.NavRestore]). */
@@ -62,9 +58,6 @@ data class BrewLogDraft(
     val attempted: Boolean = false,
     /** The journal disclosure (rating / notes / next time) — closed by default. */
     val journalOpen: Boolean = false,
-    /** Guided-session hand-off (Phase 2): the recipe name + weight series. */
-    val recipeName: String? = null,
-    val series: BrewSeries? = null,
     /**
      * Seed fields the user edited this session ([DOSE], [WATER], [GRIND],
      * [TEMP], [TIME]) — a method switch re-seeds only the others (web
@@ -169,12 +162,10 @@ object BrewLogSeeds {
 
     /**
      * A fresh draft. The opening method is the core's call: a "Log again"
-     * [prefill]'s / guided session's method, else [lastUsedMethod], else
+     * [prefill]'s method, else [lastUsedMethod], else
      * pourover. [prefillBeanId] (the bean-detail door) wins over the active
      * bag. [bagOf] resolves a bag, whose saved grind for [grinder] (the
-     * active grinder) is the grind fallback. A guided
-     * session passes the setup's bag as [guidedBeanId] — explicitly, so its
-     * "No bean" (null) doesn't fall back to the active bag.
+     * active grinder) is the grind fallback.
      */
     fun open(
         owner: String,
@@ -185,29 +176,10 @@ object BrewLogSeeds {
         lastUsedMethod: String? = null,
         bagOf: (String) -> Bean? = { null },
         grinder: Grinder? = null,
-        guidedMethod: String? = null,
-        guidedDoseG: Float? = null,
-        guidedWeightG: Float? = null,
-        guidedTempC: Float? = null,
-        guidedDurationMs: Long? = null,
-        guidedRecipeName: String? = null,
-        guidedSeries: BrewSeries? = null,
-        guidedBeanId: String? = activeBeanId,
         seedsJson: (String) -> String = ::brewLogSeedsJson,
     ): BrewLogDraft {
-        val beanId = if (guidedMethod != null) guidedBeanId else prefillBeanId ?: prefill?.bean?.beanId ?: activeBeanId
+        val beanId = prefillBeanId ?: prefill?.bean?.beanId ?: activeBeanId
         val corePrefill = when {
-            guidedMethod != null -> BrewLogPrefill(
-                method = guidedMethod,
-                doseG = guidedDoseG,
-                // The scale weighs the vessel: beverage-out (yield) for the
-                // espresso family — the slot the core seeds espresso from —
-                // water-in for filter methods (drift bug 9).
-                waterG = guidedWeightG.takeUnless { coffee.crema.brew.isEspressoMethod(guidedMethod) },
-                yieldG = guidedWeightG.takeIf { coffee.crema.brew.isEspressoMethod(guidedMethod) },
-                tempC = guidedTempC,
-                durationMs = guidedDurationMs,
-            )
             prefill != null -> BrewLogPrefill(
                 method = prefill.methodOf ?: "espresso",
                 doseG = prefill.doseG,
@@ -228,8 +200,6 @@ object BrewLogSeeds {
             water = 0.0,
             grind = null,
             temp = 0.0,
-            recipeName = guidedRecipeName,
-            series = guidedSeries,
             prefill = corePrefill,
         )
         return apply(blank, s)

@@ -469,6 +469,7 @@ class HeadlessWindowSessionTest {
     @Test
     fun aWindowThatEndsWhileItsShotIsBeingWrittenStillDebitsTheBag() {
         val vm = windowMidShot()
+        VmHarness.closeRoute(vm)
         val writing = java.util.concurrent.CountDownLatch(1)
         val ended = java.util.concurrent.CountDownLatch(1)
         coffee.crema.history.HistoryAuthority.afterUpsert = { _, _ ->

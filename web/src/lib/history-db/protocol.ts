@@ -253,6 +253,8 @@ export interface JournalEntry {
 	debit?: BagDebit;
 	tab?: string;
 	wseq?: number;
+	/** The row's edition, from 2: one edited while it waited. It goes over an earlier edition that landed. */
+	rev?: number;
 }
 
 export interface ReplyOk {

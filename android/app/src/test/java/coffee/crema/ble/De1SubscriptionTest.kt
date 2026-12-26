@@ -155,7 +155,10 @@ class De1SubscriptionTest {
         /** Nothing is queued behind a task that ran last: every job is parked or done. */
         fun settle() = waitUntil("the manager's jobs to settle") { pool.submit<Boolean> { pool.queue.isEmpty() }.get() }
 
+        /** A closed manager's jobs finish first: one dropped from the queue would
+         *  leave its write in [UrgentWriteGate], which every later test shares. */
         override fun close() {
+            settle()
             pool.shutdownNow()
         }
     }

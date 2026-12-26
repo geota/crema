@@ -38,34 +38,6 @@ object RecipeLibraryRules {
     fun isBuiltin(id: String, builtins: List<BrewRecipe>): Boolean = builtins.any { it.id == id }
 
     /**
-     * The recipes a method's picker offers: its visible built-ins first
-     * (catalogue order), then the user's live recipes. [keep] stays listed
-     * even when hidden — the current selection never vanishes from under
-     * the user.
-     */
-    fun pickerFor(
-        method: String,
-        userRecipes: List<BrewRecipe>,
-        builtins: List<BrewRecipe>,
-        hidden: Set<String>,
-        keep: String? = null,
-    ): List<BrewRecipe> =
-        builtins.filter { it.method == method && (it.id !in hidden || it.id == keep) } +
-            userRecipes.filter { it.method == method && it.deletedAt == null }
-
-    /**
-     * Whether a recipe saved from the editor becomes its method's default:
-     * only when the method has no default at all — no pointer and no
-     * built-in. Editing never silently moves a default ("Make default" in
-     * Profiles does that), and a method with a built-in keeps opening on it.
-     */
-    fun becomesDefaultOnSave(
-        method: String,
-        lastByMethod: Map<String, String>,
-        defaultBuiltinId: (String) -> String? = ::defaultBuiltinRecipeId,
-    ): Boolean = lastByMethod[method] == null && defaultBuiltinId(method) == null
-
-    /**
      * An editable copy — the core's `duplicate_recipe`: fresh id, "<name>
      * (copy)", credit "Adapted from …", same source URL.
      */

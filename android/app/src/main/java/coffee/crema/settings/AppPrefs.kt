@@ -28,6 +28,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.floatOrNull
@@ -1030,6 +1031,30 @@ data class VesselsUpdate(
     val vessels: VesselsSnapshot? = null,
 )
 
+/** Webhook keys a web backup from before #661 kept beside `common`. */
+private val MOVED_WEBHOOK_KEYS = listOf("webhookEnabled", "webhookUrl", "webhookEvents")
+
+/**
+ * A stored settings line's `common`, with the settings that were kept beside it
+ * up to v0.13.0 and are shared now: "Show in Devices and the rail" (both apps),
+ * web's "Smooth pressure curve" (#630) and web's webhooks (#661, which a restore
+ * still holds for the user's OK). `common`'s own value wins. The upgrade
+ * ([decodePrefs]) and a restore both read a line through here; web's is
+ * `withLegacyPlatformKeys`. Null when the line has no `common`.
+ */
+internal fun commonWithMovedKeys(line: JsonObject): JsonObject? {
+    val common = line["common"] as? JsonObject ?: return null
+    fun missing(key: String) = common[key] == null || common[key] is JsonNull
+    fun flag(key: String) = (line[key] as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull
+    val moved = buildMap<String, JsonElement> {
+        // Only the value that isn't the default: unset already reads as it.
+        if (missing("grinderInDevices") && flag("grinderInDevices") == true) put("grinderInDevices", JsonPrimitive(true))
+        if (missing("smoothPressure") && flag("smoothPressure") == false) put("smoothPressure", JsonPrimitive(false))
+        for (key in MOVED_WEBHOOK_KEYS) if (missing(key)) line[key]?.takeIf { it !is JsonNull }?.let { put(key, it) }
+    }
+    return if (moved.isEmpty()) common else JsonObject(common + moved)
+}
+
 /** Decode `prefs.json`'s text: the nested shape, or a pre-unification FLAT
  *  [AppPrefs] (decoded directly; the next save rewrites it nested). */
 internal fun decodePrefs(json: Json, text: String): AppPrefs {
@@ -1044,7 +1069,7 @@ internal fun decodePrefs(json: Json, text: String): AppPrefs {
             ("keepScreenAwake" to (keepAwake?.let { json.encodeToJsonElement(coffee.crema.core.KeepScreenAwake.serializer(), it) } ?: JsonNull)) +
             ("screensaverAfterMin" to (saver?.let(::JsonPrimitive) ?: JsonNull)),
     )
-    val common = obj["common"] ?: return decodeFlatPrefs(json, obj)
+    val common = commonWithMovedKeys(obj) ?: obj["common"] ?: return decodeFlatPrefs(json, obj)
     // The core's sanitize first, so one wrong-typed or out-of-range field
     // can't make the whole file unreadable.
     val clean = JsonObject(obj + ("common" to json.encodeToJsonElement(CommonSettings.serializer(), sanitizeCommonSettings(common))))

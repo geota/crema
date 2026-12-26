@@ -118,6 +118,8 @@ internal class RecipeEntryCut(
         val unowned: JsonObject? = null,
         val abortProof: JsonObject? = null,
         val refused: String? = null,
+        /** The id the shell gave the completed shot this is from; its row has the core's. */
+        val completion: String? = null,
     )
 
     companion object {
