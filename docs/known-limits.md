@@ -180,6 +180,8 @@ that issue and in #965, #1015 and #1017.
   the reconnect. So the scale's own timer can keep running or show an old time, a
   scheduled sleep can be missed, and a shot whose automatic tare was lost isn't
   stopped at its weight; its volume and time limits still work.
+- **Web** has the same limits, also for a command given while the device
+  reconnects.
 - **Android, a phone that stalls across a quick reconnect** may drop a good link
   once more, skip a connect sweep or answer a remote's read from the new
   connection (#1465).

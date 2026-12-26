@@ -29,6 +29,7 @@ function mkDevice(over: Partial<De1Transport> = {}): De1Transport {
 		id: 'dev-1',
 		setSink: vi.fn(),
 		onDisconnected: vi.fn(),
+		onLinkEnded: vi.fn(),
 		onStateChanged: vi.fn(),
 		onReconnectAttempt: vi.fn(),
 		onReconnected: vi.fn(),

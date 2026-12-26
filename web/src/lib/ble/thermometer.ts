@@ -195,12 +195,14 @@ export class ThermometerManager {
 		device.setConnectRole('accessory');
 		const current = () => this.device === device;
 		const reconnecting = () => {
-			this.dropDriver();
 			if (this.state !== 'reconnecting') this.setState('reconnecting');
 		};
+		// The core's driver goes with its link.
+		device.onLinkEnded(() => {
+			if (current()) this.dropDriver();
+		});
 		device.onDisconnected(() => {
 			if (!current()) return;
-			this.dropDriver();
 			this.setState('disconnected');
 			this.callbacks.onStatus('Thermometer disconnected');
 		});

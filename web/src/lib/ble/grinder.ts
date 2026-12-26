@@ -232,22 +232,22 @@ export class GrinderManager {
 		device.setReconnectTimeline('Grinder');
 		device.setConnectRole('accessory');
 		const current = () => this.device === device;
+		// The core's driver goes with its link, so its deadlines stop and a
+		// running grind ends as cut off.
+		device.onLinkEnded(() => {
+			if (current()) this.dropDriver();
+		});
 		device.onDisconnected(() => {
 			if (!current()) return;
-			this.dropDriver();
 			this.setState('disconnected');
 			this.callbacks.onStatus('Grinder disconnected');
 		});
-		// Any drop the transport will recover: the core's driver goes now, so
-		// its deadlines stop and a running grind ends as cut off.
 		device.onStateChanged((state) => {
 			if (!current() || state !== 'reconnecting') return;
-			this.dropDriver();
 			if (this.state !== 'reconnecting') this.setState('reconnecting');
 		});
 		device.onReconnectAttempt((attempt) => {
 			if (!current()) return;
-			this.dropDriver();
 			if (this.state !== 'reconnecting') this.setState('reconnecting');
 			this.callbacks.onStatus(`Reconnecting to grinder… (attempt ${attempt})`);
 		});

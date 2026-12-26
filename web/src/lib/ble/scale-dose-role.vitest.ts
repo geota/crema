@@ -55,6 +55,7 @@ function fakeScale(id: string) {
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
+		onLinkEnded: () => undefined,
 		onReconnectAttempt: () => undefined,
 		onReconnected: () => undefined,
 		onAdvertisement: () => undefined,

@@ -362,6 +362,65 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		expect(core.firmwareFlashOnReadFailed).toHaveBeenCalledTimes(1);
 	});
 
+	it('a lost link ends at once what it was asked: no late answer reaches the core, no late step the next link', async () => {
+		const chunk = write(WriteTarget.De1MmrWrite, [1]);
+		const flashing = status(FlashPhase.Uploading);
+		const core = scriptedCore({ firmwareFlashStart: [step([write(WriteTarget.De1RequestedState, [0]), chunk], flashing)] });
+		let finish!: () => void;
+		const sent = vi.fn(() => new Promise<void>((r) => (finish = r)));
+		const f = fakeIo({ write: sent });
+		let tick: () => void = () => undefined;
+		const driver = new FlashDriver(core, f.io, {
+			onStatus: () => undefined,
+			setInterval: (fn) => ((tick = fn), 1),
+			clearInterval: () => undefined
+		});
+		await driver.start(new Uint8Array(16), OK);
+		await settle();
+		expect(sent).toHaveBeenCalledOnce();
+		// A frame waits behind the write as the link drops.
+		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
+		f.link()?.lost();
+		finish();
+		await settle();
+		expect(core.firmwareFlashOnWriteAck).not.toHaveBeenCalled();
+		expect(core.firmwareFlashOnFwMap).not.toHaveBeenCalled();
+		expect(core.firmwareFlashStatus).toHaveBeenCalledOnce();
+
+		// The core is asked for a step just before the next link drops.
+		let answer!: (s: FlashStep) => void;
+		core.firmwareFlashTick.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+		tick();
+		await settle();
+		f.link()?.lost();
+		answer(step([chunk], flashing));
+		await settle();
+		expect(sent).toHaveBeenCalledOnce();
+	});
+
+	it('a verdict that came as the verify write failed still counts, and one of an earlier flash does not', async () => {
+		const verify = step([write(WriteTarget.De1FwMapRequest, [1])], status(FlashPhase.Verifying));
+		const core = scriptedCore({ firmwareFlashStart: [verify, verify] });
+		let fail!: () => void;
+		const f = fakeIo({ write: () => new Promise((_, reject) => (fail = () => reject(new Error('timed out')))) });
+		const driver = new FlashDriver(core, f.io, { onStatus: () => undefined, ...noTimer });
+		await driver.start(new Uint8Array(16), OK);
+		await settle();
+		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
+		fail();
+		await settle();
+		expect(core.firmwareFlashOnWriteFailed).toHaveBeenCalledOnce();
+		expect(core.firmwareFlashOnFwMap).toHaveBeenCalledOnce();
+
+		await driver.start(new Uint8Array(16), OK);
+		await settle();
+		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
+		await driver.start(new Uint8Array(16), OK);
+		fail();
+		await settle();
+		expect(core.firmwareFlashOnFwMap).toHaveBeenCalledOnce();
+	});
+
 	it('a refused start returns the core error and attaches nothing', async () => {
 		const core = scriptedCore({
 			firmwareFlashStart: [

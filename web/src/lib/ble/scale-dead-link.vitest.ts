@@ -25,7 +25,7 @@ function bookooPacket(centigrams: number): Uint8Array {
 }
 
 function fakeScale() {
-	const cbs: { state?: (s: string) => void; attempt?: (n: number) => void; reconnected?: () => void } = {};
+	const cbs: { ended?: () => void; attempt?: (n: number) => void; reconnected?: () => void } = {};
 	let sink: ((n: Notification) => void) | null = null;
 	let rejectWrites = false;
 	const device = {
@@ -38,7 +38,8 @@ function fakeScale() {
 		setReconnectTimeline: () => undefined,
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
-		onStateChanged: (l: (s: string) => void) => (cbs.state = l),
+		onStateChanged: () => undefined,
+		onLinkEnded: (l: () => void) => (cbs.ended = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		onAdvertisement: () => undefined,
@@ -51,7 +52,7 @@ function fakeScale() {
 		/** Drop GATT without a user disconnect: the reconnect loop starts. */
 		recycle: vi.fn(() => {
 			device.connectionState = 'reconnecting';
-			cbs.state?.('reconnecting');
+			cbs.ended?.();
 			cbs.attempt?.(1);
 		})
 	};
@@ -62,7 +63,7 @@ function fakeScale() {
 		/** The link drops on its own: the transport is already reconnecting. */
 		drop() {
 			device.connectionState = 'reconnecting';
-			cbs.state?.('reconnecting');
+			cbs.ended?.();
 			cbs.attempt?.(1);
 		},
 		recover() {

@@ -1,4 +1,4 @@
-package coffee.crema.ui.components
+package coffee.crema.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +11,9 @@ import androidx.compose.ui.unit.dp
 import coffee.crema.settings.Setting
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.components.CremaSettingsRow
+import coffee.crema.ui.components.CremaSwitch
+import coffee.crema.ui.components.RowGate
 import coffee.crema.ui.gate
 import coffee.crema.ui.shareFile
 

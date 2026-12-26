@@ -108,10 +108,10 @@ import coffee.crema.ui.steamStepCard
 import coffee.crema.ui.stepMilkG
 import coffee.crema.ui.stepMilkLine
 import coffee.crema.ui.tileVessel
-import coffee.crema.ui.waterCountdown
 import coffee.crema.ui.waterCountingDown
 import coffee.crema.core.WaterFollowKind
 import coffee.crema.core.WaterFollowView
+import coffee.crema.core.waterCountdownText
 import coffee.crema.ui.components.SteamAfter
 import coffee.crema.ui.components.SteamRunCard
 import coffee.crema.ui.probePlan
@@ -608,7 +608,7 @@ private fun WaterWaits(water: WaterFollowView) {
 @Composable
 private fun WaterCountdown(water: WaterFollowView, now: Long) {
     Text(
-        waterCountdown(water.endsAtMs, now),
+        waterCountdownText(water.endsAtMs, now),
         style = TextStyle(fontFamily = JetBrainsMono, fontSize = 28.sp, fontFeatureSettings = "tnum"),
         modifier = Modifier.testTag("recipe-water-countdown"),
     )

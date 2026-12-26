@@ -45,7 +45,7 @@ import { HOLLOW_LINK_STATUS } from './stuck-link';
 import type { De1Transport } from './de1-transport';
 
 function fakeDevice(releaseResult = false) {
-	const cbs: { reconnected?: () => void; attempt?: (n: number) => void } = {};
+	const cbs: { ended?: () => void; reconnected?: () => void; attempt?: (n: number) => void } = {};
 	const device = {
 		name: 'DE1',
 		id: 'dev-A',
@@ -53,6 +53,7 @@ function fakeDevice(releaseResult = false) {
 		disconnect: vi.fn(),
 		setSink: () => undefined,
 		onDisconnected: () => undefined,
+		onLinkEnded: (l: () => void) => (cbs.ended = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		readCharacteristic: vi.fn(async () => new Uint8Array()),
@@ -203,6 +204,7 @@ describe("De1Manager and the Bengle's own sample (#854)", () => {
 		await manager.subscribeForModel();
 		expect(f.device.startOptionalNotifications).toHaveBeenCalledOnce();
 
+		f.cbs.ended?.();
 		f.cbs.attempt?.(1);
 		await manager.subscribeForModel();
 		expect(f.device.startOptionalNotifications, 'the link is down').toHaveBeenCalledOnce();

@@ -69,15 +69,6 @@ export function waterCountingDown(view: RecipeRunView | null | undefined): boole
 	return runLive(view) && view?.waterFollow?.kind === WaterFollowKind.Countdown;
 }
 
-/** A longer wait than this isn't a countdown: a clock that differs from the hub's. */
-const WATER_WAIT_MAX_MS = 8000;
-
-/** "Water in 4 s" at `now`; past its time the DE1 is about to start it. */
-export function waterCountdown(endsAtMs: number | undefined, now: number): string {
-	const left = endsAtMs === undefined ? 0 : Math.min(endsAtMs - now, WATER_WAIT_MAX_MS);
-	return left > 0 ? `Water in ${Math.ceil(left / 1000)} s` : 'Starting the water';
-}
-
 /** {@link runFoot} with no flow to stop. */
 function restFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
 	if (!view?.runId) return 'arm';
