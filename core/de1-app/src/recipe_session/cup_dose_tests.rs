@@ -348,16 +348,18 @@ fn the_ready_view_has_the_weighed_dose_before_any_run() {
     };
     let view = ready(&core);
     assert_eq!(view.run_id, None);
-    assert_eq!((view.brew.unwrap().dose_g, view.brew_note), (15.0, None));
+    assert_eq!(view.brew.unwrap().dose_g, 15.0);
     weigh(&mut core, 16.5, 1_000);
     let view = ready(&core);
     assert_eq!(view.brew.unwrap().water_g, 264.0);
-    assert!(view.brew_note.unwrap().starts_with("Coffee 16.5 g weighed"));
-    // The same words once armed, and none while it runs.
+    let line = view.brew_dose.unwrap().line;
+    assert!(line.as_deref().unwrap().contains("264 g"), "{line:?}");
+    // The same words once armed, and no stepper to say them while it runs.
     arm(&mut core, v60("ratio"), 2_000);
-    assert!(core.recipe_run_view().unwrap().brew_note.is_some());
+    let armed = |core: &CremaCore| core.recipe_run_view().unwrap().brew_dose.unwrap();
+    assert_eq!(armed(&core).line, line);
     act(&mut core, RunActionKind::Start, 3_000);
-    assert_eq!(core.recipe_run_view().unwrap().brew_note, None);
+    assert!(!armed(&core).open);
 }
 
 // ── More than 30 g (#1216) ──────────────────────────────────────────────
@@ -1043,4 +1045,53 @@ fn a_built_in_is_saved_as_a_copy() {
     assert!(plan.enabled && plan.needs_name);
     assert_eq!(plan.label, "Save copy\u{2026}");
     assert_eq!(plan.copy_name_seed, format!("{} (copy)", builtin.name));
+}
+
+/// A paired remote types the dose of the run it shows (`setBrewDose`): the
+/// same rule and the same words as on the hub, never from a late or stale tap.
+#[test]
+fn a_remote_types_the_dose_of_the_hubs_run() {
+    let water = json!({"id": "s_water0001", "kind": "water", "volumeMl": 200});
+    let mut recipe = serde_json::to_value(v60("grams")).unwrap();
+    let steps = recipe["steps"].as_array_mut().unwrap();
+    steps.insert(0, water);
+    let recipe = RecipeDoc::from_value(recipe).unwrap();
+    let mut core = core();
+    pick(&mut core, Some(&recipe), 900);
+    arm(&mut core, recipe, 1_000);
+    let ask = |core: &mut CremaCore, run: Option<&str>, value: &str, at: u64, age: u64| {
+        let own = core.recipe_run_view().unwrap().run_id.unwrap();
+        let run = run.unwrap_or(&own);
+        let args = format!("{run},s_water0001,{value},{}", at - age);
+        match core.hub_apply_relay_command("setBrewDose", &args, now(at), None, None) {
+            Ok(RecipeHandChange::Checkpoint { .. }) => Ok(()),
+            Err(super::RecipeActionError::Refused(why)) => Err(why),
+            other => panic!("{other:?}"),
+        }
+    };
+    let made = |core: &CremaCore| (brew(core).dose_g, brew(core).water_g);
+
+    assert_eq!(ask(&mut core, None, "200", 5_000, 0), Ok(()));
+    assert_eq!(made(&core), (20.0, 320.0));
+    assert_eq!(ask(&mut core, None, "200keep", 6_000, 0), Ok(()));
+    assert_eq!(made(&core), (20.0, 240.0));
+    // The water stays kept while the dose changes, until told to scale.
+    assert_eq!(ask(&mut core, None, "180", 7_000, 0), Ok(()));
+    assert_eq!(made(&core), (18.0, 240.0));
+    for (run, value, age, why) in [
+        (None, "210", 3_001, "That tap came too late"),
+        (Some("run:other"), "210", 0, de1_domain::MOVED_ON),
+        (None, "9", 0, "The coffee can be 1 to 200 g"),
+    ] {
+        assert_eq!(ask(&mut core, run, value, 12_000, age), Err(why.to_owned()));
+        assert_eq!(made(&core), (18.0, 240.0), "{why}");
+    }
+    assert_eq!(ask(&mut core, None, "reset", 13_000, 0), Ok(()));
+    assert_eq!(made(&core), (15.0, 240.0));
+
+    // A recipe that doesn't use the DE1 isn't on the remote (O1).
+    let mut core = self::core();
+    arm(&mut core, v60("grams"), 1_000);
+    let moved_on = Err(de1_domain::MOVED_ON.to_owned());
+    assert_eq!(ask(&mut core, None, "200", 5_000, 0), moved_on);
 }

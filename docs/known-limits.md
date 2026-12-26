@@ -64,9 +64,6 @@ that issue and in #965, #1015 and #1017.
 - **A curve with no frame numbers** reads back as frame 0 (#1293).
 - **A device whose move to `history.db` never passed** keeps the older way of
   saving shots until that path is retired (#483, #1297).
-- **Android, a damaged `history.db` while a finished recipe shot waits:** every
-  recovery choice says "History recovery waits for the recipe capture". Nothing
-  is deleted, but don't use Erase all (#1373).
 
 ## Recipes
 
