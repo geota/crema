@@ -466,8 +466,7 @@ class HistoryStore(
      */
     private suspend fun upgraded(opened: HistoryLoad): HistoryLoad {
         if (lock.withLock { pendingUpgrade } == null) return opened
-        runRowUpgrade()
-        return lock.withLock { rewritten = true; guarded { loadOpened() }.also { refreshReads() } }
+        return runRowUpgrade()
     }
 
     private fun loadOpened(): HistoryLoad = when (mode) {
@@ -1374,18 +1373,24 @@ class HistoryStore(
     /**
      * The row upgrade (#1262), outside the lock: the store is blocked meanwhile,
      * so a write goes to stage 2's journal. Then, under the lock, the store
-     * attaches whichever file is the truth, and that file takes the journal.
-     * Never throws but a [SimulatedCrash].
+     * attaches whichever file is the truth, that file takes the journal, and
+     * its rows are read in the same hold: a save between the two would find a
+     * waiting shot landed and drop it from memory, with no stored row yet to
+     * show or edit. Never throws but a [SimulatedCrash].
      */
-    private suspend fun runRowUpgrade() {
-        val (generation, db) = lock.withLock { pendingUpgrade } ?: return
+    private suspend fun runRowUpgrade(): HistoryLoad {
+        fun load(): HistoryLoad {
+            rewritten = true
+            return guarded { loadOpened() }.also { refreshReads() }
+        }
+        val (generation, db) = lock.withLock { pendingUpgrade } ?: return lock.withLock { load() }
         val upgrade = HistoryRowUpgrade(db, generation, stage2, tables, series, ::freeSpace, ::now)
         val prepared = upgrade.prepare()
-        lock.withLock {
+        return lock.withLock {
             if (pendingUpgrade?.second !== db) {
                 // An erase or a retry closed the store meanwhile: the next open decides.
                 if (prepared == null) upgrade.abandon("the store closed during the upgrade")
-                return@withLock
+                return@withLock load()
             }
             // The switch, in this one hold of the lock: what was journaled meanwhile lands in n
             // first, in the shape it was written for, and the upgrade brings those rows across.
@@ -1428,6 +1433,7 @@ class HistoryStore(
                     }
                 }
             }
+            load()
         }
     }
 

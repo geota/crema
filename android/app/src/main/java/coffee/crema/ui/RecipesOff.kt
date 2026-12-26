@@ -20,7 +20,7 @@ enum class RecipesOff(val line: String) {
 
 /** Whether trying the history again by itself can help: it wouldn't open, or a recipe's shot still waits to go in. */
 internal fun MainUiState.historyRetries(): Boolean =
-    historyHealth == coffee.crema.history.HistoryHealth.UNAVAILABLE && !storedData.historyTooNew || recipeRun.off == RecipesOff.ShotWaits
+    historyHealth == coffee.crema.history.HistoryHealth.UNAVAILABLE && !historyTooNew || recipeRun.off == RecipesOff.ShotWaits
 
 /** Why this device can't start a recipe of its own, for the person; null when it can, or runs none of its own ([ownsRuns]). */
 internal fun MainUiState.recipesOffLine(): String? = recipeRun.off?.takeIf { ownsRuns }?.line
