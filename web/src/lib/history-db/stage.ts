@@ -53,7 +53,7 @@ import { PROTOCOL_VERSION, type Expect, type Journal, type RpcMessage, type Stag
 /** How long the flip may take before this boot gives up on it and stays on stage 1. */
 export const FLIP_TIMEOUT_MS = 5 * 60_000;
 /** How long the scan for a finished file may take: it only looks, so it ends sooner than a flip. */
-export const SCAN_TIMEOUT_MS = 15_000;
+export const HISTORY_SCAN_MS = 15_000;
 /** How long the service worker has to say how many windows are open. */
 export const WINDOW_COUNT_MS = 2_000;
 
@@ -339,7 +339,7 @@ async function runFlipWorker(
 	const died = (reason: string): FlipOutcome => ({ outcome: 'failed', reason, rebuildIndex: o.rebuildIndex, ...(afterDone ? { afterDone } : {}) });
 	try {
 		return await new Promise<FlipOutcome>((resolve) => {
-			const t = setTimeout(() => resolve(died('timeout')), d.flipTimeoutMs ?? (o.scanOnly ? SCAN_TIMEOUT_MS : FLIP_TIMEOUT_MS));
+			const t = setTimeout(() => resolve(died('timeout')), d.flipTimeoutMs ?? (o.scanOnly ? HISTORY_SCAN_MS : FLIP_TIMEOUT_MS));
 			const end = (out: FlipOutcome) => {
 				clearTimeout(t);
 				resolve(out);
