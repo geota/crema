@@ -23,7 +23,7 @@
  */
 
 import { parseConnectExit } from './connect-exit.ts';
-import type { CremaCore, NotificationSource } from '#lib/core/index.js';
+import type { CoreOutput, CremaCore, NotificationSource } from '#lib/core/index.js';
 import { WriteTarget } from '#lib/core/crema-core.js';
 import { de1WriteTargetUuid as wasmDe1WriteTargetUuid } from '#lib/wasm/de1_wasm.js';
 import { describeError } from '#lib/utils/error.js';
@@ -178,6 +178,8 @@ export class De1Manager {
 	 * as it arrives, before the core has read it, with the link it came on.
 	 */
 	private latestState: { device: unknown; byte: number } | null = null;
+	/** State reports given to the core and not handled by it yet. */
+	private statesWaiting = 0;
 
 	/** The mid-session dead-link check while the link is ready (`de1-liveness`). */
 	private liveness: De1Liveness | null = null;
@@ -410,8 +412,7 @@ export class De1Manager {
 			}
 			// The core's `onNotification` captures the raw bytes itself —
 			// see `core/de1-app/src/capture.rs`. No separate tee here.
-			void this.core
-				.onNotification(source, notification.data, notification.atMs)
+			void this.feed(source, notification.data, notification.atMs)
 				.then(this.callbacks.onCoreOutput)
 				.catch((error: unknown) => {
 					// A stopped core refuses every call: the stop is logged once
@@ -618,13 +619,29 @@ export class De1Manager {
 		}
 	}
 
+	/** The core's input can wait behind others: a state report is counted
+	 * until the core has handled it. */
+	private feed(source: NotificationSource, data: Uint8Array, atMs: number): Promise<CoreOutput> {
+		const input = this.core.onNotification(source, data, atMs);
+		if (source !== 'De1State') return input;
+		this.statesWaiting += 1;
+		return input.finally(() => {
+			this.statesWaiting -= 1;
+		});
+	}
+
+	/** A state report has arrived and the core hasn't handled it yet. The
+	 * water after a shot asks as its write leaves the queue (#864). */
+	get stateBehind(): boolean {
+		return this.statesWaiting > 0;
+	}
+
 	/** Feed a StateInfo read to the core, as its notification would be. */
 	private feedState(data: Uint8Array): void {
 		if (data.length > 0) this.latestState = { device: this.device, byte: data[0] };
 		const atMs = performance.now();
 		this.lastInboundAtMs = atMs;
-		void this.core
-			.onNotification('De1State', data, atMs)
+		void this.feed('De1State', data, atMs)
 			.then(this.callbacks.onCoreOutput)
 			.catch((error: unknown) => {
 				if (isCoreStopped(error)) return;

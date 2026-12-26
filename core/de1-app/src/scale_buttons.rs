@@ -69,7 +69,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::recipe_session::{RECIPE_HAS_ENDED, RecipeActionError, STILL_SAVING};
-use crate::shot_start::StartRefusal;
+use crate::shot_start::{StartOrigin, StartRefusal};
 use crate::{CoreOutput, CremaCore, Event, duration_to_ms};
 
 /// The same `(button, long)` again within this is the same press.
@@ -484,7 +484,12 @@ impl CremaCore {
         refusal.map_or(Ok("Tared"), Err)
     }
 
-    fn button_start_stop(&mut self, out: &mut CoreOutput) -> Result<&'static str, ButtonRefusal> {
+    pub(crate) fn button_start_stop(
+        &mut self,
+        out: &mut CoreOutput,
+    ) -> Result<&'static str, ButtonRefusal> {
+        // Before any refusal: a press is a Stop for the water to come (#864).
+        self.cancel_water_follow();
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }
@@ -526,7 +531,7 @@ impl CremaCore {
         // Sends like any tap, on every machine (#808). decaid's device notes
         // suggest checking the GHC before a scale-button start; the owner
         // chose one behaviour for every start (2026-12-05).
-        let result = self.start_shot_for(&profile, None, self.clock, None);
+        let result = self.start_shot_for(&profile, None, self.clock, None, StartOrigin::Here);
         out.events.extend(result.output.events);
         out.commands.extend(result.output.commands);
         match result.refusal {
@@ -540,6 +545,8 @@ impl CremaCore {
         &mut self,
         out: &mut CoreOutput,
     ) -> Result<&'static str, ButtonRefusal> {
+        // Before any refusal, as above.
+        self.cancel_water_follow();
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }

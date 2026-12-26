@@ -67,10 +67,11 @@ internal class AndroidWindowPort(
 
     /** A prepared Sleep goes out only if the core accepts it again at the
      *  BLE transport entry (and a notification's receipt still holds): a
-     *  newer ask or state report can invalidate it while queued. */
+     *  newer ask or state report can invalidate it while queued. `behind` is
+     *  only about water, which a window never starts. */
     private fun deliverGuarded(output: String, token: String, receipt: coffee.crema.ShotSleepReceipt?) {
         deliver(output) {
-            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptRequest(token, now().toULong(), latestState())
+            (receipt == null || notificationAuthorized(receipt)) && bridge.acceptRequest(token, now().toULong(), latestState(), behind = false)
         }
     }
 

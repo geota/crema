@@ -57,7 +57,13 @@ internal class RecordingMachineActions(
         threads += Thread.currentThread().name.substringBefore(" @")
     }
 
-    override fun applyStartShot(): CommandOutcome = startShot.also { ran("startShot") }
+    /** Whether each start was tapped here. */
+    val startsTappedHere = mutableListOf<Boolean>()
+
+    override fun applyStartShot(tappedHere: Boolean): CommandOutcome = startShot.also {
+        startsTappedHere += tappedHere
+        ran("startShot")
+    }
     override fun relayStartRefusal(tappedMs: ULong): String? {
         startTaps += tappedMs
         return startRefusal

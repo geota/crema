@@ -20,8 +20,8 @@
 //!   never goes by way of Idle and never brings a settings packet along. It
 //!   never takes a slot in use, and any wake or sleep ask drops it. Refused,
 //!   it is gone. This is its only way out: `request_state` has no initiator
-//!   for it. Whether this shot may have it is the caller's rule (#864's
-//!   PR 3; nothing calls it yet).
+//!   for it. Whether this shot may have it is [`crate::water_follow`]'s
+//!   rule, read at both ends.
 
 use std::time::Duration;
 
@@ -70,13 +70,24 @@ impl CremaCore {
     /// write named `token` ([`Command::WriteCharacteristic`]'s `token`). `latest`: the
     /// state byte the link last reported, which it can know before the core
     /// does. False: the write is dropped. A token another preparation
-    /// replaced changes nothing.
-    pub fn accept_request(&mut self, token: &str, now: Duration, latest: Option<u8>) -> bool {
+    /// replaced changes nothing. `behind`: a state report or a cup-scale
+    /// reading has reached the shell and not this core yet. It may be the
+    /// cup coming off, so no water goes ahead of it.
+    pub fn accept_request(
+        &mut self,
+        token: &str,
+        now: Duration,
+        latest: Option<u8>,
+        behind: bool,
+    ) -> bool {
         match self.prepared_for(token) {
             Some(PreparedFor::Power(_)) => self.accept_power_at(token, now, latest),
             Some(PreparedFor::Water { until }) => {
                 self.clock = self.clock.max(now);
-                self.accept_follow_water(until, latest)
+                let yes = !behind && self.accept_follow_water(until, latest);
+                self.invalidate_prepared_state();
+                self.follow_answered(yes);
+                yes
             }
             None => false,
         }
@@ -84,7 +95,6 @@ impl CremaCore {
 
     /// Prepare the water after a shot, to be let out by `until`. False, with
     /// nothing written, unless [`follow_water_may_go`](Self::follow_water_may_go).
-    #[cfg_attr(not(test), expect(dead_code, reason = "called by #864's PR 3"))]
     pub(crate) fn prepare_follow_water(&mut self, until: Duration, out: &mut CoreOutput) -> bool {
         if !self.power_auth.transport_admission
             || self.state_prepared()
@@ -108,22 +118,12 @@ impl CremaCore {
         true
     }
 
-    /// Whether this machine may start water nobody taps for: its class and
-    /// firmware (#864). No machine may until PR 3 fills this in.
-    fn machine_may_have_follow_water(&self) -> bool {
-        #[cfg(test)]
-        let may = self.follow_water_override;
-        #[cfg(not(test))]
-        let may = false;
-        may
-    }
-
-    /// The water's own rules, at both ends: on a machine that may have it,
+    /// The water's own rules, at both ends: after a shot that allows it,
     /// inside its deadline, to a DE1 reported Idle on this link, with no
     /// other request, start, upload, firmware flash, wake or sleep pending,
     /// nor a withdrawn wake or sleep that may still take effect.
     fn follow_water_may_go(&self, until: Duration) -> bool {
-        self.machine_may_have_follow_water()
+        self.follow_shot_allows()
             && self.clock <= until
             && self
                 .last_state
@@ -145,6 +145,7 @@ impl CremaCore {
 
     /// A wake or sleep was asked for: the water must not go ahead of it.
     pub(crate) fn drop_prepared_water(&mut self) {
+        self.cancel_water_follow();
         if self.prepared_water_until().is_some() {
             self.invalidate_prepared_state();
         }

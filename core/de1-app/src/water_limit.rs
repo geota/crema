@@ -3,8 +3,9 @@
 //!
 //! With a scale, the packet asks the DE1 for 250 ml and Crema stops the pour
 //! by weight ([`de1_domain::hot_water`]). A water nobody taps Start for gets
-//! less room: [`water_limit_ml`], half as much again as the amount. Nothing
-//! claims the limit yet; without a claim every write is as it was.
+//! less room: [`water_limit_ml`], half as much again as the amount. The shot
+//! claims it once its run counted it ([`crate::water_follow`]); without a
+//! claim every write is as it was.
 //!
 //! - **One step's.** A claim names the run and the Water step it is for. It
 //!   holds while that step is the one a hot-water press would count for, and
@@ -209,13 +210,11 @@ impl WaterLimit {
 impl CremaCore {
     /// Claim the lower limit for the run's pending Water step: the next drive
     /// writes it. A claim for any other step is dropped.
-    #[cfg_attr(not(test), expect(dead_code, reason = "claimed by #864's PR 3"))]
     pub(crate) fn claim_water_limit(&mut self, claim: WaterLimitClaim) {
         self.water_limit.claim = Some(claim);
     }
 
     /// Give the claim up: the next drive writes the user's packet back.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used by #864's PR 3"))]
     pub(crate) fn release_water_limit(&mut self) {
         self.water_limit.claim = None;
     }
@@ -267,7 +266,6 @@ impl CremaCore {
 
     /// The DE1 is known to hold the claimed step's exact packet, on this
     /// link, with nothing else on its way.
-    #[cfg_attr(not(test), expect(dead_code, reason = "read by #864's PR 3"))]
     pub(crate) fn water_limit_held(&self) -> bool {
         self.water_limit_claimed()
             && self.link.settled

@@ -26,6 +26,7 @@ class LocalMachineStartRefusedTest {
         val notified = mutableListOf<String>()
         LocalMachine(actions, notify = { notified += it }).execute(MachineCommand.StartShot)
         assertEquals(listOf("Shot not started"), notified)
+        assertEquals(listOf(true), actions.startsTappedHere)
     }
 
     @Test

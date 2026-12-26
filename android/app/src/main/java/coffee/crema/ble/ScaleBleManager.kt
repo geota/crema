@@ -152,6 +152,22 @@ class ScaleBleManager(
     /** The job collecting the weight-notify stream. */
     private var observeJob: Job? = null
 
+    /** What one subscription's [streams] delivered and the core has handled. */
+    private inner class Heard(private val device: BleTransport.DeviceHandle, private val streams: Set<UUID>) {
+        val handled = java.util.concurrent.atomic.AtomicLong(delivered())
+        fun delivered(): Long = streams.sumOf { transport.delivered(device, it) }
+    }
+
+    @Volatile
+    private var heard: Heard? = null
+
+    /**
+     * A reading or a button press has arrived and the core hasn't handled it
+     * yet: it may be the cup coming off. The water after a shot asks as its
+     * write leaves the queue (#864).
+     */
+    val inputBehind: Boolean get() = heard?.let { it.delivered() != it.handled.get() } ?: false
+
     /**
      * Whether this manager currently holds a slot in the shared [recorder]'s
      * connection counter. Set when [recorder.open] is called and cleared by the
@@ -647,9 +663,19 @@ class ScaleBleManager(
         if (button != null) {
             notifications = merge(notifications, transport.observe(device, service, button))
         }
+        val streams = setOfNotNull(weight, command.takeIf { coreUuids.command_notifies }, button)
         synchronized(ownerLock) {
             requireOwner(gen)
-            observeJob = notifications.onEach { handleNotification(it) }.launchIn(scope)
+            // What an earlier collection left in its buffer is gone for good.
+            val link = Heard(device, streams)
+            heard = link
+            observeJob = notifications.onEach {
+                try {
+                    handleNotification(it)
+                } finally {
+                    link.handled.incrementAndGet()
+                }
+            }.launchIn(scope)
         }
         // The subscription isn't awaited (owner decision on #1055): a scale
         // that reads READY but never sends weight is the silent-link

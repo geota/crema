@@ -54,8 +54,9 @@ interface MachineActions {
     fun grindFollowedBy(): String? = null
 
     /** Start a shot, or say why not (one already starting or running, no
-     *  profile, the step cap, a required scale missing). */
-    fun applyStartShot(): CommandOutcome
+     *  profile, the step cap, a required scale missing). [tappedHere]: on
+     *  this device, not on a remote. */
+    fun applyStartShot(tappedHere: Boolean): CommandOutcome
 
     /** Why a remote's start tapped at [tappedMs] on this hub's clock isn't
      *  run now (X61: the core's `hub_relay_start_refusal`), or null. */
@@ -182,7 +183,7 @@ class LocalMachine(
 
     /** Run [cmd] for this device's UI ([origin] null) or for a peer. */
     fun run(cmd: MachineCommand, origin: CommandOrigin?): CommandOutcome = when (cmd) {
-        MachineCommand.StartShot -> actions.applyStartShot()
+        MachineCommand.StartShot -> actions.applyStartShot(tappedHere = origin == null)
         is MachineCommand.StateRequest -> accepted { actions.applyMachineState(cmd.request) }
         // Here an awake DE1 is what was wanted; a peer hears its tap did nothing.
         MachineCommand.Wake ->

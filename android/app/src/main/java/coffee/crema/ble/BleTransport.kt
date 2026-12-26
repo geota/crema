@@ -232,6 +232,14 @@ interface BleTransport {
     ): Flow<Notification>
 
     /**
+     * How many notifications of [characteristic] the radio has handed over
+     * for [device], counted as they arrive: before the buffer of [observe],
+     * so ahead of what its collector has handled. It only grows. 0 from a
+     * transport that has no radio of its own.
+     */
+    fun delivered(device: DeviceHandle, characteristic: UUID): Long = 0L
+
+    /**
      * The GATT service UUIDs discovered on the connected [device], lowercased —
      * or an empty list if none / not applicable. Passed to the core's
      * `connectScale` so a distinctive service can identify the scale when the

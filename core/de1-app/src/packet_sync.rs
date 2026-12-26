@@ -539,6 +539,10 @@ impl CremaCore {
         if self.read_only || !self.link.settled || self.firmware_locks_writes() {
             return false;
         }
+        // The DE1 may still start the water it was asked for (#864).
+        if self.follow_on_its_way() {
+            return false;
+        }
         let Some(mut packet) = self.desired_shot_settings() else {
             return false;
         };

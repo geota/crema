@@ -2570,7 +2570,12 @@ export class CremaApp {
 							// Last: the core counts what it admits as written.
 							if (
 								admission !== null &&
-								!this.core.acceptRequest(admission, performance.now(), this.de1.latestMachineStateByte())
+								!this.core.acceptRequest(
+									admission,
+									performance.now(),
+									this.de1.latestMachineStateByte(),
+									this.de1.stateBehind || this.scale.inputBehind
+								)
 							) {
 								this.state.log(`Machine-state write ${command.content.data[0]} dropped: the DE1 moved on`);
 								return false;
@@ -4654,7 +4659,9 @@ export class CremaApp {
 			throw new NoActiveProfileError();
 		}
 		await this.pushStartSettings();
-		const result = await this.core.startShot(profile, performance.now());
+		// Only this page's own Coffee button gets here: a remote starts no shot
+		// on a web hub.
+		const result = await this.core.startShot(profile, performance.now(), true);
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };

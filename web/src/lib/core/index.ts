@@ -751,7 +751,7 @@ export interface CremaCore {
 	 * events. Resolves to whether it was accepted (or why not) and the first
 	 * output.
 	 */
-	startShot(profile: unknown, nowMs: number): Promise<StartShotResult>;
+	startShot(profile: unknown, nowMs: number, tappedHere: boolean): Promise<StartShotResult>;
 	/**
 	 * Set (`value`) or clear (`null`, ↺) one of this cup's values (#659,
 	 * #662): one value at a time, never all of them. `wallMs` is the wall
@@ -1180,7 +1180,7 @@ export interface CremaCore {
 	 * ahead of the core's. Synchronous, so nothing comes between the answer
 	 * and the write. `CremaCore::accept_request`.
 	 */
-	acceptRequest(token: string, nowMs: number, latestState: number | null): boolean;
+	acceptRequest(token: string, nowMs: number, latestState: number | null, behind: boolean): boolean;
 	/**
 	 * The one-way wake at the core's `nowMs` (`performance.now()`): a write
 	 * only to a DE1 still asleep, so it never stops a shot as Stop's Idle
@@ -1856,8 +1856,8 @@ async function createCore(): Promise<CremaCore> {
 			) as ProfileSyncOutput;
 			return { output: sync.output, status: sync.status };
 		},
-		async startShot(profile, nowMs) {
-			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs)) as StartShotResult;
+		async startShot(profile, nowMs, tappedHere) {
+			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs, tappedHere)) as StartShotResult;
 		},
 		async setCupValue(field, value, nowMs, wallMs) {
 			return JSON.parse(
@@ -2163,8 +2163,8 @@ async function createCore(): Promise<CremaCore> {
 		async requestWake() {
 			return JSON.parse(bridge.request_wake()) as HeadlessAnswer;
 		},
-		acceptRequest(token, nowMs, latestState) {
-			return bridge.accept_request(token, nowMs, latestState ?? undefined);
+		acceptRequest(token, nowMs, latestState, behind) {
+			return bridge.accept_request(token, nowMs, latestState ?? undefined, behind);
 		},
 		async headlessWake(nowMs, unattended) {
 			return JSON.parse(bridge.headless_wake(nowMs, unattended)) as HeadlessAnswer;

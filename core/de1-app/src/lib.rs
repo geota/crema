@@ -105,6 +105,7 @@ pub mod vessel_readout;
 #[cfg(test)]
 mod vessel_tests;
 mod warmup;
+mod water_follow;
 mod water_limit;
 #[cfg(test)]
 mod weight_chip_tests;
@@ -857,6 +858,8 @@ pub struct CremaCore {
     settings_landed: Option<[u8; 9]>,
     /// The lower water limit of a recipe step (#864, `water_limit`).
     water_limit: water_limit::WaterLimit,
+    /// The water that starts by itself after a shot (#864, `water_follow`).
+    water_follow: water_follow::WaterFollow,
     /// This generation's one restore after a foreign packet change is used.
     foreign_restore_used: bool,
     /// The hot-water target last sent in [`Event::HotWaterTarget`] this
@@ -1347,8 +1350,8 @@ pub struct CremaCore {
     /// this field with the real upload-phase state machine.
     #[cfg(test)]
     firmware_lock_override: bool,
-    /// A machine that may have the water after a shot (#864), until PR 3
-    /// knows which ones may.
+    /// A shot that allows its water (#864), for tests of the one-use slot
+    /// alone.
     #[cfg(test)]
     follow_water_override: bool,
     /// The firmware flash in progress (or finished, until dismissed) — see
@@ -1754,6 +1757,7 @@ impl CremaCore {
             settings_deferred: None,
             settings_landed: None,
             water_limit: water_limit::WaterLimit::default(),
+            water_follow: water_follow::WaterFollow::default(),
             timeout_in_doubt: false,
             steam_time_waits: None,
             foreign_restore_used: false,
@@ -2010,6 +2014,8 @@ impl CremaCore {
         advertised_name: &str,
         discovered_services: &[String],
     ) -> Option<String> {
+        // Another scale, or this one from another zero.
+        self.cancel_water_follow();
         self.scale
             .connect(advertised_name, discovered_services, self.clock);
         self.scale_buttons.scale_changed();
@@ -2061,6 +2067,7 @@ impl CremaCore {
     /// [`reset`](Self::reset); this is the narrower scale-only equivalent —
     /// AND4 — and benefits every shell.)
     pub fn disconnect_scale(&mut self) {
+        self.cancel_water_follow();
         // A scale leaving a flowing shot before its gate, however soon it's
         // back, ends the weight stop for the session (#753 step 2): a quick
         // reconnect may read from another zero (#705).
@@ -2304,6 +2311,11 @@ impl CremaCore {
     ///
     /// SAW is additionally gated on `stop_on_weight && scale.is_some()`;
     /// SAV and max-time are independent of the scale.
+    /// A weight or volume stop is set for the shot (#864).
+    pub(crate) fn follow_stop_is_set(&self) -> bool {
+        self.weight_intent().is_some() || self.profile_volume_limit().is_some()
+    }
+
     fn effective_stop_targets(&self) -> Option<StopTargets> {
         self.resolved_legs().targets()
     }
@@ -2553,6 +2565,12 @@ impl CremaCore {
     /// never held. Idle during a flow is [`Command::Stop`]. A read-only mirror
     /// sends nothing. See [`machine_requests`].
     pub fn request_machine_state(&mut self, state: MachineState) -> CoreOutput {
+        // The water after a shot (#864): any request ends it. Once it is let
+        // out, another start waits for it; a Stop never does.
+        self.cancel_water_follow();
+        if state.is_flow_state() && !self.follow_gives_way() {
+            return CoreOutput::default();
+        }
         self.invalidate_prepared_state();
         if let Some(out) = self.refuse_if_firmware_locked("request_machine_state") {
             return out;
@@ -2606,6 +2624,10 @@ impl CremaCore {
         // A user's request — Stop above all — cancels a pending shot start,
         // so a Stop during the sync or the pre-flush never ends in Espresso.
         self.cancel_start(out);
+        if state == MachineState::Espresso {
+            // Nobody said who asks.
+            self.starter.ask(shot_start::StartOrigin::Elsewhere);
+        }
         self.supersede_held_maintenance(out);
         if self.begin_cold_maintenance(state, out) {
             // The cold workaround supersedes a request still waiting out the
@@ -2782,7 +2804,7 @@ impl CremaCore {
                 .filter(|_| self.link.state_seen)
                 .map(|s| s.state),
         )?;
-        if self.state_request_outstanding() {
+        if self.state_request_outstanding() || self.follow_on_its_way() {
             return Err(CalibrationRefusal::MachineBusy);
         }
         Ok(())
@@ -3548,6 +3570,7 @@ impl CremaCore {
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
         self.tare_watch = None;
+        self.follow_tared();
         // The one-scale dose offer: the zero this tare lands on isn't a
         // removal (#665). State only; the tare's bytes are unchanged.
         self.cup_offer.tared();
@@ -3568,7 +3591,7 @@ impl CremaCore {
     /// Append the connected scale's fallback tare to `out`, for a tare that
     /// did not land (#654; [`Scale::tare_fallback_writes`]). Returns whether
     /// there was one.
-    fn push_tare_fallback(&self, out: &mut CoreOutput) -> bool {
+    fn push_tare_fallback(&mut self, out: &mut CoreOutput) -> bool {
         let writes = self
             .scale
             .codec
@@ -3576,6 +3599,9 @@ impl CremaCore {
             .map(Scale::tare_fallback_writes)
             .unwrap_or_default();
         let sent = !writes.is_empty();
+        if sent {
+            self.follow_tared();
+        }
         for data in writes {
             out.commands.push(Command::WriteScale { data });
         }
@@ -4220,6 +4246,7 @@ impl CremaCore {
     /// normal authoritative core. See [`read_only`](Self::read_only).
     pub fn set_read_only(&mut self, value: bool) {
         if self.read_only != value {
+            self.cancel_water_follow();
             self.invalidate_prepared_state();
             // A mirror runs no vessel step, so tares go unseen (#925).
             self.vessel_cup.zero_unwatched();
@@ -4359,6 +4386,7 @@ impl CremaCore {
         self.milk_update(&mut out);
         self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
+        self.drive_water_follow(&mut out);
         self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
@@ -4557,6 +4585,8 @@ impl CremaCore {
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
         self.tick_recipe_run(now, &mut out);
+        self.drive_water_follow(&mut out);
+        self.emit_wake(&mut out);
         self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
@@ -4784,6 +4814,7 @@ impl CremaCore {
         let step_weight = std::mem::take(&mut self.step_weight);
         // Only its mark is left: a pour the DE1 goes on with is still behind it.
         let water_limit = std::mem::take(&mut self.water_limit);
+        let water_follow = self.water_follow.across_reset();
         // Held for the end of a shot the DE1 may still be pulling: kept
         // unapplied until the machine is seen out of Espresso.
         let held_activation = self.held_activation.take();
@@ -4859,6 +4890,7 @@ impl CremaCore {
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
         self.water_limit = water_limit;
+        self.water_follow = water_follow;
         self.held_activation = held_activation;
         self.low_water.set_warn_ml(water_warn_ml);
         self.profile_sync = profile_sync;
@@ -4951,6 +4983,8 @@ impl CremaCore {
         let info = match StateInfo::parse(data) {
             Ok(info) => info,
             Err(e) => {
+                // A state this core can't read is not a known Idle.
+                self.cancel_water_follow();
                 out.events.push(Event::DecodeError {
                     message: e.to_string(),
                 });
@@ -5201,6 +5235,7 @@ impl CremaCore {
         if changed || first_on_link {
             self.power_on_report(power_prev, info.state, out);
         }
+        self.follow_on_state(info.state, now, out);
     }
 
     /// Decode and process a `ShotSample` telemetry notification.
@@ -5538,6 +5573,7 @@ impl CremaCore {
             return;
         };
         let raw = reading.weight_g;
+        self.follow_cup_reading(raw, now);
         let first_event = out.events.len();
         self.cup_tare_landed_now = false;
         self.handle_cup_reading(&reading, now, out);
@@ -7340,6 +7376,7 @@ impl CremaCore {
                     flash.on_serial(value, flash.clock_ms());
                 }
             }
+            self.water_follow.note_fact(register, value);
             let policy_read = register == MmrRegister::GhcInfo;
             if policy_read {
                 self.de1_ghc_info = Some(value);
@@ -7495,6 +7532,7 @@ impl CremaCore {
         } else {
             (peak_weight, final_weight)
         };
+        self.follow_shot_settled(final_weight);
         // The pre-shot zero correction belongs to the shot just finalized.
         self.pre_shot_zero_offset_g = 0.0;
         // The flow estimate, only for a shot no scale weighed and seen from
@@ -7688,6 +7726,7 @@ impl CremaCore {
                 // The run claims its Shot step first: a hand brew it passes
                 // over keeps its beans, so this shot's dose isn't theirs.
                 self.recipe_shot_started(now, out);
+                self.follow_shot_started();
                 // This cup (#659): the profile this shot runs decides whether
                 // its completion ends the cup; the Undo window closes.
                 self.cup_shot_started(now);

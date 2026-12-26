@@ -57,6 +57,7 @@ impl CremaCore {
         self.recipe_fill_brew_dose();
         self.drop_left_start();
         self.expire_water_limit();
+        self.follow_run_changed();
         self.flow_cal_follow_run();
     }
 
@@ -70,6 +71,7 @@ impl CremaCore {
         self.recipe_fill_brew_dose();
         self.drop_left_start();
         self.expire_water_limit();
+        self.follow_run_changed();
         self.flow_cal_follow_run();
         Some(changed)
     }

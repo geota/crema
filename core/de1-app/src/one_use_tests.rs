@@ -74,9 +74,9 @@ fn a_water_is_let_out_once() {
     let mut core = linked(MachineState::Idle);
     let token = prepared(&mut core);
     assert!(!core.state_request_outstanding(), "queued isn't sent");
-    assert!(core.accept_request(&token, ms(T + 400), Some(IDLE)));
+    assert!(core.accept_request(&token, ms(T + 400), Some(IDLE), false));
     assert!(core.state_request_outstanding());
-    assert!(!core.accept_request(&token, ms(T + 401), Some(IDLE)));
+    assert!(!core.accept_request(&token, ms(T + 401), Some(IDLE), false));
     assert!(refused(&mut core), "nor another behind it");
 }
 
@@ -93,14 +93,17 @@ fn a_water_late_or_not_idle_on_the_link_is_refused_for_good() {
     ] {
         let mut core = linked(MachineState::Idle);
         let token = prepared(&mut core);
-        assert!(!core.accept_request(&token, ms(at), latest), "{latest:?}");
-        assert!(!core.accept_request(&token, ms(T + 400), Some(IDLE)));
+        assert!(
+            !core.accept_request(&token, ms(at), latest, false),
+            "{latest:?}"
+        );
+        assert!(!core.accept_request(&token, ms(T + 400), Some(IDLE), false));
         assert!(!core.state_request_outstanding());
         assert!(token_free(&core.on_tick(T + 500)), "not prepared again");
     }
     let mut core = linked(MachineState::Idle);
     let token = prepared(&mut core);
-    assert!(core.accept_request(&token, ms(T + 1_000), Some(IDLE)));
+    assert!(core.accept_request(&token, ms(T + 1_000), Some(IDLE), false));
 }
 
 fn token_free(out: &CoreOutput) -> bool {
@@ -156,7 +159,7 @@ fn anything_between_drops_a_queued_water() {
         let token = prepared(&mut core);
         between(&mut core);
         assert!(
-            !core.accept_request(&token, ms(T + 400), Some(IDLE)),
+            !core.accept_request(&token, ms(T + 400), Some(IDLE), false),
             "{what}"
         );
     }
@@ -196,15 +199,15 @@ fn a_queued_sleep_and_a_water_never_both_go() {
     let (_, out) = core.headless_sleep(ms(T));
     let sleep = token(&out).expect("prepared");
     assert!(refused(&mut core));
-    assert!(core.accept_request(&sleep, ms(T + 100), Some(IDLE)));
+    assert!(core.accept_request(&sleep, ms(T + 100), Some(IDLE), false));
 
     let mut core = linked(MachineState::Idle);
     let water = prepared(&mut core);
     let (_, out) = core.headless_sleep(ms(T + 100));
     assert_eq!(requests(&out), [requested_state(MachineState::Sleep)]);
     let sleep = token(&out).expect("prepared at once");
-    assert!(!core.accept_request(&water, ms(T + 200), Some(IDLE)));
-    assert!(core.accept_request(&sleep, ms(T + 200), Some(IDLE)));
+    assert!(!core.accept_request(&water, ms(T + 200), Some(IDLE), false));
+    assert!(core.accept_request(&sleep, ms(T + 200), Some(IDLE), false));
 }
 
 /// A write that never left the queue doesn't hold the slot past its deadline.
@@ -224,7 +227,7 @@ fn a_waters_token_is_no_sleeps() {
     let mut core = linked(MachineState::Idle);
     let water = prepared(&mut core);
     assert!(!core.accept_headless_sleep(&water, ms(T + 100)));
-    assert!(core.accept_request(&water, ms(T + 200), Some(IDLE)));
+    assert!(core.accept_request(&water, ms(T + 200), Some(IDLE), false));
 }
 
 /// A core built anew never says yes to the old one's queued write.
@@ -234,8 +237,8 @@ fn a_new_core_refuses_the_old_ones_water() {
     let mut core = linked(MachineState::Idle);
     let _ = core.on_tick(T + 50);
     let new = prepared(&mut core);
-    assert!(!core.accept_request(&old, ms(T + 100), Some(IDLE)));
-    assert!(core.accept_request(&new, ms(T + 100), Some(IDLE)));
+    assert!(!core.accept_request(&old, ms(T + 100), Some(IDLE), false));
+    assert!(core.accept_request(&new, ms(T + 100), Some(IDLE), false));
 }
 
 /// Nor is one replaced within the same millisecond let out as the next.
@@ -245,8 +248,8 @@ fn each_preparation_has_its_own_token() {
     let old = prepared(&mut core);
     core.drop_prepared_water();
     let new = prepared(&mut core);
-    assert!(!core.accept_request(&old, ms(T), Some(IDLE)));
-    assert!(core.accept_request(&new, ms(T), Some(IDLE)));
+    assert!(!core.accept_request(&old, ms(T), Some(IDLE), false));
+    assert!(core.accept_request(&new, ms(T), Some(IDLE), false));
 }
 
 /// No machine may have it yet, asked at both ends (#864's PR 3 says which).
@@ -258,7 +261,7 @@ fn a_machine_that_may_not_have_it_gets_no_water() {
     core.follow_water_override = true;
     let token = prepared(&mut core);
     core.follow_water_override = false;
-    assert!(!core.accept_request(&token, ms(T + 100), Some(IDLE)));
+    assert!(!core.accept_request(&token, ms(T + 100), Some(IDLE), false));
     assert!(!core.state_request_outstanding());
 }
 
@@ -271,7 +274,7 @@ fn a_withdrawn_sleep_still_on_its_way_holds_the_water() {
     let mut core = linked(MachineState::Idle);
     let (_, out) = core.headless_sleep(ms(T));
     let sleep = token(&out).expect("prepared");
-    assert!(core.accept_request(&sleep, ms(T + 100), Some(IDLE)));
+    assert!(core.accept_request(&sleep, ms(T + 100), Some(IDLE), false));
     let id = core.power_intent().expect("stands").id;
     core.cancel_power(id);
     let _ = report(&mut core, MachineState::Idle, T + 200);
@@ -319,7 +322,7 @@ fn a_replay_drops_what_is_prepared() {
     let mut core = linked(MachineState::Idle);
     let token = prepared(&mut core);
     core.drop_prepared_request();
-    assert!(!core.accept_request(&token, ms(T + 100), Some(IDLE)));
+    assert!(!core.accept_request(&token, ms(T + 100), Some(IDLE), false));
 }
 
 /// A pour the user asks for brings a waiting settings packet along. This one
@@ -343,5 +346,5 @@ fn a_water_never_brings_a_packet_along() {
     assert_eq!(packets(&by_hand), 1);
     let mut core = waiting();
     let water = prepared(&mut core);
-    assert!(core.accept_request(&water, ms(T + 100), Some(IDLE)));
+    assert!(core.accept_request(&water, ms(T + 100), Some(IDLE), false));
 }

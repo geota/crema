@@ -1,0 +1,1015 @@
+//! The hot water that starts by itself after a shot (#864,
+//! [`crate::water_follow`]), through the real arm, shot, stop, save, packet
+//! and report paths.
+use std::time::Duration;
+
+use de1_domain::idle_sleep::IdleSleepInput;
+use de1_domain::{
+    CremaProfile, CupChanges, HotWaterDose, HotWaterMode, RunActionKind, ShotCaptureContext,
+};
+use de1_protocol::{MachineState, MmrRegister, ShotSettings, requested_state};
+use serde_json::{Value, json};
+
+use super::ActionOrigin;
+use super::origins::RelayToken;
+use super::origins::tests::{ack, arm_local, naming, now, profile, synced};
+use crate::scale_trust_tests::{bookoo, sample, stop_reasons};
+use crate::shot_start::StartOrigin;
+use crate::{
+    Command, CoreOutput, CremaCore, Source, SteamHotWaterTargets, StopReason, WriteTarget,
+    mmr_reply,
+};
+
+const SLEEP: u8 = MachineState::Sleep as u8;
+const IDLE: u8 = MachineState::Idle as u8;
+const ESPRESSO: u8 = MachineState::Espresso as u8;
+const STEAM: u8 = MachineState::Steam as u8;
+const HOT_WATER: u8 = MachineState::HotWater as u8;
+
+const fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// What the shell does.
+#[derive(Clone, Copy)]
+struct Shell {
+    /// Packets are reported delivered.
+    packets: bool,
+    /// A finished shot is stored.
+    saves: bool,
+    /// A queued write leaves the queue at once.
+    sends: bool,
+}
+
+/// A core with a scale on an idle DE1, and the shell around it. Time only
+/// moves by [`Rig::run`], in steps of 100 ms with a reading and a tick each.
+struct Rig {
+    core: CremaCore,
+    t: u64,
+    /// What the scale reads; `None`, it is silent.
+    grams: Option<f32>,
+    /// Grams a second into the cup during a shot.
+    rate: f32,
+    shell: Shell,
+    /// Tokens of the queued requests.
+    queue: Vec<String>,
+    /// Tokens of the packets not reported delivered.
+    packets: Vec<String>,
+    /// When a HotWater was let out.
+    let_out: Vec<u64>,
+    /// Every command, in order, as text.
+    log: Vec<String>,
+}
+
+fn shot() -> Value {
+    json!({"id": "s_shot0001", "kind": "shot",
+           "profile": {"type": "profile", "id": "profile:latte", "name": "Latte"},
+           "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}})
+}
+
+fn water(id: &str, g: f32) -> Value {
+    json!({"id": id, "kind": "water", "amount": {"mode": "grams", "value": g}, "tempC": 85})
+}
+
+fn americano() -> Value {
+    json!([shot(), water("s_water001", 109.0)])
+}
+
+/// The link is ready, and the DE1 said what it is.
+fn facts(core: &mut CremaCore, ghc: u32, build: u32, model: u32) {
+    let _ = core.idle_sleep(IdleSleepInput::Link { ready: true }, 40);
+    for (register, value) in [
+        (MmrRegister::GhcInfo, ghc),
+        (MmrRegister::FirmwareVersion, build),
+        (MmrRegister::MachineModel, model),
+    ] {
+        let _ = core.on_notification(Source::De1MmrRead, &mmr_reply(register, value), 40);
+    }
+}
+
+impl Rig {
+    /// The setting on, on a DE1 that Crema can start.
+    fn new() -> Self {
+        Self::with(&americano(), |core| facts(core, 0, 1333, 1))
+    }
+
+    fn with(steps: &Value, set_up: impl FnOnce(&mut CremaCore)) -> Self {
+        Self::with_profile(steps, &profile("profile:latte"), set_up)
+    }
+
+    fn with_profile(
+        steps: &Value,
+        latte: &CremaProfile,
+        set_up: impl FnOnce(&mut CremaCore),
+    ) -> Self {
+        let mut core = synced(&profile("profile:daily"));
+        core.set_transport_admission(true);
+        core.set_water_follow(true);
+        core.set_may_try_untested_water(true);
+        let _ = core.set_steam_hotwater_targets(&SteamHotWaterTargets {
+            steam_temp_c: 148.0,
+            steam_timeout_s: 12.0,
+            hot_water_temp_c: 80.0,
+            hot_water: HotWaterDose {
+                mode: HotWaterMode::Volume,
+                volume_ml: 150.0,
+                ..HotWaterDose::default()
+            },
+        });
+        core.connect_scale("BOOKOO_SC", &[]);
+        set_up(&mut core);
+        let mut rig = Self {
+            core,
+            t: 1_000,
+            grams: Some(0.0),
+            rate: 2.5,
+            shell: Shell {
+                packets: true,
+                saves: true,
+                sends: true,
+            },
+            queue: Vec::new(),
+            packets: Vec::new(),
+            let_out: Vec::new(),
+            log: Vec::new(),
+        };
+        rig.run(200);
+        arm_local(&mut rig.core, steps.clone(), latte);
+        rig.run(2_000);
+        rig
+    }
+
+    fn take(&mut self, out: &CoreOutput) {
+        for c in &out.commands {
+            self.log.push(match c {
+                Command::WriteCharacteristic { target, data, .. } => format!("{target:?} {data:?}"),
+                Command::WriteScale { data, .. } => format!("Scale {data:?}"),
+                other => format!("{other:?}"),
+            });
+            let Command::WriteCharacteristic {
+                target,
+                data,
+                token: Some(token),
+            } = c
+            else {
+                continue;
+            };
+            match target {
+                WriteTarget::De1ShotSettingsWhenIdle => {
+                    self.packets.push(token.clone());
+                    if self.shell.packets {
+                        self.deliver();
+                    }
+                }
+                WriteTarget::De1RequestedState => {
+                    if data[0] == requested_state(MachineState::HotWater) {
+                        self.queue.push(token.clone());
+                    }
+                    if self.shell.sends {
+                        self.send();
+                    }
+                }
+                _ => {}
+            }
+        }
+        ack(&mut self.core, out, self.t);
+        if self.shell.saves {
+            self.save();
+        }
+    }
+
+    /// The packets written so far are reported delivered.
+    fn deliver(&mut self) {
+        for token in std::mem::take(&mut self.packets) {
+            let next = self.core.shot_settings_write_result(&token, true);
+            self.take(&next);
+        }
+    }
+
+    fn save(&mut self) {
+        let at = 1_790_000_000_000 + self.t;
+        loop {
+            let ctx = ShotCaptureContext {
+                completed_at: at,
+                ..ShotCaptureContext::default()
+            };
+            if self.core.take_recipe_captured_shot(ctx).is_none()
+                && self.core.take_recipe_session_change().is_none()
+            {
+                break;
+            }
+        }
+    }
+
+    /// The queued writes leave the queue, each asked about twice.
+    fn send(&mut self) {
+        for token in std::mem::take(&mut self.queue) {
+            for _ in 0..2 {
+                if self
+                    .core
+                    .accept_request(&token, ms(self.t), Some(IDLE), false)
+                {
+                    self.let_out.push(self.t);
+                }
+            }
+        }
+    }
+
+    fn state(&mut self, state: u8, sub: u8) {
+        let out = self
+            .core
+            .on_notification(Source::De1State, &[state, sub], self.t);
+        self.take(&out);
+    }
+
+    fn weigh(&mut self) -> CoreOutput {
+        let Some(g) = self.grams else {
+            return CoreOutput::default();
+        };
+        let out = self
+            .core
+            .on_notification(Source::ScaleWeight, &bookoo(g), self.t);
+        self.take(&out);
+        out
+    }
+
+    fn tick(&mut self) {
+        let out = self.core.on_tick(self.t);
+        self.take(&out);
+    }
+
+    fn run(&mut self, for_ms: u64) {
+        for _ in 0..for_ms / 100 {
+            self.t += 100;
+            self.weigh();
+            self.tick();
+        }
+    }
+
+    /// The scale reads `g` for 200 ms, then 36 g again.
+    fn cup(&mut self, g: f32) {
+        self.grams = Some(g);
+        self.run(200);
+        self.grams = Some(36.0);
+        self.run(200);
+    }
+
+    /// The shot from its start to Crema's stop, 2.5 g/s to 36 g.
+    fn pull(&mut self) -> Vec<StopReason> {
+        self.heat();
+        self.pour(20_000)
+    }
+
+    fn heat(&mut self) {
+        self.state(ESPRESSO, 1);
+        self.run(1_500);
+    }
+
+    /// A pour of `for_ms`, or to Crema's stop.
+    fn pour(&mut self, for_ms: u64) -> Vec<StopReason> {
+        self.state(ESPRESSO, 5);
+        let from = self.t;
+        while self.t < from + for_ms {
+            self.t += 100;
+            let mut out = self.core.on_notification(
+                Source::De1ShotSample,
+                &sample(u16::try_from(self.t / 10).unwrap()),
+                self.t,
+            );
+            self.take(&out);
+            #[allow(clippy::cast_precision_loss)]
+            let g = (self.t - from) as f32 / 1_000.0 * self.rate;
+            self.grams = self.grams.map(|_| g);
+            out.events.extend(self.weigh().events);
+            self.tick();
+            let stops = stop_reasons(&out);
+            if !stops.is_empty() {
+                return stops;
+            }
+        }
+        Vec::new()
+    }
+
+    /// The DE1 winds down and goes Idle, 400 ms after the stop.
+    fn idle(&mut self) {
+        self.run(200);
+        self.state(ESPRESSO, 6);
+        self.run(200);
+        self.state(IDLE, 0);
+    }
+
+    /// The whole shot, to its first Idle report.
+    fn shot(&mut self) -> u64 {
+        assert_eq!(self.pull(), [StopReason::Weight]);
+        self.idle();
+        self.t
+    }
+
+    /// How many waters were let out by 20 s from now.
+    fn waters(&mut self) -> usize {
+        self.run(20_000);
+        self.send();
+        self.let_out.len()
+    }
+
+    fn act(&mut self, kind: RunActionKind) {
+        let action = naming(&self.core, kind);
+        let at = now(self.t);
+        let _ = self
+            .core
+            .recipe_action(action, &ActionOrigin::LocalTap, at, None, None);
+    }
+
+    fn request(&mut self, state: MachineState) {
+        let out = self.core.request_machine_state(state);
+        self.take(&out);
+    }
+
+    fn step(&self) -> Option<String> {
+        self.core.recipe_run_view().unwrap().current
+    }
+
+    /// The limits of the packets sent for their outcome.
+    fn limits(&self) -> Vec<f32> {
+        self.log
+            .iter()
+            .filter_map(|l| l.strip_prefix("De1ShotSettingsWhenIdle "))
+            .map(|l| {
+                let bytes: Vec<u8> = serde_json::from_str(l).unwrap();
+                ShotSettings::decode(&bytes).unwrap().hot_water_volume_ml
+            })
+            .collect()
+    }
+}
+
+/// The one way it does start: once, 4 to 5 s after the first Idle report,
+/// with the lower limit on the DE1 by then.
+#[test]
+fn water_follows_a_shot_once() {
+    let mut rig = Rig::new();
+    let idle = rig.shot();
+    rig.run(3_900);
+    assert!(rig.let_out.is_empty());
+    rig.run(100);
+    assert_eq!(rig.let_out, [idle + 4_000]);
+    assert_eq!(rig.limits().last(), Some(&164.0));
+    rig.state(HOT_WATER, 5);
+    rig.run(1_000);
+    rig.state(IDLE, 0);
+    assert_eq!(rig.waters(), 1);
+}
+
+type Then = fn(&mut Rig);
+
+/// Whatever ends it, at each time it can happen: no water, and the step
+/// waits. Nothing done later brings it back.
+#[test]
+fn every_exit_is_final() {
+    let anywhere: [(&str, Then); 18] = [
+        ("Stop", |r| r.request(MachineState::Idle)),
+        ("Sleep asked for", |r| {
+            let _ = r.core.ask_headless_sleep_until(ms(r.t), None);
+        }),
+        ("the Start / stop button", |r| {
+            let _ = r.core.button_start_stop(&mut CoreOutput::default());
+        }),
+        ("the Stop button", |r| {
+            let _ = r.core.button_stop_running(&mut CoreOutput::default());
+        }),
+        ("the cup lifted and put back", |r| r.cup(-80.0)),
+        ("the cup lifted a little", |r| r.cup(30.0)),
+        ("a spoon in and out", |r| r.cup(60.0)),
+        ("the scale lost", |r| {
+            r.core.disconnect_scale();
+            r.core.connect_scale("BOOKOO_SC", &[]);
+        }),
+        ("another scale", |r| {
+            r.core.connect_scale("BOOKOO_OTHER", &[]);
+        }),
+        ("the link lost", |r| {
+            let _ = r.core.de1_link_lost();
+            r.state(IDLE, 0);
+            facts(&mut r.core, 0, 1333, 1);
+        }),
+        ("a reset", |r| {
+            let _ = r.core.reset();
+            r.state(IDLE, 0);
+            facts(&mut r.core, 0, 1333, 1);
+        }),
+        ("the setting off and on", |r| {
+            r.core.set_water_follow(false);
+            r.core.set_water_follow(true);
+        }),
+        ("a shell that stops asking", |r| {
+            r.core.set_transport_admission(false);
+            r.run(100);
+            r.core.set_transport_admission(true);
+        }),
+        ("auto-tare off", |r| {
+            r.core.set_auto_tare(false);
+            r.run(100);
+            r.core.set_auto_tare(true);
+        }),
+        ("a mirror", |r| {
+            r.core.set_read_only(true);
+            r.core.set_read_only(false);
+        }),
+        ("a state it can't read", |r| {
+            let _ = r.core.on_notification(Source::De1State, &[], r.t);
+        }),
+        ("End", |r| r.act(RunActionKind::End)),
+        ("Pause and Resume", |r| {
+            r.act(RunActionKind::Pause);
+            r.act(RunActionKind::Resume);
+        }),
+    ];
+    let idle_only: [(&str, Then); 10] = [
+        ("Skip", |r| r.act(RunActionKind::Skip)),
+        ("Back", |r| r.act(RunActionKind::Back)),
+        ("Redo", |r| r.act(RunActionKind::Redo)),
+        ("another recipe", |r| {
+            if r.step().as_deref() == Some("s_shot0001") {
+                r.run(1_500);
+            }
+            r.act(RunActionKind::End);
+            r.save();
+            arm_local(&mut r.core, americano(), &profile("profile:latte"));
+        }),
+        ("a tare", |r| {
+            let _ = r.core.tare_scale();
+        }),
+        ("a steam", |r| {
+            r.state(STEAM, 7);
+            r.run(500);
+            r.state(IDLE, 0);
+        }),
+        ("a sleep", |r| {
+            r.state(SLEEP, 0);
+            r.state(IDLE, 0);
+        }),
+        ("a shot by hand", |r| {
+            let _ = r.core.start_shot_from(
+                &profile("profile:latte"),
+                &CupChanges::default(),
+                ms(r.t),
+                StartOrigin::Here,
+            );
+            r.request(MachineState::Idle);
+        }),
+        ("a refused Skip", |r| {
+            let mut action = naming(&r.core, RunActionKind::Skip);
+            action.step_id = Some("s_shot0001".into());
+            let at = now(r.t);
+            assert!(
+                r.core
+                    .recipe_action(action, &ActionOrigin::LocalTap, at, None, None)
+                    .is_err()
+            );
+        }),
+        ("a firmware flash", |r| {
+            r.core.firmware_lock_override = true;
+            r.run(100);
+            r.core.firmware_lock_override = false;
+        }),
+    ];
+    for (what, exit) in anywhere {
+        // Between the automatic stop and Idle.
+        let mut rig = Rig::new();
+        assert_eq!(rig.pull(), [StopReason::Weight]);
+        exit(&mut rig);
+        rig.idle();
+        assert_eq!(rig.waters(), 0, "{what}, before Idle");
+    }
+    for (what, exit) in anywhere.into_iter().chain(idle_only) {
+        for after in [0, 1_500, 3_900] {
+            let mut rig = Rig::new();
+            rig.shot();
+            rig.run(after);
+            exit(&mut rig);
+            assert_eq!(rig.waters(), 0, "{what}, {after} ms after Idle");
+        }
+        // Its write waits in the queue.
+        let mut rig = Rig::new();
+        rig.shell.sends = false;
+        rig.shot();
+        rig.run(4_200);
+        assert_eq!(rig.queue.len(), 1, "{what}");
+        exit(&mut rig);
+        rig.send();
+        assert_eq!(rig.waters(), 0, "{what}, once queued");
+    }
+}
+
+/// A scale silent for over a second may have missed the cup coming off.
+/// Shorter gaps are ordinary.
+#[test]
+fn a_silent_scale_ends_it() {
+    for (silent, waters) in [(1_200, 0), (800, 1)] {
+        for after in [0, 1_500, 2_700] {
+            let mut rig = Rig::new();
+            rig.shot();
+            rig.run(after);
+            let g = rig.grams.take();
+            rig.run(silent);
+            rig.grams = g;
+            assert_eq!(rig.waters(), waters, "{silent} ms, {after} ms after Idle");
+        }
+    }
+}
+
+/// #1456's finding 4: both buttons end it, whatever they are refused for.
+#[test]
+fn a_refused_scale_button_is_a_stop_all_the_same() {
+    for start_stop in [true, false] {
+        let mut rig = Rig::new();
+        rig.shot();
+        rig.run(2_000);
+        let mut out = CoreOutput::default();
+        let refused = if start_stop {
+            rig.core.button_start_stop(&mut out)
+        } else {
+            rig.core.button_stop_running(&mut out)
+        };
+        assert!(refused.is_err());
+        assert_eq!(rig.waters(), 0, "{start_stop}");
+    }
+}
+
+/// #1456's finding 5: a report or a reading the shell has and this core
+/// doesn't may say that the cup is off. The refusal is final.
+#[test]
+fn nothing_goes_ahead_of_an_input_not_handled_yet() {
+    for behind in [true, false] {
+        let mut rig = Rig::new();
+        rig.shell.sends = false;
+        rig.shot();
+        rig.run(4_100);
+        let token = rig.queue.pop().expect("queued");
+        let yes = rig
+            .core
+            .accept_request(&token, ms(rig.t), Some(IDLE), behind);
+        assert_eq!(yes, !behind);
+        assert!(
+            !rig.core
+                .accept_request(&token, ms(rig.t), Some(IDLE), false)
+        );
+        assert_eq!(rig.waters(), 0);
+    }
+}
+
+/// Only Crema's own weight or volume stop leads to water.
+#[test]
+fn a_shot_that_crema_did_not_stop_on_its_target_leads_nowhere() {
+    // The group head, or the profile's end.
+    let mut rig = Rig::new();
+    rig.heat();
+    assert!(rig.pour(10_000).is_empty());
+    rig.idle();
+    assert_eq!(rig.waters(), 0, "no stop");
+
+    let mut rig = Rig::new();
+    rig.core.set_max_shot_duration(Some(8.0));
+    assert_eq!(rig.pull(), [StopReason::MaxTime]);
+    rig.idle();
+    assert_eq!(rig.waters(), 0, "the maximum time");
+
+    // The Idle that ended the shot came no later than Crema's stop.
+    let mut rig = Rig::new();
+    assert_eq!(rig.pull(), [StopReason::Weight]);
+    rig.state(IDLE, 0);
+    assert_eq!(rig.waters(), 0, "the order is unclear");
+}
+
+/// A volume stop leads on as a weight stop does. A shot too short to keep
+/// isn't counted, and keeping it later brings nothing back.
+#[test]
+fn a_volume_stop_leads_on_but_not_from_a_discarded_shot() {
+    for (ml, waters, step) in [(30, 1, "s_water001"), (3, 0, "s_shot0001")] {
+        let latte = CremaProfile {
+            max_total_volume_ml: ml,
+            ..profile("profile:latte")
+        };
+        let mut rig = Rig::with_profile(&americano(), &latte, |core| {
+            facts(core, 0, 1333, 1);
+            core.set_volume_stop_with_scale(true);
+        });
+        rig.shell.saves = ml == 30;
+        rig.rate = if ml == 30 { 2.5 } else { 1.0 };
+        assert_eq!(rig.pull(), [StopReason::Volume]);
+        rig.idle();
+        rig.run(2_000);
+        rig.save();
+        assert_eq!(rig.waters(), waters, "{ml} ml");
+        assert_eq!(rig.step().as_deref(), Some(step), "{ml} ml");
+    }
+}
+
+/// A save or the packet's confirmation may come late, inside the window. It
+/// never moves it.
+#[test]
+fn what_is_late_is_waited_for_to_the_end_of_the_window() {
+    type Part = fn(&mut Shell) -> &mut bool;
+    let late: [(&str, Part); 2] = [("save", |s| &mut s.saves), ("packet", |s| &mut s.packets)];
+    for (what, part) in late {
+        for (after, waters) in [(4_500, 1), (5_100, 0)] {
+            let mut rig = Rig::new();
+            *part(&mut rig.shell) = false;
+            let idle = rig.shot();
+            rig.run(after);
+            assert!(rig.let_out.is_empty(), "{what}");
+            *part(&mut rig.shell) = true;
+            if what == "save" {
+                rig.save();
+            } else {
+                rig.deliver();
+            }
+            assert_eq!(rig.waters(), waters, "{what} {after}");
+            assert!(rig.let_out.iter().all(|t| *t <= idle + 5_000), "{what}");
+        }
+    }
+}
+
+/// The queue may hold the write to the end of the window, not past it.
+#[test]
+fn the_queue_may_hold_it_to_the_end_of_the_window() {
+    for (after, waters) in [(5_000, 1), (5_100, 0)] {
+        let mut rig = Rig::new();
+        rig.shell.sends = false;
+        rig.shot();
+        rig.run(after);
+        rig.send();
+        assert_eq!(rig.let_out.len(), waters, "{after}");
+    }
+}
+
+/// Where the shot was started.
+#[test]
+fn a_shot_a_remote_started_never_leads_to_water() {
+    let latte = profile("profile:latte");
+    let relayed = |until| ActionOrigin::Relayed(RelayToken::mint(until));
+    let recipe = |rig: &mut Rig, origin: &ActionOrigin| {
+        let mut action = naming(&rig.core, RunActionKind::StartMachine);
+        action.step_id = Some("s_shot0001".into());
+        let at = now(rig.t);
+        rig.core
+            .recipe_action(action, origin, at, None, None)
+            .unwrap();
+    };
+    let coffee = |rig: &mut Rig, origin| {
+        let started = rig
+            .core
+            .start_shot_from(&latte, &CupChanges::default(), ms(rig.t), origin);
+        assert!(started.accepted);
+        rig.take(&started.output);
+    };
+    let water = |rig: &mut Rig| {
+        rig.shot();
+        rig.waters()
+    };
+    let mut rig = Rig::new();
+    recipe(&mut rig, &ActionOrigin::LocalTap);
+    assert_eq!(water(&mut rig), 1, "Start here");
+    let mut rig = Rig::new();
+    coffee(&mut rig, StartOrigin::Here);
+    rig.run(500);
+    assert_eq!(water(&mut rig), 1, "Coffee here");
+
+    let mut rig = Rig::new();
+    let (begin, at) = (naming(&rig.core, RunActionKind::Start), now(rig.t));
+    rig.core
+        .recipe_action(begin, &relayed(u64::MAX), at, None, None)
+        .unwrap();
+    rig.core.pending_recipe_handoffs.clear();
+    recipe(&mut rig, &relayed(u64::MAX));
+    assert_eq!(water(&mut rig), 0, "a remote's Start");
+    let mut rig = Rig::new();
+    coffee(&mut rig, StartOrigin::Elsewhere);
+    rig.run(500);
+    assert_eq!(water(&mut rig), 0, "a remote's Coffee");
+    let mut rig = Rig::new();
+    let started = rig
+        .core
+        .start_shot(&latte, &CupChanges::default(), ms(rig.t));
+    rig.take(&started.output);
+    rig.run(500);
+    assert_eq!(water(&mut rig), 0, "nobody said");
+    let mut rig = Rig::new();
+    rig.request(MachineState::Espresso);
+    assert_eq!(water(&mut rig), 0, "a raw request");
+
+    // A remote's request the DE1 hasn't answered, then a tap here: the shot
+    // could be either's.
+    let mut rig = Rig::new();
+    rig.request(MachineState::Espresso);
+    coffee(&mut rig, StartOrigin::Here);
+    rig.run(500);
+    assert_eq!(water(&mut rig), 0, "either's");
+    // One the DE1 answered with something else is over.
+    let mut rig = Rig::new();
+    rig.request(MachineState::Espresso);
+    rig.state(MachineState::HotWaterRinse as u8, 5);
+    rig.run(500);
+    rig.state(IDLE, 0);
+    assert_eq!(water(&mut rig), 1, "the group head's, after a flush");
+}
+
+/// Every row of the machine table, by what the DE1 said on this link.
+#[test]
+fn only_a_machine_read_on_this_link_and_allowed_gets_water() {
+    let cases = [
+        ("Crema starts it", 0, 1333, 1, 1),
+        ("Crema starts it, 4", 4, 1363, 1, 1),
+        ("group head, 1358", 3, 1358, 1, 0),
+        ("group head, 1359", 3, 1359, 1, 1),
+        ("group head, withdrawn", 3, 1363, 1, 0),
+        ("a Bengle", 0, 1400, 128, 0),
+    ];
+    for (what, ghc, build, model, waters) in cases {
+        let mut rig = Rig::with(&americano(), |core| facts(core, ghc, build, model));
+        rig.shot();
+        assert_eq!(rig.waters(), waters, "{what}");
+    }
+    // Known from before, but not read on this link.
+    let mut rig = Rig::with(&americano(), |core| {
+        facts(core, 0, 1333, 1);
+        let _ = core.de1_link_lost();
+        let _ = core.on_notification(Source::De1State, &[IDLE, 0], 60);
+        let _ = core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 70);
+        let _ = core.idle_sleep(IdleSleepInput::Link { ready: true }, 80);
+    });
+    rig.shot();
+    assert_eq!(rig.waters(), 0, "a new link");
+    // A build that may not try a class that hasn't passed.
+    let mut rig = Rig::with(&americano(), |core| {
+        facts(core, 0, 1333, 1);
+        core.set_may_try_untested_water(false);
+    });
+    rig.shot();
+    assert_eq!(rig.waters(), 0, "a stable build");
+}
+
+/// Which recipes have it: a Water step right behind the shot.
+#[test]
+fn only_a_water_step_right_behind_the_shot_follows() {
+    let hand = json!({"id": "s_stir0001", "kind": "stir"});
+    let steam = json!({"id": "s_milk0001", "kind": "steam", "milkG": 130});
+    let water1 = water("s_water001", 109.0);
+    let water2 = water("s_water002", 60.0);
+    for (steps, waters) in [
+        (json!([shot(), water1, water2]), 1),
+        (json!([shot(), hand, water1]), 0),
+        (json!([shot(), steam, water1]), 0),
+        (json!([shot()]), 0),
+    ] {
+        let mut rig = Rig::with(&steps, |core| facts(core, 0, 1333, 1));
+        rig.shot();
+        let mut poured = 0;
+        for _ in 0..3 {
+            let before = rig.let_out.len();
+            rig.run(10_000);
+            if rig.let_out.len() > before {
+                poured += 1;
+                rig.state(HOT_WATER, 5);
+                rig.run(500);
+                rig.state(IDLE, 0);
+            }
+        }
+        assert_eq!(poured, waters, "{steps}");
+    }
+}
+
+/// Let out, and the DE1 starts nothing. Another start is ignored for 5 s
+/// and works after. Stop goes at once, and nothing else is written until the
+/// DE1 shows that it did something.
+#[test]
+fn a_request_that_starts_nothing() {
+    let sent = |rig: &mut Rig| {
+        rig.shot();
+        rig.run(4_000);
+        assert_eq!(rig.let_out.len(), 1);
+        rig.log.clear();
+    };
+    let hot_water = format!(
+        "De1RequestedState {:?}",
+        [requested_state(MachineState::HotWater)]
+    );
+    let mut rig = Rig::new();
+    sent(&mut rig);
+    rig.request(MachineState::HotWater);
+    let started = rig.core.start_shot_from(
+        &profile("profile:latte"),
+        &CupChanges::default(),
+        ms(rig.t),
+        StartOrigin::Here,
+    );
+    assert!(!started.accepted);
+    assert!(rig.log.is_empty(), "{:?}", rig.log);
+    rig.request(MachineState::Idle);
+    assert_eq!(rig.log, ["Stop"]);
+    rig.log.clear();
+
+    // The user's own packet and profile wait.
+    let _ = rig.core.set_steam_time(40.0);
+    rig.act(RunActionKind::End);
+    let mut other = profile("profile:other");
+    other.segments[0].time += 1.0;
+    let out = rig
+        .core
+        .set_desired_profile_settled(Some(&other), &CupChanges::default(), ms(rig.t));
+    rig.take(&out);
+    rig.run(60_000);
+    assert!(rig.log.is_empty(), "{:?}", rig.log);
+    rig.state(SLEEP, 0);
+    rig.state(IDLE, 0);
+    rig.run(1_000);
+    assert!(rig.log.iter().any(|l| l.contains("ShotSettings")));
+    assert!(
+        rig.log.iter().any(|l| l.contains("Profile")),
+        "{:?}",
+        rig.log
+    );
+
+    let mut rig = Rig::new();
+    sent(&mut rig);
+    rig.run(5_000);
+    rig.request(MachineState::HotWater);
+    assert_eq!(rig.log.last(), Some(&hot_water), "Start by hand works");
+    assert_eq!(rig.waters(), 1);
+}
+
+/// The pour itself is a hand-started one: the same tares and timer
+/// commands, in the same order, and the same stop.
+#[test]
+fn the_scale_gets_what_a_hand_started_pour_sends() {
+    let pour = |rig: &mut Rig| {
+        rig.state(HOT_WATER, 5);
+        let from = rig.t;
+        let mut stops = Vec::new();
+        while stops.is_empty() && rig.t < from + 70_000 {
+            rig.t += 100;
+            let out = rig.core.on_notification(
+                Source::De1ShotSample,
+                &sample(u16::try_from(rig.t / 10 % 60_000).unwrap()),
+                rig.t,
+            );
+            rig.take(&out);
+            rig.grams = Some(rig.core.volume_integrator.pour_ml());
+            stops = stop_reasons(&out);
+            stops.extend(stop_reasons(&rig.weigh()));
+            rig.tick();
+        }
+        rig.run(300);
+        rig.state(IDLE, 0);
+        rig.run(1_000);
+        let scale: Vec<String> = rig
+            .log
+            .iter()
+            .filter(|l| l.starts_with("Scale"))
+            .cloned()
+            .collect();
+        (stops, scale)
+    };
+    let mut follows = Rig::new();
+    follows.shot();
+    follows.run(4_000);
+    assert_eq!(follows.let_out.len(), 1);
+    let mut by_hand = Rig::with(&americano(), |core| {
+        facts(core, 0, 1333, 1);
+        core.set_water_follow(false);
+    });
+    by_hand.shot();
+    by_hand.run(4_000);
+    by_hand.request(MachineState::HotWater);
+    let (a, b) = (pour(&mut follows), pour(&mut by_hand));
+    assert_eq!(a, b);
+    assert_eq!(a.0, [StopReason::Weight]);
+    assert!(a.1.len() > 3);
+}
+
+/// With the setting off, or on a machine that may not have it, every write
+/// of a whole drink is the same. (`water_limit_tests` compares them with
+/// what main sent.)
+#[test]
+fn where_it_is_not_allowed_nothing_differs() {
+    let drink = |set_up: fn(&mut CremaCore)| {
+        let mut rig = Rig::with(&americano(), |core| {
+            facts(core, 3, 1333, 1);
+            set_up(core);
+        });
+        rig.shot();
+        rig.run(8_000);
+        rig.request(MachineState::HotWater);
+        rig.state(HOT_WATER, 5);
+        rig.run(2_000);
+        rig.state(IDLE, 0);
+        rig.run(2_000);
+        rig.log
+    };
+    let off = drink(|core| core.set_water_follow(false));
+    assert_eq!(off, drink(|_| {}));
+    assert!(off.iter().any(|l| l.contains("ShotSettings")));
+}
+
+/// Once the automatic start is off, the step keeps its lower limit while it
+/// waits, and the user's packet comes back when it is over.
+#[test]
+fn a_cancelled_countdown_keeps_the_limit_while_the_step_waits() {
+    let mut rig = Rig::new();
+    rig.shot();
+    rig.run(3_500);
+    rig.request(MachineState::Idle);
+    rig.run(5_000);
+    assert_eq!(rig.limits().last(), Some(&164.0));
+    rig.act(RunActionKind::Skip);
+    rig.run(500);
+    assert_eq!(rig.limits().last(), Some(&250.0));
+}
+
+/// A small generator, so a failing run is named by its seed.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % sides
+    }
+}
+
+/// Whatever happens around a shot, in any order: at most one water is let
+/// out for it, only 4 to 5 s after its first Idle, never after a Stop, a
+/// moved cup, another state or a lost link. It counts writes let out, not
+/// commands made.
+#[test]
+fn at_most_one_water_a_shot_and_only_when_nothing_happened() {
+    let mut let_out = 0;
+    for seed in 0..600 {
+        let mut dice = Dice(seed);
+        let mut rig = Rig::new();
+        rig.shell.sends = dice.roll(2) == 0;
+        let calm = dice.roll(3) == 0;
+        let mut spoiled = false;
+        assert_eq!(rig.pull(), [StopReason::Weight], "seed {seed}");
+        rig.idle();
+        let idle = rig.t;
+        for _ in 0..120 {
+            let before = rig.let_out.len();
+            match dice.roll(if calm { 6 } else { 150 }) {
+                0 => rig.send(),
+                1 => rig.tick(),
+                2 => rig.state(IDLE, 0),
+                6 => {
+                    rig.request(MachineState::Idle);
+                    spoiled = true;
+                }
+                7 => {
+                    rig.grams = Some(-50.0);
+                    rig.run(100);
+                    rig.grams = Some(36.0);
+                    spoiled = true;
+                }
+                8 => {
+                    rig.state(STEAM, 7);
+                    rig.state(IDLE, 0);
+                    spoiled = true;
+                }
+                9 => {
+                    let _ = rig.core.de1_link_lost();
+                    rig.state(IDLE, 0);
+                    facts(&mut rig.core, 0, 1333, 1);
+                    spoiled = true;
+                }
+                10 => {
+                    let _ = rig.core.reset();
+                    rig.state(IDLE, 0);
+                    facts(&mut rig.core, 0, 1333, 1);
+                    spoiled = true;
+                }
+                // The clock jumps.
+                11 => {
+                    rig.t += 1_100 + dice.roll(5_000);
+                    spoiled = true;
+                    rig.tick();
+                }
+                12 => rig.shell.saves = !rig.shell.saves,
+                13 => {
+                    rig.act(RunActionKind::Skip);
+                    spoiled = true;
+                }
+                _ => rig.run(100),
+            }
+            assert!(
+                !(spoiled && rig.let_out.len() > before),
+                "seed {seed}: after something ended it"
+            );
+        }
+        assert!(rig.let_out.len() <= 1, "seed {seed}");
+        for at in &rig.let_out {
+            assert!((idle + 4_000..=idle + 5_000).contains(at), "seed {seed}");
+        }
+        let_out += rig.let_out.len();
+    }
+    assert!(let_out > 50, "{let_out}: it does start");
+}

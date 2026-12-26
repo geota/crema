@@ -674,6 +674,9 @@ impl CremaCore {
             Leaves::Prepared { admission } => admission,
         };
         push_requested_state(state, admission, out);
+        if state == MachineState::Espresso {
+            self.starter.asked();
+        }
         if account {
             self.note_state_written(state);
             if state == MachineState::HotWaterRinse {
@@ -815,6 +818,11 @@ impl CremaCore {
         };
         // A tapped Wake that ran out is said on time (#1301).
         let guard = match (guard, self.tapped_wake_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        // The water after a shot (#864).
+        let guard = match (guard, self.follow_deadline()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

@@ -26,6 +26,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use de1_app::shot_start::StartOrigin;
 use de1_app::{CoreOutput, CremaCore, DeviceKind, Source};
 use de1_domain::Profile;
 use de1_protocol::{CalTarget, MachineState, MmrRegister};
@@ -7222,13 +7223,21 @@ impl CremaBridge {
 
     /// The final admission of a prepared request (a wake, a sleep, the water
     /// after a shot) at transport entry. `latest_state`: the state byte the
-    /// link last reported, which can be ahead of the core's. See
-    /// `CremaCore::accept_request`.
-    pub fn accept_request(&self, token: String, now_ms: u64, latest_state: Option<u8>) -> bool {
+    /// link last reported, which can be ahead of the core's. `behind`: a
+    /// state report or a cup-scale reading was received and hasn't reached
+    /// the core. See `CremaCore::accept_request`.
+    pub fn accept_request(
+        &self,
+        token: String,
+        now_ms: u64,
+        latest_state: Option<u8>,
+        behind: bool,
+    ) -> bool {
         self.core().accept_request(
             &token,
             std::time::Duration::from_millis(now_ms),
             latest_state,
+            behind,
         )
     }
 
@@ -8017,9 +8026,13 @@ impl CremaBridge {
     /// with this cup's changes (the core's own cup, #662) — the core runs the
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
-    /// JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: String, now_ms: u64) -> String {
-        let mut result = self.core().start_shot_json(&profile_json, None, now_ms);
+    /// JSON `StartShotResult`. `tapped_here`: false for a remote's start,
+    /// which never leads to the water after a shot (#864).
+    pub fn start_shot(&self, profile_json: String, now_ms: u64, tapped_here: bool) -> String {
+        let origin = StartOrigin::tapped_here(tapped_here);
+        let mut result = self
+            .core()
+            .start_shot_json(&profile_json, None, now_ms, origin);
         if self.read_only.load(Ordering::Relaxed) {
             result.output.commands.clear();
         }

@@ -98,6 +98,24 @@ pub const GROUP_HEAD_PRESS_WAIT: Duration = Duration::from_secs(60);
 /// wins the group.
 pub const AUTO_PURGE_DELAY: Duration = Duration::from_millis(1_500);
 
+/// Where an app start of a shot came from, for what may follow the shot by
+/// itself (#864). It goes with the start, delayed or held, into the shot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartOrigin {
+    /// A tap in this app, or a press on its scale.
+    Here,
+    /// A remote, or nobody said. Never taken for a tap here.
+    Elsewhere,
+}
+
+impl StartOrigin {
+    /// A shell's own word on it.
+    #[must_use]
+    pub const fn tapped_here(here: bool) -> Self {
+        if here { Self::Here } else { Self::Elsewhere }
+    }
+}
+
 /// Why [`CremaCore::start_shot`] refused a start.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +394,33 @@ pub(crate) struct ShotStarter {
     /// ([`drop_left_start`](CremaCore::drop_left_start)): its end, for the
     /// next output ([`report_left_start`](CremaCore::report_left_start)).
     left: Vec<Event>,
+    /// Who asked for the Espresso not written yet.
+    asking: Option<StartOrigin>,
+    /// An Espresso was written, and no flow has begun since: who asked. A
+    /// shot that starts with none was started at the group head.
+    asked: Option<StartOrigin>,
+}
+
+impl ShotStarter {
+    /// An Espresso was asked for: it replaces one not written yet.
+    pub(crate) fn ask(&mut self, origin: StartOrigin) {
+        self.asking = Some(origin);
+    }
+
+    /// The Espresso was written. With an earlier one unanswered, the shot
+    /// could be either's: from elsewhere if one of them was.
+    pub(crate) fn asked(&mut self) {
+        let new = self.asking.take().unwrap_or(StartOrigin::Elsewhere);
+        self.asked = match self.asked {
+            Some(StartOrigin::Elsewhere) => self.asked,
+            _ => Some(new),
+        };
+    }
+
+    /// A shot began: who asked for it.
+    pub(crate) fn take_asked(&mut self) -> Option<StartOrigin> {
+        self.asked.take()
+    }
 }
 
 impl CremaCore {
@@ -388,7 +433,18 @@ impl CremaCore {
         qc: &CupChanges,
         now: Duration,
     ) -> StartShotResult {
-        self.start_shot_for(profile, Some(qc), now, None)
+        self.start_shot_from(profile, qc, now, StartOrigin::Elsewhere)
+    }
+
+    /// [`start_shot`](Self::start_shot), saying where it was tapped.
+    pub fn start_shot_from(
+        &mut self,
+        profile: &CremaProfile,
+        qc: &CupChanges,
+        now: Duration,
+        origin: StartOrigin,
+    ) -> StartShotResult {
+        self.start_shot_for(profile, Some(qc), now, None, origin)
     }
 
     /// [`start_shot`](Self::start_shot), for the recipe step `binding` was
@@ -403,7 +459,9 @@ impl CremaCore {
         shell_qc: Option<&CupChanges>,
         now: Duration,
         binding: Option<crate::recipe_session::StartBinding>,
+        origin: StartOrigin,
     ) -> StartShotResult {
+        self.cancel_water_follow();
         self.invalidate_prepared_state();
         self.clock = self.clock.max(now);
         let saved = shell_qc.map(|_| profile);
@@ -426,6 +484,8 @@ impl CremaCore {
         // Accepted: this start replaces any earlier one, and its binding.
         // A refused start (AlreadyStarting) leaves the pending one bound.
         self.report_left_start(&mut out);
+        self.follow_gives_way();
+        self.starter.ask(origin);
         self.recipe_shot_binding = binding;
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
             out.events.push(Event::StartNotice {
@@ -494,6 +554,7 @@ impl CremaCore {
         profile_json: &str,
         qc_json: Option<&str>,
         now_ms: u64,
+        origin: StartOrigin,
     ) -> StartShotResult {
         let parsed = serde_json::from_str::<CremaProfile>(profile_json)
             .map_err(|e| format!("profile JSON parse failed: {e}"))
@@ -503,7 +564,9 @@ impl CremaCore {
                     .map_err(|e| format!("overrides JSON parse failed: {e}"))
             });
         match parsed {
-            Ok((profile, qc)) => self.start_shot(&profile, &qc, ms_to_duration(now_ms)),
+            Ok((profile, qc)) => {
+                self.start_shot_from(&profile, &qc, ms_to_duration(now_ms), origin)
+            }
             Err(message) => {
                 let mut output = CoreOutput::default();
                 output.events.push(Event::DecodeError { message });
@@ -538,7 +601,7 @@ impl CremaCore {
         let current = self.last_state.map(|info| info.state);
         if self.firmware_locks_writes() {
             Some(StartRefusal::FirmwareLocked)
-        } else if self.starter.start.is_some() {
+        } else if self.starter.start.is_some() || self.follow_requested() {
             Some(StartRefusal::AlreadyStarting)
         } else if current == Some(MachineState::Espresso) {
             Some(StartRefusal::ShotRunning)
@@ -886,6 +949,12 @@ impl CremaCore {
             entry.state == state || (state.is_flow_state() && prev != Some(state)) || asleep
         }) {
             self.starter.flow_entry = None;
+        }
+        // Whatever was asked for, the machine did something else.
+        if state != MachineState::Espresso
+            && (asleep || (state.is_flow_state() && prev != Some(state)))
+        {
+            self.starter.asked = None;
         }
         // A start waiting for its group-head press ends quietly when the
         // machine goes to sleep: the lit button went out with it.

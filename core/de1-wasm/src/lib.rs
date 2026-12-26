@@ -13,6 +13,7 @@
 //! binding glue — so this crate opts out of the workspace's
 //! `unsafe_code = "forbid"` lint (see `Cargo.toml`).
 
+use de1_app::shot_start::StartOrigin;
 use de1_app::{CoreOutput, CremaCore, DeviceKind, Source};
 use de1_domain::Profile;
 use de1_protocol::{CalTarget, MachineState, MmrRegister};
@@ -6594,12 +6595,21 @@ impl CremaBridge {
     /// the water after a shot) leaves the GATT queue (its write's
     /// `token`): false, and it isn't written.
     /// `latest_state`: the state byte the link last reported, which can be
-    /// ahead of the core's. See `CremaCore::accept_request`.
-    pub fn accept_request(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {
+    /// ahead of the core's. `behind`: a state report or a cup-scale reading
+    /// was received and hasn't reached the core. See
+    /// `CremaCore::accept_request`.
+    pub fn accept_request(
+        &self,
+        token: &str,
+        now_ms: f64,
+        latest_state: Option<u8>,
+        behind: bool,
+    ) -> bool {
         self.state().core.accept_request(
             token,
             std::time::Duration::from_millis(monotonic_ms(now_ms)),
             latest_state,
+            behind,
         )
     }
 
@@ -7484,11 +7494,14 @@ impl CremaBridge {
     /// with this cup's changes (the core's own cup, #662) — the core runs the
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// `CremaCore::start_shot`. Returns a JSON `StartShotResult`.
-    pub fn start_shot(&self, profile_json: &str, now_ms: f64) -> String {
+    /// `tapped_here`: false for a remote's start, which never leads to the
+    /// water after a shot (#864).
+    pub fn start_shot(&self, profile_json: &str, now_ms: f64, tapped_here: bool) -> String {
+        let origin = StartOrigin::tapped_here(tapped_here);
         let result = self
             .state()
             .core
-            .start_shot_json(profile_json, None, now_ms as u64);
+            .start_shot_json(profile_json, None, now_ms as u64, origin);
         serde_json::to_string(&result).unwrap_or_else(|_| {
             r#"{"accepted":false,"refusal":null,"message":null,"output":{"events":[],"commands":[]}}"#.to_string()
         })

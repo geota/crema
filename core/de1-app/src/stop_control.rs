@@ -352,6 +352,7 @@ impl CremaCore {
         if self.read_only {
             return;
         }
+        self.follow_stop_decided(reason, now);
         self.owe_stop(StopCause::Auto(reason), now, out);
     }
 

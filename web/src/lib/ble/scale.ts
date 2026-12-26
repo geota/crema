@@ -198,6 +198,15 @@ export interface ScaleManagerOptions {
  */
 export class ScaleManager {
 	private device: BleDevice | null = null;
+	/** Readings and presses given to the core and not handled by it yet. */
+	private inputsWaiting = 0;
+
+	/** A reading or a button press has arrived and the core hasn't handled it
+	 * yet: it may be the cup coming off. The water after a shot asks as its
+	 * write leaves the queue (#864). */
+	get inputBehind(): boolean {
+		return this.inputsWaiting > 0;
+	}
 
 	/** The connected scale's GATT UUIDs, learned from the core after connect. */
 	private uuids: ScaleUuids | null = null;
@@ -526,8 +535,12 @@ export class ScaleManager {
 							return;
 						}
 						// The core's `onNotification` captures the raw bytes itself.
+						this.inputsWaiting += 1;
 						void this.core
 							.onNotification(source, notification.data, notification.atMs)
+							.finally(() => {
+								this.inputsWaiting -= 1;
+							})
 							.then(this.callbacks.onCoreOutput)
 							.catch((error: unknown) => {
 								// Logged once when the core stopped (V2 P3-2).

@@ -110,6 +110,9 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
         characteristic: UUID,
     ): Flow<BleTransport.Notification> = current.observe(device, service, characteristic)
 
+    override fun delivered(device: BleTransport.DeviceHandle, characteristic: UUID): Long =
+        current.delivered(device, characteristic)
+
     override suspend fun write(
         device: BleTransport.DeviceHandle,
         service: UUID,

@@ -521,6 +521,8 @@ class De1BleManager(
         // cancelling here keeps exactly one merged collector alive.
         observeJob?.cancel()
         endModelSubscriptions()
+        // What an earlier collection left in its buffer is gone for good.
+        handledStates.set(transport.delivered(device, De1Uuids.STATE_INFO))
         val flows = De1Uuids.SUBSCRIPTIONS.map { sub ->
             val flow = transport.observe(device, De1Uuids.SERVICE, UUID.fromString(sub.characteristic))
             if (sub.required) {
@@ -530,7 +532,13 @@ class De1BleManager(
             }
         }
         observeJob = merge(*flows.toTypedArray())
-            .onEach { handleNotification(it) }
+            .onEach {
+                try {
+                    handleNotification(it)
+                } finally {
+                    if (it.characteristic == De1Uuids.STATE_INFO) handledStates.incrementAndGet()
+                }
+            }
             .launchIn(scope)
     }
 
@@ -850,6 +858,16 @@ class De1BleManager(
      * leaves the queue (#827).
      */
     val latestStateByte: Int? get() = reportedStates.value
+
+    /** The state reports the core has handled, as [BleTransport.delivered] counts them. */
+    private val handledStates = java.util.concurrent.atomic.AtomicLong()
+
+    /**
+     * A state report has arrived and the core hasn't handled it yet. The
+     * water after a shot asks as its write leaves the queue (#864).
+     */
+    val stateBehind: Boolean
+        get() = device?.let { transport.delivered(it, De1Uuids.STATE_INFO) != handledStates.get() } ?: false
 
     private fun noteState(bytes: ByteArray) {
         bytes.firstOrNull()?.let { reportedState = it.toInt() and 0xFF }

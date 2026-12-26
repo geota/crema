@@ -230,8 +230,12 @@ class MainViewModel @JvmOverloads constructor(
         shotSettingsWriteResult = { token, delivered ->
             if (delivered == null) bridge.shotSettingsWriteUnknown(token) else bridge.shotSettingsWriteResult(token, delivered)
         },
-        // The link can know the DE1 pours before the core has read it.
-        acceptRequest = { token -> bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
+        // The link can know the DE1 pours before the core has read it, and a
+        // report or a reading can still wait for the core.
+        acceptRequest = { token ->
+            val behind = ble.stateBehind || scale.inputBehind
+            bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State(), behind)
+        },
         faults = faults,
         afterOutputApplied = {
             library.afterCoreOutputApplied()
@@ -1480,7 +1484,7 @@ class MainViewModel @JvmOverloads constructor(
      * which takes it; its members reach later fields only when invoked.
      */
     private val machineActions = object : MachineActions {
-        override fun applyStartShot(): CommandOutcome = session.applyStartShot()
+        override fun applyStartShot(tappedHere: Boolean): CommandOutcome = session.applyStartShot(tappedHere)
         override fun relayStartRefusal(tappedMs: ULong): String? =
             bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
         override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)

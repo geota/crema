@@ -44,8 +44,11 @@
 //!   happen on machine steps too.
 use super::*;
 use crate::MachineState;
+use crate::shot_start::StartOrigin;
 use de1_domain::recipe_pick::{PickOrigin, PickRequest, PickTarget, PickVerdict};
 use de1_domain::{CremaProfile, HeadlessSource};
+
+const ALREADY_STARTING: &str = "It\u{2019}s already starting";
 
 /// Who asked for a run action (§3.8). A headless source has no variant: it
 /// arms through [`CremaCore::recipe_arm_headless`] and can't act.
@@ -221,6 +224,8 @@ impl CremaCore {
         bag: Option<&BrewDebitBag>,
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        // Any of them, also one refused below, ends a water to come (#864).
+        self.cancel_water_follow();
         // Only this device's own tap counts as now when the clock moved on
         // while it waited for the store. A remote's was made on what the
         // remote showed, so a late one is refused.
@@ -299,6 +304,9 @@ impl CremaCore {
         if let Some(refusal) = self.recipe_saves_refusal() {
             return Err(refusal);
         }
+        if self.follow_requested() {
+            return Err(ALREADY_STARTING.to_owned());
+        }
         let run = self
             .user_session
             .recipe_run
@@ -322,7 +330,11 @@ impl CremaCore {
                     .and_then(|id| self.recipe_step_profile(id))
                     .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
                 // Bound to the run and step until its Espresso goes out.
-                let started = self.start_shot_for(&profile, None, now, Some(binding));
+                let origin = match origin {
+                    ActionOrigin::LocalTap => StartOrigin::Here,
+                    ActionOrigin::Relayed(_) => StartOrigin::Elsewhere,
+                };
+                let started = self.start_shot_for(&profile, None, now, Some(binding), origin);
                 if !started.accepted {
                     return Err(started
                         .message
@@ -376,7 +388,7 @@ impl CremaCore {
             return Err("Start this step at the DE1".to_owned());
         }
         if self.start_under_way() {
-            return Err("It\u{2019}s already starting".to_owned());
+            return Err(ALREADY_STARTING.to_owned());
         }
         Ok(())
     }

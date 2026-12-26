@@ -659,6 +659,7 @@ impl CremaCore {
     /// both syncs (see the module docs and [`crate::packet_sync`]).
     pub(crate) fn link_lost_session(&mut self, out: &mut CoreOutput) {
         self.power_link_lost();
+        self.water_follow.new_link();
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
         self.link.state_seen = false;
@@ -788,6 +789,8 @@ impl CremaCore {
             && !self.start_past_sync()
             // A wake Crema sent is still going (#768).
             && self.waking_until().is_none()
+            // The DE1 may still start the water it was asked for (#864).
+            && !self.follow_on_its_way()
             && self.last_state.is_some_and(|s| idle_enough(s.state));
         let Some(desired) = self.profile_sync.due(self.clock, ready, self.link) else {
             return;

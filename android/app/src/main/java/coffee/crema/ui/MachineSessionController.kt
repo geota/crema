@@ -1227,8 +1227,9 @@ internal class MachineSessionController(
      *  relayed start): the core runs the whole start (F16, `shot_start.rs`) —
      *  the profile sync wait, the firmware's profile-download guard, the
      *  optional pre-flush and Espresso — and refuses one that can't start,
-     *  with the reason for whoever asked. */
-    fun applyStartShot(): CommandOutcome {
+     *  with the reason for whoever asked. A shot not [tappedHere] never leads
+     *  to the hot water after it (#864). */
+    fun applyStartShot(tappedHere: Boolean): CommandOutcome {
         val s = uiState()
         val cremaJson = s.activeProfileId?.let { profileJson(it) }
             ?: return CommandOutcome.Refused("Can\u2019t start shot \u2014 no profile selected")
@@ -1250,7 +1251,7 @@ internal class MachineSessionController(
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
-                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong()),
+                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong(), tappedHere),
             )
         }.getOrElse {
             appendLog("Start shot failed: ${it.message}")
