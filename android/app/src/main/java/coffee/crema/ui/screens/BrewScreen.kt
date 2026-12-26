@@ -1,5 +1,6 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.ui.brewDose
 import coffee.crema.ui.coffeeButton
 import coffee.crema.core.CoffeeButton
 import coffee.crema.ui.steamRun
@@ -245,7 +246,7 @@ fun BrewScreen(
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     val active = ui.activeProfile()
     // This cup's chip and ready-card lines (#662), from the core.
-    val cupView = remember(ui.resolvedCup, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
+    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
@@ -319,6 +320,7 @@ fun BrewScreen(
                 // A remote picks the hub's recipes, never its own (O1).
                 recipes = if (ui.pickerHub() != null) emptyList() else pickRecipes,
                 docRecipe = docPick,
+                brewDose = ui.brewDose()?.takeIf { it.recipeId == docPick?.id }?.view,
                 docRecipes = ui.pickerDocRecipes(),
                 hub = ui.pickerHub(),
                 hubRun = hubRun,
@@ -379,7 +381,7 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
-            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // Manual's page (brew-modes §3), the guided-brew engine.
             val guidedNow = coffee.crema.ui.brewlog.rememberGuidedNow(ui.guidedBrew.phase)
@@ -737,7 +739,7 @@ fun BrewScreen(
                     onResetCup = vm::resetQuickControls,
                     onYieldMode = vm::setCupYieldMode,
                     quickSave = ui.quickSavePlan(),
-                    onQuickSave = { name, asNew -> vm.quickSave(name, asNew) },
+                    onQuickSave = { name, asked -> vm.quickSave(name, asked) },
                     onSaveToProfile = { vm.quickSave(toProfile = true) },
                     onAutoTare = vm::setAutoTare,
                     onStopOnWeight = vm::setStopOnWeight,
@@ -883,6 +885,8 @@ private fun BrewHeader(
     recipes: List<coffee.crema.core.BrewRecipe>,
     /** The selected recipe when only the recipe boot's runner brews it (#1066): Manual too. */
     docRecipe: coffee.crema.ui.DocRecipe? = null,
+    /** This cup's dose for [docRecipe]'s hand brew (#1215). */
+    brewDose: coffee.crema.core.BrewDoseView? = null,
     /** The rows after [recipes]: the recipes only the runner brews. */
     docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
     /** The hub's name on a remote (#859), whose recipes [docRecipes] then are, and its run Brew shows. */
@@ -938,6 +942,7 @@ private fun BrewHeader(
             recipe = recipe,
             recipes = recipes,
             docRecipe = docRecipe,
+            brewDose = brewDose,
             docRecipes = docRecipes,
             hub = hub,
             hubRun = hubRun,
@@ -996,6 +1001,7 @@ private fun ProfileBlock(
     recipe: coffee.crema.core.BrewRecipe?,
     recipes: List<coffee.crema.core.BrewRecipe>,
     docRecipe: coffee.crema.ui.DocRecipe?,
+    brewDose: coffee.crema.core.BrewDoseView?,
     docRecipes: List<coffee.crema.ui.DocRecipe>,
     hub: String?,
     hubRun: coffee.crema.core.RecipeRunView?,
@@ -1037,7 +1043,7 @@ private fun ProfileBlock(
                 openTint = open,
                 onClick = { open = !open },
                 // Its hand brew's numbers, else its steps (the core's summary).
-                lines = listOfNotNull(docRecipe.brewLine ?: docRecipe.stepChain.ifBlank { null }).map { HeaderBlockLine(it) },
+                lines = listOfNotNull(docRecipe.brewLine(brewDose) ?: docRecipe.stepChain.ifBlank { null }).map { HeaderBlockLine(it) },
             )
         } else if (hubRun != null) {
             CremaHeaderBlock(

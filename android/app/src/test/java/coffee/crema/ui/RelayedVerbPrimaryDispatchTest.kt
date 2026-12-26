@@ -98,7 +98,7 @@ class RelayedVerbPrimaryDispatchTest {
     )
 
     /** Every tap on the hub's recipe run (#860). */
-    private val recipeTaps = RELAYED_VERB_SAMPLES.map { it.fixture }.filter { it.startsWith("recipeStep.") || it.startsWith("setSteamStep.") || it == "endRecipe" }
+    private val recipeTaps = RELAYED_VERB_SAMPLES.map { it.fixture }.filter { it.startsWith("recipeStep.") || it.startsWith("setSteamStep.") || it.startsWith("setBrewDose.") || it == "endRecipe" }
 
     /** Fixtures the primary refuses in this setup, with the reason's text.
      *  `bean-1` is a bean from the secondary's own library, which this

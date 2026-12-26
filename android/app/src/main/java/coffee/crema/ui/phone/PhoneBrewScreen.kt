@@ -1,5 +1,6 @@
 package coffee.crema.ui.phone
 
+import coffee.crema.ui.brewDose
 import coffee.crema.ui.coffeeButton
 import coffee.crema.core.CoffeeButton
 import coffee.crema.ui.brewlog.StopContainer
@@ -163,7 +164,7 @@ fun PhoneBrewScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     // This cup's chip and ready-card lines (#662), from the core.
-    val cupView = remember(ui.resolvedCup, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
+    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
@@ -285,7 +286,7 @@ fun PhoneBrewScreen(
                 }
             }
             // Under the strip, as on the tablet: over it, it hid the profile's name.
-            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, manual, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
+            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manual, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 

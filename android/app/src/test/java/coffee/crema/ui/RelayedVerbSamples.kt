@@ -82,6 +82,10 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     *listOf("milk" to "150g", "time" to "25s", "reset" to "reset").map { (name, value) ->
         RelayedVerbSample("setSteamStep.$name", "setSteamStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
     }.toTypedArray(),
+    // #1215: the hand brew's dose of the hub's run.
+    *listOf("dose" to "205", "keep" to "200keep", "scale" to "200scale", "reset" to "reset").map { (name, value) ->
+        RelayedVerbSample("setBrewDose.$name", "setBrewDose", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
+    }.toTypedArray(),
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },
     RelayedVerbSample("setActiveBean.none", "setActiveBean", "") { it.setActiveBean(null) },
     // #488: the grinder pick, relayed like the bag pick.
@@ -92,6 +96,7 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     RelayedVerbSample("quickSave", "quickSave", "") { it.quickSave() },
     RelayedVerbSample("quickSave.profile", "quickSave", "profile") { it.quickSave(toProfile = true) },
     RelayedVerbSample("quickSave.copy", "quickSave", "copy:Blooming 2") { it.quickSave("Blooming 2") },
+    RelayedVerbSample("quickSave.recipe", "quickSave", "recipe:V60 20 g") { it.quickSave("V60 20 g", toProfile = false) },
     RelayedVerbSample("quickSave.asNew", "quickSave", "new:Blooming 2") { it.quickSave("Blooming 2", asNew = true) },
     RelayedVerbSample("setStopOnWeight", "setStopOnWeight", "true") { it.setStopOnWeight(true) },
     RelayedVerbSample("setAutoTare", "setAutoTare", "false") { it.setAutoTare(false) },

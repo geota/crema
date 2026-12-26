@@ -71,6 +71,8 @@ data class RecipeRunUi(
     val pickLock: coffee.crema.core.BrewPickLock? = null,
     /** The armed recipe Brew's Save writes to (#1390), read with `resolvedCup`. */
     val save: coffee.crema.core.RecipeSaveTarget? = null,
+    /** This cup's dose for the hand brew on Brew, picked or armed (#1215), read with `resolvedCup`. */
+    val dose: BrewDose? = null,
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
 ) {
@@ -533,6 +535,13 @@ internal class RecipeRunController(
         }.getOrElse { e -> log("Recipe unreadable: ${e.message}"); null }
     }
 
+    /** This cup's dose for the hand brew on Brew: the run's, else the picked recipe's. */
+    fun brewDose(): BrewDose? {
+        if (!ready()) return null
+        val view = state().view?.takeIf { runArmedOrLive(it) } ?: uiFlow.value.selectedRecipeId()?.let(::readyView)
+        return view?.brewDose?.let { BrewDose(view.recipeId, it) }
+    }
+
     /** The arm's plan: the recipe's scale when it is connected, the units, start on the first pour. */
     internal fun armJson(s: MainUiState, startOnPour: Boolean, weighsOn: DeviceRole): JsonObject = buildJsonObject {
         putJsonObject("cup") {
@@ -632,7 +641,12 @@ internal class RecipeRunController(
      *  Save has nothing for a recipe. On the lane, with the cup it is read with. */
     fun recipeToSave(): coffee.crema.core.QuickSaveRecipe? {
         if (!ready()) return null
-        val doc = state().view?.recipeId?.let(recipeDocJson) ?: return null
+        // A typed dose needs no run: the recipe only has to be picked (#1215).
+        return listOfNotNull(state().view?.recipeId, uiFlow.value.selectedRecipeId()).distinct().firstNotNullOfOrNull(::toSave)
+    }
+
+    private fun toSave(recipeId: String): coffee.crema.core.QuickSaveRecipe? {
+        val doc = recipeDocJson(recipeId) ?: return null
         return runCatching {
             val request = buildJsonObject { put("recipe", coreJson.parseToJsonElement(doc)) }
             coreJson.decodeFromString(coffee.crema.core.QuickSaveRecipe.serializer().nullable, bridge.recipeQuickSaveJson(request.toString()))
@@ -642,6 +656,8 @@ internal class RecipeRunController(
     /** The library holds [doc] now, by a Save planned with [cup] or by its
      *  Undo: this cup runs on as it is, the next one is [doc]. [inTurn]. */
     suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) {
+        // With no run armed, the core has the recipe from the pick alone.
+        if (((cup as? JsonObject)?.get("runId") as? JsonPrimitive)?.content.isNullOrEmpty()) return
         try {
             val request = buildJsonObject {
                 put("recipe", coreJson.parseToJsonElement(doc))

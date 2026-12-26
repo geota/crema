@@ -2139,7 +2139,7 @@ class LibraryController internal constructor(
         if (!plan.enabled) return CommandOutcome.Refused("Nothing to save")
         val copying = plan.writesRecipe && (asNew || plan.profileWrite == coffee.crema.core.QuickSaveProfileWrite.Copy)
         val name = copyName?.trim()?.takeIf { it.isNotEmpty() }
-        if (copying && name == null) return CommandOutcome.Refused("A copy needs a name")
+        if ((copying || plan.recipe?.copy == true) && name == null) return CommandOutcome.Refused("A copy needs a name")
         // Everything that can fail first: nothing is written unless all of it can be.
         var base: String? = null
         var written: String? = null
@@ -2165,7 +2165,19 @@ class LibraryController internal constructor(
         }
         val parts = mutableListOf<String>()
         var undo: QuickSaveUndo? = null
-        plan.recipe?.let { to ->
+        // A copy the lock kept from loading: the message offers "Load now".
+        var heldCopy: String? = null
+        var heldRecipe: String? = null
+        var heldNote = plan.copyLoadNote
+        plan.recipe?.takeIf { it.copy }?.let { to ->
+            val id = brewSave.copyRecipe(to.doc.toString(), name!!) ?: return CommandOutcome.Refused("Couldn’t save the recipe")
+            parts += "Saved “$name”"
+            brewSave.pickCopy(id, name, to.id)?.let { refused ->
+                heldRecipe = id
+                heldNote = refused
+            }
+        }
+        plan.recipe?.takeUnless { it.copy }?.let { to ->
             val before = brewSave.recipe(to.id)
             if (before == null || !brewSave.putRecipe(to.doc.toString())) return CommandOutcome.Refused("Couldn’t save the recipe")
             val stored = brewSave.recipe(to.id) ?: to.doc.toString()
@@ -2180,9 +2192,6 @@ class LibraryController internal constructor(
             )
             undo = QuickSaveUndo(++quickSaveSeq, wrote, cup = to.cup)
         }
-        // A copy the lock kept from loading: the message offers "Load now".
-        var heldCopy: String? = null
-        var heldNote = plan.copyLoadNote
         if (written != null && base != null) {
             val id = plan.profileId!!
             if (copying) {
@@ -2273,7 +2282,7 @@ class LibraryController internal constructor(
                 appendLog(message)
                 updateUi { it.copy(quickSaveUndo = UndoNotice(message, undo.seq)) }
             }
-            held != null -> offerLoadNow(listOfNotNull(message, heldNote).joinToString(" · "), held)
+            held != null || heldRecipe != null -> offerLoadNow(listOfNotNull(message, heldNote).joinToString(" · "), held.orEmpty(), heldRecipe)
             else -> notify(message)
         }
         return CommandOutcome.Accepted
@@ -2284,11 +2293,11 @@ class LibraryController internal constructor(
     /**
      * A saved profile that wasn't loaded (a library save, or one the lock held
      * back, #646 / #611): [message] with a "Load now" action, which loads
-     * [profileId] through the core's load verdict. A newer offer replaces it.
+     * [profileId] through the core's load verdict, or picks [recipeId]. A newer offer replaces it.
      */
-    private fun offerLoadNow(message: String, profileId: String) {
+    private fun offerLoadNow(message: String, profileId: String, recipeId: String? = null) {
         appendLog(message)
-        val offer = LoadNowOffer(message, profileId, ++loadNowSeq)
+        val offer = LoadNowOffer(message, profileId, ++loadNowSeq, recipeId)
         updateUi { it.copy(loadNowOffer = offer) }
     }
 

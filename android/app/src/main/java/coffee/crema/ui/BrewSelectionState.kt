@@ -153,7 +153,7 @@ fun MainUiState.guidedBrewHolds(): Boolean =
 
 /** "15 g · 250 g water · 100 °C · ~3:00", the header block's line. */
 fun RecipeSummary.headerLine(): String = buildString {
-    append("${doseG.roundToInt()} g · ${waterG.roundToInt()} g water")
+    append("${if (doseG == doseG.roundToInt().toFloat()) "${doseG.roundToInt()}" else fmt("%.1f", doseG)} g · ${waterG.roundToInt()} g water")
     tempC?.let { append(" · ${it.roundToInt()} °C") }
     estimateLabel()?.let { append(" · ~$it") }
 }
