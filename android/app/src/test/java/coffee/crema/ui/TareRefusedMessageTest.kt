@@ -28,6 +28,7 @@ class TareRefusedMessageTest {
         val json = Json { ignoreUnknownKeys = true }
         val lane = CoreLane(
             scope = scope,
+            currentLinks = { testLinks() },
             json = json,
             log = {},
             writeDe1 = { _, _, _, _, _, _ -> false },

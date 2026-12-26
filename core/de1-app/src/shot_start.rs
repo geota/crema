@@ -98,6 +98,9 @@ pub const GROUP_HEAD_PRESS_WAIT: Duration = Duration::from_secs(60);
 /// wins the group.
 pub const AUTO_PURGE_DELAY: Duration = Duration::from_millis(1_500);
 
+/// The link was lost before the start asked for Espresso.
+const START_LOST_LINK: &str = "The DE1 lost its connection, so the shot wasn’t started.";
+
 /// Why [`CremaCore::start_shot`] refused a start.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,10 +638,14 @@ impl CremaCore {
 
     /// End the pending start with `end`.
     fn end_start(&mut self, end: StartEnd, out: &mut CoreOutput) {
+        let message = end.message();
+        self.end_start_saying(end, message, out);
+    }
+
+    fn end_start_saying(&mut self, end: StartEnd, message: Option<String>, out: &mut CoreOutput) {
         self.report_left_start(out);
         self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
-            let message = end.message();
             out.events.push(Event::ShotStartEnded { end, message });
         }
     }
@@ -1108,8 +1115,23 @@ impl CremaCore {
             .min()
     }
 
-    /// The link is gone or the core is resetting: the start is over, the purge
-    /// is off.
+    /// The link was lost: the start is over, the purge is off. One whose
+    /// Espresso the core never asked for ends here, unseen by the shell, so
+    /// the person is told; a shell tells of an Espresso write it dropped.
+    pub(crate) fn shot_start_lost_link(&mut self, out: &mut CoreOutput) {
+        let asked = self
+            .starter
+            .start
+            .as_ref()
+            .is_some_and(|s| matches!(s.phase, Phase::Requested { .. }))
+            && !self.request_held();
+        self.starter.purge_at = None;
+        self.starter.flow_entry = None;
+        let message = (!asked).then(|| START_LOST_LINK.to_owned());
+        self.end_start_saying(StartEnd::Cancelled, message, out);
+    }
+
+    /// The core is resetting: the start is over, the purge is off.
     pub(crate) fn abandon_shot_start(&mut self, out: &mut CoreOutput) {
         self.cancel_start(out);
     }
@@ -1140,6 +1162,13 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    fn end_message(out: &CoreOutput) -> Option<&str> {
+        out.events.iter().find_map(|e| match e {
+            Event::ShotStartEnded { message, .. } => message.as_deref(),
+            _ => None,
+        })
     }
 
     fn ends(out: &CoreOutput) -> Vec<StartEnd> {
@@ -1641,10 +1670,21 @@ mod tests {
         // A link drop too.
         let mut core = connected(false);
         let _ = start(&mut core, &profile(36.0), 2_000);
-        assert_eq!(ends(&core.de1_link_lost()), vec![StartEnd::Cancelled]);
+        let lost = core.de1_link_lost();
+        assert_eq!(ends(&lost), vec![StartEnd::Cancelled]);
+        assert_eq!(end_message(&lost), Some(START_LOST_LINK));
         let mut core = connected(false);
         let _ = start(&mut core, &profile(36.0), 2_000);
-        assert_eq!(ends(&core.reset()), vec![StartEnd::Cancelled]);
+        let ended = core.reset();
+        assert_eq!(ends(&ended), vec![StartEnd::Cancelled]);
+        assert_eq!(end_message(&ended), None, "our own disconnect");
+        // Espresso asked for: the shell knows whether that write went out.
+        let mut core = connected(false);
+        let r = start(&mut core, &profile(36.0), 2_000);
+        let done = ack(&mut core, &r.output, 2_200);
+        let asked = [state_writes(&done), state_writes(&core.on_tick(3_000))].concat();
+        assert_eq!(asked, vec![requested_state(MachineState::Espresso)]);
+        assert_eq!(end_message(&core.de1_link_lost()), None);
     }
 
     /// AC-F16.5: one start at a time, and the other refusals.

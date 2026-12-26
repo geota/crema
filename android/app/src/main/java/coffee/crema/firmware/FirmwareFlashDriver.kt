@@ -1,5 +1,6 @@
 package coffee.crema.firmware
 
+import coffee.crema.ble.BleLink
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.FlashAction
 import coffee.crema.core.FlashBlocker
@@ -17,6 +18,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import java.util.concurrent.atomic.AtomicBoolean
@@ -77,6 +79,9 @@ interface FlashCorePort {
 
 /** The DE1 link surface the driver needs ([coffee.crema.ble.De1BleManager]). */
 interface FlashIoPort {
+    /** The DE1's link now: an action goes out on the one it was queued for. */
+    fun link(): BleLink = BleLink.Always
+
     /** One flash write with response, allowed through the lock; throws on failure. */
     suspend fun write(target: WriteTarget, data: ByteArray)
 
@@ -142,7 +147,7 @@ internal val RUNNING_PHASES = setOf(
     FlashPhase.Verifying,
 )
 
-private data class Queued(val action: FlashAction, val gen: Int)
+private data class Queued(val action: FlashAction, val gen: Int, val flash: Int, val link: BleLink)
 
 class FirmwareFlashDriver(
     private val core: FlashCorePort,
@@ -159,6 +164,10 @@ class FirmwareFlashDriver(
     private val lock = Mutex()
     private val queue = ArrayDeque<Queued>()
     private var gen = 0
+
+    /** One per started flash. Unlike [gen], a failed write doesn't change it:
+     *  the verify's verdict may still come. */
+    private var flash = 0
     private var pumpJob: Job? = null
     private var tickJob: Job? = null
     private val tickPending = AtomicBoolean(false)
@@ -177,7 +186,7 @@ class FirmwareFlashDriver(
 
     /** Start flashing [image]; returns the core's refusal, or null once under way. */
     suspend fun start(image: ByteArray, conditions: FlashShellConditions): FlashStartError? {
-        val step = lock.withLock { core.start(image, conditions, clock()) }
+        val step = lock.withLock { core.start(image, conditions, clock()).also { if (it.error == null) flash++ } }
         step.error?.let {
             lock.withLock { apply(step, force = true) }
             return it
@@ -343,7 +352,8 @@ class FirmwareFlashDriver(
             )
         }
         if (step.actions.isNotEmpty()) {
-            step.actions.forEach { queue.addLast(Queued(it, gen)) }
+            val link = io.link()
+            step.actions.forEach { queue.addLast(Queued(it, gen, flash, link)) }
             if (pumpJob?.isActive != true) pumpJob = scope.launch { pump() }
         }
     }
@@ -367,7 +377,7 @@ class FirmwareFlashDriver(
         while (true) {
             val next = lock.withLock { queue.removeFirstOrNull() } ?: return
             try {
-                perform(next)
+                withContext(next.link) { perform(next) }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -386,8 +396,10 @@ class FirmwareFlashDriver(
     }
 
     private suspend fun perform(item: Queued) {
-        // Issued before a cancel / failure / link loss: never performed after it.
-        if (lock.withLock { item.gen != gen }) return
+        // Issued before a cancel / failure / link loss: never performed after it,
+        // and nothing changes for an answer that comes after it.
+        fun current() = item.gen == gen && !item.link.lost
+        if (lock.withLock { !current() }) return
         when (val action = item.action) {
             is FlashAction.Write -> {
                 val bytes = action.content.data.map { it.toByte() }.toByteArray()
@@ -400,6 +412,7 @@ class FirmwareFlashDriver(
                     e
                 }
                 lock.withLock {
+                    if (!current()) return
                     if (failure != null) {
                         gen++
                         queue.clear()
@@ -412,7 +425,7 @@ class FirmwareFlashDriver(
             FlashAction.SubscribeFwMap -> runCatching {
                 // Best effort: the poll covers a failed subscribe (decaid).
                 io.subscribeFwMap { frame ->
-                    scope.launch { lock.withLock { apply(core.onFwMap(frame, clock())) } }
+                    scope.launch { lock.withLock { if (item.flash == flash && !item.link.lost) apply(core.onFwMap(frame, clock())) } }
                 }
             }.onFailure { if (it is CancellationException) throw it else onLog("Firmware: A009 subscribe failed: ${it.message}") }
             FlashAction.ReadFwMap -> {
@@ -424,6 +437,7 @@ class FirmwareFlashDriver(
                     null
                 }
                 lock.withLock {
+                    if (!current()) return
                     apply(if (bytes == null) core.onReadFailed(clock()) else core.onFwMap(bytes, clock()))
                 }
             }
@@ -438,7 +452,7 @@ class FirmwareFlashDriver(
                 val bytes = data.map { it.toByte() }.toByteArray()
                 runCatching { io.write(WriteTarget.De1MmrRequest, bytes) }
                     .onFailure { if (it is CancellationException) throw it }
-                lock.withLock { apply(core.status(clock()), force = true) }
+                lock.withLock { if (current()) apply(core.status(clock()), force = true) }
             }
         }
     }

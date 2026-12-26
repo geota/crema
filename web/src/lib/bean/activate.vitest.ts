@@ -5,6 +5,8 @@
  * auto-load (`LibraryController.maybeLoadLinkedProfile`) still finds it, while
  * web said "no longer exists".
  */
+import { RunPhase } from '#lib/core/crema-core.js';
+import type { CremaApp } from '#lib/state/index.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { blankBean } from './model';
 
@@ -50,9 +52,19 @@ async function setup() {
 /** Set what runs now, in the modules `activate` reads after `vi.resetModules`. */
 async function running(shot: boolean, brew = false): Promise<void> {
 	const { getCremaUiState } = await import('#lib/state/ui-state.svelte.js');
-	const { getGuidedBrewStore } = await import('#lib/brew/session.svelte.js');
 	getCremaUiState().patch({ shotInProgress: shot });
-	getGuidedBrewStore().phase = brew ? 'running' : 'idle';
+	if (!brew) return;
+	const { createBootedApp } = await import('#lib/state/app-boot.svelte.js');
+	const app = {
+		localRecipeView: { runId: 'run:1', recipeId: 'recipe:run', phase: RunPhase.Running, steps: [] },
+		resolveBagSelection: () => null,
+		commitPick: (_: unknown, make: () => void) => { make(); return { kind: 'allowed', content: { runEffect: { kind: 'none' }, offerUndo: false } }; }
+	} as unknown as CremaApp;
+	await createBootedApp(null, {
+		history: async () => ({ client: {}, choice: { stage: 2 } }),
+		recipes: async () => app,
+		facade: async () => { throw new Error('not the facade'); }
+	});
 }
 
 beforeEach(() => {
@@ -98,7 +110,7 @@ describe('activateBean with a hidden built-in linked profile', () => {
 		expect(t.toasts()).toEqual([`Shot in progress \u2014 \u201c${t.builtin.name}\u201d not loaded`]);
 	});
 
-	it('mid-brew: a guided brew holds the profile back and the notice names the brew', async () => {
+	it('mid-brew: a running recipe holds the profile back and the notice names the brew', async () => {
 		const t = await setup();
 		await running(false, true);
 		await t.activateBean('bean-1');
@@ -269,7 +281,7 @@ describe('the bag-pick Undo keeps later changes (REVIEW-CORE H4, FINAL S9)', () 
 		expect(t.activated, 'nothing sent to the DE1').toEqual([]);
 	});
 
-	it('with a guided brew running at Undo the profile stays too', async () => {
+	it('with a recipe running at Undo the profile stays too', async () => {
 		const t = await undoSetup();
 		await t.activateBean('bean-1');
 		expect(t.profiles.activeId).toBe(t.builtin.id);

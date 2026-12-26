@@ -30,4 +30,5 @@ internal fun machineRequestDropText(state: MachineState, reason: MachineRequestD
             if (reason.details.to == MachineState.Espresso) "${state.string} cancelled: a shot started"
             else "${state.string} cancelled: the machine moved on (it is in ${reason.details.to.string})"
         MachineRequestDrop.TookTooLong -> "${state.string} cancelled: the profile is still loading \u2014 try again"
+        MachineRequestDrop.LinkLost -> "The DE1 lost its connection, so ${state.string} wasn\u2019t sent."
     }

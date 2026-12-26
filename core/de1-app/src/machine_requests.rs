@@ -101,6 +101,8 @@ pub enum MachineRequestDrop {
     },
     /// The profile took longer than [`MAX_HOLD`] to load.
     TookTooLong,
+    /// The DE1's link was lost first.
+    LinkLost,
 }
 
 /// Why a machine state request was refused before it reached the DE1.
@@ -715,6 +717,22 @@ impl CremaCore {
     /// The held request is dropped (the link is gone, the machine moved
     /// on, it waited too long, or something supersedes it): the power intent
     /// it carries ends with it.
+    ///
+    /// For a lost link, the person whose request it was is told.
+    pub(crate) fn held_request_lost_link(&mut self, out: &mut CoreOutput) {
+        if let Some(held) = self.request_guard.held
+            && held.initiator == Initiator::User
+        {
+            out.events.push(Event::MachineRequestDropped {
+                state: held.state,
+                reason: MachineRequestDrop::LinkLost,
+            });
+        }
+        self.drop_held_request();
+    }
+
+    /// [`held_request_lost_link`](Self::held_request_lost_link) without a
+    /// word: a reset, or something that supersedes it.
     pub(crate) fn drop_held_request(&mut self) {
         self.invalidate_prepared_state();
         self.request_guard.wake_sent = None;
@@ -1135,6 +1153,24 @@ mod tests {
                 release.events
             );
         }
+    }
+
+    /// A held request goes with the link it was made on, and the user is told.
+    #[test]
+    fn a_held_request_is_dropped_with_the_link() {
+        let (mut core, _) = uploading(1_000);
+        let _ = core.request_machine_state(MachineState::Steam);
+        let dropped = Event::MachineRequestDropped {
+            state: MachineState::Steam,
+            reason: MachineRequestDrop::LinkLost,
+        };
+        assert!(core.de1_link_lost().events.contains(&dropped));
+        assert!(!core.de1_link_lost().events.contains(&dropped), "told once");
+        let back = core.on_notification(Source::De1State, &[2, 0], 1_500);
+        assert!(state_writes(&back).is_empty());
+        assert!(
+            !state_writes(&core.on_tick(5_000)).contains(&requested_state(MachineState::Steam))
+        );
     }
 
     /// Validation P2 (F16a): a request is held at most 3 s; then it is dropped

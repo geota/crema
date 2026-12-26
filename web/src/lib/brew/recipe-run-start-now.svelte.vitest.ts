@@ -53,7 +53,7 @@ test('Start and End go while another writer holds the recipe lock; a second tab 
 	const { createBootedApp } = await import('#lib/state/app-boot.svelte.js');
 	const apps = await import('#lib/state/app.svelte.js');
 	const app = await drive(
-		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+		createBootedApp(null, { history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
 	);
 	explicitTicks(app);
 	const { RecipeRun } = await import('./recipe-run.svelte');
@@ -87,15 +87,11 @@ test('Start and End go while another writer holds the recipe lock; a second tab 
 			// Its own core module, loaded as vitest.setup.ts loads the suite's.
 			const { initSync } = await import('#lib/wasm/de1_wasm.js');
 			initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
-			// The recipe boot switched on, as for this tab.
-			vi.stubEnv('VITE_RECIPE_BOOT', '1');
 			const second = await import('#lib/state/app-boot.svelte.js');
-			expect(second.RECIPE_BOOT_ENABLED).toBe(true);
 			const { OpenElsewhereError } = await import('#lib/state/boot-admission.js');
 			await expect(drive(second.createBootedApp(null))).rejects.toBeInstanceOf(OpenElsewhereError);
 			expect(second.bootedRecipeApp()).toBeNull();
 		} finally {
-			vi.unstubAllEnvs();
 			Object.defineProperty(navigator, 'locks', { configurable: true, value: here });
 		}
 		expect(env.locks.held.some((h) => h.name === APP_OWNER_LOCK && h.ctx === tab.ctx)).toBe(true);

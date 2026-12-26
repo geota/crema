@@ -1,6 +1,8 @@
 package coffee.crema.ui
 
 import android.os.SystemClock
+import coffee.crema.ble.BleLink
+import coffee.crema.ble.UrgentWriteGate
 import coffee.crema.ble.SettingWriteOrder
 import coffee.crema.ble.SettingWriteOrder.Drop
 import coffee.crema.core.Command
@@ -14,8 +16,18 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
+
+/** The link each device had as the core made an output: its writes belong to
+ *  these, and end with them ([BleLink]). */
+internal class OutputLinks(
+    val de1: BleLink,
+    val scale: BleLink,
+    val doseScale: BleLink,
+    val grinder: BleLink,
+)
 
 /**
  * The core lane: the single-threaded home for applying every `CoreOutput` and
@@ -39,6 +51,8 @@ internal class CoreLane(
     private val scope: CoroutineScope,
     private val json: Json,
     private val log: (String) -> Unit,
+    /** The devices' links now. */
+    val currentLinks: () -> OutputLinks,
     /** One DE1 write ([coffee.crema.ble.De1BleManager.writeCharacteristic]):
      *  target, bytes, the urgent (stop) lane, the ack's upload id, the
      *  write's guard, and a setting write's place. */
@@ -55,7 +69,7 @@ internal class CoreLane(
      *  (`grinder_write_withheld`). */
     private val grinderWriteWithheld: (() -> String)? = null,
     /** A dose-scale write (#665), on the dose scale's own link. */
-    private val writeDoseScale: suspend (ByteArray) -> Boolean = { false },
+    private val writeDoseScale: suspend (ByteArray) -> Unit = {},
     /** `Command.ReadState`: read StateInfo and feed it to the core
      *  ([coffee.crema.ble.De1BleManager.readState]). */
     private val readState: suspend () -> Unit = {},
@@ -78,6 +92,9 @@ internal class CoreLane(
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a Stop
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
+    /** Tell the person, and the remotes or not, of a command that may not have
+     *  reached its device ([LostCommand]). */
+    private val tellLost: (text: String, toRemotes: Boolean) -> Unit = { _, _ -> },
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
     /** A rowless native capture may be sealed by an output with no shot event. */
@@ -98,7 +115,9 @@ internal class CoreLane(
      * delivered seconds late is not harmless: it wakes a sleeping machine and
      * kills a steam/flush the user starts right after the shot.
      */
-    private val pendingStopWrite = AtomicReference<Job?>(null)
+    private val pendingStopWrite = AtomicReference<StopWrite?>(null)
+
+    private class StopWrite(val job: Job, val link: BleLink, val lost: LostCommand)
 
     /** Bumped by each `Command.Stop`: a requested-state write queued before it
      *  never leaves the queue after it, so a Steam waiting behind an upload
@@ -111,23 +130,11 @@ internal class CoreLane(
     /** An older write of a setting never lands after a newer one (#1143). */
     private val settingOrder = SettingWriteOrder()
 
-    /** The DE1's last `MachineStateChanged`, null once the link goes: an
-     *  idle-only steam-timeout packet (#847) reaches the DE1 only while it
-     *  is still Idle when it leaves the BLE queue. */
+    /** The DE1's last `MachineStateChanged`, and its link: an idle-only
+     *  steam-timeout packet (#847) reaches the DE1 only while it is still Idle
+     *  when it leaves the BLE queue. */
     @Volatile
-    private var machineState: coffee.crema.core.MachineState? = null
-
-    /** Bumped when the DE1 link goes: an idle-only packet queued on the old
-     *  link never reaches the next one. */
-    @Volatile
-    private var de1Link = 0
-
-    /** The DE1 link dropped: what it last reported is history. */
-    fun de1LinkLost() {
-        de1Link += 1
-        machineState = null
-        settingOrder.linkLost()
-    }
+    private var machineState: Pair<BleLink, coffee.crema.core.MachineState>? = null
 
     /**
      * Run [handler] on the lane for every [E] an applied output carries, after
@@ -159,18 +166,29 @@ internal class CoreLane(
      * handlers' check-then-act state (tickers, pending flags) is
      * single-threaded by construction. The guard also keeps one bad payload
      * from killing the lane.
+     *
+     * [asked]: what a person asked for with it, to be told if it is lost.
      */
-    fun deliver(raw: String, beforeDe1Write: (() -> Boolean)? = null, powerWritten: ((Boolean) -> Unit)? = null) {
-        // The link the core produced this output on, stamped now: the lane
-        // may run it after the link dropped and another DE1 connected (#1102).
-        val link = de1Link
+    fun deliver(raw: String, beforeDe1Write: (() -> Boolean)? = null, powerWritten: ((Boolean) -> Unit)? = null, asked: Asked? = null) {
+        // The links the core produced this output on, taken now: the lane may
+        // run it after one dropped and its device, or another, connected (#1102).
+        val links = currentLinks()
         val settle = powerWritten?.let(::PowerSettle)
         scope.launch(dispatcher) {
-            runCatching { applyJson(raw, beforeDe1Write, link, settle) }
+            runCatching { applyJson(raw, links, beforeDe1Write, settle, asked) }
                 .onFailure {
                     log("Core output application failed: ${failureLabel(it)}")
                     settle?.invoke(false)
                 }
+        }
+    }
+
+    /** [deliver] for an output already decoded. */
+    fun deliver(output: CoreOutput) {
+        val links = currentLinks()
+        scope.launch(dispatcher) {
+            runCatching { applyOutput(output, links) }
+                .onFailure { log("Core output application failed: ${failureLabel(it)}") }
         }
     }
 
@@ -197,16 +215,16 @@ internal class CoreLane(
      * and applies at once (a tick, the connect sweep) could apply its newer
      * output first, and an older settings packet would land last. [block]
      * runs on the lane: it reads nothing that only the Main thread may.
-     * [then] is for a caller that reads the core once the call was made.
+     * [then] is for a caller that reads the core once the call was made, and
+     * [asked] as for [deliver].
      */
-    fun route(label: String, then: (() -> Unit)? = null, block: () -> String) {
+    fun route(label: String, then: (() -> Unit)? = null, asked: Asked? = null, block: () -> String) {
+        val links = currentLinks() // as asked: a later link gets none of it
         scope.launch(dispatcher) {
-            // The link the core makes this output on: its writes go to no later one.
-            val link = de1Link
             runCatching { block() }
                 .onFailure { log("$label failed: ${it.message}") }
                 .onSuccess { raw ->
-                    runCatching { applyJson(raw, link = link) }
+                    runCatching { applyJson(raw, links, asked = asked) }
                         .onFailure { log("Core output application failed: ${failureLabel(it)}") }
                 }
             then?.let { runCatching(it).onFailure { log("$label: ${failureLabel(it)}") } }
@@ -214,8 +232,8 @@ internal class CoreLane(
     }
 
     /** Apply [raw] now, on the caller — which must already be on the lane.
-     *  [link]: the DE1 link the core produced it on. */
-    fun applyJson(raw: String, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link, settle: PowerSettle? = null) {
+     *  [links]: those the core produced it on, taken before the call. */
+    fun applyJson(raw: String, links: OutputLinks, beforeDe1Write: (() -> Boolean)? = null, settle: PowerSettle? = null, asked: Asked? = null) {
         val output: CoreOutput = runCatching {
             json.decodeFromString(CoreOutput.serializer(), raw)
         }.getOrElse {
@@ -223,16 +241,16 @@ internal class CoreLane(
             settle?.invoke(false)
             return
         }
-        applyOutput(output, beforeDe1Write, link, settle)
+        applyOutput(output, links, beforeDe1Write, settle, asked)
     }
 
     /** Apply [output] now, on the caller — which must already be on the lane.
-     *  [link]: the DE1 link the core produced it on; its DE1 writes go only
-     *  to that link, and its state reports say nothing of a later one. */
-    fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link, settle: PowerSettle? = null) {
+     *  [links]: those the core produced it on; its writes go only to them,
+     *  and its state reports say nothing of a later one. */
+    fun applyOutput(output: CoreOutput, links: OutputLinks, beforeDe1Write: (() -> Boolean)? = null, settle: PowerSettle? = null, asked: Asked? = null) {
         applying = true
         output.events.forEach { event ->
-            if (event is Event.MachineStateChanged && link == de1Link) machineState = event.content.state
+            if (event is Event.MachineStateChanged) machineState = links.de1 to event.content.state
             handlers[event::class]?.forEach { it(event) }
         }
         // DE1 writes of one output go out IN ORDER on one coroutine (cohort
@@ -246,9 +264,9 @@ internal class CoreLane(
         // is a stop, so the shell never guesses it from its own state.
         output.commands.forEach { command ->
             when (command) {
-                Command.Stop -> executeStop()
+                Command.Stop -> executeStop(links.de1)
                 Command.CancelStop -> cancelStaleStop()
-                Command.ReadState -> executeReadState()
+                Command.ReadState -> executeReadState(links.de1)
                 // Run below, the scale writes on their own, the DE1 writes as
                 // one ordered batch. No `else`: a new command must fail the
                 // build here, not be dropped.
@@ -258,21 +276,21 @@ internal class CoreLane(
             }
         }
         val de1Writes = output.commands.filterIsInstance<Command.WriteCharacteristic>()
-        output.commands.filterIsInstance<Command.WriteScale>().forEach(::executeCommand)
-        output.commands.filterIsInstance<Command.WriteDoseScale>().forEach(::executeCommand)
+        executeScaleWrites("scale", output.commands.filterIsInstance<Command.WriteScale>().map { it.content.data }, links.scale, asked, writeScale)
+        executeScaleWrites("dose scale", output.commands.filterIsInstance<Command.WriteDoseScale>().map { it.content.data }, links.doseScale, asked, writeDoseScale)
         // The grinder's writes are the fragments of one message: in order, one
         // coroutine, each awaited; a failed one drops the rest (the core's
         // first-reading deadline then reports the link dead).
         val grinderWrites = output.commands.filterIsInstance<Command.WriteGrinder>()
-        if (grinderWrites.isNotEmpty()) executeGrinderWrites(grinderWrites)
+        if (grinderWrites.isNotEmpty()) executeGrinderWrites(grinderWrites, links.grinder)
         if (settle != null && de1Writes.none { it.content.target == WriteTarget.De1RequestedState }) settle(false)
-        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, link, settle)
+        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, links.de1, settle, asked)
         afterOutputApplied()
     }
 
     /** `Command.WriteGrinder`s, in order on one coroutine. */
-    private fun executeGrinderWrites(writes: List<Command.WriteGrinder>) {
-        scope.launch {
+    private fun executeGrinderWrites(writes: List<Command.WriteGrinder>, link: BleLink) {
+        scope.launch(link) {
             if (writes.any { it.content.apply == true } && !mayWriteGrinderSettings()) {
                 log("Grinder: setting write held back (the switch is off or the pick changed)")
                 grinderWriteWithheld?.let { deliver(it()) }
@@ -295,8 +313,8 @@ internal class CoreLane(
 
     /** `Command.ReadState`: a stop not honoured may only have lost its state
      *  report, so read it back. */
-    private fun executeReadState() {
-        scope.launch {
+    private fun executeReadState(link: BleLink) {
+        scope.launch(link) {
             try {
                 readState()
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -308,84 +326,75 @@ internal class CoreLane(
     }
 
     /** `Command.Stop`: write Idle now on the urgent lane, unless one is
-     *  already queued or in flight. */
-    private fun executeStop() {
+     *  already queued or in flight on [link]. */
+    private fun executeStop(link: BleLink) {
         // Every machine-state write queued before this Stop is dropped as it
         // leaves the queue, even when this Stop rides one already in flight.
         stopGeneration.incrementAndGet()
-        if (pendingStopWrite.get()?.isActive == true) {
+        if (pendingStopWrite.get()?.let { it.link === link && it.job.isActive } == true) {
             log("Stop write already in flight — not stacking another")
             return
         }
         // A debug build's armed fault drops it here, as a lost write (logged).
         if (faults.dropStop()) return
-        val job = scope.launch { deliverDe1Write(STOP_WRITE, stopWrite = true) }
-        pendingStopWrite.set(job)
-        job.invokeOnCompletion { pendingStopWrite.compareAndSet(job, null) }
+        val lost = LostCommand(LostCommand.STOP, "DE1", tellLost)
+        val job = scope.launch(link) {
+            deliverDe1Write(STOP_WRITE, stopWrite = true, lost = lost)
+            // On a live link the core sends it again, and says if that fails.
+            if (link.ended) lost.settle(LostCommand.STOP_BY_HAND)
+        }
+        val stop = StopWrite(job, link, lost)
+        pendingStopWrite.set(stop)
+        stop.job.invokeOnCompletion { pendingStopWrite.compareAndSet(stop, null) }
     }
 
     /** `Command.CancelStop`, or the machine stopped: cancel any stop write
      *  still queued or waiting on the GATT mutex. Delivered late, that same
      *  Idle byte would wake a sleeping machine or kill a steam/flush the user
-     *  starts next (issue #15 follow-up). */
+     *  starts next (issue #15 follow-up). The core also cancels it when the
+     *  link is lost: then the machine may run on, and the person is told. */
     fun cancelStaleStop() {
-        pendingStopWrite.getAndSet(null)?.let { job ->
-            if (job.isActive) {
-                job.cancel(kotlinx.coroutines.CancellationException("machine already stopped"))
-                log("Stale stop write cancelled — machine already stopped")
+        pendingStopWrite.getAndSet(null)?.let { stop ->
+            if (!stop.job.isActive) return
+            val why = kotlinx.coroutines.CancellationException(if (stop.link.ended) "the DE1's link was lost" else "machine already stopped")
+            stop.job.cancel(why)
+            log("Stale stop write cancelled — ${why.message}")
+            if (stop.link.ended) {
+                stop.lost.failed(stop.link, why)
+                stop.lost.settle(LostCommand.STOP_BY_HAND)
             }
         }
     }
 
     /**
-     * Centralised command execution: every `CoreOutput` — from the DE1 manager
-     * AND the scale manager — funnels its `commands` here. This single path
-     * makes both the manual Tare button and the core's automatic shot-start
-     * auto-tare work, because both surface as a [Command.WriteScale].
-     *
-     * A scale write is dispatched on [scope]: `writeCommand` is a
-     * `suspend fun`, so it awaits the BLE write on a coroutine rather than
-     * blocking the BLE binder thread this may be called from.
+     * One output's scale writes, for the cup scale or the dose scale (#665),
+     * each on its own link: a tap on Tare and the core's own tare at a shot's
+     * start alike. Fire-and-forget on [scope]: a failed write (peer dropped,
+     * transient stack error) is logged rather than crash the app; the
+     * reconnect supervisor handles an actual disconnect on its own. Of one a
+     * person [asked] for, they are told.
      */
-    private fun executeCommand(command: Command) {
-        when (command) {
-            is Command.WriteScale -> {
-                // The core hands over the exact bytes as a List<UByte>.
-                val bytes = command.content.data
-                    .map { it.toByte() }
-                    .toByteArray()
-                // Fire-and-forget: a BLE write can fail (peer dropped, transient
-                // stack error → Nordic throws OperationFailedException). Log it here
-                // rather than let it escape the launch and crash the app; the
-                // reconnect supervisor handles an actual disconnect on its own.
-                scope.launch {
-                    try {
-                        writeScale(bytes)
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        log("Scale write failed: ${e.message}")
-                    }
+    private fun executeScaleWrites(device: String, writes: List<List<UByte>>, link: BleLink, asked: Asked?, write: suspend (ByteArray) -> Unit) {
+        val lost = asked?.let { LostCommand(it, device, tellLost) }
+        val jobs = writes.map { data ->
+            // The core hands over the exact bytes as a List<UByte>.
+            val bytes = data.map { it.toByte() }.toByteArray()
+            scope.launch(link) {
+                try {
+                    write(bytes)
+                    lost?.sent()
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    if (ce is UrgentWriteGate.WritePreempted) lost?.failed(link, ce)
+                    throw ce
+                } catch (e: Exception) {
+                    lost?.failed(link, e)
+                    log("${device.replaceFirstChar(Char::uppercase)} write failed: ${e.message}")
                 }
             }
-            is Command.WriteCharacteristic -> executeDe1Writes(listOf(command))
-            is Command.WriteGrinder -> executeGrinderWrites(listOf(command))
-            // The dose scale (#665): its own link, fire-and-forget like the cup scale's.
-            is Command.WriteDoseScale -> {
-                val bytes = command.content.data.map { it.toByte() }.toByteArray()
-                scope.launch {
-                    try {
-                        writeDoseScale(bytes)
-                    } catch (ce: kotlinx.coroutines.CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        log("Dose scale write failed: ${e.message}")
-                    }
-                }
-            }
-            Command.Stop -> executeStop()
-            Command.CancelStop -> cancelStaleStop()
-            Command.ReadState -> executeReadState()
+        }
+        if (lost != null && jobs.isNotEmpty()) scope.launch {
+            jobs.joinAll()
+            lost.settle()
         }
     }
 
@@ -403,23 +412,29 @@ internal class CoreLane(
      */
     private fun executeDe1Writes(
         writes: List<Command.WriteCharacteristic>,
-        uploadId: UInt? = null,
-        beforeDe1Write: (() -> Boolean)? = null,
-        /** The DE1 link the core produced these writes on. */
-        link: Int = de1Link,
+        uploadId: UInt?,
+        beforeDe1Write: (() -> Boolean)?,
+        /** The DE1 link the core produced these writes on. The BLE layer sends
+         *  them to no other: a packet built on A carries A's timeout and
+         *  settings (#1095). */
+        link: BleLink,
         /** Told whether the machine-state write went out. */
-        settle: PowerSettle? = null,
+        settle: PowerSettle?,
+        asked: Asked?,
     ) {
         val batch = writes
+        val lost = (asked ?: batch.firstNotNullOfOrNull { LostCommand.start(it.content) })?.let { LostCommand(it, "DE1", tellLost) }
+        // A start goes with its settings, which the core sends again.
+        val asksForState = batch.any { it.content.target == WriteTarget.De1RequestedState }
         // The profile writes of this output: a header write supersedes every
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
-        val places = batch.map { settingOrder.place(it.content.target, it.content.data) }
+        val places = batch.map { settingOrder.place(it.content.target, it.content.data, link) }
         // The Stops so far: a machine-state write of this batch goes only if
         // none comes before it leaves the queue (X60).
         val stops = stopGeneration.get()
-        scope.launch {
+        scope.launch(link) {
             executeInOrder(batch.zip(places)) { (c, place) ->
                 val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
                 // A debug build's armed fault drops a plain requested-state
@@ -443,7 +458,7 @@ internal class CoreLane(
                         // Idle on this link when the write leaves the queue.
                         {
                             ((beforeDe1Write?.invoke() ?: true) &&
-                                machineState == coffee.crema.core.MachineState.Idle && link == de1Link)
+                                machineState == (link to coffee.crema.core.MachineState.Idle))
                                 .also { held = !it }
                         }
                     } else {
@@ -459,14 +474,8 @@ internal class CoreLane(
                             } && (inner?.invoke() ?: true)
                         }
                     }
-                    // A write prepared for this link's DE1 never reaches the
-                    // next one: a packet built on A carries A's timeout and
-                    // settings, and the BLE layer writes to whichever DE1 is
-                    // connected when its turn comes (#1095). Checked as the
-                    // write starts, where the handle is taken.
-                    if (link != de1Link) held = true
-                    val delivered = !held &&
-                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard, place = place)
+                    val told = lost.takeIf { !asksForState || c.content.target == WriteTarget.De1RequestedState }
+                    val delivered = deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard, place = place, lost = told)
                     if (c.content.target == WriteTarget.De1RequestedState) settle?.invoke(delivered)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
@@ -475,14 +484,15 @@ internal class CoreLane(
                         val settled = delivered || place?.dropped == Drop.SUPERSEDED
                         mmrWriteResult?.let { deliver(it(bytes, settled)) }
                     }
-                    if (idleOnly) {
+                    // With its link, the core forgot this packet; the same one
+                    // may be waiting for its outcome on the next.
+                    if (idleOnly && !link.lost) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
                         // Skipped for a newer packet: null, so the core sends
                         // the settings it wants now once more, never these.
-                        // For a link that has gone, or refused by the BLE
-                        // layer (it heard the DE1 leave Idle first): surely
-                        // not written.
-                        val unwritten = held || place?.dropped == Drop.LINK_LOST || place?.dropped == Drop.REFUSED
+                        // Refused by the BLE layer (its link has ended, or it
+                        // heard the DE1 leave Idle first): surely not written.
+                        val unwritten = held || place?.dropped == Drop.REFUSED
                         val outcome = if (delivered || unwritten) delivered else null
                         shotSettingsWriteResult?.let { deliver(it(bytes, outcome)) }
                     }
@@ -503,6 +513,8 @@ internal class CoreLane(
                     profile.uploadId?.let { id -> deliver(profileWriteFailed(id)) }
                 }
             }
+            // The Stop that came after a start took its place.
+            if (!asksForState || stopGeneration.get() == stops) lost?.settle()
         }
     }
 
@@ -514,6 +526,7 @@ internal class CoreLane(
         stopWrite: Boolean,
         beforeDe1Write: (() -> Boolean)? = null,
         place: SettingWriteOrder.Place? = null,
+        lost: LostCommand? = null,
         ackUploadId: () -> UInt? = { null },
     ): Boolean {
         val bytes = command.content.data
@@ -523,6 +536,7 @@ internal class CoreLane(
         // took to reach the machine (queue contention, retries, a wedged link
         // all show up here as milliseconds).
         val queuedAt = if (stopWrite) SystemClock.elapsedRealtime() else 0L
+        val link = kotlinx.coroutines.currentCoroutineContext()[BleLink] ?: BleLink.Always
         // A failed machine write (e.g. the keep-alive poke as the DE1 drops)
         // must not become an uncaught crash.
         // A write's timeout or preemption arrives as De1WriteFailedException
@@ -537,9 +551,12 @@ internal class CoreLane(
                 if (stopWrite && written) {
                     log("Stop write delivered in ${SystemClock.elapsedRealtime() - queuedAt} ms")
                 }
+                // Not written on a live link: held back on purpose.
+                if (written) lost?.sent() else if (link.ended) lost?.failed(link)
                 written
             },
             log = { e ->
+                lost?.failed(link, e)
                 log(
                     if (stopWrite) {
                         "STOP WRITE FAILED after ${SystemClock.elapsedRealtime() - queuedAt} ms: ${e.message}"

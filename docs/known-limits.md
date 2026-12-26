@@ -50,6 +50,19 @@ that issue and in #965, #1015 and #1017.
   browser's local storage cleared too,** looks the same as a private window, so
   Crema can open the older store for that visit. The next start looks again
   (#1343).
+- **Web, a shot deleted while the history is only just opening, with the
+  browser's storage full:** if the page also closes before the delete lands, the
+  shot is back at the next start (#1343).
+- **Web, Erase all in the first seconds of a start,** while Crema still looks for
+  its history: that search can keep a history file from being removed (#1343).
+- **Web, the first visit on a slow connection** (about 5 Mbps or less): Crema
+  starts without recipes after 10 seconds. They come with a reload once the app is
+  stored for offline use (#1343).
+- **Web, storage that doesn't answer on the very first visit:** once it does,
+  Crema can need one tap on Reload before recipes work (#1343).
+- **Web, tapping Reload on "Recipes are ready" while an import, export or upload
+  runs** cuts it off. Crema doesn't reload by itself once someone has used the
+  page (#1343).
 - **A weight of exactly 0.0 g** before the first drops shows as "—" in the chart
   readout, and the weight line starts at the first other sample. Yield and every
   stored number are unchanged (#1293).
@@ -161,8 +174,24 @@ that issue and in #965, #1015 and #1017.
 - **Android, a wake sent just as the connection drops:** with no app open, the
   background service and its notification can stay up to ten minutes longer than
   needed. Nothing is sent to the DE1 in that time (#1352).
-- **Web, a command given as its device's connection drops, or while it
-  reconnects,** isn't sent once the device is back. Only the event log says so.
+- **Android, a command given as its device's connection drops** isn't sent after
+  the reconnect. So the scale's own timer can keep running or show an old time, a
+  scheduled sleep can be missed, and a shot whose automatic tare was lost isn't
+  stopped at its weight; its volume and time limits still work.
+- **Web** has the same limits, also for a command given while the device
+  reconnects.
+- **Android, a phone that stalls across a quick reconnect** may drop a good link
+  once more, skip a connect sweep or answer a remote's read from the new
+  connection (#1465).
+- **Android, a device that changes its Bluetooth services while connected** is
+  reconnected (#1465).
+- **Start, then Stop, then a drop before the machine reports the start:** the Stop
+  isn't sent after the reconnect. The machine's own control stops it.
+- **A Stop lost to a drop, and another pour of the same kind started meanwhile:**
+  if Crema can't tell the two apart after the reconnect, it stops the new one.
+- **A scale setting lost to a drop:** Crema says so. For the anti-mistouch setting
+  and the auto-stop of a single mode it then still shows the new value, as the
+  scale can't be asked for those.
 - **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
   run late, once the tab wakes (#1393).
 

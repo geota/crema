@@ -6,7 +6,7 @@ const parked: ReloadInputs = {
 	link: 'up',
 	machineStateName: MachineState.Idle,
 	shotInProgress: false,
-	guidedBrewLive: false,
+	recipeLive: false,
 	firmwareBusy: false,
 	recipeUnsaved: false
 };
@@ -46,9 +46,9 @@ describe('canReloadNow', () => {
 		}
 	});
 
-	it('refuses during a shot, a guided brew or a firmware update even when the state looks parked', () => {
+	it('refuses during a shot, a recipe or a firmware update even when the state looks parked', () => {
 		expect(canReloadNow({ ...parked, shotInProgress: true })).toBe(false);
-		expect(canReloadNow({ ...parked, link: 'down', guidedBrewLive: true })).toBe(false);
+		expect(canReloadNow({ ...parked, link: 'down', recipeLive: true })).toBe(false);
 		expect(canReloadNow({ ...parked, firmwareBusy: true })).toBe(false);
 		expect(canReloadNow({ ...parked, recipeUnsaved: true })).toBe(false);
 		expect(canReloadNow({ ...parked, link: 'down', recipeUnsaved: true })).toBe(false);
@@ -56,11 +56,11 @@ describe('canReloadNow', () => {
 });
 
 describe('reloadInputsOf', () => {
-	it('maps the snapshot, the guided-brew phase and the firmware flag', () => {
+	it('maps the snapshot, a recipe run and the firmware flag', () => {
 		expect(
 			reloadInputsOf(
 				{ de1State: 'ready', machineStateName: MachineState.Idle, shotInProgress: false },
-				'idle',
+				false,
 				false,
 				false
 			)
@@ -68,13 +68,11 @@ describe('reloadInputsOf', () => {
 			link: 'up',
 			machineStateName: MachineState.Idle,
 			shotInProgress: false,
-			guidedBrewLive: false,
+			recipeLive: false,
 			firmwareBusy: false,
 			recipeUnsaved: false
 		});
-		for (const phase of ['armed', 'running', 'paused']) {
-			expect(reloadInputsOf(null, phase, false, false).guidedBrewLive).toBe(true);
-		}
-		expect(reloadInputsOf(null, 'done', true, true)).toMatchObject({ link: 'down', guidedBrewLive: false, firmwareBusy: true, recipeUnsaved: true });
+		expect(reloadInputsOf(null, true, false, false).recipeLive).toBe(true);
+		expect(reloadInputsOf(null, false, true, true)).toMatchObject({ link: 'down', recipeLive: false, firmwareBusy: true, recipeUnsaved: true });
 	});
 });

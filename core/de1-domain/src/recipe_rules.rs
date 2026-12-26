@@ -4,7 +4,7 @@
 //! them through views; the shells never read a raw target.
 //!
 //! - [`step_end`] states how a step ends. The hand-step rules are
-//!   [`BrewSessionMonitor`](crate::BrewSessionMonitor)'s, kept exactly
+//!   the first guided brew's (`tests/recipe_run_oracle.rs`), kept exactly
 //!   (a target only ends the step, a time only counts down, both: the target
 //!   says "stop pouring" and the time ends the step, an open Drawdown's time
 //!   is guidance). A machine step ends when the machine's session does; this
@@ -144,7 +144,7 @@ fn manual_end(m: &ManualStep, target: Option<WeightRule>) -> StepEnd {
     let duration = m.duration_s.filter(|d| *d > 0);
     if has_expected_duration(m) {
         // Its time is guidance; a target still says "stop pouring", as
-        // `BrewSessionMonitor` cues it.
+        // the first guided brew cued it.
         let mut end = StepEnd::new(EndRule::Tap);
         end.expected_s = duration;
         end.stop_pouring = target;

@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import no.nordicsemi.kotlin.ble.client.android.CentralManager
 import no.nordicsemi.kotlin.ble.client.android.mock.mock
 import no.nordicsemi.kotlin.ble.client.mock.AddressType
+import no.nordicsemi.kotlin.ble.client.mock.GattInterceptor
 import no.nordicsemi.kotlin.ble.client.mock.MockPeripheral
 import no.nordicsemi.kotlin.ble.client.mock.PeripheralSpec
 import no.nordicsemi.kotlin.ble.client.mock.PeripheralSpecEventHandler
@@ -14,6 +15,7 @@ import no.nordicsemi.kotlin.ble.client.mock.ServiceDiscoveryResult
 import no.nordicsemi.kotlin.ble.core.CharacteristicProperty
 import no.nordicsemi.kotlin.ble.core.LegacyAdvertisingSetParameters
 import no.nordicsemi.kotlin.ble.core.Permission
+import no.nordicsemi.kotlin.ble.server.WriteResponse
 import java.util.UUID
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.uuid.Uuid
@@ -33,9 +35,14 @@ internal class SimulatedDevice(
     /** Its next service discoveries fail. */
     @Volatile var failsDiscovery = false
 
+    /** Called as each service discovery begins. */
+    @Volatile var onDiscovery: () -> Unit = {}
+
     private val events = object : PeripheralSpecEventHandler {
-        override fun onServiceDiscoveryRequest(peripheral: MockPeripheral, uuids: List<Uuid>) =
-            if (failsDiscovery) ServiceDiscoveryResult.Failure else ServiceDiscoveryResult.Success
+        override fun onServiceDiscoveryRequest(peripheral: MockPeripheral, uuids: List<Uuid>): ServiceDiscoveryResult {
+            onDiscovery()
+            return if (failsDiscovery) ServiceDiscoveryResult.Failure else ServiceDiscoveryResult.Success
+        }
     }
 
     val spec: PeripheralSpec<String> = PeripheralSpec.simulatePeripheral(
@@ -63,6 +70,16 @@ internal class SimulatedDevice(
     /** Notify [value], to whoever is subscribed. */
     fun notify(uuid: UUID, value: ByteArray) = spec.simulateValueUpdate(handles.getValue(uuid), value)
 
+    /** Every acknowledged write that reaches it, a subscribe's too. */
+    fun onEveryWrite(heard: (List<Byte>) -> Unit) {
+        spec.server.interceptor = object : GattInterceptor {
+            override suspend fun onWrite(handle: Int, value: ByteArray): WriteResponse? {
+                heard(value.toList())
+                return super.onWrite(handle, value)
+            }
+        }
+    }
+
     /** Out of range or switched off: its link is lost. */
     fun leave() {
         spec.simulateProximityChange(Proximity.OUT_OF_RANGE)
@@ -76,6 +93,7 @@ internal class SimulatedDevice(
         val WRITE = CharacteristicProperty.WRITE
         val WRITE_NO_RESPONSE = CharacteristicProperty.WRITE_WITHOUT_RESPONSE
         val NOTIFY = CharacteristicProperty.NOTIFY
+        val INDICATE = CharacteristicProperty.INDICATE
 
         fun uuid16(short: String): UUID = UUID.fromString("0000$short-0000-1000-8000-00805f9b34fb")
 

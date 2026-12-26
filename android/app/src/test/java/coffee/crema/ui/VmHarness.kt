@@ -512,7 +512,7 @@ internal object VmHarness {
 
     /** Apply [raw] (a `CoreOutput`) on the calling thread, as a task already
      *  on the core lane would. */
-    fun applyCoreOutput(vm: MainViewModel, raw: String) = coreLane(vm).applyJson(raw)
+    fun applyCoreOutput(vm: MainViewModel, raw: String) = coreLane(vm).run { applyJson(raw, currentLinks()) }
 
     /** The VM's core reads `GhcInfo` 0 (no GHC): the machine takes app starts
      *  (the start policy, #653), and the UI state says so. Without it the
@@ -592,8 +592,11 @@ internal object VmHarness {
      */
     fun closeRoute(vm: MainViewModel) = onMain("the route closed") { library(vm).closeRecipeRoute() }
 
-    /** The DE1 starts pouring a shot. */
+    /** The DE1 starts pouring a shot, on the profile already picked. The pick
+     *  reaches the core on its lane and the notification doesn't: ahead of it,
+     *  the shot would run the profile before, and hold that one's targets. */
     fun startShot(vm: MainViewModel) {
+        drainCoreLane(vm)
         val at = android.os.SystemClock.elapsedRealtime().toULong()
         deliverCoreOutput(vm, bridge(vm).onNotification(coffee.crema.core.NotificationSource.DE1_STATE, byteArrayOf(4, 5), at))
         idleUntil("the shot") { ownState(vm).shotInProgress }
