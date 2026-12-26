@@ -1497,19 +1497,7 @@ internal class MachineSessionController(
         }
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
-        val raw = writeMachineState(state, asked = when (state) {
-            MachineRequest.STEAM -> "Steam"
-            MachineRequest.HOT_WATER -> "Hot water"
-            MachineRequest.FLUSH -> "the flush"
-            MachineRequest.DESCALE -> "the descale"
-            MachineRequest.CLEAN -> "the cleaning"
-            MachineRequest.SKIP_TO_NEXT -> "the skip"
-            MachineRequest.STEAM_RINSE -> "the steam rinse"
-            MachineRequest.AIR_PURGE -> "the purge"
-            MachineRequest.SLEEP -> "Sleep"
-            // The lane tells of a stop itself.
-            else -> null
-        }?.let(::Asked)) ?: return null
+        val raw = writeMachineState(state, asked = Asked.STATE) ?: return null
         val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), raw) }
             .getOrNull()?.events?.firstNotNullOfOrNull { it as? Event.MachineRequestRefused }?.content
         return refused?.let { machineRequestRefusalText(it.state, it.reason) }

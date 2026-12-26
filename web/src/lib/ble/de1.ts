@@ -37,11 +37,13 @@ import {
 	STATE_SEED_STEP
 } from '#lib/services/de1-orchestrator.js';
 import { De1Liveness } from './de1-liveness';
+import type { WriteOutcomes } from './lost-command';
 import { handledOnce } from './handled-once';
 import { HOLLOW_LINK_STATUS, stuckLinkHint } from './stuck-link';
 import type { BleConnectionState } from './connection-state';
 import { De1Uuids, de1ModelSubscriptions, de1NotificationSource } from './de1-uuids';
 import {
+	LinkEndedError,
 	advertisingStatus,
 	BleDevice,
 	droppedNotificationsStatus,
@@ -518,13 +520,15 @@ export class De1Manager {
 	 * guard knows it refused). `settled` hears the write's result inside the
 	 * same queued step, so a failure is recorded before the next queued write
 	 * checks its guard. The profile upload passes its generation rule through
-	 * both (cohort review 2026-10-28, #2 N2).
+	 * both (cohort review 2026-10-28, #2 N2). `outcomes` hears what became of
+	 * the write, unless it was held back on purpose.
 	 */
 	async writeCharacteristic(
 		target: WriteTarget,
 		data: Uint8Array,
 		guard?: () => boolean,
-		settled?: (written: boolean) => void
+		settled?: (written: boolean) => void,
+		outcomes?: WriteOutcomes
 	): Promise<boolean> {
 		if (this.firmwareExclusive) {
 			this.callbacks.onStatus(`DE1 write skipped: firmware update in progress (${target})`);
@@ -538,20 +542,20 @@ export class De1Manager {
 		const device = this.device;
 		if (device === null) {
 			this.callbacks.onStatus(`DE1 write skipped: not connected (${target})`);
+			outcomes?.failed(new LinkEndedError());
 			return false;
 		}
 		try {
-			if (guard === undefined) {
+			if (guard !== undefined && device.writeIf) {
+				if (!(await device.writeIf(De1Uuids.SERVICE, uuid, data, guard, settled))) return false;
+			} else {
+				if (guard !== undefined && !guard()) return false;
 				await device.write(De1Uuids.SERVICE, uuid, data);
-				return true;
 			}
-			if (device.writeIf) {
-				return await device.writeIf(De1Uuids.SERVICE, uuid, data, guard, settled);
-			}
-			if (!guard()) return false;
-			await device.write(De1Uuids.SERVICE, uuid, data);
+			outcomes?.sent();
 			return true;
 		} catch (error) {
+			outcomes?.failed(error);
 			this.callbacks.onStatus(
 				`DE1 write to ${target} failed: ${describeError(error)}`
 			);
@@ -565,7 +569,7 @@ export class De1Manager {
 	 * queued write. `guard` is checked when it starts, so a `CancelStop`
 	 * drops it until then. Resolves `true` only once written; never throws.
 	 */
-	async writeStop(guard: () => boolean): Promise<boolean> {
+	async writeStop(guard: () => boolean, outcomes?: WriteOutcomes): Promise<boolean> {
 		if (this.firmwareExclusive) {
 			this.callbacks.onStatus('DE1 stop skipped: firmware update in progress');
 			return false;
@@ -574,6 +578,7 @@ export class De1Manager {
 		const device = this.device;
 		if (uuid === null || device === null) {
 			this.callbacks.onStatus('DE1 stop skipped: not connected');
+			outcomes?.failed(new LinkEndedError());
 			return false;
 		}
 		const data = new Uint8Array([STOP_BYTE]);
@@ -587,6 +592,7 @@ export class De1Manager {
 			await device.write(De1Uuids.SERVICE, uuid, data);
 			return true;
 		} catch (error) {
+			outcomes?.failed(error);
 			this.callbacks.onStatus(`DE1 stop write failed: ${describeError(error)}`);
 			return false;
 		}

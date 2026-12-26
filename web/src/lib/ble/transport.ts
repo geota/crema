@@ -55,6 +55,7 @@
  * `reconnecting` value driven by the auto-reconnect backoff loop. The managers
  * map this onto their own state enums and the UI's enabled rules.
  */
+import { describeError } from '#lib/utils/error.js';
 import { waitForAdvertisement } from './advertisements';
 import { shotHoldOver, withConnectGate, type ConnectRole } from './connect-gate';
 import type { De1Transport } from './de1-transport';
@@ -152,11 +153,15 @@ export class GattTimeoutError extends Error {
 }
 
 /** The link an operation was asked for on has ended, so it wasn't sent, or its
- *  answer isn't the device's now. */
+ *  answer isn't the device's now. `mayHaveArrived`: a write the browser had
+ *  been given by then. */
 export class LinkEndedError extends Error {
 	override name = 'LinkEndedError';
-	constructor() {
-		super('its connection ended');
+	constructor(
+		readonly mayHaveArrived = false,
+		message = 'its connection ended'
+	) {
+		super(message);
 	}
 }
 
@@ -810,7 +815,7 @@ export class BleDevice implements De1Transport {
 	/** The one way a link ends, whatever ended it. Its end is told once. */
 	private endLink(): void {
 		if (this.link === null || this.link.ended) return;
-		this.link.end(this.userDisconnected ? new Error(DEVICE_DISCONNECTED) : new LinkEndedError());
+		this.link.end(new LinkEndedError(false, this.userDisconnected ? DEVICE_DISCONNECTED : undefined));
 		this.onLinkEndedListeners.forEach((listener) => listener());
 	}
 
@@ -865,19 +870,22 @@ export class BleDevice implements De1Transport {
 	 */
 	private onLink<T>(
 		what: string,
-		step: (link: Link) => Promise<T>,
+		step: (link: Link, write: { given: boolean }) => Promise<T>,
 		{ front = false, optional, done, failed }: { front?: boolean; optional?: boolean; done?: (result: T) => void; failed?: () => void } = {}
 	): Promise<T> {
 		const link = this.link;
 		const operation = async (): Promise<T> => {
+			const write = { given: false };
 			let result: T;
 			try {
 				this.assertLive();
 				if (link === null) throw new LinkEndedError();
-				result = await this.runOn(link, what, () => step(link), optional);
+				result = await this.runOn(link, what, () => step(link, write), optional);
 			} catch (error) {
 				failed?.();
-				throw error;
+				// The browser may refuse a write for a drop it tells of only later.
+				const lost = error instanceof LinkEndedError || (!(error instanceof GattTimeoutError) && link !== null && !this.isUp(link));
+				throw write.given && lost ? new LinkEndedError(true, describeError(error)) : error;
 			}
 			done?.(result);
 			return result;
@@ -988,8 +996,8 @@ export class BleDevice implements De1Transport {
 		data: Uint8Array,
 		withResponse = true
 	): Promise<void> {
-		return this.onLink('write', async (link) => {
-			await this.writeNow(link, serviceUuid, characteristicUuid, data, withResponse);
+		return this.onLink('write', async (link, write) => {
+			await this.writeNow(link, write, serviceUuid, characteristicUuid, data, withResponse);
 		});
 	}
 
@@ -1008,7 +1016,7 @@ export class BleDevice implements De1Transport {
 		settled?: (written: boolean) => void,
 		withResponse = true
 	): Promise<boolean> {
-		return this.onLink('write', (link) => this.writeNow(link, serviceUuid, characteristicUuid, data, withResponse, guard), {
+		return this.onLink('write', (link, write) => this.writeNow(link, write, serviceUuid, characteristicUuid, data, withResponse, guard), {
 			// A refusal is the guard's own answer: its caller knows.
 			done: (written) => {
 				if (written) settled?.(true);
@@ -1029,7 +1037,7 @@ export class BleDevice implements De1Transport {
 		guard: () => boolean,
 		acknowledged?: (atMs: number) => void
 	): Promise<boolean> {
-		return this.onLink('write', (link) => this.writeNow(link, serviceUuid, characteristicUuid, data, true, guard), {
+		return this.onLink('write', (link, write) => this.writeNow(link, write, serviceUuid, characteristicUuid, data, true, guard), {
 			front: true,
 			// Not in the write itself: one that finishes after its link ended is no word of the next.
 			done: (written) => {
@@ -1050,6 +1058,7 @@ export class BleDevice implements De1Transport {
 	 */
 	private async writeNow(
 		link: Link,
+		write: { given: boolean },
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
@@ -1065,6 +1074,7 @@ export class BleDevice implements De1Transport {
 		// clean ArrayBuffer. `withResponse = false` for characteristics
 		// that only accept unacknowledged writes (gen-1/IPS Acaia).
 		const buffer = data.slice().buffer;
+		write.given = true;
 		if (withResponse) {
 			await characteristic.writeValueWithResponse(buffer);
 		} else {
@@ -1099,7 +1109,7 @@ export class BleDevice implements De1Transport {
 	 * the core (audit r10–r12).
 	 */
 	private assertLive(): void {
-		if (this.userDisconnected) throw new Error(DEVICE_DISCONNECTED);
+		if (this.userDisconnected) throw new LinkEndedError(false, DEVICE_DISCONNECTED);
 	}
 
 	/**

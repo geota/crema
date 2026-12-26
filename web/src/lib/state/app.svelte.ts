@@ -17,6 +17,7 @@
 
 import { untrack } from 'svelte';
 import { askStoragePersist } from '#lib/history/storage-persist.svelte.js';
+import { LostCommand } from '#lib/ble/lost-command.js';
 import { StopLane } from '#lib/ble/stop-lane.js';
 import { ScaleFlashPause } from '#lib/ble/scale-flash-pause.js';
 import { refreshStopTargetsProjection, setHotWaterTarget } from './ui-state.svelte';
@@ -121,7 +122,7 @@ import {
 	seedFlowCalibration
 } from './flow-calibration-store';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
-import { accessoryShotHoldMaxMs, cupClearedLineJson } from '#lib/wasm/de1_wasm.js';
+import { accessoryShotHoldMaxMs, cupClearedLineJson, lostRequestName } from '#lib/wasm/de1_wasm.js';
 import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -424,9 +425,13 @@ export class CremaApp {
 
 	/** The core's `Command::Stop` and `CancelStop` (issue #15 follow-up). */
 	readonly #stopLane = new StopLane(
-		(guard) => this.de1.writeStop(guard),
-		(line) => this.state.log(line)
+		(guard, outcomes) => this.de1.writeStop(guard, outcomes),
+		(line) => this.state.log(line),
+		(text) => toast.error(text, 15_000)
 	);
+	/** What the person asked for with an output, to be told if it is lost;
+	 *  `null` for the machine state it requests. */
+	readonly #asked = new WeakMap<CoreOutput, string | null>();
 	/** Which profile writes may still go out and be acked (#2 N2). */
 	readonly #profileWrites = new ProfileWriteGenerations();
 	/** Bumped by each `Command::Stop`: a requested-state write queued before
@@ -986,6 +991,7 @@ export class CremaApp {
 			// The connection-diagnostics snapshot — fold it straight in.
 			onDiagnostics: (de1Diagnostics) => this.state.patch({ de1Diagnostics })
 		}, runtime);
+		this.de1.addLinkListener({ lost: () => this.#stopLane.linkLost() });
 		this.scale = new ScaleManager(core, {
 			onCoreOutput: (output) => this.applyCoreOutput(output),
 			// Like DE1 onStatus: the scale's connect/disconnect/reconnect
@@ -2216,6 +2222,9 @@ export class CremaApp {
 		const hub = this.#hubWrites.get(output) ?? null;
 		this.#hubWrites.delete(output);
 		let hubWrite = false;
+		const lost = this.#lostCommands(output);
+		const stops = this.#stopGeneration;
+		const writes: Promise<void>[] = [];
 		for (const command of output.commands) {
 			const forHub: boolean =
 				hub !== null &&
@@ -2223,10 +2232,57 @@ export class CremaApp {
 				command.type === 'WriteCharacteristic' &&
 				command.content.target === WriteTarget.De1RequestedState;
 			hubWrite ||= forHub;
-			void this.executeCommand(command, batch, applyGate, forHub ? hub : null);
+			writes.push(this.executeCommand(command, batch, applyGate, forHub ? hub : null, lost.of(command)));
+		}
+		if (writes.length > 0) {
+			void Promise.allSettled(writes).then((ends) => {
+				lost.settle(stops !== this.#stopGeneration);
+				// A command's own failure still surfaces as before.
+				for (const end of ends) if (end.status === 'rejected') throw end.reason;
+			});
 		}
 		// Nothing to write after all: the hub hears it wasn't sent.
 		if (hub !== null && !hubWrite) hub.settle(false);
+	}
+
+	/** Apply the output of a command the person asked for, called `what` in the
+	 *  message that says it was lost ({@link LostCommand}); the core names a
+	 *  machine-state request. */
+	#applyAsked(output: CoreOutput, what: string | null = null): void {
+		this.#asked.set(output, what);
+		this.applyCoreOutput(output);
+	}
+
+	/** Who hears what became of `output`'s writes: one result per device, for
+	 *  what the person asked for, or for a start the core sends on its own. */
+	#lostCommands(output: CoreOutput): { of(c: Command): LostCommand | undefined; settle(stopped: boolean): void } {
+		const asked = this.#asked.get(output);
+		const requested = output.commands.find(
+			(c) => c.type === 'WriteCharacteristic' && c.content.target === WriteTarget.De1RequestedState
+		);
+		const byDevice = new Map<string, LostCommand>();
+		return {
+			of: (c) => {
+				const device = c.type === 'WriteScale' ? 'scale' : c.type === 'WriteDoseScale' ? 'dose scale' : c.type === 'WriteCharacteristic' ? 'DE1' : null;
+				if (device === null) return undefined;
+				// Not of the settings that go with a start: the core sends them again.
+				const what =
+					asked ??
+					(c === requested && c.type === 'WriteCharacteristic'
+						? lostRequestName(c.content.data[0], asked !== undefined)
+						: undefined);
+				if (what === undefined) return undefined;
+				const lost = byDevice.get(device) ?? new LostCommand(what, device, (text) => toast.info(text, 6000));
+				byDevice.set(device, lost);
+				return lost;
+			},
+			settle: (stopped) => {
+				for (const [device, lost] of byDevice) {
+					// The Stop that came after a start took its place.
+					if (!(device === 'DE1' && requested !== undefined && stopped)) lost.settle();
+				}
+			}
+		};
 	}
 
 	/**
@@ -2434,7 +2490,8 @@ export class CremaApp {
 		command: Command,
 		batch: ProfileWriteBatch | null = null,
 		applyGate: (() => boolean) | null = null,
-		hub: HubWrite | null = null
+		hub: HubWrite | null = null,
+		lost?: LostCommand
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -2443,14 +2500,14 @@ export class CremaApp {
 				// whole ff12 round-trip — the write, then the scale's response.
 				const hex = [...data].map((b) => b.toString(16).padStart(2, '0')).join('');
 				this.state.log(`→ scale write ${hex}`);
-				await this.scale.writeScale(data);
+				await this.scale.writeScale(data, lost);
 				break;
 			}
 			case 'WriteDoseScale': {
 				const data = new Uint8Array(command.content.data);
 				const hex = [...data].map((b) => b.toString(16).padStart(2, '0')).join('');
 				this.state.log(`→ dose scale write ${hex}`);
-				await this.doseScale.writeScale(data);
+				await this.doseScale.writeScale(data, lost);
 				break;
 			}
 			case 'WriteGrinder':
@@ -2587,7 +2644,8 @@ export class CremaApp {
 					command.content.target,
 					data,
 					guard,
-					settled
+					settled,
+					lost
 				);
 				hub?.settle(delivered);
 				// A Bengle's wake-schedule push lands once all its writes did.
@@ -3435,7 +3493,7 @@ export class CremaApp {
 
 	/** Tare the dose scale through the core (`tare_dose_scale`). */
 	async tareDoseScale(): Promise<void> {
-		this.applyCoreOutput(await this.core.tareDoseScale());
+		this.#applyAsked(await this.core.tareDoseScale(), 'the tare');
 	}
 
 	/** Brew's "Pause following" / "Resume following" (for this session). */
@@ -4125,7 +4183,7 @@ export class CremaApp {
 	 * that — pass `120` or `230` straight from the modal's confirmed value.
 	 */
 	async setHeaterVoltage(volts: 120 | 230): Promise<void> {
-		this.applyCoreOutput(await this.core.setHeaterVoltage(volts));
+		this.#applyAsked(await this.core.setHeaterVoltage(volts), 'the heater voltage');
 	}
 
 	/**
@@ -4139,7 +4197,7 @@ export class CremaApp {
 	 * (blast radius: the user retunes their settings — non-damaging).
 	 */
 	async resetMachineDefaults(): Promise<void> {
-		this.applyCoreOutput(await this.core.resetMachineDefaults());
+		this.#applyAsked(await this.core.resetMachineDefaults(), 'the reset');
 	}
 
 	/**
@@ -4216,7 +4274,7 @@ export class CremaApp {
 	 * without core-side guards.
 	 */
 	async setCupWarmerTemp(celsius: number): Promise<void> {
-		this.applyCoreOutput(await this.core.setCupWarmerTemp(celsius));
+		this.#applyAsked(await this.core.setCupWarmerTemp(celsius), 'the cup warmer’s temperature');
 	}
 
 	/**
@@ -4226,17 +4284,17 @@ export class CremaApp {
 	 * doesn't fire.
 	 */
 	async startTimer(): Promise<void> {
-		this.applyCoreOutput(await this.core.startTimer());
+		this.#applyAsked(await this.core.startTimer(), 'the timer start');
 	}
 
 	/** Stop the connected scale's built-in timer. */
 	async stopTimer(): Promise<void> {
-		this.applyCoreOutput(await this.core.stopTimer());
+		this.#applyAsked(await this.core.stopTimer(), 'the timer stop');
 	}
 
 	/** Reset the connected scale's built-in timer to zero. */
 	async resetTimer(): Promise<void> {
-		this.applyCoreOutput(await this.core.resetTimer());
+		this.#applyAsked(await this.core.resetTimer(), 'the timer reset');
 	}
 
 	/**
@@ -4366,7 +4424,7 @@ export class CremaApp {
 
 	/** Tare the connected scale. Routes the core's `WriteScale` to the scale. */
 	async tareScale(): Promise<void> {
-		this.applyCoreOutput(await this.core.tareScale());
+		this.#applyAsked(await this.core.tareScale(), 'the tare');
 	}
 
 	/** Tear the page down: its reactive root, timers and held recipe
@@ -4435,7 +4493,7 @@ export class CremaApp {
 		const clamped =
 			range !== undefined ? Math.min(Math.max(level, range.min), range.max) : level;
 		this.state.patch({ scaleVolume: clamped });
-		this.applyCoreOutput(await this.core.setScaleVolume(clamped));
+		this.#applyAsked(await this.core.setScaleVolume(clamped), 'the scale’s volume');
 	}
 
 	/**
@@ -4447,13 +4505,13 @@ export class CremaApp {
 		const clamped =
 			range !== undefined ? Math.min(Math.max(minutes, range.min), range.max) : minutes;
 		this.state.patch({ scaleStandby: clamped });
-		this.applyCoreOutput(await this.core.setScaleStandby(clamped));
+		this.#applyAsked(await this.core.setScaleStandby(clamped), 'the scale’s standby time');
 	}
 
 	/** Toggle the scale's flow smoothing. Optimistic, then stream-confirmed. */
 	async setScaleFlowSmoothing(enabled: boolean): Promise<void> {
 		this.state.patch({ scaleFlowSmoothing: enabled });
-		this.applyCoreOutput(await this.core.setScaleFlowSmoothing(enabled));
+		this.#applyAsked(await this.core.setScaleFlowSmoothing(enabled), 'the scale’s flow smoothing');
 	}
 
 	/**
@@ -4462,7 +4520,7 @@ export class CremaApp {
 	 */
 	async setScaleAntiMistouch(enabled: boolean): Promise<void> {
 		this.state.patch({ scaleAntiMistouch: enabled });
-		this.applyCoreOutput(await this.core.setScaleAntiMistouch(enabled));
+		this.#applyAsked(await this.core.setScaleAntiMistouch(enabled), 'the scale’s anti-mistouch setting');
 	}
 
 	/**
@@ -4472,7 +4530,7 @@ export class CremaApp {
 	 */
 	async setScaleMode(modeId: number): Promise<void> {
 		this.state.patch({ scaleActiveMode: modeId });
-		this.applyCoreOutput(await this.core.setScaleMode(modeId));
+		this.#applyAsked(await this.core.setScaleMode(modeId), 'the scale’s mode');
 	}
 
 	/**
@@ -4481,7 +4539,7 @@ export class CremaApp {
 	 */
 	async setScaleAutoStop(modeId: number): Promise<void> {
 		this.state.patch({ scaleAutoStop: modeId });
-		this.applyCoreOutput(await this.core.setScaleAutoStop(modeId));
+		this.#applyAsked(await this.core.setScaleAutoStop(modeId), 'the scale’s auto-stop setting');
 	}
 
 	/**
@@ -4494,7 +4552,7 @@ export class CremaApp {
 		this.state.patch({
 			scaleAutoStopFor: { ...this.state.current.scaleAutoStopFor, [targetId]: modeId }
 		});
-		this.applyCoreOutput(out);
+		this.#applyAsked(out, 'the scale’s auto-stop setting');
 	}
 
 	/**
@@ -4529,7 +4587,7 @@ export class CremaApp {
 		measured: number
 	): Promise<void> {
 		const out = await this.core.writeCalibration(sensor, reported, measured);
-		this.applyCoreOutput(out);
+		this.#applyAsked(out, 'the calibration');
 		// The core's guard (Sleep / Idle only, finite in-band values) refused
 		// it: nothing was written, so say why instead of re-reading.
 		const refusal = calibrationRefusalIn(out);
@@ -4545,7 +4603,7 @@ export class CremaApp {
 	 */
 	async resetCalibrationToFactory(sensor: import('#lib/core/index.js').CalTarget): Promise<void> {
 		const out = await this.core.resetCalibrationToFactory(sensor);
-		this.applyCoreOutput(out);
+		this.#applyAsked(out, 'the calibration');
 		const refusal = calibrationRefusalIn(out);
 		if (refusal !== null) throw new CalibrationRefusedError(refusal);
 		await this.readCalibration(sensor, false);
@@ -4729,6 +4787,7 @@ export class CremaApp {
 				break;
 			case 'Cancelled':
 				this.state.log('Shot start cancelled.');
+				if (message !== null) toast.info(message, 6000); // lost with the DE1's link
 				break;
 			default:
 				break;
@@ -4941,7 +5000,7 @@ export class CremaApp {
 		// Espresso. The core holds the request through the firmware's
 		// profile-download guard (BC 9788201734) when it must.
 		this.#setFlowAsked(isAppStartedFlow(state));
-		this.applyCoreOutput(await this.core.requestMachineState(state));
+		this.#applyAsked(await this.core.requestMachineState(state));
 	}
 
 	// ---- Capture replay (developer tool) ----------------------------------
