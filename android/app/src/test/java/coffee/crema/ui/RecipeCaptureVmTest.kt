@@ -1253,7 +1253,10 @@ class RecipeCaptureVmTest {
             if (delivered) {
                 VmHarness.deliverCoreOutput(vm, shot)
                 VmHarness.drainCoreLane(vm)
-                VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest.firstOrNull() == "shot" }
+                // Both on disk while the store is held: the shot, and the run's own change behind it.
+                var inbox = emptyList<String>()
+                runCatching { VmHarness.idleUntil("the inbox") { controller.recipeInboxKindsForTest.also { inbox = it } == listOf("shot", "session") } }
+                assertEquals(listOf("shot", "session"), inbox, "the espresso queued for saving")
             } else assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
             val answer = VmHarness.onMain("Start on the water step") { controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000) }
             assertNull(answer["refused"], "$answer")
