@@ -51,8 +51,8 @@ use de1_domain::scale_trust::WeightAuthority;
 use de1_domain::session::is_wind_down;
 use de1_domain::water_follow::{
     CUP_PROOF_G, CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_LATE, FOLLOW_WINDOW, FollowClass,
-    FollowWait, MachineFacts, STOP_LEAD, TRIAL_DELAYS_S, WaterFollowSetting, follow_class,
-    follow_offered, follow_setting,
+    FollowWait, MachineFacts, STOP_LEAD, WaterFollowSetting, follow_class, follow_offered,
+    follow_setting,
 };
 use de1_domain::{
     FlowClaim, MachineSession, RecipeDoc, RecipeRunView, RunAction, RunActionKind, RunPhase,
@@ -69,8 +69,6 @@ use crate::{CoreOutput, CremaCore, Event, StopReason};
 pub(crate) struct WaterFollow {
     on: bool,
     may_try: bool,
-    /// The trial's own delay. Nothing but a build that may try reads it.
-    trial_delay: Option<Duration>,
     facts: MachineFacts,
     state: Follow,
     stop: Option<StopProof>,
@@ -204,13 +202,6 @@ impl WaterFollow {
         }
     }
 
-    /// From the DE1's first Idle report to the request.
-    fn delay(&self) -> Duration {
-        self.trial_delay
-            .filter(|_| self.may_try)
-            .unwrap_or(FOLLOW_DELAY)
-    }
-
     /// The link is gone, and with it the water. The new link's facts are its
     /// own.
     pub(crate) fn new_link(&mut self) {
@@ -227,7 +218,6 @@ impl WaterFollow {
         Self {
             on: self.on,
             may_try: self.may_try,
-            trial_delay: self.trial_delay,
             waiting: self.waiting.take(),
             told: self.told.take(),
             ..Self::default()
@@ -271,14 +261,6 @@ impl CremaCore {
         }
     }
 
-    /// The trial's delay in seconds, one of [`TRIAL_DELAYS_S`]; anything else
-    /// is the usual one. It does nothing in a build that may not try.
-    pub fn set_water_trial_delay(&mut self, seconds: Option<u32>) {
-        self.water_follow.trial_delay = seconds
-            .filter(|s| TRIAL_DELAYS_S.contains(s))
-            .map(|s| Duration::from_secs(s.into()));
-    }
-
     /// The row of "Hot water after the shot" in Settings.
     #[must_use]
     pub fn water_follow_setting(&self) -> WaterFollowSetting {
@@ -295,6 +277,7 @@ impl CremaCore {
 
     /// This build may try the water on a class of machine that hasn't passed
     /// its test on hardware. One fixed fact of the build, off unless said.
+    /// No shell can say it yet: the bridges have no such call.
     pub fn set_may_try_untested_water(&mut self, may: bool) {
         self.water_follow.may_try = may;
     }
@@ -624,7 +607,7 @@ impl CremaCore {
                 // shot had ended by itself.
                 let ours = state == MachineState::Idle
                     && shot.stopped_at.is_some_and(|stopped| now > stopped);
-                let opens = now + self.water_follow.delay();
+                let opens = now + FOLLOW_DELAY;
                 if !ours {
                     self.cancel_water_follow(Some(FollowWait::ShotEnded));
                 } else if let Follow::Armed(shot) = std::mem::take(&mut self.water_follow.state) {

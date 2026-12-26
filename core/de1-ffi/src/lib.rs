@@ -6626,19 +6626,6 @@ impl CremaBridge {
         self.core().water_follow_setting_json().map_err(crema_err)
     }
 
-    /// This build may try that water on a class of DE1 that hasn't passed
-    /// its test yet. Said once, right after the core is made, and only by the
-    /// nightly build. The web has no such call.
-    pub fn set_may_try_untested_water(&self, may: bool) {
-        self.core().set_may_try_untested_water(may);
-    }
-
-    /// The trial's delay in seconds (2, 4, 6 or 8; `None` = the usual 4).
-    /// Only a build that may try uses it.
-    pub fn set_water_trial_delay(&self, seconds: Option<u32>) {
-        self.core().set_water_trial_delay(seconds);
-    }
-
     /// The learned SAW drip model as a JSON blob — the shell persists it
     /// (a private file / localStorage) and re-seeds it at startup via
     /// [`load_saw_model_json`](Self::load_saw_model_json). See

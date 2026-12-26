@@ -1243,7 +1243,6 @@ fun SettingsScreen(
                                 }
                             }
                             CopyDiagnosticsRow(last = false)
-                            coffee.crema.ui.components.WaterTrialRows(ui, vm)
                             coffee.crema.ui.components.SendLogsToDecentRow(vm, last = true)
                         }
                         SetGroup("Reconnects") { ReconnectTimelineList() }

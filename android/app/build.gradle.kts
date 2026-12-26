@@ -86,11 +86,6 @@ android {
         versionName = (project.findProperty("versionName") as String?) ?: "0.1"
         // Stamped into the crash report so it names the exact build that failed.
         buildConfigField("String", "GIT_SHA", "\"$gitSha\"")
-        // Whether this build may try the hot water after a shot on a kind of
-        // DE1 that hasn't passed its test on hardware (#864). Only the nightly
-        // says true; the core refuses it everywhere else
-        // (OnlyNightlyTriesUntestedWaterTest).
-        buildConfigField("boolean", "MAY_TRY_UNTESTED_WATER", "false")
 
         // Reversed-client-id redirect scheme for the Google Drive OAuth flow,
         // overridden per build type from the resolved Drive client_id. A safe
@@ -272,7 +267,6 @@ android {
         // auto-apply — that direction needs a manual reinstall.
         create("nightly") {
             initWith(getByName("release"))
-            buildConfigField("boolean", "MAY_TRY_UNTESTED_WATER", "true")
             // Mark the build as a nightly ONLY when the supplied versionName does
             // not already say so. CI passes the full nightly name
             // (`0.0.5-nightly.42+gabc1234`), and appending the suffix on top of
