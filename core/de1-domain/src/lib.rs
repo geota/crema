@@ -689,7 +689,7 @@ pub use recipe_view::{
     ViewUnits, WaterFollowKind, WaterFollowView, WaterMode, recipe_armed_view,
     recipe_armed_view_json, recipe_brew_dose_step, recipe_chain, recipe_doc_summary,
     recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, recipe_weighs_on,
-    step_views, water_countdown_line,
+    step_views, water_countdown_line, water_countdown_text,
 };
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,

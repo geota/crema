@@ -22,12 +22,3 @@ data class WaterFollowUi(
 /** The water is about to start by itself, or was asked for: the big button is Stop. */
 internal fun waterCountingDown(view: RecipeRunView?): Boolean =
     runLive(view) && view?.waterFollow?.kind == WaterFollowKind.Countdown
-
-/** A longer wait than this isn't a countdown: a clock that differs from the hub's. */
-private const val WATER_WAIT_MAX_MS = 8_000L
-
-/** "Water in 4 s" at [now]; past its time the DE1 is about to start it. */
-internal fun waterCountdown(endsAtMs: Long?, now: Long): String {
-    val left = endsAtMs?.let { (it - now).coerceAtMost(WATER_WAIT_MAX_MS) } ?: 0
-    return if (left > 0) "Water in ${(left + 999) / 1000} s" else "Starting the water"
-}

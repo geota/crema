@@ -62,16 +62,6 @@ class WaterFollowUiTest {
     }
 
     @Test
-    fun `the wait counts down in whole seconds, and never reads as a long one`() {
-        assertEquals("Water in 4 s", waterCountdown(14_000, 10_000))
-        assertEquals("Water in 4 s", waterCountdown(14_000, 10_001))
-        assertEquals("Water in 1 s", waterCountdown(14_000, 13_999))
-        assertEquals("Starting the water", waterCountdown(14_000, 14_000))
-        assertEquals("Starting the water", waterCountdown(null, 14_000))
-        assertEquals("Water in 8 s", waterCountdown(900_000, 0))
-    }
-
-    @Test
     fun `a nightly says that nobody tried it on this kind of DE1`() {
         val setting = WaterFollowSetting(shown = true, enabled = true, needsDe1 = false, note = "The note.", untested = true)
         assertEquals("The note. Not tested on a real DE1 yet.", WaterFollowUi(setting).note)

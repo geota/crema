@@ -4075,6 +4075,13 @@ pub fn effective_crema_profile(
     de1_domain::effective_crema_profile_json(&profile_json, qc_json.as_deref()).map_err(crema_err)
 }
 
+/// "Water in 4 s" at `now_ms`, for the countdown to the water after a shot
+/// (#864). See `de1_domain::water_countdown_text`.
+#[uniffi::export]
+pub fn water_countdown_text(ends_at_ms: Option<i64>, now_ms: i64) -> String {
+    de1_domain::water_countdown_text(ends_at_ms, now_ms)
+}
+
 /// Whether the app may request a maintenance cycle (descale, clean, air
 /// purge, steam rinse) with the machine in `state` (its name, e.g. `"Idle"`;
 /// `None` = unknown): Idle or Sleep only — the rule `request_machine_state`

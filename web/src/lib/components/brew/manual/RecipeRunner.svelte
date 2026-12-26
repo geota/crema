@@ -43,7 +43,8 @@
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, WaterFollowKind, type RecipeRunView, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
-	import { previewSteps, recipeWeighsOn, waterCountdown, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import { waterCountdownText } from '#lib/wasm/de1_wasm.js';
 	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { methodLabel } from '#lib/brew/methods.js';
@@ -403,7 +404,7 @@
 							</p>
 						{/if}
 						{#if water && waterCounts}
-							<div class="rr-clock" data-testid="recipe-water-countdown">{waterCountdown(water.endsAtMs, run.now)}</div>
+							<div class="rr-clock" data-testid="recipe-water-countdown">{waterCountdownText(water.endsAtMs, run.now)}</div>
 							{#if water.body}<p class="rr-body">{water.body}</p>{/if}
 						{:else if steamDetail && steam?.run}
 							{@render steaming()}
