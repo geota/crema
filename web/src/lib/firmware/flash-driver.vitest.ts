@@ -398,6 +398,29 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		expect(sent).toHaveBeenCalledOnce();
 	});
 
+	it('a verdict that came as the verify write failed still counts, and one of an earlier flash does not', async () => {
+		const verify = step([write(WriteTarget.De1FwMapRequest, [1])], status(FlashPhase.Verifying));
+		const core = scriptedCore({ firmwareFlashStart: [verify, verify] });
+		let fail!: () => void;
+		const f = fakeIo({ write: () => new Promise((_, reject) => (fail = () => reject(new Error('timed out')))) });
+		const driver = new FlashDriver(core, f.io, { onStatus: () => undefined, ...noTimer });
+		await driver.start(new Uint8Array(16), OK);
+		await settle();
+		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
+		fail();
+		await settle();
+		expect(core.firmwareFlashOnWriteFailed).toHaveBeenCalledOnce();
+		expect(core.firmwareFlashOnFwMap).toHaveBeenCalledOnce();
+
+		await driver.start(new Uint8Array(16), OK);
+		await settle();
+		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
+		await driver.start(new Uint8Array(16), OK);
+		fail();
+		await settle();
+		expect(core.firmwareFlashOnFwMap).toHaveBeenCalledOnce();
+	});
+
 	it('a refused start returns the core error and attaches nothing', async () => {
 		const core = scriptedCore({
 			firmwareFlashStart: [

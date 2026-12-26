@@ -148,6 +148,9 @@ export class FlashDriver {
 	private chain: Promise<void> = Promise.resolve();
 	private queue: Queued[] = [];
 	private gen = 0;
+	/** One per started flash and link. Unlike `gen`, a failed write doesn't
+	 *  change it: the verify's verdict may still come. */
+	private flash = 0;
 	private pumping = false;
 	private tickQueued = false;
 	private timer: unknown = null;
@@ -181,6 +184,7 @@ export class FlashDriver {
 			return step.error;
 		}
 		this.gen++;
+		this.flash++;
 		this.attach();
 		this.opts.onLog?.(
 			`Firmware: flashing build ${step.status?.targetBuild} (${step.status?.chunksTotal} writes) over ${this.opts.transportLabel?.() ?? 'Web Bluetooth'}`
@@ -285,15 +289,16 @@ export class FlashDriver {
 		const set = this.opts.setInterval ?? ((fn, ms) => setInterval(fn, ms));
 		this.timer = set(() => this.tick(), TICK_MS);
 		this.io.setFwMapListener((data, atMs) => {
-			const gen = this.gen;
+			const { flash } = this;
 			void this.serial(async () => {
-				if (gen === this.gen) await this.feed(() => this.core.firmwareFlashOnFwMap(data, atMs));
+				if (flash === this.flash) await this.feed(() => this.core.firmwareFlashOnFwMap(data, atMs));
 			});
 		});
 		this.unlink = this.io.addLinkListener({
 			lost: () => {
 				// At once: what the lost link was asked, or still answers, is over.
 				this.gen++;
+				this.flash++;
 				this.queue = [];
 				// The core heard it from `de1LinkLost`; publish the new phase.
 				void this.serial(() => this.feed(() => this.core.firmwareFlashStatus(this.now()), true));
