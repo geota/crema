@@ -64,7 +64,7 @@ describe('StopLane', () => {
 			writes += 1;
 			await hold.done;
 			return true;
-		}, (l) => log.push(l));
+		}, (l) => log.push(l), () => {});
 		const first = lane.stop();
 		await expect(lane.stop()).resolves.toBe(false);
 		expect(writes).toBe(1);
@@ -88,6 +88,7 @@ describe('StopLane', () => {
 					sent = true;
 					return true;
 				}),
+			() => {},
 			() => {}
 		);
 		const stop = lane.stop();

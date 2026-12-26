@@ -100,10 +100,10 @@ class LostCommandTest {
     fun `nothing is said of what went out, of a heartbeat, or of a start's own settings`() = runTest {
         val lane = lane()
         lane.applyOutput(scale(1), asked = tare)
-        lane.applyOutput(state(5), asked = Asked("Steam"))
+        lane.applyOutput(state(5), asked = Asked.STATE)
         advanceUntilIdle()
         writeDe1 = { if (it == listOf<Byte>(5)) true else error("rejected") }
-        lane.applyOutput(state(5), asked = Asked("Steam"))
+        lane.applyOutput(state(5), asked = Asked.STATE)
         writeScale = { ended() }
         lane.applyOutput(scale(9))
         advanceUntilIdle()
@@ -114,7 +114,7 @@ class LostCommandTest {
     fun `a start is told of, named by who asked or by itself`() = runTest {
         val lane = lane()
         writeDe1 = { ended(mayHaveArrived = true) }
-        lane.applyOutput(state(14), asked = Asked("the skip"))
+        lane.applyOutput(state(14), asked = Asked.STATE)
         lane.applyOutput(state(4)) // the core's, after a profile upload
         lane.applyOutput(state(0)) // an idle machine's own sleep
         advanceUntilIdle()
@@ -148,11 +148,11 @@ class LostCommandTest {
     fun `a write skipped for want of a DE1 wasn't sent, one held on a live link is no loss`() = runTest {
         val lane = lane()
         writeDe1 = { false }
-        lane.applyOutput(state(5), asked = Asked("Steam"))
+        lane.applyOutput(state(5), asked = Asked.STATE)
         advanceUntilIdle()
         assertEquals(emptyList(), told)
         link.end()
-        lane.applyOutput(state(5), asked = Asked("Steam"))
+        lane.applyOutput(state(5), asked = Asked.STATE)
         advanceUntilIdle()
         assertEquals(listOf("The DE1 lost its connection, so Steam wasn\u2019t sent."), told.map { it.first })
     }
@@ -169,7 +169,7 @@ class LostCommandTest {
             }
             true
         }
-        lane.applyOutput(state(5), asked = Asked("Steam"))
+        lane.applyOutput(state(5), asked = Asked.STATE)
         runCurrent()
         lane.applyOutput(stop)
         stopped.complete(Unit)

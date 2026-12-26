@@ -279,8 +279,9 @@ internal class CoreLane(
             }
         }
         val de1Writes = output.commands.filterIsInstance<Command.WriteCharacteristic>()
-        executeScaleWrites("scale", output.commands.filterIsInstance<Command.WriteScale>().map { it.content.data }, links.scale, asked, writeScale)
-        executeScaleWrites("dose scale", output.commands.filterIsInstance<Command.WriteDoseScale>().map { it.content.data }, links.doseScale, asked, writeDoseScale)
+        val named = asked?.takeIf { it != Asked.STATE }
+        executeScaleWrites("scale", output.commands.filterIsInstance<Command.WriteScale>().map { it.content.data }, links.scale, named, writeScale)
+        executeScaleWrites("dose scale", output.commands.filterIsInstance<Command.WriteDoseScale>().map { it.content.data }, links.doseScale, named, writeDoseScale)
         // The grinder's writes are the fragments of one message: in order, one
         // coroutine, each awaited; a failed one drops the rest (the core's
         // first-reading deadline then reports the link dead).
@@ -344,7 +345,7 @@ internal class CoreLane(
         val job = scope.launch(link) {
             deliverDe1Write(STOP_WRITE, stopWrite = true, lost = lost)
             // On a live link the core sends it again, and says if that fails.
-            if (link.ended) lost.settle(LostCommand.STOP_BY_HAND)
+            if (link.ended) lost.settle(stop = true)
         }
         val stop = StopWrite(job, link, lost)
         pendingStopWrite.set(stop)
@@ -364,7 +365,7 @@ internal class CoreLane(
             log("Stale stop write cancelled — ${why.message}")
             if (stop.link.ended) {
                 stop.lost.failed(stop.link, why)
-                stop.lost.settle(LostCommand.STOP_BY_HAND)
+                stop.lost.settle(stop = true)
             }
         }
     }
@@ -426,9 +427,11 @@ internal class CoreLane(
         asked: Asked?,
     ) {
         val batch = writes
-        val lost = (asked ?: batch.firstNotNullOfOrNull { LostCommand.start(it.content) })?.let { LostCommand(it, "DE1", tellLost) }
         // A start goes with its settings, which the core sends again.
-        val asksForState = batch.any { it.content.target == WriteTarget.De1RequestedState }
+        val request = batch.firstOrNull { it.content.target == WriteTarget.De1RequestedState }
+        val asksForState = request != null
+        val named = asked?.takeIf { it != Asked.STATE } ?: request?.let { Asked.state(it.content, asked != null) }
+        val lost = named?.let { LostCommand(it, "DE1", tellLost) }
         // The profile writes of this output: a header write supersedes every
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)

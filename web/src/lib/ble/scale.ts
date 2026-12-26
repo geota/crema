@@ -31,7 +31,9 @@ import type { AppRuntime } from '#lib/effect/runtime.js';
 import { scaleConnectProgram } from '#lib/services/scale-orchestrator.js';
 import { handledOnce } from './handled-once';
 import type { BleConnectionState } from './connection-state';
+import type { WriteOutcomes } from './lost-command';
 import {
+	LinkEndedError,
 	BleDevice,
 	isChooserCancelled,
 	requestDevice,
@@ -668,18 +670,21 @@ export class ScaleManager {
 	 * made in one synchronous stretch (the three-command mode sequence the
 	 * orchestrator dispatches in a single `applyCoreOutput` loop) still runs
 	 * strictly in call order, with no overlap against any other GATT op.
+	 * `outcomes` hears what became of the write.
 	 */
-	async writeScale(data: Uint8Array): Promise<void> {
+	async writeScale(data: Uint8Array, outcomes?: WriteOutcomes): Promise<void> {
 		const device = this.device;
 		const uuids = this.uuids;
 		if (device === null || uuids === null) {
 			this.callbacks.onStatus(
 				`Cannot write ${this.#slot.name.toLowerCase()} command — not connected`
 			);
+			outcomes?.failed(new LinkEndedError());
 			return;
 		}
 		if (!this.writable(device)) {
 			this.callbacks.onStatus(`${this.#slot.name} command not sent — it is not ready`);
+			outcomes?.failed(new LinkEndedError());
 			return;
 		}
 		try {
@@ -691,9 +696,11 @@ export class ScaleManager {
 				data,
 				!uuids.command_write_no_response
 			);
+			outcomes?.sent();
 			if (this.device === device) this.wroteSinceQuery = true;
 			this.reportWrite(device, true);
 		} catch (error) {
+			outcomes?.failed(error);
 			this.callbacks.onStatus(
 				`${this.#slot.name} command write was rejected: ${describeError(error)}`
 			);
