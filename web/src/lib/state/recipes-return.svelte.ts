@@ -27,7 +27,6 @@ import { getHistoryStore } from '#lib/history/store.svelte.js';
 import { hasUnsavedEdits } from '#lib/beans/unsaved-guard.js';
 import { getMachineBusy, restoringInThisTab } from '#lib/restore/tab-safety.js';
 import type { CremaApp } from './app.svelte.js';
-import { RECIPE_BOOT_ENABLED } from './app-boot.svelte.js';
 import type { BootAdmission } from './boot-admission.js';
 
 export const RECIPES_RELOAD_KEY = 'crema.recipesReload.v1';
@@ -139,7 +138,7 @@ export async function setUp(opening: Pick<HistoryOpening, 'try' | 'nextStartMove
  * still has no recipes goes on without.
  */
 export function firstVisit(data: { coreError: string | null; elsewhere: boolean; admission: BootAdmission }, route: string | null): boolean {
-	if (!RECIPE_BOOT_ENABLED || !stagedBootActive() || data.coreError !== null || data.elsewhere || data.admission !== 'ordinary') return false;
+	if (!stagedBootActive() || data.coreError !== null || data.elsewhere || data.admission !== 'ordinary') return false;
 	if (!route || /^\/(auth|privacy|terms)/.test(route)) return false;
 	if (!import.meta.env.DEV && !navigator.serviceWorker) return false;
 	return readStoreMarker().kind === 'none' && readStored(LEGACY_KEY).kind === 'absent';

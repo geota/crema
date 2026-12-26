@@ -156,18 +156,14 @@ describe('the busy guard', () => {
 	const idle: SaverMachine = { de1State: 'ready', machineStateName: MachineState.Idle, shotInProgress: false, profileUploadProgress: null };
 
 	it("a recipe run's hold keeps the idle saver away; an idle machine doesn't", () => {
-		expect(saverBusy(saverBusyInput(idle, false, 'idle', false))).toBe(false);
-		expect(saverBusy(saverBusyInput(idle, true, 'idle', false))).toBe(true);
-		// The old facade's guided brew, live or paused; armed doesn't hold it.
-		expect(saverBusy(saverBusyInput(idle, false, 'running', false))).toBe(true);
-		expect(saverBusy(saverBusyInput(idle, false, 'paused', false))).toBe(true);
-		expect(saverBusy(saverBusyInput(idle, false, 'armed', false))).toBe(false);
+		expect(saverBusy(saverBusyInput(idle, false, false))).toBe(false);
+		expect(saverBusy(saverBusyInput(idle, true, false))).toBe(true);
 	});
 
 	it('a shot, a running mode, an upload or a flash keeps it away', () => {
-		expect(saverBusy(saverBusyInput({ ...idle, shotInProgress: true }, false, 'idle', false))).toBe(true);
-		expect(saverBusy(saverBusyInput({ ...idle, machineStateName: MachineState.Steam }, false, 'idle', false))).toBe(true);
-		expect(saverBusy(saverBusyInput({ ...idle, profileUploadProgress: { acks: 1, total: 4 } }, false, 'idle', false))).toBe(true);
-		expect(saverBusy(saverBusyInput(idle, false, 'idle', true))).toBe(true);
+		expect(saverBusy(saverBusyInput({ ...idle, shotInProgress: true }, false, false))).toBe(true);
+		expect(saverBusy(saverBusyInput({ ...idle, machineStateName: MachineState.Steam }, false, false))).toBe(true);
+		expect(saverBusy(saverBusyInput({ ...idle, profileUploadProgress: { acks: 1, total: 4 } }, false, false))).toBe(true);
+		expect(saverBusy(saverBusyInput(idle, false, true))).toBe(true);
 	});
 });

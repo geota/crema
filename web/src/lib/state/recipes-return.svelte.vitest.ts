@@ -1,6 +1,5 @@
 /** Recipes return with one reload, and the first visit's setup (#1343). */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 const { staged } = vi.hoisted(() => ({ staged: { on: true } }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),

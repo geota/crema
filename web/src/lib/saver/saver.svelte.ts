@@ -85,7 +85,7 @@ export class ScreensaverState {
 	/**
 	 * A machine state report: `prev` is the state shown until now (null after
 	 * connect). Raises the saver on a sleep nobody in the app asked for, never
-	 * during a recipe run ({@link runHoldsSaver}), and
+	 * during a recipe run (`RunHolds.saver`), and
 	 * hides it when someone wakes the machine or a shot or flow begins.
 	 * Returns what changed.
 	 */
@@ -135,29 +135,19 @@ export function tapSaver(saver: ScreensaverState, wakeWithSaver: boolean, machin
 }
 
 /**
- * A recipe run in progress keeps the saver away: `RunHolds.saver` (hand-only
- * runs included; armed doesn't count), or a live guided brew on the old facade.
- */
-export function runHoldsSaver(recipeHoldsSaver: boolean, guidedPhase: string): boolean {
-	return recipeHoldsSaver || guidedPhase === 'running' || guidedPhase === 'paused';
-}
-
-/**
  * What the idle saver's busy guard reads: a recipe run's `RunHolds.saver`
- * (hand-only runs included; an armed recipe doesn't hold it, Q1), a live
- * guided brew on the old facade, a flash, a shot, an upload, a running mode.
+ * (hand-only runs included; an armed recipe doesn't hold it, Q1), a flash, a shot, an upload, a running mode.
  */
 export function saverBusyInput(
 	machine: SaverMachine,
 	recipeHoldsSaver: boolean,
-	guidedPhase: string,
 	flashHolds: boolean
 ): SaverBusyInput {
 	return {
 		flashHolds,
 		shotRunning: machine.shotInProgress,
 		profileUploading: machine.profileUploadProgress != null,
-		runHoldsSaver: runHoldsSaver(recipeHoldsSaver, guidedPhase),
+		runHoldsSaver: recipeHoldsSaver,
 		machineState: machine.machineStateName ?? undefined
 	};
 }

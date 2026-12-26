@@ -2,7 +2,6 @@
 	import Icon from '#lib/icons/Icon.svelte';
 	import RecipeMigrationNotice from '#lib/components/brew/RecipeMigrationNotice.svelte';
 	import { recipesOffLine } from '#lib/history/opening.svelte.js';
-	import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 	import { menuKeyboard } from '#lib/a11y/focus.js';
 	import { docRecipeLine } from '#lib/brew/recipe-run.svelte.js';
 	import DotsThreeVerticalIcon from 'phosphor-svelte/lib/DotsThreeVerticalIcon';
@@ -49,7 +48,6 @@
 	import {
 		getRecipeStore,
 		isBuiltinRecipe,
-		newRecipeFor,
 		recipeEstimateLabel
 	} from '#lib/brew/recipes.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
@@ -57,7 +55,6 @@
 	import RecipeIcon from '#lib/components/recipes/RecipeIcon.svelte';
 	import RecipeCredit from '#lib/components/brewlog/RecipeCredit.svelte';
 	import RecipeNotes from '#lib/components/brewlog/RecipeNotes.svelte';
-	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import TrashIcon from 'phosphor-svelte/lib/TrashIcon';
 	import type { BrewRecipe } from '#lib/core/crema-core.js';
 	import { BrewStepKind } from '#lib/core/crema-core.js';
@@ -540,8 +537,8 @@
 		const files = input.files ? [...input.files] : [];
 		input.value = '';
 		if (files.length === 0) return;
-		// On the recipe boot a recipe file opens the recipe import (R11).
-		if (RECIPE_BOOT_ENABLED && files.length === 1) {
+		// A recipe file opens the recipe import (R11).
+		if (files.length === 1) {
 			const [file] = files;
 			const { maxBytes, tooLarge } = recipeFileLimits();
 			if (file.size <= maxBytes) {
@@ -651,9 +648,6 @@
 		return [...groups.entries()].sort(([a], [b]) => methodLabel(a).localeCompare(methodLabel(b))).map(([method, recipes]) => ({ method, recipes }));
 	});
 
-	let recipeEditing = $state<BrewRecipe | null>(null);
-	let recipeEditingNew = $state(false);
-
 	// ── The one editor, New recipe and recipe import (R11, recipe boot) ──
 	let docEditing = $state<{ doc: RecipeDocJson; isNew: boolean } | null>(null);
 	let newSheet = $state(false);
@@ -668,9 +662,9 @@
 	/** The recipe in the share sheet. */
 	let docSharing = $state.raw<RecipeDocJson | null>(null);
 
-	/** A card menu's Share… (R11): nothing on the old boot, which has no documents. */
+	/** A card menu's Share… (R11). */
 	function shareItems(id: string): OverflowItem[] {
-		const doc = RECIPE_BOOT_ENABLED ? recipeStore.doc(id) : null;
+		const doc = recipeStore.doc(id);
 		return doc ? [{ id: 'share', icon: ShareNetworkIcon, label: 'Share…', onclick: () => (docSharing = doc) }] : [];
 	}
 
@@ -708,12 +702,7 @@
 	}
 
 	function newRecipe(): void {
-		if (RECIPE_BOOT_ENABLED) {
-			newSheet = true;
-			return;
-		}
-		recipeEditing = newRecipeFor('pourover');
-		recipeEditingNew = true;
+		newSheet = true;
 	}
 
 	/**
@@ -725,11 +714,9 @@
 		if (brewRecipe(id)) void goto(resolve('/'));
 	}
 
-	/** Edit a user recipe: the one editor on the recipe boot, the old one on the facade. */
+	/** Edit a user recipe: the one editor. */
 	function editRecipe(r: BrewRecipe): void {
-		if (RECIPE_BOOT_ENABLED) return editDoc(r.id);
-		recipeEditingNew = false;
-		recipeEditing = r;
+		editDoc(r.id);
 	}
 
 	/** A recipe card's ⋯: everything that isn't its Make it now (Android's card menu). */
@@ -781,12 +768,7 @@
 	 *  save a credited copy and open it in the editor. */
 	function duplicateRecipe(r: BrewRecipe): void {
 		const copy = recipeStore.duplicate(r.id);
-		if (copy && RECIPE_BOOT_ENABLED) {
-			editDoc(copy.id);
-		} else if (copy) {
-			recipeEditing = copy;
-			recipeEditingNew = false;
-		}
+		if (copy) editDoc(copy.id);
 	}
 
 	/** "Duplicate" on a recipe only the step editor shows. */
@@ -800,18 +782,6 @@
 		if (await confirmAction({ type: 'deleteRecipe' }, confirmText({ type: 'deleteRecipe', content: r.name }))) {
 			recipeStore.remove(r.id);
 		}
-	}
-
-	function saveRecipe(r: BrewRecipe): void {
-		// Becomes the method's default only when it has none (no pick, no
-		// built-in) — see RecipeStore.saveEdit.
-		recipeStore.saveEdit(r);
-		closeRecipeEditor();
-	}
-
-	function closeRecipeEditor(): void {
-		recipeEditing = null;
-		recipeEditingNew = false;
 	}
 
 	/** Whether `r` is what the Scale page opens for its method. */
@@ -1011,7 +981,7 @@
 					</button>
 				</div>
 			{/if}
-			{#if RECIPE_BOOT_ENABLED && recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
+			{#if recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
 				<div class="pp-recipe-group" data-testid="doc-recipes">
 					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
 					<div class="pp-recipes-grid">
@@ -1032,7 +1002,7 @@
 								{@render recipeActions(
 									r.id,
 									r.name || 'New recipe',
-									appBoot.kind === 'recipes',
+									true,
 									() => [
 										{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
 										{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
@@ -1314,16 +1284,6 @@
 		fileName={recipeImport.fileName}
 		onImported={(doc) => (docEditing = { doc, isNew: false })}
 		onClose={() => (recipeImport = null)}
-	/>
-{/if}
-
-{#if recipeEditing}
-	<RecipeEditor
-		recipe={recipeEditing}
-		heading={recipeEditingNew ? 'New recipe' : 'Edit recipe'}
-		reseedOnMethodChange={recipeEditingNew}
-		onSave={saveRecipe}
-		onClose={closeRecipeEditor}
 	/>
 {/if}
 

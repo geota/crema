@@ -252,7 +252,5 @@ describe('opening the history', () => {
 		expect(at('cantRun')).toContain('this browser');
 		expect(at('open', true)).toContain('Reload Crema');
 		expect(at('notMoved', true)).toContain('Reload Crema');
-		appBoot.held = true;
-		expect(at('closed')).toBeNull();
 	});
 });

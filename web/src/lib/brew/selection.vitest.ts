@@ -105,14 +105,4 @@ describe('the picker lock', () => {
 		});
 	});
 
-	it('counts armed, running and paused as a guided brew running, not idle or done', async () => {
-		const { sel } = await boot();
-		expect(['idle', 'armed', 'running', 'paused', 'done'].map((p) => sel.guidedBrewRunning(p as never))).toEqual([
-			false,
-			true,
-			true,
-			true,
-			false
-		]);
-	});
 });
