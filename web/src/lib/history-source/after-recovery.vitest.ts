@@ -36,6 +36,9 @@ import { historyDb, historyStage } from '#lib/history-db/start.js';
 import HistoryStorageStrip from '#lib/shell/HistoryStorageStrip.svelte';
 import { historyWasmBuilt } from './sqlite-kit';
 import { useStage2Seam } from './stage2';
+import { journalFile } from '#lib/state/local-recipe-kit.js';
+import { takeOrdinaryAdmission } from '#lib/state/boot-admission.js';
+import { historyOpening } from '#lib/history/opening.svelte.js';
 
 const fixture = readFileSync(resolve(process.cwd(), '../core/de1-domain/tests/fixtures/backup/web-backup.crema.jsonl'), 'utf8');
 // The page reads what the Worker wrote: one OPFS root.
@@ -60,11 +63,16 @@ it.runIf(historyWasmBuilt)('the lost screen’s Restore a backup restores into t
 	vi.stubGlobal('BroadcastChannel', function (name: string) { return env.bus.channel(name, 'page'); });
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx('page') });
 	freshStorage({ stage2: historyStage });
+	journalFile();
 	const made = new HistoryDb({ expectExisting: () => false });
 	await made.open();
 	made.close();
 
 	void useStage2Seam();
+	// As a page that starts without recipes does.
+	await takeOrdinaryAdmission();
+	historyOpening().startWithout();
+	void historyOpening().try();
 	const history = getHistoryStore();
 	await expect.poll(() => history.health, { timeout: 20_000 }).toBe('lost');
 	const target = document.body.appendChild(document.createElement('div'));
@@ -82,6 +90,7 @@ it.runIf(historyWasmBuilt)('the lost screen’s Restore a backup restores into t
 		expect((await buildBackupJsonl())!.jsonl.split('\n').filter(isShot)).toHaveLength(shots);
 	} finally {
 		await unmount(strip);
+		historyOpening().stop();
 		await historyDb()?.stop();
 	}
 }, 60_000);

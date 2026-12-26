@@ -367,7 +367,6 @@
 			notes: notes.trim() ? notes.trim() : null,
 			nextPlan: nextPlan.trim() ? nextPlan.trim() : null,
 			recipeName: seed?.recipeName ?? null,
-			brewSeries: seed?.brewSeries ?? null,
 			barista: getSettingsStore().current.baristaName?.trim() || null
 		}, !!bean && library.historyHoldsBags);
 		if (bean && !library.historyHoldsBags) {

@@ -55,6 +55,7 @@ function fakeRun(view: Partial<RecipeRunView>, extra: Partial<Record<keyof Recip
 		stepClockMs: 30_000,
 		finished: null,
 		closeFinished: vi.fn(),
+		enabled: true,
 		busy: false,
 		stopped: false,
 		act,

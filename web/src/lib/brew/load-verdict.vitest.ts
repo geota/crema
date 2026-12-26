@@ -1,12 +1,11 @@
 /**
  * Every explicit profile load asks the core first (#650): refused with the
- * pick lock's note while a shot or a guided brew runs, as Brew's picker is.
+ * pick lock's note while a shot or a recipe runs, as Brew's picker is.
  * What runs is read from the app's state, not passed in.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getCremaUiState } from '#lib/state/ui-state.svelte.js';
-import { getGuidedBrewStore } from './session.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
 import { currentPickLockInput, loadProfile, SaveOrigin, saveLoadPlan, savedMessage } from './load-verdict';
 
@@ -22,7 +21,6 @@ beforeEach(async () => {
 
 afterEach(() => {
 	getCremaUiState().patch({ shotInProgress: false });
-	getGuidedBrewStore().phase = 'idle';
 	for (const t of getToasts()) dismissToast(t.id);
 });
 
@@ -39,18 +37,6 @@ describe('loadProfile', () => {
 		expect(loadProfile(other)).toBe(false);
 		expect(profiles.activeId).toBe(before);
 		expect(getToasts().map((t) => t.message)).toEqual(['Finish the current shot first']);
-	});
-
-	it.each(['armed', 'running', 'paused'] as const)('is refused during a guided brew (%s)', (phase) => {
-		getGuidedBrewStore().phase = phase;
-		expect(loadProfile(other)).toBe(false);
-		expect(profiles.activeId).toBe(before);
-		expect(getToasts().map((t) => t.message)).toEqual(['Finish the current brew first']);
-	});
-
-	it('loads again once a finished brew is done', () => {
-		getGuidedBrewStore().phase = 'done';
-		expect(loadProfile(other)).toBe(true);
 	});
 });
 

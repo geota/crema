@@ -39,6 +39,13 @@ object BeanImageStore {
      *  `bean-images-old-2`, `-3`, …, never over this one. */
     private const val MIGRATED_DIR = "bean-images-old"
 
+    /** Under `cacheDir`: the photo the camera takes, until [put] stores it. */
+    private const val CAPTURE_DIR = "bean-capture"
+
+    /** Where the camera writes [beanId]'s new photo (pure path; does no I/O). */
+    fun captureFile(context: Context, beanId: String): File =
+        File(File(context.cacheDir, CAPTURE_DIR), sanitize(beanId) + ".jpg")
+
     /** The Android-local `imageRef` marker for a bean that has a stored photo.
      *  Device-specific (web uses `idb:bean-image:`); never trusted across shells. */
     fun refForBean(beanId: String): String = "file:bean-image:$beanId"
@@ -170,10 +177,11 @@ object BeanImageStore {
         SafeFile.writeBytes(beanImageFile(context, beanId), bytes)
     }
 
-    /** Delete every stored bag photo (Settings ▸ Erase all data). */
+    /** Delete every stored bag photo, and the camera's originals (Settings ▸ Erase all data). */
     fun deleteAll(context: Context) {
         deleteAllIn(File(context.filesDir, DIR))
         deleteAllIn(File(context.filesDir, LEGACY_DIR))
+        deleteAllIn(File(context.cacheDir, CAPTURE_DIR))
         context.filesDir.listFiles { f -> f.name == MIGRATED_DIR || f.name.startsWith("$MIGRATED_DIR-") }
             ?.forEach { deleteAllIn(it) }
     }

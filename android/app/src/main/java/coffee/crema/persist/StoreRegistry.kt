@@ -33,6 +33,9 @@ enum class StoreRoot {
 
     /** `Context.getExternalFilesDir(null)`. */
     EXTERNAL,
+
+    /** `Context.cacheDir`: the system may clear it, but nothing says when. */
+    CACHE,
 }
 
 /** A file, or with [dir] a folder, a store owns; with [prefix], every top-level name that starts with [name] (its copies too). */
@@ -124,12 +127,18 @@ enum class Eraser {
     SCREENSAVER,
     WIDGET,
     BLE_CAPTURES,
+
+    /** Never a stage a restore still holds. */
+    RESTORE_STAGE,
+    TEMP_FILES,
     CRASH_REPORTS,
 }
 
 private fun files(vararg names: String) = names.map { StorePath(StoreRoot.FILES, it) }
 
 private fun dirs(vararg names: String) = names.map { StorePath(StoreRoot.FILES, it, dir = true) }
+
+private fun cacheDirs(vararg names: String) = names.map { StorePath(StoreRoot.CACHE, it, dir = true) }
 
 private fun prefs(name: String) = listOf(StorePath(StoreRoot.SHARED_PREFS, name))
 
@@ -261,7 +270,9 @@ enum class Store(
         health = true,
     ),
     BEAN_PHOTOS(
-        dirs("bean-images-v2", "bean-images") + StorePath(StoreRoot.FILES, "bean-images-old", dir = true, prefix = true),
+        dirs("bean-images-v2", "bean-images") + StorePath(StoreRoot.FILES, "bean-images-old", dir = true, prefix = true) +
+            // The camera's original, until it's stored.
+            cacheDirs("bean-capture"),
         backup = setOf(BackupSection.PHOTOS),
         restore = RestoreRule(RestoreStep.PHOTOS),
         erase = Eraser.BEAN_PHOTOS,
@@ -322,7 +333,7 @@ enum class Store(
             StorePath(StoreRoot.NO_BACKUP, "saver/feeds.json"),
             // Only its own folders in `copied/`, one per photo source.
             StorePath(StoreRoot.NO_BACKUP, "saver/copied/device", dir = true), StorePath(StoreRoot.NO_BACKUP, "saver/copied/google-photos", dir = true),
-        ),
+        ) + cacheDirs("saver/folder", "saver/folder-input", "saver/picker-input"),
         // Its headlines only (#830): the photos, look and weather are this device's own.
         backup = setOf(BackupSection.SETTINGS),
         restore = RestoreRule(RestoreStep.SETTINGS, writtenBy = setOf(PlanPart.SETTINGS)),
@@ -347,7 +358,17 @@ enum class Store(
     STOLEN_SERIALS(files("stolenSerials.json"), erase = null, why = "a cache of Decent's public list"),
     RELAY_PORT(files("relayPort"), erase = null, why = "the port this hub bound last, so a remote's saved address still reaches it"),
     RESTORE_MARKER(files("restore-pending.json"), erase = null, why = "a restore's own record, which it finishes or clears"),
-    RESTORE_STAGE(listOf(StorePath(StoreRoot.NO_BACKUP, "restore-photos", dir = true)), erase = null, why = "a picked backup's photos, staged for its restore"),
+    RESTORE_STAGE(
+        // In the cache: a Drive download, and where older builds staged one.
+        listOf(StorePath(StoreRoot.NO_BACKUP, "restore-photos", dir = true)) + cacheDirs("restore-photos") +
+            StorePath(StoreRoot.CACHE, "restore-drive-", prefix = true) +
+            listOf("restore-picked.crema", "restore-drive.crema").map { StorePath(StoreRoot.CACHE, it) },
+        erase = Eraser.RESTORE_STAGE,
+        why = "a picked backup and its photos, staged for its restore",
+    ),
+    SHARED_FILES(cacheDirs("share", "kept-aside"), erase = Eraser.TEMP_FILES, why = "copies of what the user shared, for the app that took them"),
+    BACKUP_TEMP(listOf(StorePath(StoreRoot.CACHE, "backup-tmp-", prefix = true)), erase = Eraser.TEMP_FILES, why = "a backup being built"),
+    IMPORT_TEMP(listOf(StorePath(StoreRoot.CACHE, "archive", prefix = true)), erase = Eraser.TEMP_FILES, why = "an archive being imported"),
     CRASH_REPORTS(
         listOf("diag/last-crash.txt", "diag/last-crash.txt.tmp", "diag/rust-panic.log").map { StorePath(StoreRoot.FILES, it) },
         erase = Eraser.CRASH_REPORTS,

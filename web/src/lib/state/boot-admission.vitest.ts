@@ -53,33 +53,31 @@ describe('the boot admission decision', () => {
 	const none = record(async () => null);
 	const refused = { doneRecord: () => Promise.reject(new NoPrivateFiles('SecurityError')), names: () => Promise.reject(new NoPrivateFiles('SecurityError')) };
 	it.each([
-		['the recipe boot is switched off', { storage: storage(DONE), records: none, staged: true, enabled: false }],
-		['the staged history boot cannot run', { storage: storage(DONE), records: none, staged: false, enabled: true }],
-		['no storage', { storage: null, records: none, staged: true, enabled: true }],
-		['no marker and no done-record', { storage: storage(null), records: none, staged: true, enabled: true }],
-		['no marker and no OPFS', { storage: storage(null), records: null, staged: true, enabled: true }],
-		['a flip that has not passed', { storage: storage(PENDING), records: none, staged: true, enabled: true }],
-		['an unreadable marker', { storage: storage('{'), records: none, staged: true, enabled: true }],
+		['the staged history boot cannot run', { storage: storage(DONE), records: none, staged: false }],
+		['no storage', { storage: null, records: none, staged: true }],
+		['no marker and no done-record', { storage: storage(null), records: none, staged: true }],
+		['no marker and no OPFS', { storage: storage(null), records: null, staged: true }],
+		['a flip that has not passed', { storage: storage(PENDING), records: none, staged: true }],
+		['an unreadable marker', { storage: storage('{'), records: none, staged: true }],
 		// Boots stage 1 (REVIEW-473 B2): no stage 2 to find.
-		['there is no private file system', { storage: storage(null), records: refused, staged: true, enabled: true }],
-		['the switch is off, whatever the done-record says', { storage: storage(null), records: record(async () => DONE), staged: true, enabled: false }]
+		['there is no private file system', { storage: storage(null), records: refused, staged: true }]
 	] as const)('is ordinary when %s', async (_, deps) => {
 		expect(await decideBootAdmission(deps)).toBe('ordinary');
 	});
 	it('is the recipe boot when the marker says stage 2 is the truth', async () => {
-		expect(await decideBootAdmission({ storage: storage(DONE), records: none, staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(DONE), records: none, staged: true })).toBe('recipes');
 	});
 	it('is the recipe boot when the records can’t be read: the history boot finds stage 2, unavailable', async () => {
 		const records = record(() => Promise.reject(new DOMException('broken', 'InvalidStateError')));
-		expect(await decideBootAdmission({ storage: storage(null), records, staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(null), records, staged: true })).toBe('recipes');
 	});
 	it('is the recipe boot when only a published name says so', async () => {
-		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => null, ['.crema-history-at-0-1']), staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => null, ['.crema-history-at-0-1']), staged: true })).toBe('recipes');
 	});
 	it('is the recipe boot when the search takes too long: the history may be there', async () => {
 		const { resetAppBootForTest } = await import('./app-boot.svelte.js');
 		resetAppBootForTest();
-		const slow = decideBootAdmission({ storage: storage(null), records: record(() => new Promise(() => {})), staged: true, enabled: true });
+		const slow = decideBootAdmission({ storage: storage(null), records: record(() => new Promise(() => {})), staged: true });
 		await vi.advanceTimersByTimeAsync(HISTORY_WAIT_MS);
 		expect(await slow).toBe('recipes');
 		resetAppBootForTest();
@@ -91,8 +89,8 @@ describe('the boot admission decision', () => {
 		['a done-record', DONE],
 		['a done-record that does not parse', '{']
 	])('is the recipe boot with no marker but %s', async (_, text) => {
-		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => text), staged: true, enabled: true })).toBe('recipes');
-		expect(await decideBootAdmission({ storage: storage(PENDING), records: record(async () => text), staged: true, enabled: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => text), staged: true })).toBe('recipes');
+		expect(await decideBootAdmission({ storage: storage(PENDING), records: record(async () => text), staged: true })).toBe('recipes');
 	});
 });
 
@@ -108,10 +106,8 @@ async function until(done: () => boolean, ms = 2_000): Promise<void> {
 	for (let i = 0; i < ms && !done(); i++) await vi.advanceTimersByTimeAsync(1);
 }
 
-/** A stage-2 history owner in this tab, and a fresh module graph. The
- * recipe path runs with the build switch on, as the flip will build it. */
-async function stage2Page(marker: string | null, recipeBoot = true) {
-	vi.stubEnv('VITE_RECIPE_BOOT', recipeBoot ? '1' : '0');
+/** A stage-2 history owner in this tab, and a fresh module graph. */
+async function stage2Page(marker: string | null) {
 	vi.resetModules();
 	(await import('#lib/wasm/de1_wasm.js')).initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
 	journalFile();
@@ -256,27 +252,6 @@ test('a layout load that fails lets the recipe app owner go', async () => {
 		expect(page.owns(), 'no owner kept by a page that cannot load').toBe(false);
 	} finally {
 		vi.doUnmock('#lib/core/index.js');
-		await page.close();
-	}
-});
-
-/** The switch off (the build today): the facade path exactly as before. On
- * a stage-2 history every page takes ordinary admission at load, recovers
- * first, and the boot selector chooses the facade. */
-test('with the recipe boot switched off, a stage-2 page boots the facade as before', async () => {
-	const page = await stage2Page(DONE, false);
-	try {
-		const { RECIPE_BOOT_ENABLED, chooseAppBoot } = await import('./app-boot.svelte.js');
-		expect(RECIPE_BOOT_ENABLED).toBe(false);
-		expect(await page.layout()).toEqual({ coreError: null, admission: 'ordinary', elsewhere: false });
-		expect(page.shared(), 'admitted with no lock').toBe(false);
-		expect(page.owns(), 'one tab on this boot too (#1334)').toBe(true);
-		expect(chooseAppBoot({ client: page.tab.client, choice: { stage: 2 } })).toBe('facade');
-		const { getBeanStore } = await import('#lib/bean/index.js');
-		getBeanStore().upsertBean({ ...blankBean('bean:example'), name: 'Example bag', bagSize: 40, remaining: 40 });
-		expect(getBeanStore().getBean('bean:example')?.remaining).toBe(40);
-	} finally {
-		(await import('./boot-admission.js')).releaseOrdinaryAdmission();
 		await page.close();
 	}
 });
@@ -525,11 +500,10 @@ test('a history that closes under the recipe app opens again by itself', async (
  * admission, runs no recovery, builds no app and shows that Crema is open in
  * another tab. */
 test.each([
-	['the recipe boot', DONE, true],
-	['an ordinary boot, before the flip', null, true],
-	['an ordinary boot, the recipe boot switched off', DONE, false]
-] as const)('a second tab shows that Crema is open elsewhere and reads and writes nothing: %s', async (_, marker, recipeBoot) => {
-	const page = await stage2Page(marker, recipeBoot);
+	['the recipe boot', DONE],
+	['an ordinary boot, before the flip', null]
+] as const)('a second tab shows that Crema is open elsewhere and reads and writes nothing: %s', async (_, marker) => {
+	const page = await stage2Page(marker);
 	await preloadBoot();
 	const leave = page.otherOwner();
 	try {

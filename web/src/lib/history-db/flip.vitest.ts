@@ -737,6 +737,19 @@ describe.runIf(historyWasmBuilt)('REVIEW-473: done is done, and a guess is never
 		}
 	}, 30_000);
 
+	it('a first start, before the older store is made: the next one moves, and nothing is lost (#1343)', async () => {
+		expect(await boot()).toMatchObject({ stage: 1, reason: 'skipped:p3NotReady' });
+		expect(marker()?.state).not.toBe('done');
+		await seedP3(shots(2));
+		expect(await boot()).toMatchObject({ stage: 2, reason: 'flipped' });
+	});
+
+	it('a look that may not make one tells no private files from no history (#1343)', async () => {
+		const refused = async () => Promise.reject(new NoPrivateFiles('SecurityError'));
+		expect((await boot({ allowFlip: false, records: { names: refused, doneRecord: refused } })).reason).toBe('noPrivateFiles:SecurityError');
+		expect((await boot({ allowFlip: false })).reason).toBe('noFlip');
+	});
+
 	it('B2a: a window with no private file system: stage 1, nothing written, never lost', async () => {
 		await seedP3(shots(4));
 		const refused = async () => Promise.reject(new NoPrivateFiles('SecurityError'));
