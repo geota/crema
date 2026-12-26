@@ -2707,12 +2707,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Not now: the backup reminder (#619) stays away for another 14 days, and until there are newer shots. */
     fun dismissBackupReminder() = library.dismissBackupReminder()
 
-    /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty. */
+    /** The lost banner's choice: rebuild from the snapshot, recover the old copy, or start empty.
+     *  A recipe's shot that waits goes into the new history as an ordinary one (#1373). */
     fun resolveLostHistory(choice: LibraryController.LostChoice) = viewModelScope.launch {
-        if (library.recipeWaits) {
-            notifyUser("History recovery waits for the recipe capture")
-            return@launch
-        }
         historyWork.withLock {
             library.resolveLostHistory(choice)
             recipeRun.historyOpened()
