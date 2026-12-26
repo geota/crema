@@ -95,7 +95,6 @@ class RunSectionVmTest {
     )
 
     private fun session(): MainViewModel {
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the boot") { VmHarness.library(vm).recipeRouteReadyNow }
@@ -434,8 +433,8 @@ class RunSectionVmTest {
                         val shot = VmHarness.library(vm).findShot(row)!!
                         val recipe = views.getValue(row).takeIf { read.value }
                         androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.testTag(row)) {
-                            if (phone) coffee.crema.ui.phone.PhoneShotRow(shot, recipe, linesKept(shot, true), syncing = false, weightUnit = "g", onOpen = {})
-                            else coffee.crema.ui.screens.ShotRow(shot, recipe, linesKept(shot, true), selected = false, syncing = false, weightUnit = "g", onClick = {})
+                            if (phone) coffee.crema.ui.phone.PhoneShotRow(shot, recipe, linesKept(shot), syncing = false, weightUnit = "g", onOpen = {})
+                            else coffee.crema.ui.screens.ShotRow(shot, recipe, linesKept(shot), selected = false, syncing = false, weightUnit = "g", onClick = {})
                         }
                     }
                 }

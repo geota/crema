@@ -1,7 +1,6 @@
 package coffee.crema.ui
 
 import android.app.Application
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -101,11 +100,10 @@ class BrewManualScreenTest {
         compose.waitForIdle()
 
         assertEquals(recipe.id, vm.ui.value.activeRecipeId)
-        compose.onNodeWithTag("manual-page").assertExists()
+        compose.onNodeWithTag("recipe-runner").assertExists()
         compose.onNodeWithText("RECIPE · ${coffee.crema.brew.methodLabel(recipe.method).uppercase()}").assertExists()
-        compose.onNodeWithTag("manual-start-brew").assertExists()
-        compose.onNodeWithTag("manual-step-tile").assertExists()
-        compose.onNodeWithTag("manual-steps").assertExists()
+        compose.onNodeWithTag("recipe-run-ready").assertExists()
+        compose.onNodeWithTag("recipe-main").assertExists()
         compose.onNodeWithText("Duplicate to edit").assertExists()
         compose.onNodeWithText("Quick Controls").assertDoesNotExist()
         compose.onNodeWithText("Hot water").assertExists()
@@ -119,53 +117,26 @@ class BrewManualScreenTest {
         compose.onNode(hasText(profile.name) and hasClickAction()).performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(null, vm.ui.value.activeRecipeId)
-        compose.onNodeWithTag("manual-page").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-runner").assertDoesNotExist()
         compose.onNodeWithText("Steam").assertExists()
     }
 
+    /** Brew's New recipe is the Library's: the sheet, then the editor beside Brew. */
     @Test
-    fun `Start brew runs the guided brew on Brew, and the picker locks its rows`() {
+    fun `New recipe in the picker opens the sheet, and its method the editor`() {
         val vm = vm()
         val recipe = VmHarness.ownState(vm).builtinRecipes.first()
         vm.pickRecipe(recipe.id)
         tablet(vm)
-        compose.onNodeWithTag("manual-start-brew").performClick()
-        VmHarness.drainCoreLane(vm)
-        compose.waitForIdle()
-        assertEquals("running", VmHarness.ownState(vm).guidedBrew.phase)
-        compose.onNodeWithTag("guided-finish").assertExists()
-        compose.onNodeWithTag("manual-step-current").assertExists()
-
         openPicker(recipe.name)
-        compose.onNodeWithTag("brew-pick-lock").assertExists()
-        compose.onNodeWithText("Finish the current brew first").assertExists()
-        val other = VmHarness.ownState(vm).builtinRecipes.first { it.id != recipe.id }
-        compose.onNode(hasText(other.name) and hasClickAction()).assertIsNotEnabled()
-        compose.onNode(hasText(VmHarness.ownState(vm).profiles.first().name) and hasClickAction()).assertIsNotEnabled()
-        vm.brewSessionCancel()
-    }
-
-    /** REVIEW-532 round 2: the running recipe deleted mid-brew, then finished: Finish and Save brew… stay reachable. */
-    @Test
-    fun `a brew whose recipe is deleted keeps its Manual page to Finish and Save`() {
-        val vm = vm()
-        val copy = vm.duplicateBrewRecipe(VmHarness.ownState(vm).builtinRecipes.first().id)!!
-        vm.pickRecipe(copy.id)
-        tablet(vm)
-        compose.onNodeWithTag("manual-start-brew").performClick()
-        VmHarness.drainCoreLane(vm)
+        compose.onNodeWithContentDescription("New recipe").performClick()
         compose.waitForIdle()
-        vm.deleteBrewRecipe(copy.id)
+        compose.onNodeWithTag("new-recipe-sheet").assertExists()
+        compose.onNode(hasText("Chemex") and hasClickAction()).performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("manual-page").assertExists()
-        compose.onNodeWithTag("guided-finish").performClick()
-        VmHarness.drainCoreLane(vm)
-        compose.waitForIdle()
-        assertEquals("done", VmHarness.ownState(vm).guidedBrew.phase)
-        compose.onNodeWithTag("guided-save").assertExists()
-        vm.brewSessionClearSummary()
-        compose.waitForIdle()
-        compose.onNodeWithTag("manual-page").assertDoesNotExist()
+        compose.onNodeWithTag("new-recipe-sheet").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-doc-editor").assertExists()
+        assertEquals(coffee.crema.ui.recipes.RecipeDocOwner.BREW, vm.recipeDocEdit.value?.owner)
     }
 
     @Test
@@ -178,16 +149,15 @@ class BrewManualScreenTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `the phone's Manual page has the step card, the steps and Start brew`() {
+    fun `the phone's Manual page has the recipe and Start`() {
         val vm = vm()
         val recipe = VmHarness.ownState(vm).builtinRecipes.first()
         vm.pickRecipe(recipe.id)
         compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
         compose.onNodeWithText("${recipe.name.trim()} · ${coffee.crema.brew.methodLabel(recipe.method)}").assertExists()
-        compose.onNodeWithTag("manual-phone-step").assertExists()
-        compose.onNodeWithTag("manual-steps").assertExists()
-        compose.onNodeWithTag("manual-start-brew").assertExists()
+        compose.onNodeWithTag("recipe-run-ready").assertExists()
+        compose.onNodeWithTag("recipe-main").assertExists()
         compose.onNodeWithText("Steam").assertDoesNotExist()
         compose.onNodeWithText("Water").assertDoesNotExist()
         compose.onNodeWithText("Flush").assertDoesNotExist()
@@ -241,7 +211,7 @@ class BrewManualScreenTest {
         compose.onNode(hasText(recipes.first().name) and hasClickAction()).performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(recipes.first().id, vm.ui.value.activeRecipeId)
-        compose.onNodeWithTag("manual-phone-step").assertExists()
+        compose.onNodeWithTag("recipe-run-ready").assertExists()
     }
 
     /** "All recipes →" opens the Library on its Recipes, "All profiles →" on its Profiles (§5.1). */

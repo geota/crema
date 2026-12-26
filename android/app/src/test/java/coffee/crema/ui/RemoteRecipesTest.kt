@@ -99,7 +99,7 @@ class RemoteRecipesTest {
         val (vm, own) = remote()
         fixture.push(snapshot())
         assertEquals(listOf("recipe:white" to "1:00 › 18 → 36 g › 130 g milk"), vm.ui.value.hubRecipeRows().map { it.id to it.pickerMeta })
-        assertNull(vm.ui.value.manualRecipe(), "its own recipe isn't Brew's while paired")
+        assertNull(vm.ui.value.selectedRecipe(), "its own recipe isn't Brew's while paired")
 
         assertTrue(vm.pickRecipe("recipe:white"))
         VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
@@ -114,7 +114,7 @@ class RemoteRecipesTest {
         assertNull(vm.ui.value.hubRunShown())
 
         assertEquals(own, VmHarness.ownState(vm).activeRecipeId, "kept for when it is unpaired")
-        assertEquals(own, VmHarness.ownState(vm).copy(mirror = null).effective().manualRecipe()?.id)
+        assertEquals(own, VmHarness.ownState(vm).copy(mirror = null).effective().selectedRecipe()?.id)
     }
 
     @Test

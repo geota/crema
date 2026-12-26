@@ -57,7 +57,6 @@ class RecipeRowUpgradeVmTest {
     private fun run(vm: MainViewModel) = VmHarness.ownState(vm).recipeRun
 
     private fun session(): MainViewModel {
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the boot") { run(vm).stopped || VmHarness.library(vm).recipeRouteReadyNow }

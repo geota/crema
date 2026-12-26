@@ -9,7 +9,8 @@
 import type { ChannelLike, LockManagerLike } from '../../../src/lib/history-db/ports.ts';
 import { HistoryDbClient, type ClientStatus, type WorkerLike } from '../../../src/lib/history-db/client.ts';
 import { chooseStage, type StageChoice } from '../../../src/lib/history-db/stage.ts';
-import { opfsDoneRecordReader, readMarker } from '../../../src/lib/history-db/marker.ts';
+import { readMarker } from '../../../src/lib/history-db/marker.ts';
+import { opfsRecords } from '../../../src/lib/history-db/authority.ts';
 import { canonical } from '../../../src/lib/history-db/flip.ts';
 import { HistoryDb, META_MIGRATION, shotOfRow, type RowRecord } from '../../../src/lib/history/history-db.ts';
 import { rows as benchRows } from '../../../bench/rows.ts';
@@ -98,7 +99,7 @@ const h5 = {
 		choice = await chooseStage({
 			storage: localStorage,
 			locks,
-			doneRecord: opfsDoneRecordReader(),
+			records: opfsRecords(),
 			windowCount: async () => (o.windows === undefined ? 1 : o.windows),
 			makeWorker,
 			channel,
@@ -143,7 +144,8 @@ const h5 = {
 		return { db: got.size, p3: rows.length, differ: differ.slice(0, 10) };
 	},
 	marker: () => readMarker(localStorage),
-	doneRecord: async () => (await opfsDoneRecordReader()!.read()) ?? null,
+	doneRecord: () => opfsRecords()!.doneRecord(),
+	published: async () => (await opfsRecords()!.names()).filter((n) => n.startsWith('.crema-history-at-')),
 	files: () => dirNames('.crema-history-db'),
 	stop: () => client?.stop()
 };

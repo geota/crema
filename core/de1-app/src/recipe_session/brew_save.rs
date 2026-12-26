@@ -16,13 +16,20 @@ use super::*;
 impl CremaCore {
     /// What Save writes to `stored`, the armed recipe as the library has it.
     /// `None` when that recipe isn't armed here, or none of this cup's values
-    /// is one of its steps'.
+    /// is one of its steps'. A dose typed for its hand brew needs no run: the
+    /// recipe only has to be picked.
     #[must_use]
     pub fn recipe_quick_save(&self, stored: &RecipeDoc) -> Option<QuickSaveRecipe> {
         if self.read_only {
             return None;
         }
-        let run = self.recipe_selected_run()?;
+        let run = self
+            .recipe_selected_run()
+            .filter(|run| run.doc().id == stored.id);
+        let brew = self.brew_dose_to_save(stored);
+        if run.is_none() && brew.is_none() {
+            return None;
+        }
         let cup = &self.user_session.cup;
         let prepared = self.user_session.recipe_prepared.as_ref();
         let shot = prepared
@@ -40,7 +47,7 @@ impl CremaCore {
                     profile: self.user_session.recipe_shot_profiles.get(&p.step_id)?,
                 })
             });
-        recipe_quick_save(stored, run, shot.as_ref())
+        recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref())
     }
 
     /// The Shot step prepared on the DE1, if a recipe has one.

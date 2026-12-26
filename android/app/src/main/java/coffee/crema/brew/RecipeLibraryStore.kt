@@ -412,19 +412,6 @@ class RecipeLibraryStore(
         lib.views.firstOrNull { it.id == id && it.deletedAt == null }?.recipe ?: builtins.firstOrNull { it.id == id }
 
     /**
-     * What a method's picker offers: its visible built-ins (catalogue order),
-     * then the user's live recipes. The method's default and [selectedId]
-     * are always included, even when hidden.
-     */
-    fun forMethod(method: String, selectedId: String? = null): List<BrewRecipe> {
-        val list = (visibleBuiltins.filter { it.method == method } + all.filter { it.method == method }).toMutableList()
-        for (extra in listOfNotNull(defaultFor(method), selectedId?.let(::get))) {
-            if (extra.method == method && list.none { it.id == extra.id }) list += extra
-        }
-        return list
-    }
-
-    /**
      * The recipe [method] opens on: its most recently used recipe (one of the
      * user's, or a built-in), else the method's default built-in, else none
      * (espresso, drip, free text).
@@ -560,29 +547,6 @@ class RecipeLibraryStore(
     fun hide(id: String) = setHidden(id, true)
 
     fun unhide(id: String) = setHidden(id, false)
-
-    /** Whether any recipe of [method] (the user's or a built-in) has been used. */
-    private fun methodUsed(method: String): Boolean =
-        lib.views.any { it.method == method && it.lastUsedAt != null && it.deletedAt == null } ||
-            builtins.any { it.method == method && builtinLast[it.id] != null }
-
-    /**
-     * Save a recipe from the editor. It becomes its method's default only
-     * when the method has neither a used recipe nor a built-in one, so a
-     * saved copy never silently moves a default. A built-in handed in is
-     * saved as a copy. Returns the stored recipe, or null when refused.
-     */
-    fun saveEdit(recipe: BrewRecipe): BrewRecipe? {
-        val toSave = if (isBuiltin(recipe.id)) {
-            runCatching { RecipeLibraryRules.duplicate(recipe, newId(), clock()) }.getOrNull() ?: return null
-        } else {
-            recipe
-        }
-        val first = !methodUsed(toSave.method) && defaultBuiltinId(toSave.method) == null
-        val stored = upsert(toSave) ?: return null
-        if (first) touch(stored)
-        return get(stored.id) ?: stored
-    }
 
     /**
      * Remember [recipe] as just used (a run, or "Make default"), so it

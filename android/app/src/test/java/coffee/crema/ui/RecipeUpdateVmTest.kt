@@ -58,7 +58,6 @@ class RecipeUpdateVmTest {
 
     /** A session with the recipe, its run and the run's shot: the cup was set to 40 g. */
     private fun session(runJson: String = run()): MainViewModel {
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(viewModels)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the boot") { VmHarness.library(vm).recipeRouteReadyNow }

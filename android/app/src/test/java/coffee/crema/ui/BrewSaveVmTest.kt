@@ -58,7 +58,6 @@ class BrewSaveVmTest {
     /** Brew with "Example latte" armed: a shot to 45 g, then 40 s of steam. */
     private fun armed(role: String? = null): MainViewModel {
         role?.let { VmHarness.persistRole(it) }
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
@@ -264,7 +263,8 @@ class BrewSaveVmTest {
         vm.pickRecipe("recipe:pour")
         settle(vm)
         setYield(vm, 41.0)
-        assertNotNull(vm.cupView()?.chip, "the shot's changes are still there")
+        assertTrue(own(vm).hasCupChanges(), "the shot's changes are still there")
+        assertEquals(null, vm.cupView()?.chip, "and the core shows none beside a hand brew")
         compose.waitForIdle()
         compose.onNode(chip).assertDoesNotExist()
     }

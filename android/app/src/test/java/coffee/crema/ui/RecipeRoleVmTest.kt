@@ -50,7 +50,6 @@ class RecipeRoleVmTest {
 
     @Before fun open() {
         SafeFile.openAllForTest()
-        VmHarness.boot = null
     }
 
     @After fun close() {
@@ -63,7 +62,7 @@ class RecipeRoleVmTest {
     private fun routeOpen(vm: MainViewModel) = VmHarness.library(vm).recipeRouteReadyNow
 
     private fun startRemote(keepLibrary: Boolean = false): MainViewModel = fixture.start(keepLibrary = keepLibrary).also { vm ->
-        VmHarness.idleUntil("the boot") { own(vm).recipeRun.boot != null }
+        VmHarness.idleUntil("the boot") { own(vm).recipeRun.booted }
         VmHarness.idle()
     }
 
@@ -113,7 +112,7 @@ class RecipeRoleVmTest {
 
     @Test fun `a remote boots the recipe runner, shows the hub's run and opens no route`() {
         val vm = startRemote()
-        assertEquals(AppBootKind.Recipes, own(vm).recipeRun.boot)
+        assertTrue(own(vm).recipeRun.booted)
         fixture.push(hubRunning)
         assertEquals(RunPhase.Running, vm.ui.value.hubRunShown()?.phase)
         assertNull(view(vm))
@@ -124,9 +123,6 @@ class RecipeRoleVmTest {
         assertFalse(VmHarness.onMain("arm") { vm.recipeRun.arm(id) })
         VmHarness.idle()
         assertTrue(own(vm).userMessages.drop(said).any { "Kitchen tablet" in it }, "it says why: ${own(vm).userMessages}")
-        vm.brewSessionArm(own(vm).builtinRecipes.first(), startOnPour = false)
-        VmHarness.idle()
-        assertEquals("idle", own(vm).guidedBrew.phase, "nor on the facade")
 
         assertEquals(emptyList(), VmHarness.library(vm).recipeInboxKindsForTest)
         assertEquals<JsonElement>(JsonNull, checkpoint(vm))
@@ -195,7 +191,6 @@ class RecipeRoleVmTest {
         // Let go, as a dead process would: a second open is refused otherwise.
         kotlinx.coroutines.runBlocking { history.closeForTest() }
         fixture.kill()
-        VmHarness.boot = null
         SafeFile.openAllForTest()
         return startRemote(keepLibrary = true)
     }
@@ -360,10 +355,10 @@ class RecipeRoleVmTest {
         File(VmHarness.app().filesDir, "prefs.json").writeText("""{"proxyRole":"primary","replayPrimary":true}""")
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
-        VmHarness.idleUntil("the boot") { own(vm).recipeRun.boot != null }
+        VmHarness.idleUntil("the boot") { own(vm).recipeRun.booted }
         VmHarness.idle()
         assertTrue(VmHarness.log(vm).any { "PRIMARY (replay" in it })
-        assertEquals(AppBootKind.Recipes, own(vm).recipeRun.boot)
+        assertTrue(own(vm).recipeRun.booted)
         assertFalse(routeOpen(vm))
 
         // It draws the picked recipe, and starts none.

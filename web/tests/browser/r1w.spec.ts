@@ -15,7 +15,7 @@ async function makeTruth(t: Tab, g: number) {
 	await newTruth(t, g, { k: 0 });
 	await t.call('close', { h: 'db' });
 	await t.call('uninstall', { pool: 'db' });
-	await t.call('writeText', { path: `${dbDir(g)}/.repair-done`, text: JSON.stringify({ copied: ['/history.db'] }) });
+	await t.call('writeText', { path: `.crema-history-at-${g}-0`, text: '' });
 }
 
 async function r1w(ctx: BrowserContext, g: number, base = BASE): Promise<Page> {

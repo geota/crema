@@ -46,7 +46,7 @@
 import { stopArchiveWrites } from '#lib/history/archive-writes.js';
 import { withTimeout } from '#lib/utils/timeout.js';
 import { BACKUP_TEMP_PREFIX } from '#lib/backup/temp-names.js';
-import { DONE_RECORD_NAME, HISTORY_SQLITE_OPFS_PREFIX } from '#lib/history-db/names.js';
+import { DONE_RECORD_NAME, HISTORY_SQLITE_OPFS_PREFIX, PUBLISHED_PREFIX } from '#lib/history-db/names.js';
 import { RECIPE_INBOX_NAME, stopRecipeWrites } from '#lib/history-db/recipe-capture.js';
 import { SAVER_OPFS_DIR } from '#lib/saver/photo-types.js';
 import { stopSaverWrites } from '#lib/saver/saver-writes.js';
@@ -167,7 +167,8 @@ async function removeEntry(dir: FileSystemDirectoryHandle, name: string): Promis
 /**
  * Remove every private-file entry the SQLite history keeps (module comment,
  * step 3): the pools and anything else named `.crema-history-…`, then the
- * done-record, only once all of them are gone. Returns the names that stayed;
+ * records that name the history, only once all of them are gone: the published
+ * names, and the done-record last. Returns the names that stayed;
  * the prefix itself when the root can't be read or listed.
  */
 async function removeSqliteHistory(root: PrivateRoot): Promise<string[]> {
@@ -177,10 +178,13 @@ async function removeSqliteHistory(root: PrivateRoot): Promise<string[]> {
 	// The known names even where the root can't be listed; every other one it lists.
 	const names = new Set<string>(resetFiles('sqlite'));
 	for (const name of root.names ?? []) if (name.startsWith(HISTORY_SQLITE_OPFS_PREFIX)) names.add(name);
-	names.delete(DONE_RECORD_NAME);
+	const records = [...names].filter((name) => name.startsWith(PUBLISHED_PREFIX));
+	for (const name of [...records, DONE_RECORD_NAME]) names.delete(name);
 	const stayed: string[] = [];
 	for (const name of names) if (!(await removeEntry(dir, name))) stayed.push(name);
-	if (stayed.length === 0 && !(await removeEntry(dir, DONE_RECORD_NAME))) stayed.push(DONE_RECORD_NAME);
+	for (const name of [...records, DONE_RECORD_NAME]) {
+		if (stayed.length === 0 && !(await removeEntry(dir, name))) stayed.push(name);
+	}
 	return stayed;
 }
 

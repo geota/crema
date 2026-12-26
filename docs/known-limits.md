@@ -44,6 +44,14 @@ that issue and in #965, #1015 and #1017.
 
 ## History
 
+- **Web, going back to an older version and recovering there** after the
+  browser lost the history files: the next newer version still looks for the
+  file it had before and says the history is lost. The shots saved meanwhile
+  stay in the older version's file (#1343).
+- **Safari, the private file system failing for a moment at the start, with the
+  browser's local storage cleared too,** looks the same as a private window, so
+  Crema can open the older store for that visit. The next start looks again
+  (#1343).
 - **A weight of exactly 0.0 g** before the first drops shows as "—" in the chart
   readout, and the weight line starts at the first other sample. Yield and every
   stored number are unchanged (#1293).
@@ -91,6 +99,12 @@ that issue and in #965, #1015 and #1017.
 - **A remote can say the weight stop is off when the hub's is on:** auto-tare off
   and more than 5 g measured into a tared container. The hub still stops the shot
   by weight (#1420).
+
+## Scale buttons
+
+- **A scale that sends a short and a long press for one hold** would act twice:
+  Start / stop shot would start a shot and cancel it. No scale is known to do
+  this (#1446).
 
 ## Steam
 

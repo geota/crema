@@ -1413,6 +1413,48 @@ export interface BrewDefaultsBounds {
 	maxShotDurationS: StepRange;
 }
 
+/** Where this cup's dose came from. */
+export enum CupDoseFrom {
+	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
+	Recipe = "recipe",
+	/** Weighed on a scale this cup. */
+	Scale = "scale",
+	/** Typed for this cup. */
+	Typed = "typed",
+}
+
+/** The line's button that keeps or scales the water. */
+export interface BrewWaterAction {
+	/** "Keep 250 g", or "Scale to 333 g". */
+	label: string;
+	/** What it sets. */
+	keepWater: boolean;
+}
+
+/** The dose stepper on a recipe's card, or its line on the runner. */
+export interface BrewDoseView {
+	/** "Dose", or "Pour-over dose" when the recipe has a shot too. */
+	label: string;
+	/** Grams. */
+	g: number;
+	/** The badge. */
+	from: CupDoseFrom;
+	/** It can still change: show the stepper. Else show [`Self::locked_line`]. */
+	open: boolean;
+	/** The stepper's range and step, grams. */
+	minG: number;
+	maxG: number;
+	stepG: number;
+	/** "Water follows: 333 g · 1:16.7"; `None` with the recipe's dose. */
+	line?: string;
+	/** Keep or scale the water, for a typed dose that changes it. */
+	waterAction?: BrewWaterAction;
+	/** "Back to 15 g", "Back to 16.2 g weighed": ends the typed dose. */
+	backLabel?: string;
+	/** "Coffee 20 g · typed for this cup", once it can't change. */
+	lockedLine?: string;
+}
+
 /** What [`brew_grind_view`] reads. */
 export interface BrewGrindInput {
 	/** The bag on Brew, if any. */
@@ -2057,6 +2099,34 @@ export interface BrewTempRange {
 	 * measured from) — the dial's "from profile" reference.
 	 */
 	anchor: number;
+}
+
+/**
+ * A dose typed for a hand brew (#1215): this cup's, for one recipe. It isn't
+ * the espresso cup's typed dose ([`CupChanges::dose`]), which belongs to a
+ * profile.
+ */
+export interface BrewTyped {
+	/** The dose, grams. */
+	g: number;
+	/**
+	 * Its place in this cup's dose order ([`CupState::seq`]): a newer weigh
+	 * for the brew wins.
+	 */
+	seq: number;
+	/** The recipe it was typed for. */
+	recipeId: string;
+	/** The recipe's own dose, grams. */
+	recipeG: number;
+	/** The water stays as the recipe has it. */
+	keepWater?: boolean;
+	/**
+	 * The recipe has this dose now (a Save wrote it): no change any more,
+	 * unless an Undo puts the recipe's own back.
+	 */
+	saved?: boolean;
+	/** When it was typed, Unix ms. */
+	atMs: number;
 }
 
 /** One grinder's burr readout. */
@@ -4374,6 +4444,8 @@ export type Event =
 	reason: CupEndReason;
 	/** The changes it cleared. */
 	ended: CupChanges;
+	/** The hand brew's typed dose it cleared, grams (#1215). */
+	brew_g?: number;
 }}
 	/**
 	 * The resolved hot-water target changed (the dose, the target yield a
@@ -4616,6 +4688,28 @@ export interface CoreOutput {
 	commands: Command[];
 }
 
+/** The hand brew's part of [`CupViewInput`]: a recipe with one is on Brew. */
+export interface CupBrewInput {
+	/** "Dose", or "Pour-over dose" beside a shot's. */
+	label: string;
+	/** The dose typed for it, while it can still change. */
+	typedG?: number;
+	/** When it was typed, Unix ms. */
+	typedAtMs?: number;
+	/** A typed dose ended with the last cup: what the next one goes back to. */
+	backG?: number;
+	/** The recipe pulls a shot too, so the espresso cup's values count. */
+	shot: boolean;
+}
+
+/** The hand brew's typed dose in the chip's list. */
+export interface CupBrewItem {
+	/** "Dose", or "Pour-over dose". */
+	label: string;
+	/** "20 g". */
+	value: string;
+}
+
 /**
  * This cup's one-off changes (settings-layering §2.3; `BrewOverrides` before
  * #659): absolute values, each optional (absent = the level below's own
@@ -4653,6 +4747,8 @@ export interface CupClearedInput {
 	profileName: string;
 	/** The changes the pick cleared (`CupEnded::ended`). */
 	ended: CupChanges;
+	/** The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`). */
+	brewG?: number;
 	/** `"C"` or `"F"` (anything else reads as `"C"`). */
 	tempUnit: string;
 	/** `"g"` or `"oz"` (anything else reads as `"g"`). */
@@ -4683,6 +4779,8 @@ export interface CupEnded {
 	reason: CupEndReason;
 	/** The changes it cleared. */
 	ended: CupChanges;
+	/** The hand brew's typed dose it cleared, grams. */
+	brewG?: number;
 }
 
 /**
@@ -4802,6 +4900,8 @@ export interface EndedCup {
 	 * on a set saved before #662.
 	 */
 	reason?: CupEndReason;
+	/** The dose typed for a hand brew. */
+	brew?: BrewTyped;
 }
 
 /**
@@ -4844,6 +4944,8 @@ export interface CupState {
 	 * brew. A slot of its own: nothing that reads this cup's dose sees it.
 	 */
 	brewReading?: BrewReading;
+	/** The dose typed for a recipe's hand brew (#1215). */
+	brewTyped?: BrewTyped;
 	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
@@ -4859,6 +4961,8 @@ export interface CupView {
 	chip?: string;
 	/** One line per changed value. */
 	items: CupItem[];
+	/** The hand brew's typed dose, listed first; ↺ ends it. */
+	brewItem?: CupBrewItem;
 	/** The unsaved grind, for the list ("Reset leaves it"); `None` = saved. */
 	grindItem?: string;
 	/** The ready card's lines. */
@@ -4951,6 +5055,8 @@ export interface CupViewInput {
 	ended?: EndedCup;
 	/** Brew's grind, when there is a bag; `None` = no grind line. */
 	grind?: CupGrindInput;
+	/** The hand brew on Brew (#1215); `None` = none. */
+	brew?: CupBrewInput;
 	/** Now, Unix ms. */
 	nowMs: number;
 	/** The device's offset from UTC, minutes (for "Set yesterday"). */
@@ -9235,6 +9341,11 @@ export interface QuickSaveRecipe {
 	/** It differs from the stored one; else there is nothing to write. */
 	changed: boolean;
 	/**
+	 * The stored one is a built-in: Save asks for a name and stores
+	 * [`Self::doc`] as the person's own copy (#1215).
+	 */
+	copy: boolean;
+	/**
 	 * What the core is told once it is stored, and once it is undone: a
 	 * [`RecipeCupSave`], passed back as it is.
 	 */
@@ -9350,7 +9461,10 @@ export interface QuickSavePlan {
 	 * nothing to write). "Save to ‹recipe›" for an armed one.
 	 */
 	label: string;
-	/** The armed recipe Save writes, instead of a profile. */
+	/**
+	 * The armed recipe Save writes, instead of a profile: in place, or as a
+	 * copy under the name asked for ([`QuickSaveRecipe::copy`]).
+	 */
 	recipe?: QuickSaveRecipe;
 	/**
 	 * "Save to profile instead…" is offered: the dials would go to the
@@ -9550,7 +9664,10 @@ export interface ResolvedTarget {
 	g: number;
 	/** As stored on the step. */
 	storedG: number;
-	/** Whether it follows this cup's dose (ratio mode, a Bloom or Pour total). */
+	/**
+	 * Whether it follows this cup's dose: a Bloom or Pour, in ratio mode or
+	 * with a typed dose.
+	 */
 	scaled: boolean;
 	/**
 	 * The scale's role, as the step names it. Every target of a recipe that
@@ -9995,16 +10112,6 @@ export interface RunScaleNote {
 	body?: string;
 }
 
-/** Where this cup's dose came from. */
-export enum CupDoseFrom {
-	/** The recipe's `brew.dose_g` (nothing weighed or typed). */
-	Recipe = "recipe",
-	/** Weighed on a scale this cup. */
-	Scale = "scale",
-	/** Typed for this cup. */
-	Typed = "typed",
-}
-
 /** The hand brew for this cup. */
 export interface ResolvedBrew {
 	method: string;
@@ -10012,15 +10119,17 @@ export interface ResolvedBrew {
 	doseG: number;
 	doseFrom: CupDoseFrom;
 	/**
-	 * The water for this cup, grams: as stored in grams mode, dose × ratio
-	 * rounded to the gram in ratio mode.
+	 * The water for this cup, grams: dose × ratio rounded to the gram in
+	 * ratio mode; in grams mode as stored, or × [`Self::factor`] with a
+	 * typed dose.
 	 */
 	waterG: number;
 	/** The ratio, in ratio mode. */
 	ratio?: number;
 	/**
-	 * What Bloom and Pour totals are multiplied by: this cup's dose ÷ the
-	 * recipe's in ratio mode, else 1.
+	 * What Bloom and Pour targets are multiplied by: this cup's dose ÷ the
+	 * recipe's in ratio mode or with a typed dose, else 1. Always 1 when the
+	 * person kept the water.
 	 */
 	factor: number;
 	tempC?: number;
@@ -10109,6 +10218,11 @@ export interface RecipeRunView {
 	 * ([`recipe_brew_note`]).
 	 */
 	brewNote?: string;
+	/**
+	 * This cup's dose for the hand brew, and what can be done to it (#1215).
+	 * `None` for a recipe without one.
+	 */
+	brewDose?: BrewDoseView;
 	/** The current step's id. */
 	current?: string;
 	steps: StepView[];
@@ -10276,6 +10390,8 @@ export interface RecipeSaveTarget {
 	name: string;
 	/** Save would change it. */
 	changed: boolean;
+	/** It is a built-in: Save makes a copy. */
+	copy?: boolean;
 }
 
 /**
@@ -10459,6 +10575,12 @@ export interface RecipeUpdateDiff {
 	rows: RecipeUpdateRow[];
 	/** The line under the rows; `None` when there are none. */
 	note?: string;
+	/**
+	 * The typed dose didn't do what the recipe's water mode says: with it
+	 * ticked, the water and the pours scale (`true`) or stay (`false`), as
+	 * this cup had them. `None` = as the mode says.
+	 */
+	scaleWater?: boolean;
 }
 
 /** [`record_deleted_shots`]' input. Every field but `restored` is required. */
