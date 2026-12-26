@@ -525,7 +525,9 @@ impl WarmupTracker {
         };
         let learned = self
             .serial
-            .and_then(|serial| warmup::learned_pace(self.model.rows(serial), self.bengle));
+            .and_then(|serial| warmup::learned_pace(self.model.rows(serial), self.bengle))
+            // A usual pace changes nothing: the estimate doesn't rest on it.
+            .filter(|&(pace, _)| (pace - 1.0).abs() > f64::EPSILON);
         let prior_rows = learned.map_or(0, |(_, n)| u32::try_from(n).unwrap_or(u32::MAX));
         heat.reached |= head_c >= ready_c;
         if heat.reached {
@@ -788,29 +790,51 @@ mod tests {
         }
     }
 
+    /// The rows three warm-ups on a machine of this speed leave, two of them
+    /// from other starts and to other targets.
+    fn three_rows(slow: f64) -> [(f32, f32, f32); 3] {
+        [(19.0, 94.0), (50.0, 88.0), (30.0, 92.0)].map(|(start, target): (f64, f64)| {
+            let (mut t, _) = woken_at(target as f32, &[]);
+            let run = watch(&mut t, Heater::new(start, slow), target - 10.0);
+            (start as f32, target as f32, run.ready_ms as f32 / 1000.0)
+        })
+    }
+
+    /// How far off the first number of a warm-up is, seconds.
+    fn first_off_s(run: &Run) -> f64 {
+        let (at, secs) = run.shown[0];
+        (f64::from(secs.unwrap()) - secs_between(at, run.ready_ms)).abs()
+    }
+
     #[test]
     fn a_slow_or_fast_machine_is_smooth_at_first_and_close_once_learned() {
-        for slow in [0.75, 1.5, 1.8] {
-            let (mut t, _) = woken_at(94.0, &[]);
-            let run = watch(&mut t, Heater::new(19.0, slow), 84.0);
-            // Nothing learned: off, but never a jump or a rise.
-            run.assert_smooth();
-            let first = run.worst_s();
-            // Three warm-ups later, two of them other starts and targets.
-            let secs = |start: f64, target: f64| {
-                let (mut t, _) = woken_at(target as f32, &[]);
-                let run = watch(&mut t, Heater::new(start, slow), target - 10.0);
-                (start as f32, target as f32, run.ready_ms as f32 / 1000.0)
+        for slow in [0.65, 1.5, 1.8] {
+            let watch_with = |rows: &[_]| {
+                let (mut t, _) = woken_at(94.0, rows);
+                let run = watch(&mut t, Heater::new(19.0, slow), 84.0);
+                run.assert_smooth();
+                run
             };
-            let rows = [secs(19.0, 94.0), secs(50.0, 88.0), secs(30.0, 92.0)];
-            let (mut t, _) = woken_at(94.0, &rows);
-            let run = watch(&mut t, Heater::new(19.0, slow), 84.0);
-            run.assert_smooth();
-            let worst = run.worst_s();
-            assert!(
-                worst <= 12.0 && worst < first / 2.0,
-                "{slow}: {first} → {worst}"
-            );
+            // Nothing learned: off, but never a jump or a rise.
+            let new = watch_with(&[]);
+            let learned = watch_with(&three_rows(slow));
+            assert!(learned.worst_s() <= 12.0 && learned.worst_s() < new.worst_s() / 2.0);
+            assert!(first_off_s(&learned) < first_off_s(&new) / 2.0);
+        }
+    }
+
+    #[test]
+    fn a_usual_machine_learns_nothing_that_moves_the_countdown() {
+        for slow in [0.9, 1.0, 1.1] {
+            let watch_with = |rows: &[_]| {
+                let (mut t, _) = woken_at(94.0, rows);
+                let run = watch(&mut t, Heater::new(19.0, slow), 84.0);
+                // Nor does it say it rests on them.
+                assert_eq!(t.view().prior_rows, 0);
+                assert_ne!(t.view().source, Some(TtrSource::Blend));
+                run.shown
+            };
+            assert_eq!(watch_with(&three_rows(slow)), watch_with(&[]), "{slow}");
         }
     }
 

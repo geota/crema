@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 use de1_app::{CremaCore, Event, Source};
-use de1_domain::{TimeToReadyView, TtrSource, TtrStatus, time_to_ready_tick};
+use de1_domain::{TimeToReadyView, TtrStatus, time_to_ready_tick};
 use de1_protocol::{MachineState, ShotSettings, SubState};
 
 #[derive(serde::Deserialize)]
@@ -220,37 +220,24 @@ fn with_nothing_learned_the_countdown_is_within_10_s_and_smooth() {
     assert_eq!(core.warmup_model_json(), r#"{"v":1,"machines":{}}"#);
 }
 
+/// The recorded machine heats as the curve has it (within 20%): learning
+/// from its warm-ups must not make its countdown worse.
 #[test]
-fn learned_cold_starts_start_the_countdown_closer() {
+fn learned_cold_starts_leave_a_usual_machines_countdown_as_it_is() {
     let mut core = CremaCore::new();
     let unlearned = replay(&mut core, Some(42));
-    let mut model = core.warmup_model_json();
-    for _ in 0..2 {
-        let mut core = CremaCore::new();
+    for _ in 0..3 {
+        let model = core.warmup_model_json();
+        core = CremaCore::new();
         core.load_warmup_model_json(Some(&model));
-        replay(&mut core, Some(42));
-        model = core.warmup_model_json();
+        let run = replay(&mut core, Some(42));
+        assert_eq!(run.shown(), unlearned.shown());
+        assert!(run.views.iter().all(|(_, v)| v.prior_rows == 0));
     }
-    let mut core = CremaCore::new();
-    core.load_warmup_model_json(Some(&model));
-    let run = replay(&mut core, Some(42));
-    let first = |run: &Replay| {
-        run.views
-            .iter()
-            .find(|(_, v)| v.status == TtrStatus::Estimating)
-            .map(|(at, v)| (*at, v.clone()))
-            .expect("an estimate")
-    };
-    let off = |run: &Replay| {
-        let (at, view) = first(run);
-        (u64::from(view.secs.expect("seconds")) * 1000).abs_diff(run.ready_at - at)
-    };
-    let (_, view) = first(&run);
+    // They were learned all the same.
     assert_eq!(
-        (view.source, view.prior_rows),
-        (Some(TtrSource::Learned), 3)
+        core.warmup_model_json().matches("secsToReady").count(),
+        4,
+        "a row each"
     );
-    assert!(off(&run) <= 1_500 && off(&run) < off(&unlearned));
-    assert!(run.worst_s() <= 10.0, "{} s off", run.worst_s());
-    run.assert_smooth();
 }

@@ -13363,7 +13363,10 @@ export interface TimeToReadyView {
 	 * heating only.
 	 */
 	source?: TtrSource;
-	/** The learned warm-ups the estimate uses. */
+	/**
+	 * The learned warm-ups the estimate uses: 0 for a machine that heats as
+	 * usual.
+	 */
 	priorRows: number;
 	/** With [`TtrStatus::Ready`]: how long the warm-up took, seconds. */
 	warmedUpInS?: number;

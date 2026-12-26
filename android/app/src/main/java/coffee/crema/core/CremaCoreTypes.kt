@@ -13686,7 +13686,8 @@ data class TimeToReadyView (
 	/// What the estimate rests on; `null` with none, or with a DE1's usual
 	/// heating only.
 	val source: TtrSource? = null,
-	/// The learned warm-ups the estimate uses.
+	/// The learned warm-ups the estimate uses: 0 for a machine that heats as
+	/// usual.
 	val priorRows: UInt,
 	/// With [`TtrStatus::Ready`]: how long the warm-up took, seconds.
 	val warmedUpInS: UInt? = null,

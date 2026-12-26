@@ -18,8 +18,8 @@
 //!   ([`curve_s`]; measured in decentespresso/decaid#1440). No Bengle has been
 //!   recorded: it takes the same rates, and its pace corrects them.
 //! - **Pace:** one number per machine, its time against the curve's, learned
-//!   from earlier warm-ups ([`learned_pace`]) and refined during this one
-//!   ([`live_pace`]).
+//!   from earlier warm-ups ([`learned_pace`]) when they're clearly off the
+//!   curve, and refined during this one ([`live_pace`]).
 //! - **After Ready:** a DE1's group goes on warming to its target, another 84 s
 //!   to within 0.5 °C of it in one of decentespresso/decaid#1396's
 //!   recordings. A quiet line says so ([`still_warming`], #1486); Ready is
@@ -60,6 +60,9 @@ const PACE_WEIGHT_S: f64 = 30.0;
 /// A pace outside this isn't believed: a row's is left out, a live one is
 /// held at the end.
 const PACE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=2.5;
+/// A learned pace this near 1 is a usual machine: the curve is no more exact
+/// than that, and correcting by it makes the countdown worse.
+const USUAL_PACE: std::ops::RangeInclusive<f64> = 0.8..=1.2;
 /// A warm-up shorter than this on the curve (seconds, without the delay)
 /// says nothing about the pace.
 pub const MIN_CURVE_S: f64 = 5.0;
@@ -152,7 +155,8 @@ pub struct TimeToReadyView {
     /// What the estimate rests on; `null` with none, or with a DE1's usual
     /// heating only.
     pub source: Option<TtrSource>,
-    /// The learned warm-ups the estimate uses.
+    /// The learned warm-ups the estimate uses: 0 for a machine that heats as
+    /// usual.
     pub prior_rows: u32,
     /// With [`TtrStatus::Ready`]: how long the warm-up took, seconds.
     pub warmed_up_in_s: Option<u32>,
@@ -230,7 +234,7 @@ pub struct WarmupRow {
 /// The machine's pace against the curve (1.2: a fifth slower), and how many
 /// rows it rests on. The median of the rows' paces and of one usual warm-up
 /// (pace 1), so a single row moves it half way and an odd one can't pull it
-/// off. A row that says nothing is left out: broken, too short on the curve,
+/// off; exactly 1 within [`USUAL_PACE`]. A row that says nothing is left out: broken, too short on the curve,
 /// or a pace out of [`PACE_RANGE`]. `None` with no row left.
 #[must_use]
 pub fn learned_pace(rows: &[WarmupRow], bengle: bool) -> Option<(f64, usize)> {
@@ -255,7 +259,12 @@ pub fn learned_pace(rows: &[WarmupRow], bengle: bool) -> Option<(f64, usize)> {
     } else {
         paces[mid]
     };
-    Some((median, used))
+    let pace = if USUAL_PACE.contains(&median) {
+        1.0
+    } else {
+        median
+    };
+    Some((pace, used))
 }
 
 /// How a time to go reads where it isn't counted down: the tablet's foot, the
@@ -635,27 +644,43 @@ mod tests {
     #[test]
     fn the_pace_is_the_median_of_the_rows_and_a_usual_warm_up() {
         assert_eq!(learned_pace(&[], false), None);
-        let slow = row(27.0, 88.0, USUAL_S * 1.4);
+        let slow = row(27.0, 88.0, USUAL_S * 1.5);
         // One row: half way.
         let (pace, used) = learned_pace(std::slice::from_ref(&slow), false).expect("a pace");
         assert_eq!(used, 1);
-        assert!(near(pace, 1.2));
+        assert!(near(pace, 1.25));
         // Two agreeing rows settle it.
         let (pace, _) = learned_pace(&vec![slow.clone(); 2], false).expect("a pace");
-        assert!(near(pace, 1.4));
+        assert!(near(pace, 1.5));
         // The pace holds for any start and target: 63 °C to a 94 °C target is
         // 70 + 10 s of curve and delay.
-        let rows = [slow.clone(), row(63.0, 94.0, 80.0 * 1.4)];
+        let rows = [slow.clone(), row(63.0, 94.0, 80.0 * 1.5)];
         let (pace, _) = learned_pace(&rows, false).expect("a pace");
-        assert!(near(pace, 1.4));
+        assert!(near(pace, 1.5));
         // A Bengle's row ran to the full target: 33.3 s more curve.
         let (pace, _) = learned_pace(&vec![row(27.0, 88.0, 143.33); 2], true).expect("a pace");
         assert!(near(pace, 1.0));
     }
 
     #[test]
+    fn a_pace_within_20_percent_is_a_usual_machine() {
+        let pace = |of: f32| {
+            let (pace, used) =
+                learned_pace(&vec![row(27.0, 88.0, USUAL_S * of); 4], false).expect("a pace");
+            assert_eq!(used, 4);
+            pace
+        };
+        for of in [0.81, 0.9, 1.0, 1.09, 1.16, 1.19] {
+            assert!((pace(of) - 1.0).abs() < f64::EPSILON, "{of}");
+        }
+        for of in [0.6, 0.78, 1.22, 1.5, 2.0] {
+            assert!(near(pace(of), f64::from(of)), "{of}");
+        }
+    }
+
+    #[test]
     fn odd_rows_do_not_move_the_pace() {
-        let good = vec![row(27.0, 88.0, USUAL_S * 1.2); 3];
+        let good = vec![row(27.0, 88.0, USUAL_S * 1.4); 3];
         let odd = [
             row(27.0, 88.0, f32::NAN),
             row(f32::NAN, 88.0, 100.0),
@@ -675,7 +700,7 @@ mod tests {
         rows.push(row(27.0, 88.0, USUAL_S * 2.4));
         let (pace, used) = learned_pace(&rows, false).expect("a pace");
         assert_eq!(used, 4);
-        assert!(near(pace, 1.2));
+        assert!(near(pace, 1.4));
     }
 
     #[test]
@@ -685,12 +710,12 @@ mod tests {
             |model: &WarmupModel, m, head| typical_warmup_s(&model.to_json(), 7, m, head, 88.0);
         for n in 0..3 {
             assert_eq!(typical(&model, None, 27.0), None, "{n} rows");
-            model.learn(7, row(27.0, 88.0, USUAL_S * 1.2));
+            model.learn(7, row(27.0, 88.0, USUAL_S * 1.4));
         }
-        assert_eq!(typical(&model, None, 27.0), Some(132));
-        assert_eq!(typical(&model, Some(3), 27.0), Some(132));
+        assert_eq!(typical(&model, None, 27.0), Some(154));
+        assert_eq!(typical(&model, Some(3), 27.0), Some(154));
         // 63 → 78 is 50 s of curve.
-        assert_eq!(typical(&model, None, 63.0), Some(72));
+        assert_eq!(typical(&model, None, 63.0), Some(84));
         // At the ready point already.
         assert_eq!(typical(&model, None, 78.0), None);
         // Another machine.
@@ -700,10 +725,10 @@ mod tests {
         );
         // Rows of an older version, in its own format.
         let old = r#"{"v":1,"machines":{"7":[
-            {"startHeadC":27.0,"targetC":88.0,"secsToReady":132.0,"sleptMin":480,"atMs":1},
-            {"startHeadC":27.0,"targetC":88.0,"secsToReady":132.0,"sleptMin":null,"atMs":2},
-            {"startHeadC":63.0,"targetC":88.0,"secsToReady":72.0,"sleptMin":9,"atMs":3}]}}"#;
-        assert_eq!(typical_warmup_s(old, 7, None, 27.0, 88.0), Some(132));
+            {"startHeadC":27.0,"targetC":88.0,"secsToReady":154.0,"sleptMin":480,"atMs":1},
+            {"startHeadC":27.0,"targetC":88.0,"secsToReady":154.0,"sleptMin":null,"atMs":2},
+            {"startHeadC":63.0,"targetC":88.0,"secsToReady":84.0,"sleptMin":9,"atMs":3}]}}"#;
+        assert_eq!(typical_warmup_s(old, 7, None, 27.0, 88.0), Some(154));
     }
 
     #[test]
