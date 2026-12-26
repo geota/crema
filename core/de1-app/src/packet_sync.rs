@@ -56,6 +56,9 @@
 //!   pending and the drive at the end of that notification, at the first
 //!   non-flow state, writes the user's packet back. A second press pours
 //!   the user's dose.
+//! - **A lower water limit** (#864, [`crate::water_limit`]) can stand in for
+//!   the 250 ml backstop on one recipe Water step, and is sent for its
+//!   outcome.
 //! - **A recipe's Steam step** (§3.6, M1) works the same way, for the step a
 //!   steam would count for ([`de1_domain::RecipeRun::pending_steam`]):
 //!   - Its **time** stands in from the arm on, on the idle rule above, so
@@ -295,14 +298,14 @@ impl CremaCore {
     #[must_use]
     pub fn hot_water_target(&self) -> Option<HotWaterTarget> {
         let targets = self.user_session.steam_hotwater_targets.as_ref()?;
-        Some(resolve_hot_water(
+        Some(self.with_water_limit(resolve_hot_water(
             &self.overlaid_dose(targets.hot_water),
             &HotWaterContext {
                 target_yield_g: self.desired_target_yield(),
                 scale_operational: self.scale_operational(),
             },
             &HOT_WATER_FIRMWARE,
-        ))
+        )))
     }
 
     /// [`hot_water_target`](Self::hot_water_target) as JSON (`null` until a
@@ -335,6 +338,15 @@ impl CremaCore {
     fn overlay_water(&self) -> Option<PendingWater> {
         self.recipe_overlay()?
             .pending_water(|| self.recipe_shot_previews())
+    }
+
+    /// Whether the step a hot-water press would count for is this run's
+    /// `step_id`, with an amount of its own to pour.
+    pub(crate) fn water_pending_for(&self, run_id: &str, step_id: &str) -> bool {
+        self.recipe_overlay().is_some_and(|r| r.run_id() == run_id)
+            && self
+                .overlay_water()
+                .is_some_and(|w| w.step_id == step_id && positive(w.water_g).is_some())
     }
 
     /// The pending Steam step, if any.
@@ -509,6 +521,7 @@ impl CremaCore {
     }
 
     fn drive_packet(&mut self, out: &mut CoreOutput, flush: bool, pour: bool) -> bool {
+        self.expire_water_limit();
         self.emit_hot_water_target(out);
         if self.read_only || !self.link.settled || self.firmware_locks_writes() {
             return false;
@@ -540,24 +553,30 @@ impl CremaCore {
         let settle = self.timeout_in_doubt
             && idle
             && !self.idle_settings_pending.iter().any(|p| p.bytes == bytes);
-        if (self.shot_settings_written == Some(bytes) && !settle) || (!flush && self.packet_busy())
+        // The lower water limit, and the user's packet back after it, are
+        // sent idle-only too, once, for their outcome (#864).
+        let proves = idle && !pour && self.water_limit.proves();
+        let ask = proves && self.water_limit.unproved(bytes);
+        if (self.shot_settings_written == Some(bytes) && !settle && !ask)
+            || (!flush && self.packet_busy())
         {
             return false;
         }
         let unsure = self.timeout_in_doubt || !self.idle_settings_pending.is_empty();
         // On an idle DE1 a packet whose timeout may race another goes
         // idle-only too: the DE1 takes it as it is, in order (#1095).
-        let changes_timeout = idle
-            && (unsure && (pour || self.timeout_in_doubt)
+        let idle_only = idle
+            && (proves
+                || unsure && (pour || self.timeout_in_doubt)
                 // Unknown, the seed read failed (#1095): the packet may change it.
                 || self.steam_timeout_on_de1 != Some(bytes[TIMEOUT_BYTE]));
-        if !changes_timeout && unsure && !pour {
+        if !idle_only && unsure && !pour {
             // The DE1 holds the old timeout or the new one: this packet goes
             // once Crema knows which (#1095).
             self.settings_deferred = Some(self.settings_deferred.unwrap_or(false) || flush);
             return false;
         }
-        let target = if changes_timeout {
+        let target = if idle_only {
             self.idle_settings_pending.push_back(IdlePending {
                 bytes,
                 at: self.clock,
@@ -586,6 +605,10 @@ impl CremaCore {
         if let Some(event) = self.shot_settings_projection() {
             out.events.push(event);
         }
+        let lower = self
+            .hot_water_target()
+            .is_some_and(|t| self.is_lower_limit(&t));
+        self.water_limit.wrote(bytes, lower, idle_only);
         self.shot_settings_written = Some(bytes);
         self.steam_hotwater_settings = Some(packet);
         true
@@ -654,6 +677,7 @@ impl CremaCore {
         self.idle_settings_pending.clear();
         self.settings_deferred = None;
         self.settings_landed = None;
+        self.water_limit.new_link();
         self.timeout_in_doubt = false;
         self.steam_time_waits = None;
         // The steam time set from milk was the old link's machine's (#847).
@@ -724,6 +748,7 @@ impl CremaCore {
         // its result says later (#1095).
         if let Ok(bytes) = <[u8; 9]>::try_from(data) {
             self.idle_settings_pending.retain(|p| p.bytes != bytes);
+            self.water_limit.read_back(bytes);
         }
         settings.steam_temp_c = shown_steam;
         self.steam_hotwater_settings = Some(settings);
@@ -782,6 +807,7 @@ impl CremaCore {
         let Ok(bytes) = <[u8; 9]>::try_from(data) else {
             return out;
         };
+        self.water_limit.outcome(bytes, delivered);
         // Each outcome is its own packet's: the shell may report them out
         // of order (#1095).
         let Some(i) = self

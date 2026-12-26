@@ -217,14 +217,11 @@ class ShotCaptureVmTest {
         File(dir, "beanLibrary.json").writeText(
             coreJson.encodeToString(BeanLibrary.serializer(), BeanLibrary(listOf(bag), emptyList(), bag.id, grinders = listOf(grinder), activeGrinderId = grinder.id)),
         )
-        // As the app starts: the shot goes through the recipe route's queue.
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.idle()
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the history settled") { VmHarness.library(vm).historySettled }
-        VmHarness.idleUntil("the boot") { VmHarness.library(vm).recipeRouteReadyNow }
         pour(vm)
         VmHarness.idleUntil("the shot recorded", 5_000) { VmHarness.rows(vm).isNotEmpty() }
         val id = VmHarness.rows(vm).single().id

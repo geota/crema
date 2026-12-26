@@ -10,14 +10,10 @@ import init, {
 	poolInfo,
 	resumePool
 } from './wasm/de1_history_wasm.js';
-import { DB_POOL_DIR, INDEX_POOL_DIR } from './names.js';
 import { engineError, type Engine, type EngineDb, type OpenOptions, type PoolInfo } from './engine.js';
-import type { Pool } from './protocol.js';
 
 /** Methods whose one argument is plain text, not JSON. */
 const RAW_TEXT = new Set(['byRemoteId', 'byDecentId', 'lastGrindsForBag', 'appliedSeq', 'exportEnd', 'exportRewind', 'setSourceSeq', 'setMigrationDone', 'metaValue', 'getRun', 'confirmBags', 'portableExportBags']);
-
-const REPAIR_DONE = '.repair-done';
 
 function parse(v: unknown): unknown {
 	if (typeof v !== 'string') return v ?? null;
@@ -54,18 +50,6 @@ function wrap(db: HistoryDb): EngineDb {
 			}
 		}
 	};
-}
-
-async function directory(path: string): Promise<FileSystemDirectoryHandle | null> {
-	let d = await navigator.storage.getDirectory();
-	for (const part of path.split('/').filter(Boolean)) {
-		try {
-			d = await d.getDirectoryHandle(part);
-		} catch {
-			return null;
-		}
-	}
-	return d;
 }
 
 /** The wasm build, loaded on first use. */
@@ -118,18 +102,6 @@ export function wasmEngine(): Engine {
 					JSON.stringify({ place: 'db', file: o.file, generation: o.generation, journal: o.journal, recovery: o.recovery })
 				)) as HistoryDb;
 				return wrap(db);
-			}),
-		async readRepairDone(pool: Pool, generation: number) {
-			const base = pool === 'db' ? DB_POOL_DIR : INDEX_POOL_DIR;
-			const dir = await directory(generation === 0 ? base : `${base}-${generation}`);
-			if (!dir) return null;
-			try {
-				const file = await (await dir.getFileHandle(REPAIR_DONE)).getFile();
-				const report = JSON.parse(await file.text());
-				return Array.isArray(report?.copied) ? { copied: report.copied.map(String) } : null;
-			} catch {
-				return null;
-			}
-		}
+			})
 	};
 }

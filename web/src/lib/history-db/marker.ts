@@ -9,16 +9,13 @@
  *   spec's backoff: the next two boots, then at most daily), the last error,
  *   and whether the index needs a full rebuild before the next try (M4).
  * - **The done-record**, `.crema-history-done.json` at the OPFS root, outside
- *   both pools, is a second record of `done` with the generations. It is
- *   written after `history.db` says `done` and before the marker, so losing
- *   the marker alone can't make a file that was the truth pass for a failed
- *   copy, and a marker that's missing is rebuilt from it.
+ *   both pools, is a second record of `done` with the generations, for builds
+ *   from before the published names.
  *
- * Reading never throws: an unreadable marker is `null`, and an unreadable
- * done-record is `unreadable`, which never allows a flip (it exists only
- * after a file said `done`).
+ * Which of them is right is `authority.ts`'s to say. Reading the marker never
+ * throws: an unreadable one is `null`.
  */
-import { DB_FILE, DONE_RECORD_NAME, MARKER_KEY } from './names.js';
+import { DB_FILE, MARKER_KEY } from './names.js';
 
 /** The backoff after a failed flip: the next two boots try again, then at most daily (SPEC §11). */
 export const FLIP_RETRY_BOOTS = 2;
@@ -32,7 +29,7 @@ export interface DoneMarker {
 	poolGeneration: number;
 	/** When the flip passed, or the marker was rebuilt. */
 	at: number;
-	/** Rebuilt from the done-record or a file, not written by the flip itself. */
+	/** Rebuilt from the durable records or a file, not written by the flip itself. */
 	rebuilt?: 'doneRecord' | 'file';
 }
 
@@ -169,53 +166,4 @@ export function parseDoneRecord(text: string): DoneRecord | null {
 	const poolGeneration = int(v.poolGeneration);
 	if (generation === null || poolGeneration === null) return null;
 	return { generation, poolGeneration, at: int(v.at) ?? 0 };
-}
-
-/**
- * The done-record as the page finds it. `unreadable`: it's there but doesn't
- * parse (a write cut short), so some file said `done`. `readFailed`: the read
- * itself threw (a private mode, a transient OPFS error), which says nothing
- * about the record, as with no OPFS at all (REVIEW-473 B2).
- */
-export type DoneRecordRead =
-	| { kind: 'absent' }
-	| { kind: 'unreadable' }
-	| { kind: 'readFailed'; error: string }
-	| { kind: 'done'; record: DoneRecord };
-
-/** Where the page reads the done-record: the OPFS root. */
-export interface DoneRecordReader {
-	read(): Promise<string | null>;
-}
-
-/** Reads the done-record through `reader`: a read that throws is `readFailed`, a record that doesn't parse `unreadable`. */
-export async function readDoneRecord(reader: DoneRecordReader | null): Promise<DoneRecordRead> {
-	if (!reader) return { kind: 'absent' };
-	let text: string | null;
-	try {
-		text = await reader.read();
-	} catch (e) {
-		return { kind: 'readFailed', error: (e as Error)?.name ?? String(e) };
-	}
-	if (text === null) return { kind: 'absent' };
-	const record = parseDoneRecord(text);
-	return record ? { kind: 'done', record } : { kind: 'unreadable' };
-}
-
-/** The OPFS root's done-record, read on the page (`getFile`, which every browser with OPFS has). */
-export function opfsDoneRecordReader(): DoneRecordReader | null {
-	if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
-	return {
-		async read() {
-			const root = await navigator.storage.getDirectory();
-			let handle: FileSystemFileHandle;
-			try {
-				handle = await root.getFileHandle(DONE_RECORD_NAME);
-			} catch (e) {
-				if ((e as DOMException)?.name === 'NotFoundError') return null;
-				throw e;
-			}
-			return (await handle.getFile()).text();
-		}
-	};
 }

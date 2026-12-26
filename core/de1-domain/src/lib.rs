@@ -518,7 +518,7 @@ pub use hot_water::{
     HotWaterBounds, HotWaterClamp, HotWaterContext, HotWaterDose, HotWaterFirmware, HotWaterMode,
     HotWaterTarget, StepRange, StoredHotWater, hot_water_bounds, hot_water_bounds_json,
     initial_hot_water_dose, initial_hot_water_dose_json, resolve_hot_water, resolve_hot_water_json,
-    sanitize_hot_water_dose,
+    sanitize_hot_water_dose, water_limit_ml,
 };
 pub use ids::{
     new_container_id, new_custom_method_id, new_handoff_id, new_profile_id, new_recipe_id,

@@ -110,14 +110,13 @@ class RelayedVerbPrimaryDispatchTest {
         "quickSave.profile" to "Nothing to save",
         // No recipe armed; BrewDoseVmTest saves a built-in's copy (#1215).
         "quickSave.recipe" to "Nothing to save",
-        // This hub is on the facade, which runs no recipes; one that does is
-        // HubRecipePickTest's (#859).
-        "setActiveRecipe" to "can\u2019t take a recipe from a remote",
+        // Not a recipe of this hub; its own are HubRecipePickTest's (#859).
+        "setActiveRecipe" to "That recipe isn\u2019t on",
         // No scale here; with one, RemoteVesselsTest picks (#677).
         "pickContainer" to "scale isn\u2019t connected",
         "pickContainer.dose" to "scale isn\u2019t connected",
         "pickContainer.none" to "scale isn\u2019t connected",
-    ) + recipeTaps.associateWith { "can\u2019t take a recipe from a remote" }
+    ) + recipeTaps.associateWith { "That tap came too late" }
 
     /** What a refused fixture must leave as it was. */
     private val unchanged = mapOf<String, (MainUiState) -> Any?>("setActiveBean" to { it.activeBeanId }, "setActiveRecipe" to { it.activeRecipeId }) +

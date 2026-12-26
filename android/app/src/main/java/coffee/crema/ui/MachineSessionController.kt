@@ -921,13 +921,14 @@ internal class MachineSessionController(
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
     /** Run a cup call on the lane, apply its output, and read the next cup. */
-    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, call: () -> String) {
+    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, call: () -> String) {
         scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
                 return@launch
             }
             lane.applyJson(raw)
+            applied()
             refreshCupOnLane()
             scope.launch {
                 refreshStopTargetProjection()
@@ -985,7 +986,7 @@ internal class MachineSessionController(
     fun brewDoseSavedAway(recipeId: String) { doseSavedFrom = recipeId }
 
     /** Hand the core Brew's recipe [id], called [name], as [doc]; null for a profile or none. */
-    fun pushPickedRecipe(id: String?, name: String, doc: String?) = cupCall("Picked recipe") {
+    fun pushPickedRecipe(id: String?, name: String, doc: String?) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
         val before = pickedRecipe.takeIf { it != id }
         val saved = before != null && doseSavedFrom == before
         if (before != null) doseSavedFrom = null

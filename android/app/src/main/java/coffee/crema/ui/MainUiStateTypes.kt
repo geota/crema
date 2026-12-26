@@ -92,50 +92,6 @@ fun MainUiState.yieldTargetOn(): Boolean? =
     if (mirror != null) null else stopTargets?.weightTargetDisabled != true
 
 /**
- * The guided-brew session's SHELL state (issue #10) — the core's
- * `BrewSessionMonitor` owns the truth (boundaries, cues, the recording);
- * this holds what the Scale screen's Brew segment renders between events.
- * Timestamps are `SystemClock.elapsedRealtime()` — the same monotonic
- * clock every BLE notification stamps into the core, so the shell clock
- * and the core's step boundaries can't drift apart.
- */
-data class GuidedBrewUi(
-    /** idle | armed | running | paused | done. */
-    val phase: String = "idle",
-    val recipe: coffee.crema.core.BrewRecipe? = null,
-    val startOnPour: Boolean = false,
-    val stepIndex: Int = 0,
-    /** elapsedRealtime() the clock started; null before Started. */
-    val startedAtRealtime: Long? = null,
-    /** Session-elapsed ms the current step began (from BrewStepChanged). */
-    val stepStartedAtMs: Long = 0L,
-    /** Accumulated paused time, ms. */
-    val pausedAccumMs: Long = 0L,
-    /** elapsedRealtime() the current pause began; null while running. */
-    val pausedSinceRealtime: Long? = null,
-    /** The finished session's summary, until saved or discarded. */
-    val summary: coffee.crema.core.BrewSessionSummary? = null,
-    /**
-     * The last visual cue (always on, whatever the sound / haptics settings):
-     * elapsedRealtime() it fired and its kind (`approach` | `step` |
-     * `boundary`). The step card flashes for a moment after it — keyed on the
-     * timestamp, so a recomposition after rotation doesn't replay an old cue.
-     */
-    val cueAtRealtime: Long? = null,
-    val cueKind: String? = null,
-) {
-    /** Armed, running or paused — a session the screen must stay up for. */
-    val live: Boolean get() = phase == "armed" || phase == "running" || phase == "paused"
-
-    /** Session time at wall-clock [nowRealtime], pauses excluded. */
-    fun elapsedMs(nowRealtime: Long): Long {
-        val started = startedAtRealtime ?: return 0L
-        val effective = pausedSinceRealtime ?: nowRealtime
-        return (effective - started - pausedAccumMs).coerceAtLeast(0L)
-    }
-}
-
-/**
  * A remote this hub has paired (relay v4: one of the store's pins), as the
  * Paired devices list shows it. [canControl] false marks a view-only remote;
  * [lastSeenMs] is its last admitted session (0 = never).

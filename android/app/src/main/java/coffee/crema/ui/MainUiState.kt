@@ -213,10 +213,7 @@ data class MainUiState(
      *  it blank and a shot records none. Read it through [brewGrindView]. */
     val qcGrind: String? = null,
     // ── Brew Log (issue #10) ─────────────────────────────────────────────
-    /** The live guided-brew session, when one is armed/running. */
-    val guidedBrew: GuidedBrewUi = GuidedBrewUi(),
-    /** The recipe runner on the stage-2 boot (R12): the boot chosen and the
-     *  core's run view. The facade boot keeps [guidedBrew]. */
+    /** The recipe runner (R12): the core's run view. */
     val recipeRun: RecipeRunUi = RecipeRunUi(),
     /** The local recipe and custom-method library (#880). */
     val brewLibrary: BrewLibraryUi = BrewLibraryUi(),
@@ -545,7 +542,7 @@ data class MainUiState(
 
 /** Local recipe selection, library and custom methods, owned by [GuidedBrewController]
  *  (selection by [MainViewModel], persisted preferences by [SettingsController]).
- *  The active guided session is separate ([GuidedBrewUi]). */
+ *  The run is separate ([RecipeRunUi]). */
 data class BrewLibraryUi(
     /** The recipe Brew has selected (brew-modes §2): set and live means
      *  Manual. Per device, never relayed; persisted beside [MainUiState.activeProfileId]
@@ -571,9 +568,8 @@ data class BrewLibraryUi(
      *  written once when the migration is, until dismissed
      *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
     val migrationNotice: Int? = null,
-    /** Stored recipes today's guided-brew screens can't show (a machine step,
-     *  a tea): the Library lists them, the recipe editor opens them, and on
-     *  the recipe boot Brew runs them (#1066). */
+    /** Stored recipes with no hand-brew form (a machine step, a tea): the
+     *  Library lists them, the recipe editor opens them, Brew runs them (#1066). */
     val docRecipes: List<DocRecipe> = emptyList(),
     /** Stored recipes this build can't read (from a newer Crema, or a kind it
      *  can't guide yet): only the Library lists them, only to delete. */

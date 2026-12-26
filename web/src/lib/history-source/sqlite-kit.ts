@@ -257,7 +257,6 @@ export function memoryDisk(): {
 				poolInfo: info,
 				pausePool: (pool) => void paused.set(pool, true),
 				resumePool: async (pool) => void paused.set(pool, false),
-				readRepairDone: async () => null,
 				open: async (o: OpenOptions): Promise<EngineDb> => {
 					const db = await openTruth(o.file).catch((e) => {
 						throw thrown(e);

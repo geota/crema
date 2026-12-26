@@ -3,7 +3,8 @@
 //! [`RunSlot`]'s run is private to this file, so every change goes through
 //! [`CremaCore::set_recipe_run`] or [`CremaCore::change_recipe_run`], and
 //! both then drop a runner's Start the run has left
-//! ([`drop_left_start`](CremaCore::drop_left_start)). A change that skipped
+//! ([`drop_left_start`](CremaCore::drop_left_start)) and a lower water limit
+//! whose step it has left (`water_limit`). A change that skipped
 //! that could leave a pour, a steam or a shot to begin on its own later,
 //! with no new tap.
 use de1_domain::RecipeRun;
@@ -55,6 +56,7 @@ impl CremaCore {
         self.recipe_run_took_recipe();
         self.recipe_fill_brew_dose();
         self.drop_left_start();
+        self.expire_water_limit();
         self.flow_cal_follow_run();
     }
 
@@ -67,6 +69,7 @@ impl CremaCore {
         self.recipe_run_took_recipe();
         self.recipe_fill_brew_dose();
         self.drop_left_start();
+        self.expire_water_limit();
         self.flow_cal_follow_run();
         Some(changed)
     }

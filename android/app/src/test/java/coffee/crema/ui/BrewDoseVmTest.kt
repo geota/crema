@@ -52,7 +52,6 @@ class BrewDoseVmTest {
 
     /** Brew with "Example pour-over" picked: 15 g, 250 g in two pours. */
     private fun picked(recipe: String = id): MainViewModel {
-        VmHarness.boot = AppBootKind.Recipes
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
@@ -130,6 +129,18 @@ class BrewDoseVmTest {
         assertTrue("Example other" in undo.message && "20 g" in undo.message, undo.message)
         vm.undoCupPick(undo.seq); settle(vm)
         VmHarness.idleUntil("the recipe back") { settle(vm); own(vm).recipeRun.dose?.let { it.recipeId == id && it.view.g == 20f } == true }
+    }
+
+    /** Only the pick itself offers it: a dose that ends later is a Reset, not a pick. */
+    @Test
+    fun `a dose reset after a pick offers no pick's Undo`() {
+        val vm = picked()
+        pick(vm, "recipe:other")
+        type(vm, 18.0)
+        assertNull(own(vm).cupPickUndo)
+        vm.resetAllCup(); settle(vm)
+        assertEquals(15f, dose(vm).g)
+        assertNull(own(vm).cupPickUndo)
     }
 
     @Test

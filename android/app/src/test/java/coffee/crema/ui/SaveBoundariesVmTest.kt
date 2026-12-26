@@ -596,6 +596,7 @@ class SaveBoundariesVmTest {
         VmHarness.awaitPrefsLoaded(vm)
         VmHarness.awaitStartupLoaded(vm)
         activeBuiltin(vm)
+        VmHarness.closeRoute(vm)
         // Auto-save on (#488): the kept shot's grind goes to its bag, for its grinder.
         vm.setGrindAutoSave(true)
         vm.setQcGrind(16f)

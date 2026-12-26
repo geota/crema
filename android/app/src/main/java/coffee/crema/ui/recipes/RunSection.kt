@@ -126,10 +126,9 @@ internal object RunSections {
 /** The section of [row], read again when the row, the history or the library changes; null = it has none. */
 @Composable
 fun rememberRunSection(vm: MainViewModel, row: ShotRow?, ui: MainUiState): RunSection? {
-    val on = ui.recipeRun.onRecipes
     var section by remember { mutableStateOf<RunSection?>(null) }
-    LaunchedEffect(row?.id, ui.history.version, ui.brewLibrary, ui.weightUnit, ui.tempUnit, on) {
-        section = if (on && row != null) vm.runSection(row) else null
+    LaunchedEffect(row?.id, ui.history.version, ui.brewLibrary, ui.weightUnit, ui.tempUnit) {
+        section = if (row != null) vm.runSection(row) else null
     }
     // The row before this one's section never shows.
     return section?.takeIf { it.rowId == row?.id }

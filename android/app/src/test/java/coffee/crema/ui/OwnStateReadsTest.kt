@@ -121,6 +121,11 @@ class OwnStateReadsTest {
             "restoreSink" to setOf("activeBeanId", "activeGrinderId", "libraryFile()"),
             "applyBeanImportPlan" to setOf("activeBeanId"),
         ),
+        "RecipeRunController.kt" to mapOf(
+            // This device's own picked recipe and its cup (#1215): neither runs on a remote ([ready]).
+            "brewDose" to setOf("selectedRecipeId()"),
+            "recipeToSave" to setOf("selectedRecipeId()"),
+        ),
         "GrinderController.kt" to mapOf(
             // A recipe pick here or a paired remote's sets this device's own
             // grinder, from its own bag and grinder (#861).
@@ -170,7 +175,7 @@ class OwnStateReadsTest {
         ),
         "LibraryController.kt" to setOf("quickSaveInTurn", "captureCompletedShot"),
         "GuidedBrewController.kt" to setOf(
-            "guidedBeanId", "openGuidedLogBrew", "openLogBrew", "defaultBrewRecipeFor", "resolveGuidedSetup",
+            "openLogBrew", "defaultBrewRecipeFor",
         ),
         "MachineSessionController.kt" to setOf("shotDiagSummary", "pushStopTargets"),
     )

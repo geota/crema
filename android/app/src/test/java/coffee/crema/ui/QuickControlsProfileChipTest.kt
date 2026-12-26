@@ -64,18 +64,11 @@ class QuickControlsProfileChipTest {
 
     private fun chip(name: String) = compose.onNode(hasText(name) and hasClickAction(), useUnmergedTree = false)
 
-    private fun startShot(vm: MainViewModel) {
-        VmHarness.deliverCoreOutput(vm, """{"events":[{"type":"ShotStarted"}],"commands":[]}""")
-        VmHarness.drainCoreLane(vm)
-        VmHarness.idle()
-        assertTrue(vm.ui.value.shotInProgress)
-    }
-
     @Test
     fun `mid-shot a pinned-profile chip is off and a tap leaves the active profile`() {
         val (vm, ids) = setUp()
         val (active, other) = ids
-        startShot(vm)
+        VmHarness.startShot(vm)
         show(vm)
         chip(other.name).assertIsNotEnabled()
         chip(other.name).performClick()
