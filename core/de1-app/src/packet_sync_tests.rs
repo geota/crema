@@ -78,6 +78,7 @@ fn packets(out: &CoreOutput) -> Vec<ShotSettings> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettings,
                 data,
+                ..
             } => ShotSettings::decode(data).ok(),
             _ => None,
         })
@@ -348,6 +349,7 @@ fn idle_only_timeouts(out: &CoreOutput) -> Vec<f32> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettingsWhenIdle,
                 data,
+                ..
             } => ShotSettings::decode(data).ok().map(|p| p.steam_timeout_s),
             _ => None,
         })
@@ -388,6 +390,7 @@ fn idle_only_bytes(out: &CoreOutput) -> Vec<Vec<u8>> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettingsWhenIdle,
                 data,
+                ..
             } => Some(data.clone()),
             _ => None,
         })
@@ -557,6 +560,7 @@ fn hot_water_request_orders_bounce_packet_state() {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 data,
+                ..
             } => Some(data[0]),
             _ => None,
         }
@@ -1804,7 +1808,7 @@ fn a_pour_gets_its_dose_behind_an_unreported_steam_time() {
     );
     assert!(pour.commands.iter().any(|c| matches!(
         c,
-        Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data }
+        Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data, .. }
             if data == &[requested_state(MachineState::HotWater)]
     )));
     // The steam time landed too: which packet the DE1 took last is unknown.
@@ -1893,7 +1897,7 @@ fn a_pour_from_idle_sends_its_packet_idle_only() {
     let last = pour.commands.last();
     assert!(matches!(
         last,
-        Some(Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data })
+        Some(Command::WriteCharacteristic { target: WriteTarget::De1RequestedState, data, .. })
             if data == &[requested_state(MachineState::HotWater)]
     ));
 }

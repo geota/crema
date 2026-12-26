@@ -149,6 +149,12 @@ class LoadVerdictVmTest {
         return ui.value.stopTargets?.weightConfiguredG
     }
 
+    /** An edit reaches the core once its save is written, off this thread. */
+    private fun assertCoreYield(expected: Float, vm: MainViewModel) {
+        runCatching { VmHarness.idleUntil("the edit in the core") { vm.coreYield() == expected } }
+        assertEquals(expected, vm.coreYield(), "the edited profile reaches the core")
+    }
+
     @Test
     fun `an in-place library edit of the active profile keeps it, offers no Load now, and reaches the core`() {
         val vm = vm()
@@ -159,7 +165,7 @@ class LoadVerdictVmTest {
         vm.saveAsEditor(edited); VmHarness.idle()
         assertEquals(mine.id, vm.active())
         assertNull(vm.ui.value.loadNowOffer, "it is already loaded")
-        assertEquals(edited.yieldOut.toFloat(), vm.coreYield(), "the edited profile reaches the core")
+        assertCoreYield(edited.yieldOut, vm)
     }
 
     @Test
@@ -172,7 +178,7 @@ class LoadVerdictVmTest {
         vm.saveAsEditor(edited); VmHarness.idle()
         assertEquals(mine.id, vm.active())
         assertNull(vm.ui.value.loadNowOffer)
-        assertEquals(edited.yieldOut.toFloat(), vm.coreYield())
+        assertCoreYield(edited.yieldOut, vm)
     }
 
     // ── #611: Quick Save's copy ─────────────────────────────────────────

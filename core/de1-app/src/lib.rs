@@ -51,6 +51,9 @@ mod idle_sleep;
 mod machine_control_tests;
 pub mod machine_requests;
 mod maintenance_run;
+mod one_use;
+#[cfg(test)]
+mod one_use_tests;
 #[cfg(test)]
 mod one_way_wake_tests;
 mod packet_sync;
@@ -1344,6 +1347,10 @@ pub struct CremaCore {
     /// this field with the real upload-phase state machine.
     #[cfg(test)]
     firmware_lock_override: bool,
+    /// A machine that may have the water after a shot (#864), until PR 3
+    /// knows which ones may.
+    #[cfg(test)]
+    follow_water_override: bool,
     /// The firmware flash in progress (or finished, until dismissed) — see
     /// [`firmware_flash`]. Survives [`reset`](Self::reset): the BLE managers
     /// reset the core on every disconnect, and the power-cycle at the end of a
@@ -1872,6 +1879,8 @@ impl CremaCore {
             read_only: false,
             #[cfg(test)]
             firmware_lock_override: false,
+            #[cfg(test)]
+            follow_water_override: false,
             firmware_flash: None,
             tank_level: TankLevelSmoother::new(),
             low_water: LowWaterMonitor::default(),
@@ -2634,6 +2643,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1MmrRequest,
             data: mmr::read_request(register.address(), 1).to_vec(),
+            admission: None,
         });
         out
     }
@@ -2657,6 +2667,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1Calibration,
             data: Calibration::read_request(target).encode().to_vec(),
+            admission: None,
         });
         out
     }
@@ -2677,6 +2688,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1Calibration,
             data: Calibration::read_factory_request(target).encode().to_vec(),
+            admission: None,
         });
         out
     }
@@ -2720,6 +2732,7 @@ impl CremaCore {
             data: Calibration::write(target, reported, measured)
                 .encode()
                 .to_vec(),
+            admission: None,
         });
         out
     }
@@ -2753,6 +2766,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1Calibration,
             data: Calibration::reset_to_factory(target).encode().to_vec(),
+            admission: None,
         });
         out
     }
@@ -3205,6 +3219,7 @@ impl CremaCore {
             out.commands.push(Command::WriteCharacteristic {
                 target: WriteTarget::De1MmrWrite,
                 data: mmr::write_request(register.address(), &bytes[..len]).to_vec(),
+                admission: None,
             });
         }
         Ok(out)
@@ -3437,6 +3452,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1WaterLevels,
             data: packet.to_vec(),
+            admission: None,
         });
         out
     }
@@ -4525,6 +4541,7 @@ impl CremaCore {
         self.update_maintenance(now, &mut out);
         // A request waiting out the profile-download guard goes out.
         self.drive_held_request(&mut out);
+        self.expire_prepared_water();
         // A power intent the fence now admits (a guard or an older command
         // waited out).
         self.admit_power(None, None, &mut out);
@@ -6460,6 +6477,7 @@ impl CremaCore {
                     ),
                 );
                 flash.bind_machine(meta.de1_serial_number.unwrap_or(0), "");
+                self.invalidate_prepared_state();
                 self.firmware_flash = Some(flash);
                 self.flash_step(actions, now_ms)
             }
@@ -6856,11 +6874,13 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1ProfileHeader,
             data: header.to_vec(),
+            admission: None,
         });
         for packet in assembled.frame_packets() {
             out.commands.push(Command::WriteCharacteristic {
                 target: WriteTarget::De1ProfileFrame,
                 data: packet.to_vec(),
+                admission: None,
             });
         }
 
@@ -8286,6 +8306,7 @@ fn end_of_shot_weight_clear() -> Command {
             &END_OF_SHOT_WEIGHT_CLEARED.to_le_bytes(),
         )
         .to_vec(),
+        admission: None,
     }
 }
 
@@ -8335,6 +8356,7 @@ fn mmr_write_command(register: MmrRegister, value: u32, byte_len: u8) -> CoreOut
     out.commands.push(Command::WriteCharacteristic {
         target: WriteTarget::De1MmrWrite,
         data: mmr::write_request(register.address(), &bytes[..len]).to_vec(),
+        admission: None,
     });
     out
 }
@@ -10448,6 +10470,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1WaterLevels,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })
@@ -10595,6 +10618,7 @@ mod tests {
             Some(Command::WriteCharacteristic {
                 target: WriteTarget::De1MmrRequest,
                 data,
+                ..
             }) if data[0] == 0 && data[1..4] == [0x80, 0x38, 0x30]
         ));
     }
@@ -10659,6 +10683,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
+                    ..
                 } => ShotSettings::decode(data).ok(),
                 _ => None,
             })
@@ -10970,7 +10995,7 @@ mod tests {
         let mut core = CremaCore::new();
         core.on_notification(Source::De1State, &[0, 0], 0); // Sleep
         let out = core.write_calibration(CalTarget::Temperature, 92.5, 93.0);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1Calibration);
@@ -10997,7 +11022,7 @@ mod tests {
         let mut core = CremaCore::new();
         core.on_notification(Source::De1State, &[2, 0], 0); // Idle
         let out = core.reset_calibration_to_factory(CalTarget::Pressure);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1Calibration);
@@ -12148,10 +12173,12 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data: vec![requested_state(MachineState::Idle)],
+                    admission: None,
                 },
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data: vec![requested_state(MachineState::Espresso)],
+                    admission: None,
                 },
             ]
         );
@@ -12174,6 +12201,7 @@ mod tests {
                 vec![Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data: vec![requested_state(state)],
+                    admission: None,
                 }],
                 "{state:?} is one state write, no GhcMode MMR"
             );
@@ -12212,6 +12240,7 @@ mod tests {
             vec![Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 data: vec![requested_state(MachineState::Espresso)],
+                admission: None,
             }]
         );
     }
@@ -12919,6 +12948,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings,
                     data,
+                    ..
                 } => Some(data[4]),
                 _ => None,
             })
@@ -13088,7 +13118,7 @@ mod tests {
     fn set_steam_hotwater_settings_writes_the_user_volume_without_a_scale() {
         let mut core = CremaCore::new();
         let out = set_packet(&mut core, hotwater_settings(50.0));
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic command");
         };
         assert_eq!(*target, WriteTarget::De1ShotSettings);
@@ -13269,7 +13299,7 @@ mod tests {
             out.events
                 .contains(&Event::SteamEcoModeChanged { eco: true })
         );
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic command");
         };
         assert_eq!(*target, WriteTarget::De1ShotSettings);
@@ -13897,7 +13927,7 @@ mod tests {
     fn write_mmr_emits_a_write_to_mmr_command() {
         let mut core = CremaCore::new();
         let out = core.write_mmr(MmrRegister::FanThreshold, 45, 1);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -13917,7 +13947,7 @@ mod tests {
         // [0xBC, 0x02, 0x00, 0x00].
         let mut core = CremaCore::new();
         let out = core.set_steam_flow(7.0);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -14046,7 +14076,8 @@ mod tests {
             .set_heater_voltage(120)
             .expect("120 V should be accepted");
         assert_eq!(out120.commands.len(), 1);
-        let Some(Command::WriteCharacteristic { target, data }) = out120.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out120.commands.first()
+        else {
             panic!("expected a WriteCharacteristic for 120 V");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -14131,7 +14162,7 @@ mod tests {
         // payload[0]).
         let core = CremaCore::new();
         let out = core.set_fan_threshold(45);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected one WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -14251,6 +14282,7 @@ mod tests {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1MmrWrite,
                 data,
+                ..
             } if data[1..4] == [0x80, 0x38, 0x74] => Some(data[4]),
             _ => None,
         })
@@ -14313,12 +14345,15 @@ mod tests {
             })
             .collect();
         assert_eq!(mmr.len(), 2, "a write and its read-back: {out:?}");
-        let Command::WriteCharacteristic { target, data } = mmr[0] else {
+        let Command::WriteCharacteristic { target, data, .. } = mmr[0] else {
             panic!("expected WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
         assert_eq!(&data[1..4], &[0x80, 0x38, 0x3C], "0x80383C");
-        let Command::WriteCharacteristic { target, data: read } = mmr[1] else {
+        let Command::WriteCharacteristic {
+            target, data: read, ..
+        } = mmr[1]
+        else {
             panic!("expected the read-back");
         };
         assert_eq!(*target, WriteTarget::De1MmrRequest);
@@ -14404,7 +14439,7 @@ mod tests {
         // `de1device.cpp:2332`, decaid `de1.models.dart:307-316`.
         let mut core = idle_core(None);
         let out = core.set_calibration_flow_multiplier(1.0);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected one WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -14613,7 +14648,7 @@ mod tests {
         for (i, (cmd, (addr, byte_len, payload))) in
             out.commands.iter().zip(expected.iter()).enumerate()
         {
-            let Command::WriteCharacteristic { target, data } = cmd else {
+            let Command::WriteCharacteristic { target, data, .. } = cmd else {
                 panic!("write #{i}: expected WriteCharacteristic, got {cmd:?}");
             };
             assert_eq!(*target, WriteTarget::De1MmrWrite, "write #{i} target");
@@ -14657,7 +14692,7 @@ mod tests {
     /// not eight.
     fn assert_single_mmr_write(out: &CoreOutput, register: MmrRegister, payload: &[u8]) {
         assert_eq!(out.commands.len(), 1, "expected one MMR write");
-        let Command::WriteCharacteristic { target, data } = &out.commands[0] else {
+        let Command::WriteCharacteristic { target, data, .. } = &out.commands[0] else {
             panic!("expected WriteCharacteristic");
         };
         assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -14918,7 +14953,7 @@ mod tests {
         for (out, reg) in cases {
             assert_eq!(out.commands.len(), 1, "{reg:?}: expected one write");
             assert!(out.events.is_empty(), "{reg:?}: no events on success");
-            let Command::WriteCharacteristic { target, data } = &out.commands[0] else {
+            let Command::WriteCharacteristic { target, data, .. } = &out.commands[0] else {
                 panic!("{reg:?}: expected WriteCharacteristic");
             };
             assert_eq!(*target, WriteTarget::De1MmrWrite);
@@ -14973,7 +15008,7 @@ mod tests {
     fn set_refill_threshold_emits_a_water_levels_write() {
         let core = CremaCore::new();
         let out = core.set_refill_threshold(70.0);
-        let Some(Command::WriteCharacteristic { target, data }) = out.commands.first() else {
+        let Some(Command::WriteCharacteristic { target, data, .. }) = out.commands.first() else {
             panic!("expected a WriteCharacteristic command");
         };
         assert_eq!(*target, WriteTarget::De1WaterLevels);
@@ -15085,6 +15120,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } => Some(data.as_slice()),
                     _ => None,
                 })
@@ -15106,6 +15142,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileHeader,
                         data,
+                        ..
                     } => Some(data.clone()),
                     _ => None,
                 })
@@ -15136,6 +15173,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } => Some(data.as_slice()),
                     _ => None,
                 })
@@ -15248,7 +15286,7 @@ mod tests {
             // 1 header + 1 frame + 0 extensions + 1 tail = 3 writes.
             assert_eq!(out.commands.len(), 3);
             match &out.commands[0] {
-                Command::WriteCharacteristic { target, data } => {
+                Command::WriteCharacteristic { target, data, .. } => {
                     assert_eq!(*target, WriteTarget::De1ProfileHeader);
                     assert_eq!(data.len(), 5);
                 }
@@ -15256,7 +15294,7 @@ mod tests {
             }
             for cmd in &out.commands[1..] {
                 match cmd {
-                    Command::WriteCharacteristic { target, data } => {
+                    Command::WriteCharacteristic { target, data, .. } => {
                         assert_eq!(*target, WriteTarget::De1ProfileFrame);
                         assert_eq!(data.len(), 8);
                     }
@@ -15377,6 +15415,7 @@ mod tests {
                         Command::WriteCharacteristic {
                             target: WriteTarget::De1ProfileFrame,
                             data,
+                            ..
                         } if data[..3] == [32, 0x80, 0x10]
                     )),
                     "{beverage_type:?}"
@@ -15405,6 +15444,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } => Some(data),
                     _ => None,
                 })
@@ -15446,6 +15486,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } => Some(data),
                     _ => None,
                 })
@@ -15756,6 +15797,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrWrite,
                     data,
+                    ..
                 } if data[1..4] == [0x80, 0x38, 0x0C] => Some(data[4]),
                 _ => None,
             })
@@ -15771,6 +15813,7 @@ mod tests {
                 if let Command::WriteCharacteristic {
                     target: WriteTarget::De1ProfileFrame,
                     data,
+                    ..
                 } = c
                 {
                     last = core.on_notification(Source::De1FrameAck, data, 1).commands;
@@ -15817,6 +15860,7 @@ mod tests {
                 matches!(c, Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrRequest,
                     data,
+                    ..
                 } if data[1..4] == [0x80, 0x00, 0x0C])
             })
         }
@@ -15842,6 +15886,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrWrite,
                     data,
+                    ..
                 } if data[1..4] == [0x80, 0x38, 0x64] => Some(data.clone()),
                 _ => None,
             })
@@ -15877,6 +15922,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileHeader,
                         data,
+                        ..
                     } => Some(data.clone()),
                     _ => None,
                 })
@@ -15899,6 +15945,7 @@ mod tests {
                 if let Command::WriteCharacteristic {
                     target: WriteTarget::De1ProfileFrame,
                     data,
+                    ..
                 } = c
                 {
                     last = core
@@ -16085,6 +16132,7 @@ mod tests {
                         Command::WriteCharacteristic {
                             target: WriteTarget::De1ProfileHeader,
                             data,
+                            ..
                         } => Some(data.clone()),
                         _ => None,
                     })
@@ -16097,6 +16145,7 @@ mod tests {
                         Command::WriteCharacteristic {
                             target: WriteTarget::De1ProfileFrame,
                             data,
+                            ..
                         } => Some(data.clone()),
                         _ => None,
                     })
@@ -16176,6 +16225,7 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } => Some(data.clone()),
                     _ => None,
                 })
@@ -16222,6 +16272,7 @@ mod tests {
                 if let Command::WriteCharacteristic {
                     target: WriteTarget::De1ProfileFrame,
                     data,
+                    ..
                 } = c
                 {
                     events.extend(core.on_notification(Source::De1FrameAck, data, 2).events);
@@ -16409,6 +16460,7 @@ mod tests {
                     if let Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } = c
                     {
                         last = core.on_notification(Source::De1FrameAck, data, now_ms);
@@ -16438,6 +16490,7 @@ mod tests {
                             target:
                                 WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                             data,
+                            ..
                         } => ShotSettings::decode(data).ok(),
                         _ => None,
                     })
@@ -17374,12 +17427,14 @@ mod tests {
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileHeader,
                         data,
+                        ..
                     } => {
                         core.on_notification(Source::De1HeaderAck, data, 1);
                     }
                     Command::WriteCharacteristic {
                         target: WriteTarget::De1ProfileFrame,
                         data,
+                        ..
                     } => {
                         core.on_notification(Source::De1FrameAck, data, 1);
                     }
@@ -17436,6 +17491,7 @@ mod tests {
                     matches!(c, Command::WriteCharacteristic {
                         target: WriteTarget::De1RequestedState,
                         data,
+                        ..
                     } if data.as_slice() == [requested_state(MachineState::SkipToNext)])
                 })
                 .count()
