@@ -9251,6 +9251,17 @@ mod history_oracle;
 // oracle for the same reason.
 mod history;
 
+/// Whether a live guided brew holds the screen awake on a step (#636): a
+/// `StepHoldsScreenInput` JSON (`{"durationS": 900}`) in, a JSON boolean
+/// out. See [`de1_domain::step_holds_screen`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn step_holds_screen_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::step_holds_screen_json(&input_json).map_err(crema_err)
+}
+
 /// [`de1_domain::confirm_gate`], the confirm table (#602).
 ///
 /// # Errors
