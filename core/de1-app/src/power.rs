@@ -69,10 +69,10 @@
 //!
 //! A shell whose writes queue before they reach the machine (Android's BLE
 //! lane) turns on transport admission
-//! ([`CremaCore::set_power_transport_admission`], B1-4 review 2): every
+//! ([`CremaCore::set_transport_admission`], B1-4 review 2): every
 //! wake or sleep the fence admits is then prepared, as a guarded sleep's
-//! is, and its output names the token ([`Event::PowerAdmission`]).
-//! The shell accepts it at transport entry ([`CremaCore::accept_power`]),
+//! is, and its output names the token ([`Command::WriteCharacteristic`]'s `admission`).
+//! The shell accepts it at transport entry ([`CremaCore::accept_request`]),
 //! where the fence runs again, so a write queued behind another can't go
 //! out after its intent ended.
 //!
@@ -235,7 +235,8 @@ pub(crate) struct PowerAuthority {
     /// The DE1 this device is paired with (upper case): what an ask with no
     /// link is for.
     remembered: Option<String>,
-    /// The shell admits every power write at transport entry.
+    /// The shell admits every prepared request at transport entry
+    /// ([`crate::one_use`]).
     pub(crate) transport_admission: bool,
     /// The last transport token's number.
     tokens: u32,
@@ -372,6 +373,13 @@ impl CremaCore {
         })
     }
 
+    /// A wake or sleep Crema sent on this link may still take effect, with
+    /// its intent standing or withdrawn.
+    pub(crate) fn power_in_flight(&self) -> bool {
+        self.power_flight
+            .is_some_and(|f| f.link == self.link.generation && self.clock < f.until)
+    }
+
     /// A wake Crema sent on this link is still going: until when, at the
     /// latest. `None` once the machine reports awake, the link drops or
     /// [`POWER_EFFECT_WAIT`] passes. It goes by the last state report, not by
@@ -424,6 +432,7 @@ impl CremaCore {
         if self.read_only {
             return None;
         }
+        self.drop_prepared_water();
         let prev = self.power_intent;
         let mut next = PowerIntent {
             id: 0,
@@ -730,7 +739,7 @@ impl CremaCore {
             Err(admit) => return admit,
         };
         if let Some(token) = prepare.filter(|_| target == MachineState::Sleep) {
-            return if self.prepare_guarded_state(target, token.to_owned(), intent.id, out) {
+            return if self.prepare_guarded_state(target, token.to_owned(), intent.id, false, out) {
                 Admit::Sent
             } else {
                 Admit::Wait(HeadlessOutcome::Busy)
@@ -743,13 +752,11 @@ impl CremaCore {
         if self.power_auth.transport_admission {
             // Accounted at transport entry (`accept_power`), where the
             // fence runs again; its events go with the write.
-            self.power_auth.tokens = self.power_auth.tokens.wrapping_add(1);
-            let token = format!("power-{}-{}", intent.id, self.power_auth.tokens);
-            if !self.prepare_guarded_state(target, token.clone(), intent.id, out) {
+            let token = format!("power-{}-{}", intent.id, self.next_token_number());
+            if !self.prepare_guarded_state(target, token, intent.id, true, out) {
                 return Admit::Wait(HeadlessOutcome::Busy);
             }
             Self::power_events(intent, out);
-            out.events.push(Event::PowerAdmission { token });
             return Admit::Sent;
         }
         if !self.request_state(target, Initiator::Core, out) {
@@ -800,13 +807,10 @@ impl CremaCore {
         Ok(())
     }
 
-    /// Whether the shell admits power writes at transport entry (see the
-    /// module docs). Off by default; a shell turns it on once.
-    pub fn set_power_transport_admission(&mut self, on: bool) {
-        self.power_auth.transport_admission = on;
-        if !on {
-            self.invalidate_prepared_state();
-        }
+    /// The next transport token's number.
+    pub(crate) fn next_token_number(&mut self) -> u32 {
+        self.power_auth.tokens = self.power_auth.tokens.wrapping_add(1);
+        self.power_auth.tokens
     }
 
     /// [`accept_power`](Self::accept_power) with `latest`, the state byte the
@@ -815,7 +819,12 @@ impl CremaCore {
     /// however old the core's own report is, or isn't known yet: the intent
     /// stands, and goes out from the next report or tick that finds it so. A
     /// token another preparation replaced changes nothing.
-    pub fn accept_power_at(&mut self, token: &str, now: Duration, latest: Option<u8>) -> bool {
+    pub(crate) fn accept_power_at(
+        &mut self,
+        token: &str,
+        now: Duration,
+        latest: Option<u8>,
+    ) -> bool {
         let Some(target) = self.prepared_target(token) else {
             return false;
         };
@@ -840,11 +849,11 @@ impl CremaCore {
     }
 
     /// The shell's final admission, at transport entry, for the power write
-    /// its output named `token` ([`Event::PowerAdmission`]): the
+    /// its write named `token` ([`Command::WriteCharacteristic`]'s `admission`): the
     /// fence runs again for the intent it was prepared for. False, the
     /// write dropped, once that intent ended, the machine moved, or a newer
     /// request or a lost link invalidated it.
-    pub fn accept_power(&mut self, token: &str, now: Duration) -> bool {
+    pub(crate) fn accept_power(&mut self, token: &str, now: Duration) -> bool {
         self.clock = self.clock.max(now);
         self.accept_power_prepared(token)
     }
@@ -1746,19 +1755,12 @@ mod tests {
         let due = 1_000 + 30 * MIN;
         for (change, accepted) in [("none", true), ("shot", false), ("touch", false)] {
             let mut core = linked(IDLE);
-            core.set_power_transport_admission(true);
+            core.set_transport_admission(true);
             assert_eq!(idle_ticks(&mut core, 1_000, due), 0);
             let _ = core.on_tick(due);
             let out = core.idle_sleep(IdleSleepInput::Tick, due);
             assert_eq!(sleeps(&out), 1);
-            let token = out
-                .events
-                .iter()
-                .find_map(|e| match e {
-                    crate::Event::PowerAdmission { token } => Some(token.clone()),
-                    _ => None,
-                })
-                .expect("prepared");
+            let token = out.admission().expect("prepared");
             match change {
                 "shot" => {
                     report(&mut core, ESPRESSO, due + 500);

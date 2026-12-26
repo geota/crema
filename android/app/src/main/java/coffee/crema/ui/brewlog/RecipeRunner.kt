@@ -1,5 +1,7 @@
 package coffee.crema.ui.brewlog
 
+import android.os.SystemClock
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +83,7 @@ import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.RecipeRunUi
 import coffee.crema.ui.ShotSteps
+import coffee.crema.ui.StepCue
 import coffee.crema.ui.SteamStepFacts
 import coffee.crema.ui.activeStep
 import coffee.crema.ui.milkOnDose
@@ -123,6 +127,7 @@ import coffee.crema.ui.press
 import coffee.crema.ui.screens.ChannelCard
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
+import kotlinx.coroutines.delay
 
 /*
  * Brew's Manual page on the recipe runner (recipes-unified §3.2, R12; web's
@@ -807,6 +812,21 @@ private fun RunStepRow(s: StepView, current: Boolean, milk: String? = null) {
     }
 }
 
+/** How long the step card flashes after a cue, as v0.13.0's guided brew. */
+internal const val CUE_FLASH_MS = 900L
+
+/** Whether [cue] shows now: from the cue, for [CUE_FLASH_MS]. Not on a page opened later. */
+@Composable
+private fun cueFlashes(cue: StepCue?): Boolean {
+    fun left() = cue?.let { it.atMs + CUE_FLASH_MS - SystemClock.elapsedRealtime() } ?: 0L
+    var on by remember(cue) { mutableStateOf(left() > 0) }
+    LaunchedEffect(cue) {
+        delay(left().coerceAtLeast(0L))
+        on = false
+    }
+    return on
+}
+
 @Composable
 private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier: Modifier, /** The hub's run on a remote (#859): its buttons go to the hub. */ remote: Boolean = false) {
     val run = ui.recipeRun
@@ -815,9 +835,14 @@ private fun RunStepCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
     val steam = run.steamStep
     val steaming = steam != null && ui.steamRun() != null
     val milk = ui.steamMilk.view?.step?.takeIf { steam != null && it.stepId == current?.id }
-    CremaCard(modifier.testTag("recipe-run-card")) {
+    // The visual cue: always on, a change of colour with no movement, so it suits "Remove animations" too.
+    val flash = cueFlashes(run.stepCue)
+    val copper = MaterialTheme.colorScheme.primary
+    CremaCard(modifier.testTag("recipe-run-card"), border = BorderStroke(1.dp, copper).takeIf { flash }) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            Modifier.fillMaxWidth()
+                .then(if (flash) Modifier.testTag("recipe-step-flash").background(copper.copy(alpha = 0.10f)) else Modifier)
+                .padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             when {

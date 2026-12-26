@@ -637,6 +637,7 @@ fn mmr_frame(command: &crate::Command) -> Option<Vec<u8>> {
         crate::Command::WriteCharacteristic {
             target: crate::WriteTarget::De1MmrWrite,
             data,
+            ..
         } => Some(data.clone()),
         _ => None,
     }
@@ -689,6 +690,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })
@@ -702,6 +704,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrWrite,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })
@@ -2237,7 +2240,7 @@ mod tests {
         let due = MONDAY + 7 * H;
         let mut core = armed(0);
         core.de1_firmware_build = None;
-        core.set_power_transport_admission(true);
+        core.set_transport_admission(true);
         core.set_machine_schedule(wake_only(), due + 1_000);
         let answer = alarm_at(&mut core, due, due, due + 2_000);
         assert_eq!(
@@ -2701,10 +2704,7 @@ mod tests {
 
     /// The token an output names for its power write.
     fn admission(out: &CoreOutput) -> Option<String> {
-        out.events.iter().find_map(|e| match e {
-            Event::PowerAdmission { token } => Some(token.clone()),
-            _ => None,
-        })
+        out.admission()
     }
 
     /// With transport admission on, the schedule's wake is prepared, not
@@ -2714,7 +2714,7 @@ mod tests {
     fn a_wake_is_admitted_again_at_transport_entry() {
         let due = MONDAY + 7 * H;
         let mut core = armed(0);
-        core.set_power_transport_admission(true);
+        core.set_transport_admission(true);
         core.set_machine_schedule(wake_only(), due + 1_000);
         let answer = alarm_at(&mut core, due, due, due + 2_000);
         assert_eq!(state_writes(&answer.out).len(), 1);
@@ -2727,7 +2727,7 @@ mod tests {
 
         // Queued behind another write, its intent cancelled meanwhile.
         let mut core = armed(0);
-        core.set_power_transport_admission(true);
+        core.set_transport_admission(true);
         core.set_machine_schedule(wake_only(), due + 1_000);
         let answer = alarm_at(&mut core, due, due, due + 2_000);
         let token = admission(&answer.out).unwrap();
@@ -2736,7 +2736,7 @@ mod tests {
 
         // Or the machine woke by another hand meanwhile.
         let mut core = armed(0);
-        core.set_power_transport_admission(true);
+        core.set_transport_admission(true);
         core.set_machine_schedule(wake_only(), due + 1_000);
         let answer = alarm_at(&mut core, due, due, due + 2_000);
         let token = admission(&answer.out).unwrap();
@@ -2859,7 +2859,7 @@ mod tests {
     fn every_power_write_is_admitted_at_transport_entry() {
         let due = MONDAY + 7 * H;
         let mut core = armed(0);
-        core.set_power_transport_admission(true);
+        core.set_transport_admission(true);
         core.set_machine_schedule(wake_only(), MONDAY);
         let out = tick_at(&mut core, due + 1_000);
         assert_eq!(state_writes(&out).len(), 1);
@@ -2885,7 +2885,7 @@ mod tests {
         let due = MONDAY + 7 * H;
         for _ in 0..500 {
             let mut core = armed(0);
-            core.set_power_transport_admission(true);
+            core.set_transport_admission(true);
             core.set_machine_schedule(wake_only(), due + 1_000);
             let answer = alarm_at(&mut core, due, due, due + 2_000);
             let token = admission(&answer.out).unwrap();

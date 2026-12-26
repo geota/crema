@@ -215,6 +215,7 @@ class EraseAllDataTest {
         VmHarness.onMain("the erase finished") { erased.join() }
         val leftovers = later.filter { File(files, it).exists() && File(files, it).readText().contains(old) }
         assertEquals(emptyList(), leftovers, "files still holding pre-erase data")
+        VmHarness.end(store)
     }
 
     /**

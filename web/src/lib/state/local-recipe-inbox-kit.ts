@@ -28,7 +28,7 @@ async function page() {
  * A can't be written; B and C are pulled through the live ingress behind it,
  * and all three are stored in the inbox, none delivered. The page is killed;
  * `next` boots next and delivers them: the recipe page, or an ordinary page
- * whose boot recovery runs before its writer admission (#1040 review 2).
+ * that started without the history, which opens late (#1343).
  */
 export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the recipe page' | 'an ordinary page'): Promise<void> {
 	journalFile();
@@ -90,6 +90,8 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 		live = false;
 		await drive(first.app.recipeStopped);
 		save.mockRestore();
+		// Production's switch: the opener opens the store.
+		if (next === 'an ordinary page') vi.stubEnv('VITE_RECIPE_BOOT', '1');
 		vi.resetModules();
 		let library = first.library;
 		if (next === 'the recipe page') {
@@ -98,12 +100,18 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 			library = first.library;
 		} else {
 			(await import('#lib/wasm/de1_wasm.js')).initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
-			const { recoverRecipeCaptureAtBoot } = await import('#lib/history/recipe-boot.js');
+			(await import('#lib/history/store.svelte.js')).setHistoryStoreDefaultsForTest({
+				locks: null, channel: null, visibility: false, estimate: async () => undefined, archiveRoot: null,
+				opener: true, stage2: async () => null, waiting: { storage: localStorage, details: memoryDetails() }
+			});
+			const { historyOpening } = await import('#lib/history/opening.svelte.js');
 			const admission = await import('#lib/history-db/recipe-capture.js');
-			await expect(drive(admission.holdOrdinaryRecipeWriter())).rejects.toThrow('must be recovered');
-			expect(await drive(recoverRecipeCaptureAtBoot())).toBe(3);
+			await drive(admission.holdOrdinaryRecipeWriter());
+			historyOpening().startWithout();
+			expect(await drive(admission.recipeCapturePending()), 'the page is there while they wait').toBe(true);
+			expect(await drive(historyOpening().try())).toBe(true);
+			expect(historyOpening().phase).toBe('open');
 			expect(await drive(admission.recipeCapturePending())).toBe(false);
-			(await drive(admission.holdOrdinaryRecipeWriter()))();
 			library = (await import('#lib/bean/index.js')).getBeanStore();
 		}
 		expect(await drive(recipeInbox.entries())).toEqual([]);

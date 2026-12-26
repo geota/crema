@@ -72,7 +72,12 @@ internal sealed interface Stage2State {
      * that doesn't decode, a file the scan couldn't open): nothing flips,
      * opens or is written. [tooNew]: the file it couldn't open is a newer build's.
      */
-    data class Unreadable(val error: String, val tooNew: Boolean = false) : Stage2State
+    data class Unreadable(
+        val error: String,
+        val tooNew: Boolean = false,
+        /** A move may have finished. Not when only the marker can't be read and no done-record says so. */
+        val mayBeDone: Boolean = true,
+    ) : Stage2State
 }
 
 /** What a `history*.db` turned out to be, opened by the core and closed again. */
@@ -161,7 +166,7 @@ internal class Stage2Files(filesDir: File, private val json: Json) {
      */
     fun state(): Stage2State {
         val m = readMarker()
-        if (m is SafeLoad.Unavailable) return Stage2State.Unreadable("Couldn't read ${marker.name}: ${m.error}")
+        if (m is SafeLoad.Unavailable) return Stage2State.Unreadable("Couldn't read ${marker.name}: ${m.error}", mayBeDone = readDone() !is SafeLoad.Absent)
         val marker = (m as? SafeLoad.Loaded)?.value
         if (marker?.state == STAGE2_DONE && m.recoveredFrom == null) return Stage2State.Done(marker.generation)
         when (val d = readDone()) {

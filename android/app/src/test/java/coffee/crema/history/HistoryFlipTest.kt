@@ -423,7 +423,7 @@ class HistoryFlipTest {
         val s = store()
         s.boot()
         assertFalse(s.onHistoryDb, "waits for its day")
-        assertNull(s.flipError)
+        assertEquals(m.lastError, assertNotNull(s.flipError), "Settings says why, and offers to try now")
         s.closeForTest()
     }
 
@@ -603,6 +603,66 @@ class HistoryFlipTest {
         s.closeForTest()
         assertFlipsTo(shotsRows(), "the next boot")
         assertTrue(historyRows().getValue(rows[3].id).first.contains("edited during the flip"))
+    }
+
+    /** Rows of every shape, and one with the fields the fixtures leave out. */
+    private fun fullRows() = shots("m", 60).let { rows ->
+        rows + rows[0].copy(
+            id = "m-full", completedAtMs = 1_700_000_000_000L, doseG = 18.123457f, yieldG = 36.1f, tds = 8.37f, stopEstimated = true,
+            estimatedYieldG = 35.7f, flowMultiplier = 1.013f, estimateModelShots = 3, visualizerId = "vis-full", visualizerUpdatedAt = 5, pinned = true,
+            grindRpm = 90, brewTempC = 92.6f, waterG = 41.3f, profileId = "p1", grinderId = "g1", doseSource = "scale", stopByScaleButton = true,
+            brewSeries = rows.firstNotNullOf { it.brewSeries },
+        )
+    }
+
+    private fun writes() = HistoryDbBridge.openNow(historyDb, HistoryDbBridge.options(HistoryRole.AUTHORITY))
+        .let { b -> try { b.now { it.writeSeq() } } finally { b.now { it.closeAll() } } }
+
+    @Test fun `a move in the running app leaves no row to write again`() = runBlocking {
+        stage1(fullRows())
+        for (upgrade in listOf(false, true)) {
+            val s = store()
+            s.boot()
+            if (!upgrade) assertFalse(s.onHistoryDb)
+            HistoryStore.stage2Enabled = true
+            HistoryStore.rowUpgradeEnabled = upgrade
+            val load = if (upgrade) s.retry() else assertNotNull(s.finishMove(), s.flipError)
+            assertEquals(HistoryHealth.OK, load.health)
+            assertTrue(s.onHistoryDb)
+            assertFalse(s.takeKeptNewer(), "row upgrade $upgrade: a row reads differently: ${s.waitingForTest()}")
+            assertEquals(emptySet(), s.waitingForTest())
+            s.closeForTest()
+            if (!upgrade) {
+                val before = writes()
+                val again = store()
+                again.boot()
+                assertTrue(again.flush())
+                again.closeForTest()
+                assertEquals(before, writes(), "nothing written after the move")
+            }
+        }
+    }
+
+    @Test fun `an edit made during a move in the running app is the only row that waits`() = runBlocking {
+        val rows = fullRows() + shots("more", HistoryFlip.BATCH, start = 1_600_000_000_000L, samplesPer = 1)
+        stage1(rows)
+        HistoryStore.rowUpgradeEnabled = true
+        val s = store()
+        s.boot()
+        HistoryStore.stage2Enabled = true
+        HistoryFlip.betweenBatchesForTest = {
+            HistoryFlip.betweenBatchesForTest = null
+            s.update("m-3") { it.copy(notes = "Example note") }
+        }
+        assertNotNull(s.finishMove(), s.flipError)
+        assertNull(HistoryFlip.betweenBatchesForTest, "the edit was made during the move")
+        assertEquals(setOf("m-3"), s.waitingForTest())
+        assertTrue(s.flush())
+        assertEquals(emptySet(), s.waitingForTest())
+        s.closeForTest()
+        val next = store()
+        assertEquals("Example note", next.boot().view.single { it.id == "m-3" }.notes)
+        assertEquals(rows.size, next.rows().size)
     }
 
     // ── After the flip: an older build, late rows (steps 8 and 9, S13, N9) ───

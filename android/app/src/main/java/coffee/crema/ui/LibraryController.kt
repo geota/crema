@@ -845,20 +845,21 @@ class LibraryController internal constructor(
      */
     internal suspend fun awaitRecipeCaptureDelivered() {
         if (!historyStore.recipeBacklog()) return
-        if (!recipeRouteReady) recoverRecipeCapturesAtBoot()
+        if (!recipeRouteReady) recoverRecipeCaptures()
         historyStore.awaitNoRecipeBacklog()
     }
 
     /**
-     * Boot recovery, whatever the route (#1040 review 2): what a kill left
-     * in the inbox (or an older version's journal) is written at startup,
-     * in order. A failure leaves it there, and the history's writes waiting;
-     * the next start or the route tries again.
+     * Recovery without the route (#1040 review 2): what a kill left in the
+     * inbox (or an older version's journal) is written at startup, or once
+     * the history opens, in order. A failure leaves it there, and the
+     * history's writes waiting; the next start, the timer or the route tries
+     * again. Whether nothing waits any more.
      */
-    internal suspend fun recoverRecipeCapturesAtBoot() {
-        if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return
+    internal suspend fun recoverRecipeCaptures(): Boolean {
+        if (!coffee.crema.history.recipeCapturePending(app.filesDir)) return true
         awaitRows()
-        if (!historyStore.supportsRuns) return
+        if (!historyStore.supportsRuns) return false
         try {
             recipeCut(route = false, spaceRetry = { true }) { cut ->
                 recipeFifo.adoptLegacyJournal(app.filesDir)
@@ -870,8 +871,9 @@ class LibraryController internal constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            appendLog("Recipe capture recovery at startup blocked: ${e.message}")
+            appendLog("Recipe capture recovery blocked: ${e.message}")
         }
+        return !coffee.crema.history.recipeCapturePending(app.filesDir)
     }
 
     @androidx.annotation.VisibleForTesting
@@ -1652,7 +1654,7 @@ class LibraryController internal constructor(
         val loaded = landed
         historySettled = false
         val load = historyStore.loadAll()
-        land(load, loaded, merge = true)
+        land(load, loaded)
     }
 
     /** [load] into the UI state, merged with the rows made meanwhile.
@@ -1660,38 +1662,24 @@ class LibraryController internal constructor(
     private suspend fun land(
         load: coffee.crema.history.HistoryLoad,
         loaded: CompletableDeferred<Unit>,
-        merge: Boolean,
-        session: List<ShotRow> = emptyList(),
     ): Int {
         // A change the store's journal couldn't land and set aside is said, not only logged (#1262).
         historyStore.takeRefusedChanges().takeIf { it > 0 }?.let { n ->
             notify(if (n == 1) "1 change couldn't be saved" else "$n changes couldn't be saved")
         }
         var madeHere: List<ShotRow> = emptyList()
-        var newer: List<ShotRow> = emptyList()
         var dropped = 0
         try {
             // The store's memory holds the rows it loaded and the rows made here since
-            // it last opened, which it hasn't written (#310 A3b). [session] is what memory
-            // held before a reload: a row of it the load didn't bring stays too, as it did
-            // when the view held it. A row can be in both under another id, if it came
-            // from Visualizer: the loaded one stays.
+            // it last opened, which it hasn't written (#310 A3b), with those it held before a
+            // reload that the load didn't bring. A row can be in both under another id, if it
+            // came from Visualizer: the loaded one stays.
             val now = historyStore.rows()
             val unwritten = historyStore.unwritten().mapTo(HashSet()) { it.id }
-            val present = now.mapTo(HashSet()) { it.id }
-            val made = if (merge) (now.filter { it.id in unwritten } + session.filter { it.id !in present }).distinctBy { it.id } else emptyList()
+            val made = now.filter { it.id in unwritten }
             val loadedRows = now.filter { it.id !in unwritten }
             madeHere = madeWhileRefused(made, loadedRows)
             val keep = madeHere.mapTo(HashSet()) { it.id }
-            historyStore.put(madeHere.filter { it.id !in present })
-            // A row memory held that the load brought back as another version (a snapshot or
-            // the old copy after a mid-session loss): memory's is the newer, as the view's was
-            // (REVIEW-470 B2). The summary isn't compared, and the write keeps the stored one.
-            val loadedById = now.associateBy { it.id }
-            newer = if (merge) session.filter { m ->
-                m.id in present && m.id !in unwritten && loadedById[m.id]?.let { it != m.copy(summary = it.summary) } == true
-            } else emptyList()
-            historyStore.put(newer)
             val drop = made.map { it.id }.filterNot { it in keep }
             historyStore.drop(drop)
             historyStore.unstage(drop)
@@ -1705,7 +1693,7 @@ class LibraryController internal constructor(
                     rows.with(merged.rows)
                 }
             }
-            updateUi { it.copy(storedData = it.storedData.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError)) }
+            updateUi { it.copy(storedData = it.storedData.copy(historyLoaded = true, historyHealth = load.health, historyLost = historyStore.lostChoices, historyError = historyStore.lastError, historyFlipError = historyStore.flipError, historyTooNew = historyStore.tooNew)) }
             historySettled = when (load.health) {
                 // A damaged shots.json moved as nothing: its rows, pinned ones too, weren't read.
                 HistoryHealth.OK -> !historyStore.sourceDamaged
@@ -1716,7 +1704,7 @@ class LibraryController internal constructor(
             checkStorage()
             rowsLoaded.complete(Unit)
             // A shot made before the rows landed, and memory's newer versions, go into the store now.
-            if (madeHere.isNotEmpty() || newer.isNotEmpty()) persistHistory()
+            if (historyStore.takeKeptNewer() || madeHere.isNotEmpty()) persistHistory()
             if (load.health == HistoryHealth.LEGACY && !legacyNoticed) {
                 legacyNoticed = true
                 notify("Shot history stays in its old format for now, keeping the newest ${coffee.crema.history.HistoryStore.LEGACY_MAX_SHOTS}. It will try again at the next launch.")
@@ -1755,51 +1743,61 @@ class LibraryController internal constructor(
      *  file). Shots made while it couldn't be stay, and go into it now. Everything
      *  that reads a series waits for this load too. */
     suspend fun reloadHistory() {
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        val session = historyStore.rows()
-        val load = historyStore.loadAll()
-        val dropped = land(load, landed, merge = true, session = session)
+        val loaded = reloading()
+        val dropped = land(historyStore.loadAll(), loaded)
         if (dropped > 0) notify("Shot history reloaded${droppedNotice(dropped)}")
     }
 
     /**
-     * Try the store again: a failed migration (Settings' Try again), or a store
-     * that wouldn't open (the banner, and each resume). The rows in memory
+     * Try the store again: a move that didn't finish, either half (Settings' Try
+     * again), or a store that wouldn't open (the banner, the timer and each resume). The rows in memory
      * merge in, as at launch.
      */
     suspend fun retryHistory() {
         val before = historyStore.health
-        if (before == HistoryHealth.OK || before == HistoryHealth.LOST) return
-        val session = historyStore.rows()
-        val load = historyStore.retry()
-        if (load.health == before && load.health != HistoryHealth.LEGACY) {
-            updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError)) }
-            return
+        if (before == HistoryHealth.LOST || historyStore.tooNew) return
+        if (before != HistoryHealth.OK) {
+            val load = historyStore.retry()
+            if (load.health == before && load.health != HistoryHealth.LEGACY) {
+                updateUi { it.copy(storedData = it.storedData.copy(historyError = historyStore.lastError, historyTooNew = historyStore.tooNew)) }
+                return
+            }
+            landAgain(load)
         }
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        land(load, landed, merge = true, session = session)
+        finishMove()
         // What waits to be written goes again, into the store that opened.
         retryRecipeDrain()
     }
 
+    /** The other half of a move to `history.db` that didn't finish, if there is one: recipes need it. */
+    private suspend fun finishMove() {
+        val moved = historyStore.finishMove()
+            ?: return updateUi { it.copy(storedData = it.storedData.copy(historyFlipError = historyStore.flipError)) }
+        landAgain(moved)
+    }
+
+    /** The rows are on their way again: who waits for them ([awaitRows]) waits for the one returned. */
+    private fun reloading() = CompletableDeferred<Unit>().also {
+        landed = it
+        _rowsReadyFlow.value = false
+    }
+
+    private suspend fun landAgain(load: coffee.crema.history.HistoryLoad) = land(load, reloading())
+
     /** What the user chose for a lost store: each is explicit (SPEC §6). */
     enum class LostChoice { SNAPSHOT, OLD_COPY, START_EMPTY }
 
-    /** Rebuild a lost store the way the user chose, then load it. */
+    /** Rebuild a lost store the way the user chose, then load it, and move an older one on to `history.db`. */
     suspend fun resolveLostHistory(choice: LostChoice) {
         if (historyStore.health != HistoryHealth.LOST) return
-        val session = historyStore.rows()
         val load = when (choice) {
             LostChoice.SNAPSHOT -> historyStore.restoreSnapshot()
             LostChoice.OLD_COPY -> historyStore.recoverOldCopy()
             LostChoice.START_EMPTY -> historyStore.startEmpty()
         }
-        landed = CompletableDeferred()
-        _rowsReadyFlow.value = false
-        land(load, landed, merge = true, session = session)
+        landAgain(load)
         if (load.health == HistoryHealth.OK) notify("Shot history is back: ${historyStore.rows().size} shots")
+        finishMove()
     }
 
     /**
@@ -4004,7 +4002,7 @@ class LibraryController internal constructor(
         // A lost or unreadable store's banner goes with it, but not when a file stayed:
         // a restore still refuses then, and the banner says why.
         Eraser.SHOT_HISTORY -> historyStore.erase().also { stayed ->
-            if (stayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null)) }
+            if (stayed.isEmpty()) updateUi { it.copy(storedData = it.storedData.copy(historyHealth = historyStore.health, historyLost = null, historyError = null, historyFlipError = null, historyTooNew = false)) }
         }
         Eraser.CUSTOM_PROFILES -> emptyList<String>().also { customProfileStore.erase() }
         Eraser.PINNED_PROFILES -> emptyList<String>().also { pinnedProfileStore.erase() }
@@ -6032,8 +6030,8 @@ class LibraryController internal constructor(
             // an old mirror copy, told from the row alone as below, moves none, and is marked as the
             // copy it is, so a later edit moves none either, wherever it is made.
             if (historyStore.holdsBags) {
-                val copy = remote && !row.isBrewLog && row.bagDebitG == null && row.debitNow == null
-                return@update next.copy(mirrorCopy = next.mirrorCopy || copy, debitNow = row.debitNow ?: coffee.crema.history.DebitNow(coffee.crema.history.DebitNow.EDIT))
+                val copy = next.mirrorCopy || remote && !row.isBrewLog && row.bagDebitG == null && row.debitNow == null
+                return@update next.copy(mirrorCopy = copy, debitNow = historyStore.debitOfEdit(row, copy))
             }
             var bagDebit = row.bagDebitG
             editRows({ rows ->
