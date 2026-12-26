@@ -1,7 +1,6 @@
 package coffee.crema.ui
 
 import coffee.crema.core.MachineState
-import coffee.crema.core.RecipePage
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
@@ -24,15 +23,15 @@ import kotlin.test.assertNull
 class WaterFollowUiTest {
     private fun step(id: String, kind: String, status: String) = coreJson.decodeFromString(
         StepView.serializer(),
-        """{"id":"$id","number":1,"group":"machine","kind":"$kind","glyph":"x","label":"$id","labelIsDefault":true,
-           "ends":{"rule":"tap","holdsForTap":true},"status":"$status",
+        """{"id":"$id","number":1,"issues":[],"group":"machine","kind":"$kind","glyph":"x","label":"$id","labelIsDefault":true,
+           "ends":{"rule":{"type":"tap"},"holdsForTap":true},"status":"$status",
            "actions":{"next":false,"skip":true,"back":true,"redo":false,"markDone":false}}""",
     )
 
     private fun run(kind: String, phase: String = "running"): RecipeRunView = coreJson.decodeFromString(
         RecipeRunView.serializer(),
         """{"runId":"run:1","recipeId":"recipe:a","recipeName":"Sample","phase":"$phase","page":"manual","steps":[],"current":"w",
-           "clock":{"elapsedMs":0,"atMs":0,"running":false},"holds":{"screen":false,"foreground":false},
+           "clock":{"elapsedMs":0,"atMs":0,"running":false},"holds":{"de1Awake":true,"saver":true,"screen":true,"keepAlive":true,"flashBlocked":true,"reloadWaits":false},
            "waterFollow":{"kind":"$kind","stepId":"w"}}""",
     ).copy(steps = listOf(step("s", "shot", "done"), step("w", "water", "current")))
 

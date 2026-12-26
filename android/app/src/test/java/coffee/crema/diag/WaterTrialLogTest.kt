@@ -6,6 +6,7 @@ import coffee.crema.core.CoreOutput
 import coffee.crema.core.Event
 import coffee.crema.core.EventMachineStateChangedInner
 import coffee.crema.core.EventScaleReadingInner
+import coffee.crema.core.EventShotStopTimedInner
 import coffee.crema.core.MachineState
 import coffee.crema.core.SubState
 import coffee.crema.core.WriteTarget
@@ -47,12 +48,13 @@ class WaterTrialLogTest {
     private fun drinks() = dir.listFiles().orEmpty().size
 
     @Test
-    fun `a drink runs from its shot until a minute after the water was asked for`() {
+    fun `a drink runs from its shot until 90 s after the water was asked for`() {
         weigh(1f)
         assertNull(log.export(), "nothing before a shot")
         state(MachineState.Espresso)
         later(30)
         weigh(36.4f)
+        log.saw(CoreOutput(listOf(Event.ShotStopTimed(EventShotStopTimedInner(-40))), emptyList()))
         state(MachineState.Idle)
         later(4)
         request(6u)
@@ -60,22 +62,23 @@ class WaterTrialLogTest {
         state(MachineState.HotWater)
         later(20)
         state(MachineState.Idle)
-        later(39)
+        later(69)
         weigh(145f)
         later(1)
         weigh(999f)
         val text = assertNotNull(log.export())
         assertTrue("30.000  scale      36.4 g" in text, text)
+        assertTrue("took the stop 40 ms after it reported the shot's end" in text, text)
         assertTrue("command    De1RequestedState 06  (hot water)" in text, text)
         assertTrue("written  De1RequestedState 06" in text, text)
-        assertTrue("145.0 g" in text, "up to the minute after the request")
+        assertTrue("145.0 g" in text, "up to 90 s after the request")
         assertFalse("999.0 g" in text, "and no longer")
         assertFalse("still going" in text)
         assertEquals(1, drinks())
     }
 
     @Test
-    fun `a shot with no water ends a minute after it, and a new shot starts a new drink`() {
+    fun `a shot with no water ends 90 s after it, and a new shot starts a new drink`() {
         state(MachineState.Espresso)
         later(30)
         state(MachineState.Idle)
@@ -84,7 +87,7 @@ class WaterTrialLogTest {
         assertEquals(1, drinks(), "the first is kept")
         later(30)
         state(MachineState.Idle)
-        later(60)
+        later(90)
         weigh(1f)
         assertEquals(2, drinks())
     }
@@ -107,7 +110,7 @@ class WaterTrialLogTest {
             state(MachineState.Espresso)
             later(30)
             state(MachineState.Idle)
-            later(61)
+            later(91)
         }
         weigh(1f)
         assertEquals(WaterTrialLog.KEEP, drinks())

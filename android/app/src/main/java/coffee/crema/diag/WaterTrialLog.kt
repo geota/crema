@@ -7,6 +7,7 @@ import coffee.crema.core.Event
 import coffee.crema.core.MachineState
 import coffee.crema.core.WaterFollowView
 import coffee.crema.core.WriteTarget
+import coffee.crema.ui.shotStopTimedText
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -91,7 +92,10 @@ class WaterTrialLog(
                 // Kept as it goes, so a step that ends Crema still has its drink.
                 drink?.let(::keep)
             }
-            is Event.StopTriggered, is Event.ShotCompleted, is Event.ShotStartEnded, is Event.FlowNotEntered,
+            is Event.StopTriggered -> note("core       StopTriggered ${event.content.reason.string}")
+            is Event.ShotStopTimed -> note("core       ${shotStopTimedText(event.content.ahead_ms)}")
+            is Event.CancelledWaterStopped -> note("core       ${event.content.message}")
+            is Event.ShotCompleted, is Event.ShotStartEnded, is Event.FlowNotEntered,
             is Event.GroupHeadNotPressed, is Event.ScaleLinkDead, is Event.StopNotHonoured, is Event.WaterSessionStarted,
             is Event.WaterSessionCompleted, is Event.CupEnded, is Event.MachineRequestDropped, is Event.MachineRequestRefused,
             -> note("core       ${event::class.simpleName}")
@@ -165,7 +169,8 @@ class WaterTrialLog(
         /** Its folder in the app's own files. */
         const val DIR = "water-trial"
         const val KEEP = 30
-        private const val AFTER_MS = 60_000L
+        /** Past the core's `FOLLOW_LATE`, which this log is to measure. */
+        private const val AFTER_MS = 90_000L
         /** A shot whose end never came (a lost link). */
         private const val LONGEST_MS = 10 * 60_000L
         /** The DE1's requested-state byte for hot water. */

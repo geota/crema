@@ -53,7 +53,7 @@ fun WaterTrialRows(ui: MainUiState, vm: MainViewModel) {
     }
     CremaSettingsRow(
         "Hot water trial log",
-        "Every state, scale reading and command from the start of each shot until a minute after its water. For the last ${coffee.crema.diag.WaterTrialLog.KEEP} shots.",
+        "Every state, scale reading and command from the start of each shot until 90 s after its water. For the last ${coffee.crema.diag.WaterTrialLog.KEEP} shots.",
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             CremaButton(
