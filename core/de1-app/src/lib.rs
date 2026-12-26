@@ -5324,23 +5324,20 @@ impl CremaCore {
         // first state, samples are still the outage's and may be another
         // flow's: they only raise it, since the same shot's frame never goes
         // back (#427: hot water's frame 0, heard with its states lost, matched
-        // the next shot's). Only a sample in
-        // flow counts, by its own pressure and flow as well as the substate:
-        // the DE1 reports the last shot's frame until flow begins on frame 0
-        // (the captures: frame 3 or 4 in FinalHeating, at 0 bar), and an
-        // unnamed substate or a late sample mustn't carry it in (REVIEW-438).
+        // the next shot's). Only a sample in flow counts, by its own pressure
+        // and flow as well as the substate: the DE1 reports the last shot's
+        // frame until flow begins on frame 0 (the captures: frame 3 or 4 in
+        // FinalHeating, at 0 bar), and an unnamed substate or a late sample
+        // mustn't carry it in (REVIEW-438).
         let in_flow = flowing
             && self
                 .last_state
                 .is_some_and(|s| !de1_domain::session::is_pre_flow(s.substate));
-        if self.monitor.is_shot_in_progress() && self.link.state_seen {
-            if in_flow {
-                self.last_frame = Some(sample.frame_number);
-            }
-        } else if self.monitor.is_shot_in_progress() {
-            if in_flow && self.last_frame.is_none_or(|f| sample.frame_number > f) {
-                self.last_frame = Some(sample.frame_number);
-            }
+        if self.monitor.is_shot_in_progress()
+            && in_flow
+            && (self.link.state_seen || self.last_frame.is_none_or(|f| sample.frame_number > f))
+        {
+            self.last_frame = Some(sample.frame_number);
         }
         // A skip needs telemetry newer than its last write.
         self.step_weight.on_evidence(now);
