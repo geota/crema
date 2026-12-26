@@ -51,6 +51,7 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 		refreshCup: vi.fn(async () => {}),
 		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
+		recipeToSave: () => null,
 		localRecipesEnabled: true,
 		localRecipeStopped: false,
 		localRecipeView: null,

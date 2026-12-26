@@ -97,6 +97,18 @@ pub enum RelayCommand {
         /// When, ms on the hub's monotonic clock.
         tapped_ms: u64,
     },
+    /// Type the hand brew's dose of the hub's run for this cup, which the
+    /// hub's core applies as it does a [`Self::RecipeStep`] (#1215).
+    SetBrewDose {
+        /// The run shown when it was tapped.
+        run: String,
+        /// Its step.
+        step: String,
+        /// The dose; none goes back to the weighed one or the recipe's.
+        set: Option<RelayBrewDoseSet>,
+        /// When, ms on the hub's monotonic clock.
+        tapped_ms: u64,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id.
@@ -156,7 +168,8 @@ pub enum RelayCommand {
         copy_name: Option<String>,
         /// Save as new.
         as_new: bool,
-        /// To the profile, also with a recipe armed.
+        /// To the profile, also with a recipe armed; `false` with a
+        /// `copy_name` is a built-in recipe's copy.
         to_profile: bool,
     },
 }
@@ -183,6 +196,16 @@ pub enum RelaySteamStepSet {
         /// Seconds.
         seconds: u16,
     },
+}
+
+/// What a [`RelayCommand::SetBrewDose`] sets ([`app::BrewDoseSet`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct RelayBrewDoseSet {
+    /// Coffee, in tenths of a gram.
+    pub tenths_g: u16,
+    /// Keep the recipe's water, or scale it with the dose; none leaves that
+    /// as it is on the hub.
+    pub keep_water: Option<bool>,
 }
 
 /// What a [`RelayCommand::RecipeStep`] asks ([`app::RecipeStepAction`]).
@@ -439,6 +462,22 @@ impl From<RelayCommand> for app::RelayCommand {
                 },
                 set: set.map(Into::into),
             },
+            F::SetBrewDose {
+                run,
+                step,
+                set,
+                tapped_ms,
+            } => Self::SetBrewDose {
+                tap: app::RecipeTap {
+                    run,
+                    step,
+                    tapped_ms,
+                },
+                set: set.map(|s| app::BrewDoseSet {
+                    tenths_g: s.tenths_g,
+                    keep_water: s.keep_water,
+                }),
+            },
             F::SetActiveBean { id } => Self::SetActiveBean { id },
             F::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
             F::SetStopOnWeight { on } => Self::SetStopOnWeight { on },
@@ -517,6 +556,15 @@ impl From<app::RelayCommand> for RelayCommand {
                 run: tap.run,
                 step: tap.step,
                 set: set.map(Into::into),
+                tapped_ms: tap.tapped_ms,
+            },
+            A::SetBrewDose { tap, set } => Self::SetBrewDose {
+                run: tap.run,
+                step: tap.step,
+                set: set.map(|s| RelayBrewDoseSet {
+                    tenths_g: s.tenths_g,
+                    keep_water: s.keep_water,
+                }),
                 tapped_ms: tap.tapped_ms,
             },
             A::SetActiveBean { id } => Self::SetActiveBean { id },
@@ -614,7 +662,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 20);
+        assert_eq!(relay_command_methods().len(), 21);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }

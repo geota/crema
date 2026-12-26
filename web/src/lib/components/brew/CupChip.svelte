@@ -15,6 +15,7 @@
 		saveLabel = 'Save',
 		saveEnabled = true,
 		onReset,
+		onResetBrew,
 		onResetAll,
 		onSave,
 		onSaveGrind
@@ -27,6 +28,8 @@
 		saveEnabled?: boolean;
 		/** ↺ on one value. */
 		onReset: (item: CupItem) => void;
+		/** ↺ on the hand brew's typed dose (#1215). */
+		onResetBrew?: () => void;
 		/** Reset all of this cup's changes. */
 		onResetAll: () => void;
 		/** Save each changed value to its owner. */
@@ -50,6 +53,20 @@
 		>
 		{#if open}
 			<div class="cup-list" id={listId} role="group" aria-label="This cup's changes">
+				{#if view.brewItem}
+					<div class="cup-row">
+						<span class="cup-label">{view.brewItem.label}</span>
+						<span class="cup-value">{view.brewItem.value}</span>
+						<button
+							type="button"
+							class="cup-reset"
+							aria-label="Reset {view.brewItem.label}"
+							onclick={() => onResetBrew?.()}
+						>
+							<ArrowCounterClockwiseIcon aria-hidden="true" />
+						</button>
+					</div>
+				{/if}
 				{#each view.items as item (item.field)}
 					<div class="cup-row">
 						<span class="cup-label">{item.label}</span>
@@ -120,7 +137,7 @@
 		min-width: 260px;
 		padding: 10px;
 		border-radius: 12px;
-		background: var(--bg-2, var(--bg-1));
+		background: var(--bg-surface-2);
 		border: 1px solid rgba(var(--tint-rgb), 0.12);
 		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
 		display: flex;

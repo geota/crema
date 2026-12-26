@@ -130,14 +130,24 @@ class RecipeDocEdits(
      * made (the core's `recipe_row_copy`). False when it can't be read or
      * stored.
      */
-    fun duplicate(owner: String, id: String): Boolean {
+    fun duplicate(owner: String, id: String): Boolean =
+        open(owner, store(copyOf(stored(id) ?: return false) ?: return false) ?: return false)
+
+    /** Store [doc] as the person's own recipe called [name], by [duplicate]'s
+     *  rule: Brew's Save on a built-in (#1215). Its id, or null. */
+    fun saveCopy(doc: String, name: String): String? {
+        val row = runCatching { CoreJson.parseToJsonElement(doc) as JsonObject }.getOrNull() ?: return null
+        val copy = copyOf(row)?.let { CoreJson.parseToJsonElement(it) as? JsonObject } ?: return null
+        return store(JsonObject(copy + ("name" to JsonPrimitive(name))).toString())
+    }
+
+    private fun copyOf(row: JsonObject): String? {
         val input = buildJsonObject {
-            put("row", stored(id) ?: return false)
+            put("row", row)
             put("id", newId())
             put("now", clock())
         }
-        val copy = runCatching { core("recipe_row_copy", input.toString()) }.getOrNull() ?: return false
-        return open(owner, store(copy) ?: return false)
+        return runCatching { core("recipe_row_copy", input.toString()) }.getOrNull()
     }
 
     /** The stored recipe (or built-in) [id], or null. */
