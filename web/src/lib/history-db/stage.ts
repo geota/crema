@@ -102,6 +102,9 @@ export interface StageChoice {
 	marker: Marker | null;
 }
 
+/** No history was found, for certain, by a look that may not make one. */
+export const NO_FLIP = 'noFlip';
+
 /** The ids of the captures the flip reported (M9): step 8 imports those the copy lacks, in the same boot. */
 export type FlipCaptureSink = (c: FlipCapture) => void;
 
@@ -152,9 +155,9 @@ export async function chooseStage(d: StageDeps, captures?: { attach(sink: FlipCa
 		// marker only for what the scan found (REVIEW-473 B2).
 		return scanBoot(d, { doneRecordSaysDone: true, marker, onNothing: () => stage1(d, 'scan:nothing', marker) }, captures);
 	}
-	if (!d.allowFlip) return stage1(d, 'noFlip', marker);
 	// No private file system in this window: no flip, nothing written (REVIEW-473 B2).
 	if (at.found.kind === 'noFiles') return stage1(d, `noPrivateFiles:${at.found.error}`, marker);
+	if (!d.allowFlip) return stage1(d, NO_FLIP, marker);
 	if (!mayTry(marker, d.now())) {
 		await holdShared(d.locks);
 		return (await recorded(d)).choice ?? stage1(d, 'backoff', readMarker(d.storage));

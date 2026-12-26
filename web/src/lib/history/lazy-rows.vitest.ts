@@ -472,3 +472,25 @@ describe('Replace keeps the device’s profile when the backup row has none (And
 		});
 	}
 });
+
+it('a removal, and any other write on its way, says so until it has landed: a reload would undo it (#1343)', async () => {
+	const shot = { ...realShot(1, realSamples(5)), visualizerId: null };
+	await seedStore([shot]);
+	const store = await boot();
+	await store.flushed();
+	expect(store.writing).toBe(false);
+	const landed = vi.spyOn(HistoryDb.prototype, 'delete');
+	let go!: () => void;
+	const held = new Promise<void>((r) => { go = r; });
+	landed.mockImplementation(async () => { await held; return 9; });
+	try {
+		store.delete(shot.id);
+		expect(store.hasUnsaved, 'the row is gone from memory').toBe(false);
+		expect(store.writing).toBe(true);
+		await new Promise((r) => setTimeout(r, 20));
+		expect(store.writing).toBe(true);
+		go();
+		await store.flushed();
+		expect(store.writing).toBe(false);
+	} finally { landed.mockRestore(); }
+});

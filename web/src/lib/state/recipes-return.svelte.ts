@@ -4,10 +4,11 @@
  * second way to start them. Once a start from here would have them
  * ({@link HistoryOpening.recipesReady}), it starts Crema again:
  *
- * - **By itself, once**, when a reload costs nothing: no DE1 or scale is
- *   connected, nothing runs, nothing is unsaved and nothing is open.
- * - **Until then** one line says "Recipes are ready", with a Reload that needs
- *   the same, but for the connection and what is merely open.
+ * - **By itself, once**, only while nobody has tapped or typed in this page, so
+ *   there is nothing of theirs to cut off; and no device is connected or on its
+ *   way, nothing runs and nothing is being written.
+ * - **Otherwise** one line says "Recipes are ready", with a Reload that waits
+ *   only for what runs or is being written.
  * - **Never in a loop.** A note in `sessionStorage` survives the reload and
  *   stops a second one, until recipes have started. Where it can't be kept,
  *   only the button reloads.
@@ -21,6 +22,11 @@ import { LEGACY_KEY } from '#lib/history/migrate.js';
 import { recipesOffLine, type HistoryOpening } from '#lib/history/opening.svelte.js';
 import { readStoreMarker } from '#lib/history/store-marker.js';
 import { readStored } from '#lib/utils/storage.js';
+import { recipeChangesHeld } from '#lib/history-db/recipe-capture.js';
+import { getHistoryStore } from '#lib/history/store.svelte.js';
+import { hasUnsavedEdits } from '#lib/beans/unsaved-guard.js';
+import { getMachineBusy, restoringInThisTab } from '#lib/restore/tab-safety.js';
+import type { CremaApp } from './app.svelte.js';
 import type { BootAdmission } from './boot-admission.js';
 
 export const RECIPES_RELOAD_KEY = 'crema.recipesReload.v1';
@@ -32,10 +38,10 @@ export const SETUP_WAIT_MS = 10_000;
 export interface ReturnHolds {
 	/** Something runs or isn't saved: no reload at all. */
 	readonly busy: boolean;
-	/** A DE1 or a scale is connected, or connecting. */
+	/** A device is connected, or on its way. */
 	readonly linked: boolean;
-	/** Something is open that a person may be using: no reload by itself. */
-	readonly open: boolean;
+	/** Someone has used this page: no reload by itself. */
+	readonly used: boolean;
 }
 
 export interface ReturnDeps {
@@ -72,8 +78,8 @@ export class RecipesReturn {
 			this.#settled = true;
 			return;
 		}
-		const { busy, linked, open } = this.#d.holds();
-		if (!busy && !linked && !open && this.reloadOnce()) return;
+		const { busy, linked, used } = this.#d.holds();
+		if (!busy && !linked && !used && this.reloadOnce()) return;
 		this.#offered = true;
 	}
 
@@ -138,16 +144,19 @@ export function firstVisit(data: { coreError: string | null; elsewhere: boolean;
 	return readStoreMarker().kind === 'none' && readStored(LEGACY_KEY).kind === 'absent';
 }
 
-/** The screens without an editor or a longer task of their own. */
-const QUIET_ROUTES = new Set(['/', '/history', '/profiles', '/beans', '/scale']);
+/** Whether anyone has tapped or typed in this page. Where a browser can't say, yes. */
+export function pageUsed(nav: Pick<Navigator, 'userActivation'> = navigator): boolean {
+	return (nav.userActivation as UserActivation | undefined)?.hasBeenActive ?? true;
+}
 
-/** Whether a person may be in the middle of something on `route`: a dialog, a field, a notice, an editor or Settings. */
-export function somethingOpen(route: string | null, notices: number, doc: Document = document): boolean {
-	if (!route || !QUIET_ROUTES.has(route) || notices > 0) return true;
-	// A closed sheet stays in the page, inert.
-	const dialogs = [...doc.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')];
-	if (dialogs.some((d) => !d.closest('[inert]'))) return true;
-	return !!doc.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
+/** What `app` and the stores hold a reload for. `idle`: the update gate would let a reload go (`canReloadNow`). */
+export function returnHolds(app: Pick<CremaApp, 'firmware' | 'anyDeviceWanted'> | null, idle: boolean): ReturnHolds {
+	return {
+		busy: !idle || (app?.firmware.running ?? false) || (app?.firmware.holdsLink ?? false) || getMachineBusy().busy || restoringInThisTab() ||
+			getHistoryStore().writing || recipeChangesHeld() || hasUnsavedEdits(),
+		linked: app?.anyDeviceWanted ?? false,
+		used: pageUsed()
+	};
 }
 
 /** Whether this page started without recipes that it could have. */

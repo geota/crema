@@ -4,8 +4,8 @@
 
 use de1_domain::CupChanges;
 use de1_relay_app::{
-    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, Wire,
-    decode_command, encode_command, refusal,
+    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet,
+    Wire, decode_command, encode_command, refusal,
 };
 
 fn ok(method: &str, args: &str) -> C {
@@ -231,6 +231,14 @@ fn quick_save() {
         }
     );
     assert_eq!(
+        ok("quickSave", "recipe:V60 20 g"),
+        C::QuickSave {
+            copy_name: s("V60 20 g"),
+            as_new: false,
+            to_profile: false,
+        }
+    );
+    assert_eq!(
         ok("quickSave", "new:Blooming 2"),
         C::QuickSave {
             copy_name: s("Blooming 2"),
@@ -240,7 +248,7 @@ fn quick_save() {
     );
     assert_eq!(
         refused("quickSave", "x"),
-        "quickSave takes nothing, profile, copy:<name> or new:<name>"
+        "quickSave takes nothing, profile, copy:<name>, recipe:<name> or new:<name>"
     );
     assert_eq!(refused("quickSave", "new: "), "a copy needs a name");
     assert_eq!(
@@ -594,4 +602,37 @@ fn a_recipe_tap_with_anything_missing_is_refused() {
         refused("endRecipe", &format!("run:r,{},1", "x".repeat(129))),
         "malformed id"
     );
+}
+
+#[test]
+fn a_brew_dose_travels_in_tenths_with_what_the_water_does() {
+    let dose = |tenths_g, keep_water| {
+        Some(BrewDoseSet {
+            tenths_g,
+            keep_water,
+        })
+    };
+    for (word, set) in [
+        ("205", dose(205, None)),
+        ("200keep", dose(200, Some(true))),
+        ("200scale", dose(200, Some(false))),
+        ("reset", None),
+    ] {
+        let cmd = C::SetBrewDose {
+            tap: tap("run:r", "s_a", 42),
+            set,
+        };
+        let args = format!("run:r,s_a,{word},42");
+        assert_eq!(ok("setBrewDose", &args), cmd);
+        assert_eq!(encode_command(&cmd), w("setBrewDose", &args));
+    }
+    for bad in [
+        "", "keep", "20.5", "-1", "+1", "65536", "200Keep", "keep200",
+    ] {
+        assert_eq!(
+            refused("setBrewDose", &format!("run:r,s_a,{bad},42")),
+            "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>",
+            "{bad:?}"
+        );
+    }
 }

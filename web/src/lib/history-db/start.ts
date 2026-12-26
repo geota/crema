@@ -13,7 +13,7 @@ import type { ChannelLike } from './ports.js';
 import { HistoryDbClient, type PageEvents, type WorkerLike } from './client.js';
 import { HISTORY_JOURNAL } from './journal.js';
 import { INDEX_FILE } from './names.js';
-import { chooseStage, type StageChoice } from './stage.js';
+import { NO_FLIP, chooseStage, type StageChoice } from './stage.js';
 import { dbFileName, generationOf, writeMarker } from './marker.js';
 import { findHistory, isNewer, opfsRecords } from './authority.js';
 import { serviceWorkerWindowCount } from '#lib/pwa/window-count.js';
@@ -157,14 +157,16 @@ function choose(allowFlip: boolean): Promise<StageChoice> {
 /**
  * Look for the history again, where the boot couldn't tell which file it is
  * (#1343). It never makes one, as this page's shots wait for the one there is:
- * with none found the answer stays, and the next start decides.
+ * with none there, for certain, the answer is {@link NO_FLIP} and this page's
+ * store stays as it is; the next start makes it.
  */
 export async function searchHistoryAgain(): Promise<HistoryBoot | null> {
 	const booted = await bootHistoryDb();
 	if (!booted?.choice.unavailable || stopped) return booted;
 	const choice = await choose(false);
 	// Stopped meanwhile: a factory reset removes what this found.
-	if (stopped || choice.unavailable || choice.stage !== 2) return booted;
+	if (stopped || choice.unavailable) return booted;
+	if (choice.stage !== 2) return choice.reason === NO_FLIP ? { client: null, choice } : booted;
 	client = clientFor(choice);
 	client.start();
 	booting = Promise.resolve({ client, choice });

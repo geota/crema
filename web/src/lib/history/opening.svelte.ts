@@ -29,6 +29,7 @@ import { toast } from '#lib/components/shared/toast.svelte.js';
 import { loadCore } from '#lib/core/index.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import { recipeCapturePending, recipeInbox, watchRecipeChanges } from '#lib/history-db/recipe-capture.js';
+import { NO_FLIP } from '#lib/history-db/stage.js';
 import { bootHistoryDb, searchHistoryAgain, stage2Of, type HistoryBoot } from '#lib/history-db/start.js';
 import { appBoot } from '#lib/state/app-boot.svelte.js';
 import { HistoryBags, waitingDebits } from './history-bags.js';
@@ -148,14 +149,14 @@ export class HistoryOpening {
 			const boot = await this.#d.boot(again);
 			if (boot?.choice.stage !== 2) {
 				this.#phase = !boot || boot.choice.reason.startsWith('noPrivateFiles') ? 'cantRun' : 'notMoved';
-				const rows = this.#d.rows(null);
-				if (boot && MOVES_NEXT.has(boot.choice.reason)) {
-					this.#next ??= rows.then(async (health) => {
-						const moves = health === 'ok' && (await this.#d.serviceWorker());
-						this.#nextMoves = moves;
-						return moves;
-					}).catch(() => false);
+				if (again && boot?.choice.reason === NO_FLIP) {
+					// There never was one. This page's store waits for a file, so it
+					// opens nothing: the next start is a first one.
+					this.#movesNext(Promise.resolve('ok'));
+					return false;
 				}
+				const rows = this.#d.rows(null);
+				if (boot && MOVES_NEXT.has(boot.choice.reason)) this.#movesNext(rows);
 				// The app doesn't wait for the older store.
 				if (again) await rows;
 				return false;
@@ -175,6 +176,15 @@ export class HistoryOpening {
 		} finally {
 			await this.#watchChange();
 		}
+	}
+
+	/** The next start moves on, once `rows` are in and the service worker runs. */
+	#movesNext(rows: Promise<HistoryHealth>): void {
+		this.#next ??= rows.then(async (health) => {
+			const moves = health === 'ok' && (await this.#d.serviceWorker());
+			this.#nextMoves = moves;
+			return moves;
+		}).catch(() => false);
 	}
 
 	#stands(health: HistoryHealth, client: Client | null): void {

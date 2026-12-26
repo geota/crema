@@ -93,17 +93,20 @@ function validPayload(item: RecipeJournalItem): boolean {
 function readWhole(name: string): Promise<string | null> {
 	return readInTime(async () => {
 		const root = await navigator.storage.getDirectory();
-		try { return await (await (await root.getFileHandle(name)).getFile()).text(); }
-		catch (e) {
+		const handle = await root.getFileHandle(name).catch((e: unknown) => {
 			if ((e as DOMException)?.name === 'NotFoundError') return null;
 			throw e;
-		}
+		});
+		return handle && (await handle.getFile()).text();
 	});
 }
 
+/** The private files, in time. Only this lookup has a limit: a change that starts is waited for. */
+const openRoot = (): Promise<FileSystemDirectoryHandle> => readInTime(() => navigator.storage.getDirectory());
+
 /** The OPFS writable stream replaces the old file only on successful close. */
 async function writeWhole(name: string, text: string): Promise<void> {
-	const root = await navigator.storage.getDirectory();
+	const root = await openRoot();
 	const writer = await (await root.getFileHandle(name, { create: true })).createWritable();
 	try {
 		await writer.write(text);
@@ -139,7 +142,8 @@ export function resumeRecipeWritesForTest(): void { writesStopped = false; }
 export const recipeJournal = {
 	read: readRecipeJournal,
 	async remove(): Promise<void> {
-		try { await (await navigator.storage.getDirectory()).removeEntry(RECIPE_JOURNAL_NAME); }
+		const root = await openRoot();
+		try { await root.removeEntry(RECIPE_JOURNAL_NAME); }
 		catch (e) { if ((e as DOMException)?.name !== 'NotFoundError') throw e; }
 	}
 };

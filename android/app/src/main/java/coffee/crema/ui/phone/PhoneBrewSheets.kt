@@ -150,7 +150,7 @@ fun PhoneQuickSheet(
     // custom profile in place or, for a built-in, to a named copy.
     val quickSave = ui.quickSavePlan()
     var savePrompt by remember { mutableStateOf<QuickSavePrompt?>(null) }
-    val onSave = { if (quickSave.needsName) savePrompt = QuickSavePrompt.Copy else vm.quickSave() }
+    val onSave = { if (quickSave.needsName) savePrompt = savePromptOf(quickSave) else vm.quickSave() }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -547,7 +547,8 @@ fun PhoneQuickSheet(
         QuickSaveNameDialog(
             title = prompt.title,
             seed = quickSave.copyNameSeed,
-            onSave = { name -> savePrompt = null; vm.quickSave(name, prompt == QuickSavePrompt.AsNew) },
+            label = prompt.fieldLabel,
+            onSave = { name -> savePrompt = null; vm.quickSave(name, prompt) },
             onDismiss = { savePrompt = null },
         )
     }

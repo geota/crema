@@ -2787,6 +2787,13 @@ export class CremaApp {
 		if (kind === 'dose-scale') this.#patchDoseScale({ remembered: true });
 	}
 
+	/** A device is connected, being paired or on its way back, at launch too: a reload would drop it. */
+	get anyDeviceWanted(): boolean {
+		const s = this.state.current;
+		const links = [s.de1State, s.scaleState, s.doseScale.state, s.grinder.state, s.thermometer.state];
+		return this.scalePairing !== null || links.some(linkWanted) || DEVICE_KINDS.some((kind) => this.#launch.isPending(kind));
+	}
+
 	/**
 	 * Reconnect the DE1 / scale the user last connected, where the browser
 	 * exposes `navigator.bluetooth.getDevices()` (see `#lib/ble/launch-reconnect.js`).

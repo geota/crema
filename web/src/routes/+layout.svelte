@@ -26,8 +26,7 @@
 	import RefusedStoresStrip from '#lib/shell/RefusedStoresStrip.svelte';
 	import HistoryStorageStrip from '#lib/shell/HistoryStorageStrip.svelte';
 	import RecipesReadyStrip from '#lib/shell/RecipesReadyStrip.svelte';
-	import { getMachineBusy, restoringInThisTab } from '#lib/restore/tab-safety.js';
-	import { hasUnsavedEdits } from '#lib/beans/unsaved-guard.js';
+	import { getMachineBusy } from '#lib/restore/tab-safety.js';
 	import { getHistoryStore } from '#lib/history/index.js';
 	import { FLASH_HANDOVER, FLASH_RUNNING } from '#lib/firmware/firmware-update.svelte.js';
 	import { commitFrozenShots } from '#lib/history/shot-persistence.js';
@@ -42,13 +41,13 @@
 	import CalibrateSteamSheet from '#lib/components/steam/CalibrateSteamSheet.svelte';
 	import ProbeFirstSheet from '#lib/components/steam/ProbeFirstSheet.svelte';
 	import ScaleButtonPill from '#lib/components/scale/ScaleButtonPill.svelte';
-	import { dismissToast, getToasts, toast } from '#lib/components/shared/toast.svelte.js';
+	import { dismissToast, toast } from '#lib/components/shared/toast.svelte.js';
 	import ConfirmDialog from '#lib/components/shared/ConfirmDialog.svelte';
 	import { describeError } from '#lib/utils/error.js';
 	import { installStorageNotices } from '#lib/shell/storage-notices.js';
 	import { installVisualizerNotices } from '#lib/shell/visualizer-notices.js';
 	import { startHistoryDb } from '#lib/history-db/start.js';
-	import { recipeChangesHeld, recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
+	import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 	import { useStage2Seam } from '#lib/history-source/stage2.js';
 	import {
 		resetReportMessage,
@@ -78,11 +77,11 @@
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
-	import { canReloadNow, reloadDeferredLine, reloadInputsOf, reloadLinkOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
+	import { canReloadNow, reloadDeferredLine, reloadInputsOf, type ReloadInputs } from '#lib/pwa/update-gate.js';
 	import CoreLoadFailed from '#lib/shell/CoreLoadFailed.svelte';
 	import OpenElsewhere from '#lib/shell/OpenElsewhere.svelte';
 	import { OpenElsewhereError } from '#lib/state/boot-admission.js';
-	import { firstVisit, recipesMissing, RecipesReturn, setUp, somethingOpen } from '#lib/state/recipes-return.svelte.js';
+	import { firstVisit, recipesMissing, RecipesReturn, returnHolds, setUp } from '#lib/state/recipes-return.svelte.js';
 	import type { LayoutProps } from './$types';
 
 	let { children, data }: LayoutProps = $props();
@@ -159,15 +158,7 @@
 	/** Recipes this page started without come back with a reload (#1343). */
 	const recipesReturn = new RecipesReturn({
 		ready: () => recipesMissing() && historyOpening().recipesReady,
-		holds: () => {
-			const snap = app?.state.current;
-			return {
-				busy: !canReloadNow(reloadInputs()) || flashRunning() || getMachineBusy().busy || restoringInThisTab() ||
-					getHistoryStore().hasUnsaved || recipeChangesHeld() || hasUnsavedEdits(),
-				linked: reloadLinkOf(snap?.de1State) !== 'down' || reloadLinkOf(snap?.scaleState) !== 'down',
-				open: somethingOpen(page.route.id, getToasts().length)
-			};
-		},
+		holds: () => returnHolds(app, canReloadNow(reloadInputs())),
 		reload: () => location.reload()
 	});
 	/** A new person's first visit: its setup runs before Crema shows. */
@@ -177,7 +168,7 @@
 		if (!recipesReturn.tap()) toast.info('Crema is busy or has unsaved changes. Reload once that is done.', 6000);
 	}
 
-	// What it asks isn't all reactive (a field in use, a dialog), so it looks again each second.
+	// What it asks isn't all reactive (whether the page was used), so it looks again each second.
 	$effect(() => {
 		if (loadState !== 'ready' || !recipesMissing()) return;
 		const look = setInterval(() => recipesReturn.check(), 1_000);
