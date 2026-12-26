@@ -5542,6 +5542,17 @@ impl CremaBridge {
         self.state().core.scale_link_lost();
     }
 
+    /// The cup scale can be written to again after
+    /// [`scale_link_lost`](Self::scale_link_lost).
+    pub fn scale_link_ready(&self) {
+        self.state().core.scale_link_ready();
+    }
+
+    /// [`scale_link_lost`](Self::scale_link_lost) for the dose scale.
+    pub fn dose_scale_link_lost(&self) {
+        self.state().core.dose_scale_link_lost();
+    }
+
     /// Identify and connect a grinder from its BLE `advertised_name` and
     /// discovered GATT `service_uuids`. Returns its model id, or `undefined`
     /// if nothing matched. A second connect replaces the first. See

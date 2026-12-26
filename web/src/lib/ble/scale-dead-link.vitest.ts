@@ -219,15 +219,21 @@ describe('a tare lost with its scale link (X82)', () => {
 
 	/** The writes to the scale after a tare that didn't land, dropping its
 	 *  link or not. `from` is past every time the shared core has seen. */
-	async function writesAfterTare(drop: boolean, from: number): Promise<string[]> {
+	async function writesAfterTare(drop: boolean, from: number, whileDown = false): Promise<string[]> {
 		const t = await connectedApp();
 		await core.onNotification('ScaleCommand', reply(0x03, 0x0c, 0, 143), from);
 		await core.onNotification('ScaleCommand', reply(0x03, 0x0e, 2, 7), from);
 		t.weigh(from);
 		await settle();
-		await t.app.tareScale();
+		if (!whileDown) await t.app.tareScale();
 		if (drop) t.scale.drop();
 		await settle();
+		if (whileDown) {
+			// Its readings are back before it can be written to.
+			t.weigh(from + 1_000);
+			await settle();
+			await t.app.tareScale();
+		}
 		t.scale.recover();
 		await settle();
 		t.scale.device.write.mockClear();
@@ -247,5 +253,7 @@ describe('a tare lost with its scale link (X82)', () => {
 		expect(fallbacks(await writesAfterTare(false, 1_000_000))).toHaveLength(1);
 		await core.disconnectScale();
 		expect(fallbacks(await writesAfterTare(true, 2_000_000))).toHaveLength(0);
+		await core.disconnectScale();
+		expect(fallbacks(await writesAfterTare(true, 3_000_000, true))).toHaveLength(0);
 	});
 });

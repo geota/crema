@@ -110,6 +110,10 @@ that issue and in #965, #1015 and #1017.
   without its stop at weight. Volume and time still end it (X82).
 - **A scale that drops as its timer is started** can show 0 or an old time for
   that shot. Crema's own shot time is right (X82).
+- **A stop pressed before the drop** can rarely reach a shot started at the
+  machine meanwhile, when Crema can't tell the two apart (X82).
+- **A scale that restarts with coffee already in the cup** during the shot's
+  first tare can end the shot late.
 
 ## Steam
 

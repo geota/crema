@@ -1807,6 +1807,15 @@ impl Scale {
         }
     }
 
+    /// The link dropped, and the same scale is expected back: what it was
+    /// doing then is no longer known (a Bookoo Ultra's automatic phase). What
+    /// it is stays: firmware, mode, the Decent tare counter.
+    pub fn link_lost(&mut self) {
+        if let Inner::Bookoo(state) = &mut self.inner {
+            state.link_lost();
+        }
+    }
+
     /// Continue a Decent Scale's tare counter from `counter`
     /// ([`DecentScale::set_tare_counter`](decent_scale::DecentScale::set_tare_counter)).
     /// No-op for every other scale.

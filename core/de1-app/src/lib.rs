@@ -1010,10 +1010,11 @@ pub struct CremaCore {
     /// This shot's last samples came on a link with no state yet, so the
     /// flow they and any stop owed on them belong to is unknown.
     samples_without_state: bool,
-    /// The stop owed was made on such samples: it may be for a flow begun
-    /// during the outage. One made before the drop, or while the link was
-    /// down, is only for the flow known then.
-    stop_owed_without_state: bool,
+    /// The person pressed Stop since the link came back, before the core knew
+    /// which flow runs: it's for that one, whichever it turns out to be. Any
+    /// other stop is for the flow it was made on
+    /// ([`user_stop`](Self::user_stop)).
+    stop_for_current: bool,
     /// Samples at or over the flow-proof threshold since the last stop write.
     flow_proof: u32,
     /// The flush timeout the core last wrote, the bound on a flush outage.
@@ -1806,7 +1807,7 @@ impl CremaCore {
             outage_check: None,
             last_frame: None,
             samples_without_state: false,
-            stop_owed_without_state: false,
+            stop_for_current: false,
             flow_proof: 0,
             flush_timeout: None,
             reported_stop_targets: None,
@@ -2124,13 +2125,27 @@ impl CremaCore {
 
     /// The cup scale's link dropped and the shell is getting it back without
     /// identifying it again (web). Call it before the next link's readings:
-    /// what was sent on the lost link, or goes out before the scale is heard
-    /// again, gets no fallback tare and no timer restart (X82). A shell that
-    /// clears the slot calls [`disconnect_scale`](Self::disconnect_scale)
-    /// instead, which does the same. The dose scale has no such checks.
+    /// what was sent on the lost link, or goes out before
+    /// [`scale_link_ready`](Self::scale_link_ready), gets no fallback tare and
+    /// no timer restart (X82). A shell that clears the slot calls
+    /// [`disconnect_scale`](Self::disconnect_scale) instead, which does the
+    /// same.
     pub fn scale_link_lost(&mut self) {
         self.retire_scale_checks();
-        self.scale.link_down = self.scale.codec.is_some();
+        self.scale.link_lost();
+    }
+
+    /// The shell can write to the cup scale again after
+    /// [`scale_link_lost`](Self::scale_link_lost). Its readings can come
+    /// earlier, and say nothing about writes.
+    pub fn scale_link_ready(&mut self) {
+        self.scale.link_down = false;
+    }
+
+    /// [`scale_link_lost`](Self::scale_link_lost) for the dose scale, which
+    /// has no fallback tare or timer check.
+    pub fn dose_scale_link_lost(&mut self) {
+        self.dose_scale.link_lost();
     }
 
     /// A command belongs to the link it was sent on (X82): drop what waited
@@ -5019,8 +5034,11 @@ impl CremaCore {
         }
         // A closed or replaced session owes nothing: a stop still queued would
         // land on whatever the machine does next (§3.3).
+        // Except the person's Stop for whatever runs now.
         if matches!(change, SessionChange::Closed | SessionChange::Replaced) {
-            out.commands.push(Command::CancelStop);
+            if !self.carry_current_stop(now) {
+                out.commands.push(Command::CancelStop);
+            }
             self.outage_check = None;
         }
         if change == SessionChange::Kept {
@@ -5029,6 +5047,8 @@ impl CremaCore {
                 self.stop_on_return(info, now, out);
             }
         }
+        // The flow is known, unless a sample's frame must still tell.
+        self.stop_for_current &= self.outage_check.is_some();
         let changed = self.last_state != Some(info);
         self.note_report_for_found_wake(first_on_link, info.state);
         // The shells forget the state when the link drops (their idle-only
@@ -5500,7 +5520,6 @@ impl CremaCore {
 
     /// Decode and process a scale weight notification.
     fn handle_scale_weight(&mut self, data: &[u8], now: Duration, out: &mut CoreOutput) {
-        self.scale.link_down = false;
         let Some(scale) = &mut self.scale.codec else {
             return;
         };

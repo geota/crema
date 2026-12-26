@@ -620,6 +620,8 @@ fn link_back(core: &mut CremaCore, identified_again: bool, t: u64) {
         core.connect_scale("BOOKOO_SC", &[]);
         core.on_notification(Source::ScaleCommand, &serial(143), t);
         core.on_notification(Source::ScaleCommand, &settings(2), t);
+    } else {
+        core.scale_link_ready();
     }
 }
 
@@ -662,13 +664,17 @@ fn a_tare_sent_with_no_link_gets_no_fallback_once_it_is_back() {
     // First flow sends the shot-start tare the scale never settled for.
     let out = core.on_notification(Source::De1State, &[4, 4], 2_000);
     assert_eq!(count(&out, bookoo::TARE), 1);
+    core.scale_link_ready();
     let outs = feed(&mut core, 262.0, 5_000, 9_000);
     assert!(sent_at(&outs, bookoo::TARE_AND_START).is_empty());
 
     let mut core = mini_auto();
     core.on_notification(Source::ScaleWeight, &grams(250.0), 300);
     core.scale_link_lost();
+    // Its readings are back before it can be written to: this tare goes nowhere.
+    core.on_notification(Source::ScaleWeight, &grams(250.0), 4_000);
     let _ = core.tare_scale();
+    core.scale_link_ready();
     let outs = feed(&mut core, 250.0, 5_000, 9_000);
     assert!(sent_at(&outs, bookoo::TARE_AND_START).is_empty());
     let _ = core.tare_scale();
@@ -706,11 +712,45 @@ fn a_timer_start_lost_with_its_link_restarts_nothing_on_the_next() {
         if !lost_before_start {
             core.scale_link_lost();
         }
+        core.scale_link_ready();
         let outs: Vec<_> = feed(&mut core, 1.0, 5_000, 9_000)
             .into_iter()
             .map(|(_, o)| o)
             .collect();
         assert!(outs.iter().all(|o| timer_writes(o).is_empty()));
         assert!(timer_events(&outs).is_empty());
+    }
+}
+
+/// An Ultra heard finishing its automatic brew before the drop may have left
+/// it meanwhile: the next link's tare is the plain one, on either scale.
+#[test]
+fn a_finished_brew_heard_before_the_drop_is_forgotten() {
+    let done = {
+        let mut f = [0u8; 20];
+        f[..2].copy_from_slice(&[0x03, 0x0D]);
+        f[19] = 0x03 ^ 0x0D;
+        f
+    };
+    for lost in [false, true] {
+        let mut core = bookoo_core(403, None);
+        core.on_notification(Source::ScaleCommand, &done, 500);
+        core.connect_dose_scale("BOOKOO_SC_U", &[]);
+        core.on_notification(Source::DoseScaleCommand, &serial(403), 500);
+        core.on_notification(Source::DoseScaleCommand, &done, 500);
+        if lost {
+            core.scale_link_lost();
+            core.scale_link_ready();
+            core.dose_scale_link_lost();
+        }
+        let cup = count(&core.tare_scale(), bookoo::TARE_AND_START);
+        let dose = core
+            .tare_dose_scale()
+            .commands
+            .iter()
+            .filter(|c| matches!(c, Command::WriteDoseScale { data } if data[..] == bookoo::TARE_AND_START))
+            .count();
+        let sent = usize::from(!lost);
+        assert_eq!((cup, dose), (sent, sent), "lost {lost}");
     }
 }
