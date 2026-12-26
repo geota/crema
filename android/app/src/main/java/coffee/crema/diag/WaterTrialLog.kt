@@ -47,16 +47,21 @@ class WaterTrialLog(
     private var drink: Drink? = null
     private var pouring = false
 
-    /** An output of the core, before it applies. */
+    /** An output of the core, before it applies: on the core's lane, so nothing is thrown. */
     fun saw(output: CoreOutput) = synchronized(lock) {
-        finishIfOver()
-        output.events.forEach(::event)
-        output.commands.forEach(::command)
+        quietly { finishIfOver() }
+        output.events.forEach { quietly { event(it) } }
+        output.commands.forEach { quietly { command(it) } }
     }
 
-    /** A write reached its device, or didn't. */
+    /** A write reached its device, or didn't. In the write's path: nothing is thrown. */
     fun wrote(what: String, bytes: ByteArray, ok: Boolean) = synchronized(lock) {
-        note("${if (ok) "written" else "NOT WRITTEN"}  $what ${hex(bytes.map { it.toInt() and 0xff })}")
+        quietly { note("${if (ok) "written" else "NOT WRITTEN"}  $what ${hex(bytes.map { it.toInt() and 0xff })}") }
+    }
+
+    /** What the log can't do is left out of it; the drink goes on. */
+    private inline fun quietly(log: () -> Unit) {
+        runCatching(log).onFailure { e -> runCatching { note("log        failed: ${e.javaClass.simpleName}") } }
     }
 
     /** Every kept drink, the newest last, with the one still going; null for none. */
@@ -125,8 +130,9 @@ class WaterTrialLog(
     }
 
     private fun start() {
-        drink?.let(::keep)
+        val last = drink
         drink = Drink(mono(), wall())
+        last?.let { quietly { keep(it) } }
     }
 
     private fun note(line: String) {
@@ -137,8 +143,8 @@ class WaterTrialLog(
     private fun finishIfOver() {
         val d = drink ?: return
         if (mono() < d.until) return
-        keep(d)
         drink = null
+        keep(d)
     }
 
     private fun keep(d: Drink) {
@@ -158,7 +164,7 @@ class WaterTrialLog(
     private fun file(d: Drink) = File(dir, "drink-${d.wallAt}.txt")
 
     private fun text(d: Drink): String =
-        "== Shot at ${STAMP.format(Instant.ofEpochMilli(d.wallAt).atZone(ZoneId.systemDefault()))} ==\n${about()}\n${d.lines}"
+        "== Shot at ${STAMP.format(Instant.ofEpochMilli(d.wallAt).atZone(ZoneId.systemDefault()))} ==\n${runCatching(about).getOrDefault("(no details)")}\n${d.lines}"
 
     /** The kept drinks, oldest first. */
     private fun files(): List<File> = dir.listFiles { f -> f.name.startsWith("drink-") }.orEmpty().sortedBy { it.name }

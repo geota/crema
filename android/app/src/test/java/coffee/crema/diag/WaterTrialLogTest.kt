@@ -2,6 +2,7 @@ package coffee.crema.diag
 
 import coffee.crema.core.Command
 import coffee.crema.core.CommandWriteCharacteristicInner
+import coffee.crema.core.CommandWriteScaleInner
 import coffee.crema.core.CoreOutput
 import coffee.crema.core.Event
 import coffee.crema.core.EventMachineStateChangedInner
@@ -10,6 +11,9 @@ import coffee.crema.core.EventShotStopTimedInner
 import coffee.crema.core.MachineState
 import coffee.crema.core.SubState
 import coffee.crema.core.WriteTarget
+import coffee.crema.ui.CoreLane
+import coffee.crema.ui.coreJson
+import coffee.crema.ui.testLinks
 import java.io.File
 import kotlin.io.path.createTempDirectory
 import kotlin.test.AfterTest
@@ -20,8 +24,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
 
 /** The nightly's log of the hot water after a shot (#864): whole drinks, and nothing between them. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class WaterTrialLogTest {
     private val root = createTempDirectory("water-trial").toFile()
     private val dir = File(root, WaterTrialLog.DIR)
@@ -117,6 +126,46 @@ class WaterTrialLogTest {
             listOf("written  Scale 01", "NOT WRITTEN  De1RequestedState 06", "NOT WRITTEN  Scale 02"),
             text.lines().filter { "ritten" in it || "WRITTEN" in it }.map { it.trim().removePrefix("0.000  ") },
         )
+    }
+
+    /** The log sits on the core's lane and in the path of every write. */
+    @Test
+    fun `a log that fails anywhere never holds up an output or a write`() = runTest {
+        val broken = WaterTrialLog(
+            dir, about = { error("about") }, follows = { error("follows") }, inBackground = { error("background") }, mono = { now }, wall = { now },
+        )
+        val written = mutableListOf<Byte>()
+        val states = mutableListOf<MachineState>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = {},
+            writeDe1 = { target, bytes, _, _, _, _ -> broken.logged(target.string, bytes) { written.add(bytes[0]) } },
+            writeScale = { bytes -> broken.logged("Scale", bytes) { written.add(bytes[0]) } },
+            profileWriteFailed = { """{"events":[],"commands":[]}""" },
+            currentLinks = { testLinks() },
+            dispatcher = StandardTestDispatcher(testScheduler),
+            outputSeen = broken::saw,
+        )
+        lane.on<Event.MachineStateChanged> { states += it.content.state }
+        fun output(state: MachineState, vararg commands: Command) = CoreOutput(
+            listOf(Event.WaterFollowChanged, Event.MachineStateChanged(EventMachineStateChangedInner(state, SubState.Ready)), Event.WaterFollowChanged),
+            commands.toList(),
+        )
+        val water = Command.WriteCharacteristic(CommandWriteCharacteristicInner(WriteTarget.De1RequestedState, listOf(6u)))
+        val tare = Command.WriteScale(CommandWriteScaleInner(listOf(3u)))
+        lane.applyOutput(output(MachineState.Espresso, tare), lane.currentLinks())
+        lane.applyOutput(output(MachineState.Idle, water), lane.currentLinks())
+        // Its end, and a new shot over one still going.
+        later(91)
+        lane.applyOutput(output(MachineState.Espresso), lane.currentLinks())
+        lane.applyOutput(output(MachineState.Idle), lane.currentLinks())
+        lane.applyOutput(output(MachineState.Espresso), lane.currentLinks())
+        advanceUntilIdle()
+        assertEquals(listOf(MachineState.Espresso, MachineState.Idle, MachineState.Espresso, MachineState.Idle, MachineState.Espresso), states)
+        assertEquals(listOf<Byte>(3, 6), written.sorted())
+        val text = assertNotNull(broken.export())
+        assertTrue("(no details)" in text && "log        failed" in text, text)
     }
 
     @Test
