@@ -159,10 +159,10 @@ internal class GuidedBrewController(
      */
     fun recipeDocJson(id: String): String? = recipes.docJson(id)
 
-    /** Store recipe [doc] whole (Brew's Save, #1390); false when it wasn't. */
     /** Store [doc] as the person's own recipe called [name]; its id, or null. */
     fun saveRecipeCopy(doc: String, name: String): String? = docEdits.saveCopy(doc, name)?.also { syncLibrary() }
 
+    /** Store recipe [doc] whole (Brew's Save, #1390); false when it wasn't. */
     fun putRecipeDoc(doc: String): Boolean = recipes.putDoc(doc).also { if (it) syncLibrary() }
 
     /** A recipe changed here: what Save would write may have too. */
