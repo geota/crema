@@ -58,6 +58,11 @@ that issue and in #965, #1015 and #1017.
 - **Web, the first visit on a slow connection** (about 5 Mbps or less): Crema
   starts without recipes after 10 seconds. They come with a reload once the app is
   stored for offline use (#1343).
+- **Web, storage that doesn't answer on the very first visit:** once it does,
+  Crema can need one tap on Reload before recipes work (#1343).
+- **Web, tapping Reload on "Recipes are ready" while an import, export or upload
+  runs** cuts it off. Crema doesn't reload by itself once someone has used the
+  page (#1343).
 - **A weight of exactly 0.0 g** before the first drops shows as "—" in the chart
   readout, and the weight line starts at the first other sample. Yield and every
   stored number are unchanged (#1293).
