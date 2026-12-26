@@ -5,7 +5,6 @@
  * file: the local recipe session is one per module load.
  */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 vi.mock('#lib/shell/phone.svelte.js', () => ({ phoneLayout: { current: false } }));
 const { bootHistoryDb, promptDialog } = vi.hoisted(() => ({ bootHistoryDb: vi.fn(), promptDialog: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({

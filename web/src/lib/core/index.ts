@@ -422,12 +422,6 @@ export interface CremaCore {
 	 */
 	onCoreStopped?(listener: (reason: string) => void): void;
 	/**
-	 * Arm a guided brew session for a JSON-encoded `BrewRecipe`
-	 * (issue #10). `startOnPour` starts the clock at the first
-	 * sustained pour instead of a Start tap.
-	 */
-	brewSessionArm(recipeJson: string, startOnPour: boolean): Promise<CoreOutput>;
-	/**
 	 * The pick gate (recipes-unified §3.4): a `PickRequest` JSON in, a
 	 * `PickVerdict` JSON out, from the core's own lock and run. Synchronous:
 	 * it reads, never writes. Optional so test fakes needn't carry it.
@@ -440,18 +434,6 @@ export interface CremaCore {
 	 * units? }` JSON in, a `RecipeRunView` JSON out. Synchronous: it only reads.
 	 */
 	recipeReadyView?(requestJson: string): string;
-	/** Start an armed guided session's clock (the Start tap). */
-	brewSessionBegin(nowMs: number): Promise<CoreOutput>;
-	/** Freeze a running guided session's clock. */
-	brewSessionPause(nowMs: number): Promise<CoreOutput>;
-	/** Resume a paused guided session. */
-	brewSessionResume(nowMs: number): Promise<CoreOutput>;
-	/** Advance the guided session to the next recipe step. */
-	brewSessionSkip(nowMs: number): Promise<CoreOutput>;
-	/** End the guided session; the output carries `BrewSessionCompleted`. */
-	brewSessionFinish(nowMs: number): Promise<CoreOutput>;
-	/** Drop the guided session without a summary. */
-	brewSessionCancel(): Promise<CoreOutput>;
 	/**
 	 * Discard all session state — e.g. on disconnect. The output carries a
 	 * scale-timer stop when the DE1 went away mid-shot (Decenza 29878266);
@@ -1606,27 +1588,6 @@ async function createCore(): Promise<CremaCore> {
 		},
 		recipeReadyView(requestJson) {
 			return bridge.recipe_ready_view_json(requestJson);
-		},
-		async brewSessionArm(recipeJson, startOnPour) {
-			return parseOutput(bridge.brew_session_arm(recipeJson, startOnPour));
-		},
-		async brewSessionBegin(nowMs) {
-			return parseOutput(bridge.brew_session_begin(nowMs));
-		},
-		async brewSessionPause(nowMs) {
-			return parseOutput(bridge.brew_session_pause(nowMs));
-		},
-		async brewSessionResume(nowMs) {
-			return parseOutput(bridge.brew_session_resume(nowMs));
-		},
-		async brewSessionSkip(nowMs) {
-			return parseOutput(bridge.brew_session_skip(nowMs));
-		},
-		async brewSessionFinish(nowMs) {
-			return parseOutput(bridge.brew_session_finish(nowMs));
-		},
-		async brewSessionCancel() {
-			return parseOutput(bridge.brew_session_cancel());
 		},
 		async reset() {
 			return parseOutput(bridge.reset());

@@ -30,7 +30,7 @@ import { loadCore } from '#lib/core/index.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import { recipeCapturePending, recipeInbox, watchRecipeChanges } from '#lib/history-db/recipe-capture.js';
 import { bootHistoryDb, searchHistoryAgain, stage2Of, type HistoryBoot } from '#lib/history-db/start.js';
-import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+import { appBoot } from '#lib/state/app-boot.svelte.js';
 import { HistoryBags, waitingDebits } from './history-bags.js';
 import { RecipeCaptureCoordinator } from './recipe-capture.js';
 import { getHistoryStore, type HistoryHealth, type HistoryStore, type Stage2 } from './store.svelte.js';
@@ -290,14 +290,11 @@ let opening: HistoryOpening | null = null;
 export function historyOpening(): HistoryOpening {
 	if (!opening) {
 		opening = new HistoryOpening();
-		// With the switch off the store opens by itself, as before.
-		if (RECIPE_BOOT_ENABLED) {
-			const store: HistoryStore = getHistoryStore();
-			store.prepare = (client) => historyOpening().prepare(client as HistoryDbClient);
-			store.reopen = () => historyOpening().try();
-			store.onClosed = () => historyOpening().closed();
-			store.onRecovered = (health) => historyOpening().recovered(health);
-		}
+		const store: HistoryStore = getHistoryStore();
+		store.prepare = (client) => historyOpening().prepare(client as HistoryDbClient);
+		store.reopen = () => historyOpening().try();
+		store.onClosed = () => historyOpening().closed();
+		store.onRecovered = (health) => historyOpening().recovered(health);
 	}
 	return opening;
 }
@@ -308,9 +305,9 @@ export function setHistoryOpeningForTest(o: HistoryOpening | null): void {
 	opening = o;
 }
 
-/** Why a recipe can't run in this page: it started without them. Null where one can, or the build's switch is off. */
+/** Why a recipe can't run in this page: it started without them. Null where one can. */
 export function recipesOffLine(o: Pick<HistoryOpening, 'phase' | 'recipesReady'> = historyOpening()): string | null {
-	if (appBoot.kind !== 'facade' || appBoot.held) return null;
+	if (appBoot.kind !== 'facade') return null;
 	if (o.recipesReady) return 'Recipes are ready. Reload Crema to use them.';
 	switch (o.phase) {
 		case 'notMoved':

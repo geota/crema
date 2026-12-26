@@ -9,7 +9,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),

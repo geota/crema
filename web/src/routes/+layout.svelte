@@ -18,7 +18,7 @@
 	import { onMount, onDestroy, untrack } from 'svelte';
 	import '../app.css';
 	import { type CremaApp } from '#lib/state/index.js';
-	import { bootedRecipeApp, bootedRecipeView, createBootedApp, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
+	import { bootedRecipeApp, bootedRecipeView, createBootedApp } from '#lib/state/app-boot.svelte.js';
 	import { historyOpening } from '#lib/history/opening.svelte.js';
 	import { CremaSidebar } from '#lib/components/index.js';
 	import DebugPanel from '#lib/shell/DebugPanel.svelte';
@@ -75,7 +75,6 @@
 	import { setBagPromptMachine } from '#lib/bean/bag-empty-prompt.js';
 	import FirmwareUpdateHost from '#lib/components/settings/FirmwareUpdateHost.svelte';
 	import { retryPendingDecentUploads } from '#lib/decent/upload.js';
-	import { getGuidedBrewStore } from '#lib/brew/session.svelte.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { getMqttRuntime } from '#lib/mqtt/runtime.svelte.js';
 	import { installServiceWorker, type Handle as ServiceWorkerHandle } from '#lib/pwa/register.js';
@@ -137,17 +136,15 @@
 	let serviceWorker: ServiceWorkerHandle | null = null;
 
 	/**
-	 * What a reload would interrupt right now — a pulling shot, a guided brew
-	 * mid-session, a firmware transfer, or a DE1 that is doing anything but
+	 * What a reload would interrupt right now — a pulling shot, a recipe
+	 * mid-run, a firmware transfer, or a DE1 that is doing anything but
 	 * sitting idle. Read inside an `$effect` so every change re-evaluates a
 	 * parked update offer.
 	 */
 	function reloadInputs(): ReloadInputs {
-		// A recipe run on the core holds a reload as a live guided brew does.
-		const recipeHolds = bootedRecipeView()?.holds;
 		return reloadInputsOf(
 			app?.state.current ?? null,
-			recipeHolds?.reloadWaits ? 'running' : getGuidedBrewStore().phase,
+			bootedRecipeView()?.holds.reloadWaits ?? false,
 			app?.firmware.running ?? false,
 			recipeUnsaved()
 		);
@@ -315,7 +312,7 @@
 			// backoff or the 60 s lurk (timers Chrome throttles in a hidden tab)
 			// tries again now. Debounced per device; a no-op when connected.
 			app?.kickReconnect('foreground');
-			if (RECIPE_BOOT_ENABLED) historyOpening().resume();
+			historyOpening().resume();
 		};
 		// Restored from the back/forward cache: no visibilitychange fires.
 		onPageShow = (e) => {
@@ -354,8 +351,7 @@
 			displayClock.configure(null, null, false);
 			return;
 		}
-		// The old facade's guided brew, or the core's recipe run (`RunHolds.screen`).
-		const runHoldsScreen = getGuidedBrewStore().wantsWakeLock || (bootedRecipeView()?.holds.screen ?? false);
+		const runHoldsScreen = bootedRecipeView()?.holds.screen ?? false;
 		const prefs = getSettingsStore().current;
 		const snap = a.state.current;
 		displayClock.configure({
@@ -378,12 +374,11 @@
 	});
 
 	/** What keeps the idle saver away: the core's `saver_busy`, with a recipe
-	 *  run's `RunHolds.saver` (hand-only runs included) or a live guided brew. */
+	 *  run's `RunHolds.saver` (hand-only runs included). */
 	function saverIsBusy(a: CremaApp): boolean {
 		return saverBusy(saverBusyInput(
 			a.state.current,
 			bootedRecipeView()?.holds.saver ?? false,
-			getGuidedBrewStore().phase,
 			flashRunning()
 		));
 	}
@@ -488,7 +483,7 @@
 		// The app's own teardown: on the recipe boot its owner goes once its
 		// queued input has finished (#1063 review 2.4).
 		stopMqtt?.();
-		if (RECIPE_BOOT_ENABLED) historyOpening().stop();
+		historyOpening().stop();
 		app?.dispose();
 		void runtime?.dispose();
 	});

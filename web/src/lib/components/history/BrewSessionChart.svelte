@@ -15,19 +15,10 @@
 
 	let {
 		series,
-		height = 300,
-		extentMs = 0,
-		legend = true
+		height = 300
 	}: {
 		series: BrewSeries;
 		height?: number;
-		/** Draw the in-chart "planned / poured" legend when targets are
-		 *  present. Off when the host labels the dashed line itself. */
-		legend?: boolean;
-		/** Live use (the running session): the session clock, so the time
-		 *  axis and the current stage band grow with it even between
-		 *  samples — or with no scale at all. 0 = size to the samples. */
-		extentMs?: number;
 	} = $props();
 
 	// Fixed virtual width; the SVG scales to its container.
@@ -35,19 +26,14 @@
 	const PAD_L = 34;
 	const PAD_R = 10;
 	const PAD_T = 8;
-	/** Top padding with the legend on: a strip above the plot, so the
-	 *  legend never sits on the data (the flow line tops out at the plot's
-	 *  upper edge, and early in a live brew so does the weight curve). */
-	const PAD_T_LEGEND = 24;
 	const PAD_B = 22;
 
 	const maxTimeMs = $derived.by(() => {
 		const s = series.samples;
 		const lastSample = s.length ? s[s.length - 1].elapsedMs : 0;
-		if (s.length === 0 && extentMs <= 0) return 1000;
+		if (s.length === 0) return 1000;
 		// Round up to a 30 s grid so the axis ends on a clean tick.
-		const last = Math.max(lastSample, extentMs);
-		return Math.max(30_000, Math.ceil(last / 30_000) * 30_000);
+		return Math.max(30_000, Math.ceil(lastSample / 30_000) * 30_000);
 	});
 
 	/** The largest snapshotted target — 0 for manual logs / old records. */
@@ -72,18 +58,14 @@
 		return Math.max(4, Math.ceil(m));
 	});
 
-	/** The in-chart legend shows only when a mark carries a target. */
-	const showLegend = $derived(legend && plannedMax > 0);
-	const padT = $derived(showLegend ? PAD_T_LEGEND : PAD_T);
-
 	const plotW = W - PAD_L - PAD_R;
-	const plotH = $derived(height - padT - PAD_B);
+	const plotH = $derived(height - PAD_T - PAD_B);
 
 	const xAt = (tMs: number): number => PAD_L + (tMs / maxTimeMs) * plotW;
 	const yAtW = (g: number): number =>
-		padT + (1 - Math.min(1, Math.max(0, g / maxWeight))) * plotH;
+		PAD_T + (1 - Math.min(1, Math.max(0, g / maxWeight))) * plotH;
 	const yAtF = (f: number): number =>
-		padT + (1 - Math.min(1, Math.max(0, f / maxFlow))) * plotH;
+		PAD_T + (1 - Math.min(1, Math.max(0, f / maxFlow))) * plotH;
 
 	function pathFor(pick: (s: BrewSeries['samples'][number]) => number | null): string {
 		const segs: string[] = [];
@@ -104,12 +86,12 @@
 	const flowPath = $derived(pathFor((s) => (s.flowGS == null ? null : yAtF(s.flowGS))));
 
 	/** Alternating stage bands from the recorded boundaries. */
-	/** Where the series ends: the live clock, else the last sample. */
+	/** Where the series ends: its last sample. */
 	const endT = $derived.by(() => {
 		const lastSample = series.samples.length
 			? series.samples[series.samples.length - 1].elapsedMs
 			: 0;
-		return extentMs > 0 ? Math.max(lastSample, extentMs) : series.samples.length ? lastSample : maxTimeMs;
+		return series.samples.length ? lastSample : maxTimeMs;
 	});
 
 	const bands = $derived.by(() => {
@@ -161,13 +143,13 @@
 			<rect
 				class="bsc-band"
 				x={xAt(b.from)}
-				y={padT}
+				y={PAD_T}
 				width={Math.max(0, xAt(b.to) - xAt(b.from))}
 				height={plotH}
 			/>
 		{/if}
 		{#if b.from > 0}
-			<line class="bsc-bound" x1={xAt(b.from)} y1={padT} x2={xAt(b.from)} y2={padT + plotH} />
+			<line class="bsc-bound" x1={xAt(b.from)} y1={PAD_T} x2={xAt(b.from)} y2={PAD_T + plotH} />
 		{/if}
 	{/each}
 
@@ -196,19 +178,6 @@
 	{/if}
 	<path class="bsc-weight" d={weightPath} fill="none" />
 
-	{#if plannedPath && showLegend}
-		<!-- Legend: planned (dashed) vs poured (solid), in its own strip
-		     above the plot so it never covers the curves. -->
-		<g class="bsc-legend" aria-hidden="true">
-			<line class="bsc-planned" x1={PAD_L + 2} y1={11} x2={PAD_L + 20} y2={11} />
-			<text class="bsc-legend-text" x={PAD_L + 25} y={14}>planned</text>
-			{#if series.samples.length > 0}
-				<!-- A scale-less live session has no poured curve to label. -->
-				<line class="bsc-weight" x1={PAD_L + 74} y1={11} x2={PAD_L + 92} y2={11} />
-				<text class="bsc-legend-text" x={PAD_L + 97} y={14}>poured</text>
-			{/if}
-		</g>
-	{/if}
 </svg>
 
 <style>
@@ -258,11 +227,6 @@
 		stroke-dasharray: 5 4;
 		stroke-linejoin: miter;
 		vector-effect: non-scaling-stroke;
-	}
-	.bsc-legend-text {
-		font-family: var(--font-mono);
-		font-size: 9px;
-		fill: rgba(var(--tint-rgb), 0.55);
 	}
 	.bsc-flow {
 		stroke: var(--tel-flow);

@@ -4,7 +4,6 @@
  * edit. Refused, nothing on Brew changes and the core's message shows.
  */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 vi.mock('#lib/shell/phone.svelte.js', () => ({ phoneLayout: { current: false } }));
 
 import '#lib/testing/dom-stubs.js';
@@ -70,7 +69,6 @@ async function brew(verdict: PickVerdict) {
 		commitPick
 	} as unknown as CremaApp;
 	await createBootedApp(null, {
-		enabled: true,
 		history: async () => ({ client: {}, choice: { stage: 2 } }),
 		recipes: async () => app,
 		facade: async () => {

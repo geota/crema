@@ -187,7 +187,7 @@ pnpm wasm:history   # the SQLite history store for the Worker
 pnpm dev
 ```
 
-Open `http://localhost:5173` and click **Connect** to pair your DE1 over Web Bluetooth. No machine handy? Settings → Advanced → **Replay a capture** plays a recorded session (e.g. `core/de1-app/tests/fixtures/*.jsonl`) through Brew and into History.
+Open `http://localhost:5173` (recipes run from the second load: the first one makes the history store) and click **Connect** to pair your DE1 over Web Bluetooth. No machine handy? Settings → Advanced → **Replay a capture** plays a recorded session (e.g. `core/de1-app/tests/fixtures/*.jsonl`) through Brew and into History.
 
 > **Pairing tip: the DE1 may advertise as `nRF5x` in the browser's Web Bluetooth picker.**
 

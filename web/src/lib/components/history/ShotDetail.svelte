@@ -1510,7 +1510,7 @@
 						{@render chartLegendDot('Weight', 'var(--tel-weight)')}
 						{@render chartLegendDot('Pour rate', 'var(--tel-flow)')}
 					</div>
-					<BrewSessionChart series={full.brewSeries} height={190} legend={false} />
+					<BrewSessionChart series={full.brewSeries} height={190} />
 				</div>
 			{:else if !isBrew}
 				<div class="pshot-chart pshot-chart-empty">No telemetry recorded for this shot.</div>
@@ -1877,7 +1877,7 @@
 		     region at all — the pane simply tightens up (issue #10). -->
 		{#if full?.brewSeries && full.brewSeries.samples.length > 0}
 			<div class="hi-chart hi-chart-brew">
-				<BrewSessionChart series={full.brewSeries} height={300} legend={false} />
+				<BrewSessionChart series={full.brewSeries} height={300} />
 				<div class="hi-chart-legend">
 					<span class="hi-leg-group">
 						<ScalesIcon class="hi-leg-icon" aria-hidden="true" />

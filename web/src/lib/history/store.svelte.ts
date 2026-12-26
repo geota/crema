@@ -159,7 +159,6 @@ import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pe
 import { historyBags } from './history-bags.js';
 import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
-import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 import {
 	markerSaysDone,
 	migrationDue,
@@ -4935,7 +4934,7 @@ export function getHistoryStore(): HistoryStore {
 	if (!store) {
 		clearLight();
 		// The app's store waits for this tab's stage (#310 W5); tests set their own.
-		store = new HistoryStore(stagedBootActive() ? { stage2: historyStage, opener: RECIPE_BOOT_ENABLED } : {});
+		store = new HistoryStore(stagedBootActive() ? { stage2: historyStage, opener: true } : {});
 	}
 	return store;
 }

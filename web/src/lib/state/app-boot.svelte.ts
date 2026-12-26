@@ -4,18 +4,11 @@
  *
  * - **recipes**: the history store runs on its stage-2 authority (history.db
  *   is the truth after the flip, nearly every install). The tab boots
- *   `createLocalRecipeApp`, and the recipe runner is offered.
+ *   `createLocalRecipeApp`, and recipes run on the core.
  * - **facade**: anything else (a flip that failed, with its banner; a store
  *   unavailable this boot; a browser that can't run it). The tab boots
- *   `createCremaApp` exactly as before: guided brews run on the old facade,
- *   and the recipe runner isn't offered. No new migration is started here.
- *
- * The recipe boot is behind a build-time switch, `VITE_RECIPE_BOOT`: on in
- * production builds (`.env.production`), off in dev and the unit tests
- * unless set to 1. With it on, `+layout.ts` takes no
- * ordinary admission on the recipe boot, the recipe app admits the page's
- * ordinary writers between its leases. While it's off, every tab boots the facade
- * exactly as before, and no history line is shown.
+ *   `createCremaApp`: all but recipes works, and Brew says why they can't run
+ *   (`recipesOffLine`). No new migration is started here.
  *
  * Crema always starts (#1343): the history has {@link HISTORY_WAIT_MS} in
  * all, to be found, to open with recipe recovery, and to give the recipes
@@ -36,20 +29,14 @@ export interface HistoryBootChoice {
 	readonly choice: { readonly stage: number; readonly unavailable?: string };
 }
 
-/** The build's switch for the recipe boot: on where `VITE_RECIPE_BOOT` is 1, as `.env.production` sets it. */
-export const RECIPE_BOOT_ENABLED: boolean = import.meta.env.VITE_RECIPE_BOOT === '1';
-
-/** The choice, from the switch and the history boot. */
-export function chooseAppBoot(history: HistoryBootChoice | null, enabled: boolean = RECIPE_BOOT_ENABLED): AppBootKind {
-	if (!enabled || !history || history.client == null) return 'facade';
+/** The choice, from the history boot. */
+export function chooseAppBoot(history: HistoryBootChoice | null): AppBootKind {
+	if (!history || history.client == null) return 'facade';
 	return history.choice.stage === 2 && !history.choice.unavailable ? 'recipes' : 'facade';
 }
 
-/**
- * The boot this tab chose, for the screens: null until it has. `held` when
- * the switch, not the history, chose the facade (no history line then).
- */
-export const appBoot = $state<{ kind: AppBootKind | null; held: boolean }>({ kind: null, held: false });
+/** The boot this tab chose, for the screens: null until it has. */
+export const appBoot = $state<{ kind: AppBootKind | null }>({ kind: null });
 let booted = $state.raw<CremaApp | null>(null);
 
 /**
@@ -92,8 +79,6 @@ export interface BootDeps {
 	recipes: (runtime: AppRuntime | null) => Promise<CremaApp>;
 	/** `takes`: its shots take from their bags in history.db, as it is the truth here. */
 	facade: (runtime: AppRuntime | null, takes: boolean) => Promise<CremaApp>;
-	/** The switch; the build's when absent. */
-	enabled?: boolean;
 }
 
 async function defaultDeps(): Promise<BootDeps> {
@@ -148,10 +133,9 @@ async function within<T, L>(p: Promise<T>, ms: number, late: L): Promise<T | L> 
  */
 export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps, hasHistory = false): Promise<CremaApp> {
 	const d = deps ?? (await defaultDeps());
-	const enabled = d.enabled ?? RECIPE_BOOT_ENABLED;
-	const open = enabled && (!d.open || (await withinHistoryWait(d.open(), false)));
-	const history = enabled ? await within(d.history(), 0, undefined) : await d.history();
-	let kind = open ? chooseAppBoot(history ?? null, enabled) : 'facade';
+	const open = !d.open || (await withinHistoryWait(d.open(), false));
+	const history = await within(d.history(), 0, undefined);
+	let kind = open ? chooseAppBoot(history ?? null) : 'facade';
 	let app: CremaApp | null = null;
 	if (kind === 'recipes') {
 		try {
@@ -164,11 +148,10 @@ export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDep
 		}
 	}
 	if (!app) {
-		app = await d.facade(runtime, enabled && (history === undefined ? hasHistory : history?.choice.stage === 2));
-		if (enabled) d.without?.();
+		app = await d.facade(runtime, history === undefined ? hasHistory : history?.choice.stage === 2);
+		d.without?.();
 	}
 	appBoot.kind = kind;
-	appBoot.held = !enabled;
 	booted = app;
 	return app;
 }
@@ -176,7 +159,6 @@ export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDep
 /** Tests: forget the boot. */
 export function resetAppBootForTest(): void {
 	appBoot.kind = null;
-	appBoot.held = false;
 	booted = null;
 	waitLeft = HISTORY_WAIT_MS;
 }
