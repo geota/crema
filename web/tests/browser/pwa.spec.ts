@@ -371,7 +371,8 @@ test('the service worker counts the open windows for the history flip (#310 M2)'
 /**
  * Whether each load of Crema said that recipes can't run, told by the page
  * itself. Asking a page anything through Playwright counts as someone using it
- * (`navigator.userActivation`), and then Crema doesn't reload by itself.
+ * (`navigator.userActivation`), and then Crema doesn't reload by itself. A
+ * trace asks too: such a test is `@untouched`, in a project without one.
  */
 async function watchLoads(page: Page): Promise<{ off: boolean; used: boolean }[]> {
 	const seen: { off: boolean; used: boolean }[] = [];
@@ -463,8 +464,9 @@ test('a history file that is held: Crema starts without recipes, and the history
 		// Someone has used this page (this test did): the reload is theirs.
 		const ready = page.getByTestId('recipes-ready');
 		await expect(ready).toBeVisible({ timeout: 90_000 });
+		const loaded = page.waitForEvent('load', { timeout: 30_000 });
 		await ready.getByRole('button', { name: 'Reload' }).click();
-		await page.waitForEvent('load', { timeout: 30_000 });
+		await loaded;
 		await expectShell(page);
 		await expect(page.getByText('can’t be opened right now')).toHaveCount(0);
 		await expect(page.getByTestId('recipes-need-history'), 'recipes run again').toHaveCount(0);
@@ -497,7 +499,7 @@ test('a first visit: Crema sets itself up, reloads once, and has recipes (#1343)
 	}
 });
 
-test('a first visit on a slow connection: Crema starts without recipes, then reloads once for them (#1343)', async ({ page, browserName }) => {
+test('a first visit on a slow connection: Crema starts without recipes, then reloads once for them (#1343) @untouched', async ({ page, browserName }) => {
 	test.skip(browserName !== 'chromium', 'recipes run in Chromium here');
 	test.setTimeout(90_000);
 	const site = await serveCopy(14_000);

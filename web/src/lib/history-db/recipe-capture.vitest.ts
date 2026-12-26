@@ -141,7 +141,7 @@ test('the private files that do not answer: a write and a removal give up on fin
 		fs.text = null;
 		// The inbox reads, then writes.
 		answers = 1;
-		await givesUp(recipeInbox.appendUnowned('entry:example', { rowJson: null, debit: null, present: [] } as never));
+		await givesUp(recipeInbox.appendUnowned('entry:example', { rowJson: null, debit: null, present: {} }));
 		expect(fs.text).toBeNull();
 
 		answers = 1;

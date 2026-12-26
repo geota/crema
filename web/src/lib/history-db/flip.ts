@@ -32,7 +32,6 @@
  * the flip goes into the next generation.
  */
 import { engineError, type Engine, type EngineDb } from './engine.js';
-import { HistoryDbLost } from '#lib/history/history-db.js';
 import { fullDiff, type P3Source } from './index-sync.js';
 import { INDEX_FILE } from './names.js';
 import { dbFileName, generationOf } from './marker.js';
@@ -260,7 +259,7 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 			idsAtStart = new Set(await d.source.ids());
 		} catch (e) {
 			// Not made yet: this start's page makes it.
-			return { outcome: 'skipped', reason: e instanceof HistoryDbLost ? 'p3NotReady' : 'p3Read' };
+			return { outcome: 'skipped', reason: (e as Error)?.name === 'HistoryDbLost' ? 'p3NotReady' : 'p3Read' };
 		}
 
 		const index = await open({

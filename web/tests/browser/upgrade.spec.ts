@@ -554,8 +554,9 @@ test('a lost history, Start empty: asked first, then it is empty and Crema goes 
 		await expect(ready).toBeVisible({ timeout: 30_000 });
 		await page.waitForTimeout(3_000);
 		expect(loads, 'not by itself').toBe(0);
+		const loaded = page.waitForEvent('load', { timeout: 30_000 });
 		await ready.getByRole('button', { name: 'Reload' }).click();
-		await page.waitForEvent('load', { timeout: 30_000 });
+		await loaded;
 		await expect(page.locator('.shell-content')).toBeVisible({ timeout: 60_000 });
 		await page.locator('a[href="/profiles"]').first().click();
 		await expect(page.locator('#recipes')).toBeVisible({ timeout: 30_000 });
