@@ -58,12 +58,15 @@ type Site = { url: string; close: () => Promise<void> };
 async function serve(): Promise<Site> {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crema-upgrade-'));
 	fs.cpSync(build, root, { recursive: true });
+	let closed = false;
 	const server = http.createServer((req, res) => {
+		if (closed) return void res.destroy();
 		const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
 		let file = path.join(root, path.normalize(pathname));
 		if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
 		res.writeHead(200, { 'content-type': MIME[path.extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
-		fs.createReadStream(file).pipe(res);
+		// Read now: a test may remove the file, or the site, before it is sent.
+		res.end(fs.readFileSync(file));
 	});
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address() as AddressInfo;
@@ -71,9 +74,13 @@ async function serve(): Promise<Site> {
 		url: `http://127.0.0.1:${port}`,
 		close: () =>
 			new Promise<void>((resolve) => {
+				// A request still open ends here, and the files go last: neither may fail the next test.
+				closed = true;
+				server.close(() => {
+					fs.rmSync(root, { recursive: true, force: true });
+					resolve();
+				});
 				server.closeAllConnections();
-				server.close(() => resolve());
-				fs.rmSync(root, { recursive: true, force: true });
 			})
 	};
 }
