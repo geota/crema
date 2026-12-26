@@ -970,6 +970,286 @@ fn review_owed_stop_survives_a_25_s_outage() {
     assert_eq!(state_writes(&o), vec![2]);
 }
 
+/// The person's Stop, pressed before the drop or while the link is down, goes
+/// out on the new link only if the same shot runs (owner, 2026-12-25), also
+/// when samples come before the link's first state, as they mostly do.
+#[test]
+fn a_stop_across_a_drop_goes_only_to_the_same_shot() {
+    for (pressed_down, samples_first, frame_back, sent) in [
+        (false, false, 4, true),
+        (false, true, 4, true),
+        (true, false, 4, true),
+        (true, true, 4, true),
+        (false, false, 1, false),
+        (false, true, 1, false),
+        (true, false, 1, false),
+        (true, true, 1, false),
+    ] {
+        let mut core = core_with_cup();
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::De1State, &[4, 5], 20);
+        let on_frame = |ms: u64, frame: u8| {
+            let mut f = sample(u16::try_from(ms / 10).unwrap());
+            f[17] = frame;
+            f
+        };
+        core.on_notification(Source::De1ShotSample, &on_frame(500, 4), 500);
+        if !pressed_down {
+            assert_eq!(
+                state_writes(&core.request_machine_state(MachineState::Idle)),
+                [2]
+            );
+        }
+        core.de1_link_lost();
+        if pressed_down {
+            // The shell refuses this one: there is no link.
+            let _ = core.request_machine_state(MachineState::Idle);
+        }
+        let mut writes = vec![];
+        if samples_first {
+            let early =
+                core.on_notification(Source::De1ShotSample, &on_frame(3_000, frame_back), 3_000);
+            writes.extend(state_writes(&early));
+        }
+        let state = core.on_notification(Source::De1State, &[4, 5], 3_100);
+        writes.extend(state_writes(&state));
+        assert!(writes.is_empty(), "not before it is known: {writes:?}");
+        for t in (3_200..9_000).step_by(200) {
+            let o = core.on_notification(Source::De1ShotSample, &on_frame(t, frame_back), t);
+            writes.extend(state_writes(&o));
+            writes.extend(state_writes(&core.on_tick(t + 10)));
+        }
+        assert_eq!(
+            writes.contains(&2),
+            sent,
+            "pressed down {pressed_down}, samples first {samples_first}, frame {frame_back}"
+        );
+    }
+}
+
+/// The same Stop for a shot still heating at the drop: it never flowed, so the
+/// core can't tell it from another on return, and it's stopped (X82).
+#[test]
+fn a_stop_while_heating_across_a_drop_is_always_sent() {
+    for pressed_down in [false, true] {
+        for samples_first in [false, true] {
+            for substate_back in [1, 4, 5] {
+                let mut core = core_with_cup();
+                core.on_notification(Source::De1State, &[2, 0], 10);
+                core.on_notification(Source::De1State, &[4, 1], 20);
+                if !pressed_down {
+                    let _ = core.request_machine_state(MachineState::Idle);
+                }
+                core.de1_link_lost();
+                if pressed_down {
+                    let _ = core.request_machine_state(MachineState::Idle);
+                }
+                let mut writes = vec![];
+                if samples_first {
+                    let early = core.on_notification(Source::De1ShotSample, &sample(300), 3_000);
+                    writes.extend(state_writes(&early));
+                }
+                let state = core.on_notification(Source::De1State, &[4, substate_back], 3_100);
+                writes.extend(state_writes(&state));
+                for t in (3_200..9_000).step_by(200) {
+                    let n = u16::try_from(t / 10).unwrap();
+                    let o = core.on_notification(Source::De1ShotSample, &sample(n), t);
+                    writes.extend(state_writes(&o));
+                    writes.extend(state_writes(&core.on_tick(t + 10)));
+                }
+                assert!(
+                    writes.contains(&2),
+                    "pressed down {pressed_down}, samples first {samples_first}, back {substate_back}"
+                );
+            }
+        }
+    }
+}
+
+/// A Stop the person presses once the link is back, before the core knows
+/// which shot runs, is for the one running: a lower frame, or a first state
+/// still heating, doesn't call it off, and it's sent again until the machine
+/// winds down. Also when the old shot's stop was still owed.
+#[test]
+fn a_stop_pressed_after_the_return_is_for_the_shot_running() {
+    for old_owed in [false, true] {
+        for (pressed_first, state_back) in [(false, 5), (true, 5), (true, 1)] {
+            let name = format!("old {old_owed}, first {pressed_first}, back {state_back}");
+            let on_frame = |ms: u64, frame: u8| {
+                let mut f = sample(u16::try_from(ms / 10).unwrap());
+                f[17] = frame;
+                f
+            };
+            let mut core = core_with_cup();
+            core.on_notification(Source::De1State, &[2, 0], 10);
+            core.on_notification(Source::De1State, &[4, 5], 20);
+            core.on_notification(Source::De1ShotSample, &on_frame(500, 4), 500);
+            if old_owed {
+                let _ = core.request_machine_state(MachineState::Idle);
+            }
+            core.de1_link_lost();
+            let press = |core: &mut CremaCore| {
+                assert_eq!(
+                    state_writes(&core.request_machine_state(MachineState::Idle)),
+                    [2],
+                    "{name}: sent at once"
+                );
+            };
+            if pressed_first {
+                core.on_notification(Source::De1ShotSample, &on_frame(20_000, 1), 20_000);
+                press(&mut core);
+            }
+            let mut outs = vec![core.on_notification(Source::De1State, &[4, state_back], 20_100)];
+            if !pressed_first {
+                press(&mut core);
+            }
+            for t in (20_200..26_000).step_by(200) {
+                outs.push(core.on_notification(Source::De1ShotSample, &on_frame(t, 1), t));
+                outs.push(core.on_tick(t + 10));
+            }
+            assert!(
+                outs.iter()
+                    .all(|o| !o.commands.contains(&Command::CancelStop)),
+                "{name}: not called off"
+            );
+            let sent: usize = outs.iter().map(|o| state_writes(o).len()).sum();
+            assert!(sent >= 4, "{name}: sent again, {sent} times");
+            // Winding down honours it, and it isn't kept for a later drop.
+            core.on_notification(Source::De1State, &[4, 6], 26_100);
+            assert!(state_writes(&core.on_tick(30_000)).is_empty(), "{name}");
+            assert!(!core.stop_for_current, "{name}");
+        }
+    }
+}
+
+/// Anything heard from the DE1 says the link is back, whatever ran before:
+/// the version read comes before the first state, and a sample can too.
+#[test]
+fn a_stop_pressed_once_anything_is_heard_is_for_what_runs() {
+    for before in [[4, 5], [5, 7], [6, 5]] {
+        for (heard, data) in [
+            (Source::De1Version, vec![0; 18]),
+            (Source::De1ShotSample, sample(2_000).to_vec()),
+        ] {
+            for back in [[4, 1], [4, 5]] {
+                let name = format!("{before:?}, {heard:?}, {back:?}");
+                let mut core = core_with_cup();
+                core.on_notification(Source::De1State, &[2, 0], 10);
+                core.on_notification(Source::De1State, &before, 20);
+                let mut f = sample(50);
+                f[17] = 4;
+                core.on_notification(Source::De1ShotSample, &f, 500);
+                core.de1_link_lost();
+                core.on_notification(heard, &data, 20_000);
+                let _ = core.request_machine_state(MachineState::Idle);
+                let mut outs = vec![core.on_notification(Source::De1State, &back, 20_100)];
+                for t in (20_200..24_000).step_by(200) {
+                    let n = u16::try_from(t / 10).unwrap();
+                    outs.push(core.on_notification(Source::De1ShotSample, &sample(n), t));
+                    outs.push(core.on_tick(t + 10));
+                }
+                assert!(
+                    outs.iter()
+                        .all(|o| !o.commands.contains(&Command::CancelStop)),
+                    "{name}: not called off"
+                );
+                assert!(
+                    outs.iter().any(|o| !state_writes(o).is_empty()),
+                    "{name}: sent again"
+                );
+            }
+        }
+    }
+}
+
+/// The machine winds down for the Stop before the sample that shows a new
+/// shot: the Stop is honoured, and nothing more is sent.
+#[test]
+fn a_stop_honoured_before_the_frame_check_is_not_sent_again() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 20);
+    let mut f = sample(50);
+    f[17] = 4;
+    core.on_notification(Source::De1ShotSample, &f, 500);
+    core.de1_link_lost();
+    core.on_notification(Source::De1State, &[4, 5], 20_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    let mut outs = vec![core.on_notification(Source::De1State, &[4, 6], 20_200)];
+    for t in (20_300..24_000).step_by(200) {
+        let mut f = sample(u16::try_from(t / 10).unwrap());
+        f[17] = 1;
+        outs.push(core.on_notification(Source::De1ShotSample, &f, t));
+        outs.push(core.on_tick(t + 10));
+    }
+    assert!(outs.iter().all(|o| state_writes(o).is_empty()));
+}
+
+/// A raw Espresso request needs a state from this link, as every start does:
+/// it's refused, not sent or held. Idle still goes out.
+#[test]
+fn a_raw_espresso_request_needs_a_state_from_this_link() {
+    let mut core = CremaCore::new();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.de1_link_lost();
+    let out = core.request_machine_state(MachineState::Espresso);
+    assert!(state_writes(&out).is_empty());
+    assert!(!core.request_held());
+    assert!(out.events.contains(&Event::MachineRequestRefused {
+        state: MachineState::Espresso,
+        reason: crate::MachineRequestRefusal::MachineStateUnknown,
+    }));
+    assert_eq!(
+        state_writes(&core.request_machine_state(MachineState::Idle)),
+        [2]
+    );
+    core.on_notification(Source::De1State, &[2, 0], 5_000);
+    assert_eq!(
+        state_writes(&core.request_machine_state(MachineState::Espresso)),
+        [4]
+    );
+}
+
+/// Once the returning flow is known, a later Stop is only for that one.
+#[test]
+fn a_stop_pressed_once_the_flow_is_known_ends_with_its_shot() {
+    let mut core = core_with_cup();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 5], 20);
+    let mut f = sample(50);
+    f[17] = 4;
+    core.on_notification(Source::De1ShotSample, &f, 500);
+    core.de1_link_lost();
+    core.on_notification(Source::De1State, &[4, 5], 3_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    core.on_notification(Source::De1ShotSample, &f, 3_100);
+    // The same shot. Its stop is still owed when the link drops again.
+    core.de1_link_lost();
+    core.on_notification(Source::De1State, &[4, 5], 30_000);
+    f[17] = 1;
+    let o = core.on_notification(Source::De1ShotSample, &f, 30_100);
+    assert!(o.commands.contains(&Command::CancelStop));
+    assert!(state_writes(&core.on_tick(33_000)).is_empty());
+}
+
+/// Steam heats again in the middle: a person's Stop from before the drop is
+/// still sent when it comes back heating.
+#[test]
+fn a_stop_on_steam_that_flowed_survives_a_return_heating() {
+    let mut core = CremaCore::new();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[5, 7], 1_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    core.de1_link_lost();
+    let out = core.on_notification(Source::De1State, &[5, 1], 6_000);
+    assert!(!out.commands.contains(&Command::CancelStop));
+    let sent: usize = (6_100..9_000)
+        .step_by(100)
+        .map(|t| state_writes(&core.on_tick(t)).len())
+        .sum();
+    assert!(sent > 0, "sent on the new link");
+}
+
 /// Outage evidence (`DESIGN.md` §3.3): an espresso shot coming back on a lower
 /// frame is a new shot begun during the outage. It starts unseen, with no
 /// tare and no weight stop, and a queued stop is cancelled.
@@ -1895,4 +2175,49 @@ fn a_pre_flow_state_after_the_outage_lets_the_tare_fire() {
         sent += tares(&core.on_notification(Source::ScaleWeight, &bookoo(20.0), t));
     }
     assert_eq!(sent, 1, "settled, pre-flow, heard");
+}
+
+/// X82: a Stop pressed while the machine heats is still owed after a drop
+/// that finds it heating, so the shot it cancelled can't start to pour.
+#[test]
+fn a_stop_pressed_while_heating_survives_a_reconnect_still_heating() {
+    for (name, state) in [("espresso", 4), ("steam", 5), ("hot water", 6)] {
+        let mut core = CremaCore::new();
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::De1State, &[state, 1], 1_000);
+        let _ = core.request_machine_state(MachineState::Idle);
+        core.de1_link_lost();
+        let mut out = core.on_notification(Source::De1State, &[state, 1], 6_000);
+        assert!(
+            !out.commands.contains(&Command::CancelStop),
+            "{name}: the stop isn't called off"
+        );
+        let mut stops = state_writes(&out);
+        for t in (6_100..8_500).step_by(100) {
+            out = core.on_tick(t);
+            stops.extend(state_writes(&out));
+        }
+        assert!(!stops.is_empty(), "{name}: sent on the new link");
+        // Winding down honours it.
+        core.on_notification(Source::De1State, &[2, 0], 9_000);
+        assert!(core.session.is_none(), "{name}");
+        assert!(state_writes(&core.on_tick(12_000)).is_empty(), "{name}");
+    }
+}
+
+/// An espresso that flowed and heats again on return is a new shot: the old
+/// shot's stop isn't sent to it.
+#[test]
+fn a_stop_owed_by_a_shot_that_flowed_is_not_sent_to_the_next_ones_heating() {
+    let mut core = CremaCore::new();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 1_000);
+    core.on_notification(Source::De1State, &[4, 4], 3_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    core.de1_link_lost();
+    let out = core.on_notification(Source::De1State, &[4, 1], 6_000);
+    assert!(out.commands.contains(&Command::CancelStop));
+    for t in (6_100..10_000).step_by(100) {
+        assert!(state_writes(&core.on_tick(t)).is_empty(), "at {t}");
+    }
 }
