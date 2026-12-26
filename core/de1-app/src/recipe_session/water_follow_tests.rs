@@ -677,7 +677,10 @@ fn only_a_stop_the_de1_took_first_leads_on() {
     // The DE1 winds down 200 ms after the decision.
     for (acks, waters, ahead) in [
         (Some(100), 1, Some(100)),
-        (Some(199), 1, Some(1)),
+        (Some(150), 1, Some(50)),
+        // Too close to say: each time is taken a little late.
+        (Some(151), 0, Some(49)),
+        (Some(199), 0, Some(1)),
         (Some(200), 0, Some(0)),
         (Some(300), 0, Some(-100)),
         (None, 0, None),
@@ -1013,6 +1016,114 @@ fn a_late_start_is_the_water_that_was_let_out_or_is_stopped() {
             }
         }
     }
+}
+
+fn steam_step() -> Value {
+    json!({"id": "s_milk0001", "kind": "steam", "milkG": 130})
+}
+
+/// Let out, never started, then `after` for its step.
+fn let_out_then(steps: &Value, after: RunActionKind) -> Rig {
+    let mut rig = Rig::with(steps, |core| facts(core, 0, 1333, 1));
+    rig.shot();
+    rig.run(4_000);
+    assert_eq!(rig.let_out.len(), 1);
+    rig.run(6_000);
+    rig.act(after);
+    rig
+}
+
+fn stopped_late(rig: &mut Rig) -> bool {
+    rig.log.clear();
+    rig.state(HOT_WATER, 5);
+    rig.log.contains(&"Stop".to_owned()) && rig.told == 1
+}
+
+/// A Start that is refused changes nothing: the skipped water is still
+/// stopped if it comes. One that goes out ends that.
+#[test]
+fn a_refused_start_keeps_the_withdrawn_water_withdrawn() {
+    let steps = json!([shot(), water("s_water001", 109.0), steam_step()]);
+    for confirmed in [false, true] {
+        let mut rig = let_out_then(&steps, RunActionKind::Skip);
+        assert_eq!(rig.step().as_deref(), Some("s_milk0001"));
+        rig.shell.packets = confirmed;
+        let _ = rig.core.set_steam_time(41.0);
+        for _ in 0..2 {
+            let action = naming(&rig.core, RunActionKind::StartMachine);
+            let at = now(rig.t);
+            let started = rig
+                .core
+                .recipe_action(action, &ActionOrigin::LocalTap, at, None, None);
+            if let Ok(crate::RecipeHandChange::Machine(out)) = started {
+                rig.take(&out);
+            }
+            rig.run(500);
+        }
+        assert_eq!(stopped_late(&mut rig), !confirmed, "{confirmed}");
+    }
+}
+
+/// Skipped water that still comes is stopped, and counts for no step: not
+/// for the next Water step either.
+#[test]
+fn withdrawn_water_completes_no_step() {
+    let steps = json!([
+        shot(),
+        water("s_water001", 109.0),
+        water("s_water002", 60.0)
+    ]);
+    let mut rig = let_out_then(&steps, RunActionKind::Skip);
+    assert_eq!(rig.step().as_deref(), Some("s_water002"));
+    assert!(stopped_late(&mut rig));
+    rig.run(300);
+    rig.state(IDLE, 0);
+    rig.run(500);
+    assert_eq!(rig.step().as_deref(), Some("s_water002"), "still to pour");
+    // The user's own pour then counts.
+    rig.request(MachineState::HotWater);
+    rig.state(HOT_WATER, 5);
+    rig.run(3_000);
+    rig.state(IDLE, 0);
+    rig.run(500);
+    assert_ne!(rig.step().as_deref(), Some("s_water002"));
+}
+
+/// Both scale buttons are a Stop for as long as the water may still come,
+/// also once it was skipped.
+#[test]
+fn both_scale_buttons_stop_a_withdrawn_water() {
+    let steps = json!([shot(), water("s_water001", 109.0), steam_step()]);
+    for start_stop in [true, false] {
+        let mut rig = let_out_then(&steps, RunActionKind::Skip);
+        for _ in 0..2 {
+            let mut out = CoreOutput::default();
+            let said = if start_stop {
+                rig.core.button_start_stop(&mut out)
+            } else {
+                rig.core.button_stop_running(&mut out)
+            };
+            assert_eq!(said, Ok("Hot water stopped"), "{start_stop}");
+            assert!(!out.commands.is_empty(), "{start_stop}");
+            rig.take(&out);
+        }
+        assert!(stopped_late(&mut rig), "{start_stop}");
+    }
+}
+
+/// The shot winds down before Crema decides to stop it, and then flows on:
+/// someone was at the machine.
+#[test]
+fn a_shot_that_wound_down_by_itself_leads_nowhere() {
+    let mut rig = Rig::new();
+    rig.heat();
+    rig.state(ESPRESSO, 5);
+    rig.run(300);
+    rig.state(ESPRESSO, 6);
+    rig.run(100);
+    assert_eq!(rig.pour(30_000), [StopReason::Weight]);
+    rig.idle();
+    assert_eq!(rig.waters(), 0);
 }
 
 /// The start that is ignored while the DE1 has the request says so, whatever

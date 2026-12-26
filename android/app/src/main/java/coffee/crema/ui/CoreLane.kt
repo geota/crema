@@ -415,7 +415,7 @@ internal class CoreLane(
         // older upload's remaining writes (cohort review 2026-10-28, #2 N2).
         val profileBatch = profileWrites.begin(batch.map { it.content.target }, uploadId)
         if (profileWrites.unnamed(profileBatch)) log(UNNAMED_PROFILE_BATCH_LOG)
-        val places = batch.map { settingOrder.place(it.content.target, it.content.data) }
+        val places = batch.map { settingOrder.place(it.content.target, it.content.data, it.content.token) }
         // The Stops so far: a machine-state write of this batch goes only if
         // none comes before it leaves the queue (X60).
         val stops = stopGeneration.get()

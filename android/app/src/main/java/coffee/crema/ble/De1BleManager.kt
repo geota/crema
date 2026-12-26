@@ -23,7 +23,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -86,7 +85,7 @@ class De1BleManager(
     /** Per-episode reconnect timelines (Settings → Advanced, diagnostics). */
     private val timeline: ReconnectTimelineRecorder? = null,
     /** Where the manager's jobs run; a test dispatcher in the JVM tests. */
-    private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
     enum class State { IDLE, SCANNING, CONNECTING, DISCOVERING, SUBSCRIBING, READY, DISCONNECTED }
 
@@ -1214,11 +1213,9 @@ class De1BleManager(
             if (stopsWritten == null) {
                 transport.write(d, De1Uuids.SERVICE, characteristic, bytes)
             } else {
-                // Not on the caller's thread: a busy screen would make a
-                // timely Stop look late next to the DE1's reports.
-                withContext(dispatcher) {
-                    transport.writeStamped(d, De1Uuids.SERVICE, characteristic, bytes)?.let(stopsWritten::trySend)
-                }
+                // Nothing may suspend before the write: another operation
+                // could take the link that the preemption freed.
+                transport.writeStamped(d, De1Uuids.SERVICE, characteristic, bytes)?.let(stopsWritten::trySend)
             }
         }
         // In the lane, so no other write goes between the answer and the write,

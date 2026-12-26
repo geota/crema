@@ -463,6 +463,28 @@ class CoreLaneTest {
         assertEquals(listOf<Boolean?>(null), results)
     }
 
+    /** #864's review: two outputs may be applied the other way round than the
+     *  core made them. The core's number for an idle-only packet decides which
+     *  of two is newer, or the older one would land last and stay. */
+    @Test
+    fun `an idle-only packet of an older output never lands after a newer one's`() = runTest {
+        val landed = mutableListOf<String>()
+        val results = mutableListOf<Boolean?>()
+        val lane = queuedLane(landed, packetResults = results)
+        lane.applyOutput(idle)
+        // As numbers: 10 is newer than 9.
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 120, token = "packet-10")))
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 100, token = "packet-9")))
+        advanceUntilIdle()
+        assertEquals(listOf("De1ShotSettingsWhenIdle 0 120"), landed)
+        assertEquals(listOf(true, null), results)
+        // Against a packet without a number, the order they are applied in.
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettings, 0, 33)))
+        lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 44, token = "packet-11")))
+        advanceUntilIdle()
+        assertEquals(listOf("De1ShotSettings 0 33", "De1ShotSettingsWhenIdle 0 44"), landed.drop(1))
+    }
+
     /** Only a delivered write replaces an older one: with the edit lost, the
      *  sweep's value is better than none. */
     @Test

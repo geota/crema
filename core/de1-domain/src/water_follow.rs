@@ -24,6 +24,12 @@ pub const FOLLOW_ENTRY: Duration = Duration::from_secs(5);
 /// keeps a request is to be measured (`shot-water.md`, the session at the machine).
 pub const FOLLOW_LATE: Duration = Duration::from_secs(60);
 
+/// How far ahead of the shot's end the DE1 must have taken Crema's Stop. Both
+/// times are taken as each is heard, a little late, so two that are closer
+/// could be the other way round. The trial's log shows whether a real DE1
+/// leaves this much.
+pub const STOP_LEAD: Duration = Duration::from_millis(50);
+
 /// The first build whose group head may take the app's water. An owner's
 /// decision (#864) that hardware still has to confirm.
 pub const GROUP_HEAD_FOLLOW_BUILD: u32 = 1359;
