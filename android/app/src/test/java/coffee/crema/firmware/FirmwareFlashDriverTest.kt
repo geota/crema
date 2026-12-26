@@ -1,5 +1,7 @@
 package coffee.crema.firmware
 
+import coffee.crema.ble.BleLink
+import coffee.crema.ble.TestLink
 import coffee.crema.core.DecentFirmwareChannel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FlashAction
@@ -14,6 +16,7 @@ import coffee.crema.core.FlashStatus
 import coffee.crema.core.FlashStep
 import coffee.crema.core.WriteTarget
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -90,7 +93,7 @@ class FirmwareFlashDriverTest {
         fun maybeThrow(name: String) { if (name in throwOn) error("boom in $name") }
     }
 
-    private class FakeIo(val failWrites: Boolean = false, val failReads: Boolean = false) : FlashIoPort {
+    private class FakeIo(var failWrites: Boolean = false, val failReads: Boolean = false) : FlashIoPort {
         val writes = mutableListOf<Pair<WriteTarget, List<Int>>>()
         val events = mutableListOf<String>()
         val exclusive = mutableListOf<Boolean>()
@@ -99,20 +102,27 @@ class FirmwareFlashDriverTest {
         var maxInFlight = 0
         var frames: ((ByteArray) -> Unit)? = null
 
+        /** The DE1's link now, and the one each write was for. */
+        var link: BleLink = BleLink.Always
+        val links = mutableListOf<BleLink?>()
+        override fun link() = link
+
         /** When set, the next write waits for it (a hung GATT write). */
         var hold: CompletableDeferred<Unit>? = null
 
         override suspend fun write(target: WriteTarget, data: ByteArray) {
             attempts++
+            links += currentCoroutineContext()[BleLink]
             inFlight++
             maxInFlight = maxOf(maxInFlight, inFlight)
+            val fails = failWrites
             hold?.let {
                 hold = null
                 it.await()
             }
             kotlinx.coroutines.delay(5)
             inFlight--
-            if (failWrites) error("GATT 133")
+            if (fails) error("GATT 133")
             writes += target to data.map { it.toInt() and 0xFF }
             events += "write"
         }
@@ -129,6 +139,67 @@ class FirmwareFlashDriverTest {
         FirmwareFlashDriver(core, io, backgroundScope, clock = { testScheduler.currentTime }, onStatus = { statuses += it }, keepAlive = { keep += it })
 
     private val ok = FlashShellConditions(connected = true, ready = true, guidedBrewActive = false, powerOk = true)
+
+    /** The answer to a flash write comes once its link is lost and the next
+     *  one flashes: it is no news of that flash. */
+    @Test
+    fun `a late answer from a lost link leaves the next link's flash alone`() {
+        for (fails in listOf(false, true)) for (heard in listOf(true, false)) runTest {
+            fun step(vararg n: Int) = FlashStep(n.map { write(WriteTarget.De1MmrWrite, it) }, status(FlashPhase.Uploading))
+            val core = ScriptedCore(mutableMapOf(
+                "start" to ArrayDeque(listOf(FlashStep(listOf(FlashAction.SubscribeFwMap) + step(1, 2).actions, status(FlashPhase.Uploading)))),
+                "restored" to ArrayDeque(listOf(step(3, 4))),
+            ))
+            val io = FakeIo(failWrites = fails)
+            val old = TestLink().also { io.link = it }
+            val late = CompletableDeferred<Unit>().also { io.hold = it }
+            val d = driver(core, io, mutableListOf(), mutableListOf())
+            d.start(ByteArray(32), ok)
+            runCurrent()
+            assertEquals(1, io.attempts)
+            val oldFrames = io.frames!!
+            old.end()
+            if (heard) d.onLinkLost() // else its loss is still on its way
+            io.link = TestLink()
+            d.onLinkRestored()
+            runCurrent()
+            core.calls.clear()
+            io.failWrites = false
+            io.hold = CompletableDeferred() // the next link's first write takes a while
+            oldFrames(byteArrayOf(0, 0, 0, 1, -1, -1, -3))
+            late.complete(Unit)
+            advanceTimeBy(100); runCurrent()
+            assertEquals(emptyList(), core.calls - "tick", "fails $fails, heard $heard")
+            // What waited behind it isn't sent; the next link's flash goes on.
+            assertEquals(listOf<BleLink?>(old, io.link), io.links)
+        }
+    }
+
+    /** A frame of one flash, handled only once the next has begun on the same link. */
+    @Test
+    fun `a late frame of one flash is no news of the next`() = runTest {
+        val verify = FlashStep(listOf(FlashAction.SubscribeFwMap, write(WriteTarget.De1FwMapRequest, 1)), status(FlashPhase.Verifying))
+        val core = ScriptedCore(mutableMapOf("start" to ArrayDeque(listOf(verify, verify))))
+        val io = FakeIo(failWrites = true)
+        val d = driver(core, io, mutableListOf(), mutableListOf())
+        d.start(ByteArray(32), ok)
+        advanceTimeBy(100); runCurrent()
+        assertTrue("failed" in core.calls)
+        val frame = byteArrayOf(0, 0, 0, 1, -1, -1, -3)
+        // The verdict on a verify whose write seemed to fail still counts.
+        io.frames!!(frame)
+        runCurrent()
+        assertEquals(1, core.calls.count { it == "fwMap" })
+
+        val old = io.frames!!
+        d.start(ByteArray(32), ok)
+        old(frame)
+        advanceTimeBy(100); runCurrent()
+        assertEquals(1, core.calls.count { it == "fwMap" })
+        io.frames!!(frame)
+        runCurrent()
+        assertEquals(2, core.calls.count { it == "fwMap" })
+    }
 
     @Test
     fun writesExactlyTheBytesTheCoreEmits() = runTest {

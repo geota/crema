@@ -912,6 +912,54 @@ mod tests {
         );
     }
 
+    /// X82: a press while the DE1 is away starts nothing, then or once it's
+    /// back with the profile in; the next press does.
+    #[test]
+    fn a_press_while_the_de1_is_away_starts_nothing_once_it_is_back() {
+        let mut core = ready_to_start();
+        let _ = core.de1_link_lost();
+        let out = press(&mut core, 2, 3_000);
+        assert_eq!(
+            actions(&out),
+            refused(
+                ButtonAction::StartStopShot,
+                ButtonRefusal::Start {
+                    refusal: crate::StartRefusal::NotConnected
+                }
+            )
+        );
+        assert!(!core.shot_starting());
+        let start = requested_state(MachineState::Espresso);
+        let mut outs = vec![report(&mut core, [2, 0], 5_000)];
+        outs.push(core.connect_sweep(&de1_domain::ConnectSweepSettings::default(), 5_010));
+        for t in (5_100..20_000).step_by(100) {
+            let up = core.on_tick(t);
+            ack(&mut core, &up, t + 10);
+            outs.push(up);
+        }
+        assert!(!core.profile_upload_in_progress(), "the profile is in");
+        assert!(outs.iter().all(|o| !o.state_requests().contains(&start)));
+        let out = press(&mut core, 2, 21_000);
+        assert_eq!(actions(&out), done(ButtonAction::StartStopShot));
+    }
+
+    /// A press while the DE1 is away mid-shot is still a Stop.
+    #[test]
+    fn a_press_while_the_de1_is_away_still_stops_the_shot() {
+        let mut core = ready_to_start();
+        let _ = report(&mut core, [4, 5], 2_000);
+        let _ = core.de1_link_lost();
+        let out = press(&mut core, 2, 3_000);
+        assert_eq!(message(&out).as_deref(), Some("Shot stopped"));
+        let mut stops = 0;
+        let _ = report(&mut core, [4, 5], 5_000);
+        for t in (5_100..9_000).step_by(100) {
+            let stop = requested_state(MachineState::Idle);
+            stops += usize::from(core.on_tick(t).state_requests().contains(&stop));
+        }
+        assert!(stops > 0, "sent once it's back");
+    }
+
     #[test]
     fn start_refused_asleep_never_wakes() {
         let mut core = ready_to_start();

@@ -444,7 +444,6 @@ describe('ProfileEditor Save loads by where it was opened (#646, #611)', () => {
 		const { createBootedApp, resetAppBootForTest } = await import('#lib/state/app-boot.svelte.js');
 		const verdict = { kind: 'refused', content: { reason: 'steam', message: 'Finish steaming first' } };
 		await createBootedApp(null, {
-			enabled: true,
 			history: async () => ({ client: {}, choice: { stage: 2 } }),
 			recipes: async () => ({ localRecipeView: null, commitPick: () => verdict }) as never,
 			facade: async () => {

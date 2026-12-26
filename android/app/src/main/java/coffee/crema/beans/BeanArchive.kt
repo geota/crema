@@ -271,6 +271,9 @@ private fun startsWithLibraryHeader(bytes: ByteArray): Boolean {
     return kind == "crema/v1"
 }
 
+/** The zip being read, in the cache directory, starts with this. */
+internal const val ARCHIVE_TEMP_PREFIX = "archive"
+
 /**
  * Read one picked file ([name], its [bytes]): which file kind it is and what
  * to read from it are the core's (`archive_read_plan`), a damaged or partial
@@ -290,7 +293,7 @@ internal fun readArchive(
     // Read through the zip's central directory, as the web reads it and as a
     // backup is read (#704): the two shells list a crafted zip alike, and
     // nothing is inflated but the entries the plan reads.
-    val file = File.createTempFile("archive", ".zip")
+    val file = File.createTempFile(ARCHIVE_TEMP_PREFIX, ".zip")
     val entries = try {
         file.writeBytes(bytes)
         val names = try {

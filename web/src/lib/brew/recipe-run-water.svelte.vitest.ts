@@ -51,7 +51,7 @@ test('a recipe pour that never began offers no Try again; Pause while the machin
 	const { createBootedApp } = await import('#lib/state/app-boot.svelte.js');
 	const apps = await import('#lib/state/app.svelte.js');
 	const app = await drive(
-		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+		createBootedApp(null, { history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
 	);
 	explicitTicks(app);
 	const { RecipeRun } = await import('./recipe-run.svelte');

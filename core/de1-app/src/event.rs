@@ -112,6 +112,25 @@ pub enum Source {
     ThermometerBattery,
 }
 
+impl Source {
+    /// Whether the DE1 sent it. An ack isn't: a shell makes it from its own
+    /// write's result.
+    pub(crate) fn is_from_de1(self) -> bool {
+        matches!(
+            self,
+            Self::De1State
+                | Self::De1ShotSample
+                | Self::De1WaterLevels
+                | Self::De1Version
+                | Self::De1MmrRead
+                | Self::De1Calibration
+                | Self::De1ShotSettings
+                | Self::De1ProfileHeader
+                | Self::De1BengleSample
+        )
+    }
+}
+
 /// Something the core observed that the UI may want to react to.
 ///
 /// Serialized adjacently tagged — a JSON event reads `{"type":"ShotStarted"}`

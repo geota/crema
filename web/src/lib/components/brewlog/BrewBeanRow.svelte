@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
-	 * `BrewBeanRow` — the "Bean" row shared by the Log-brew form and the
-	 * guided Brew setup (issue #10): the chosen bag with its roaster and
+	 * `BrewBeanRow` — the "Bean" row of the Log-brew form
+	 * (issue #10): the chosen bag with its roaster and
 	 * grams left, or "No bean", opening the library's `BeanPicker`.
 	 * Choosing here never changes the app's active bag.
 	 */
@@ -10,15 +10,12 @@
 
 	let {
 		beanId,
-		onPick,
-		allowArchived = true
+		onPick
 	}: {
 		/** The chosen bag, or `null` for No bean. */
 		beanId: string | null;
 		/** A bag was picked (`null` = No bean). */
 		onPick: (id: string | null) => void;
-		/** Offer archived bags; false for a pick `resolveBrewBean` would replace. */
-		allowArchived?: boolean;
 	} = $props();
 
 	const library = getBeanStore();
@@ -50,7 +47,6 @@
 {#if picking}
 	<BeanPicker
 		currentBeanId={beanId}
-		{allowArchived}
 		onPick={(b: Bean) => {
 			onPick(b.id);
 			picking = false;

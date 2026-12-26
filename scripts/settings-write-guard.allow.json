@@ -10,6 +10,5 @@
 	"android/app/src/main/java/coffee/crema/ui/screens/DevicesGrinder.kt": 3,
 	"web/src/lib/components/brew/BrewDashboard.svelte": 7,
 	"web/src/lib/components/brew/PhoneQuickSheet.svelte": 4,
-	"web/src/lib/components/brew/QuickSheet.svelte": 4,
-	"web/src/lib/components/brew/manual/ManualScaleLine.svelte": 1
+	"web/src/lib/components/brew/QuickSheet.svelte": 4
 }

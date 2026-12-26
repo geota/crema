@@ -1,5 +1,6 @@
 package coffee.crema.faults
 
+import coffee.crema.ui.testLinks
 import android.content.ContextWrapper
 import coffee.crema.ble.BleSessionRecorder
 import coffee.crema.ble.BleTransport
@@ -80,6 +81,7 @@ class DebugFaultsTest {
 
     private fun TestScope.lane() = CoreLane(
         scope = this,
+        currentLinks = { testLinks() },
         json = coreJson,
         log = { log += it },
         writeDe1 = { target, _, urgent, _, _, _ -> de1 += target to urgent; true },
@@ -101,7 +103,7 @@ class DebugFaultsTest {
         val lane = lane()
         faults.armStops(2)
         repeat(3) {
-            lane.applyOutput(stop())
+            lane.applyOutput(stop(), lane.currentLinks())
             advanceUntilIdle()
         }
         assertEquals(listOf(WriteTarget.De1RequestedState to true), de1, "two dropped, the third written")
@@ -111,11 +113,11 @@ class DebugFaultsTest {
     fun `the lane drops one plain request, never a Stop, and sends the next`() = runTest {
         val lane = lane()
         faults.armRequest()
-        lane.applyOutput(stop())
+        lane.applyOutput(stop(), lane.currentLinks())
         advanceUntilIdle()
-        lane.applyOutput(request(4))
+        lane.applyOutput(request(4), lane.currentLinks())
         advanceUntilIdle()
-        lane.applyOutput(request(4))
+        lane.applyOutput(request(4), lane.currentLinks())
         advanceUntilIdle()
         assertEquals(
             listOf(WriteTarget.De1RequestedState to true, WriteTarget.De1RequestedState to false),
