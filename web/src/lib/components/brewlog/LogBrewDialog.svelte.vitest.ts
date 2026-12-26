@@ -65,6 +65,23 @@ describe('Log brew', () => {
 		expect(row.metadata.grinderSetting).toBe('22');
 	});
 
+	it('logs a brew while the history can’t be used, with defaults that need no past one (#1343)', () => {
+		const history = getHistoryStore();
+		logBrew({ method: 'chemex', dose: 37, beanId: null });
+		if (host) unmount(host);
+		host = null;
+		const loaded = vi.spyOn(history, 'loaded', 'get').mockReturnValue(false);
+		const health = vi.spyOn(history, 'health', 'get').mockReturnValue('unavailable');
+		const now = vi.spyOn(getHistoryReads(), 'now');
+		try {
+			const row = logBrew({ beanId: null });
+			expect(row.brewMethod, 'the last one used is a setting').toBe('chemex');
+			expect(row.metadata.dose).toBeGreaterThan(0);
+			expect(row.metadata.dose, 'not the last brew’s').not.toBe(37);
+			expect(now).not.toHaveBeenCalled();
+		} finally { for (const spy of [loaded, health, now]) spy.mockRestore(); }
+	});
+
 	it('keeps a grind of 0', () => {
 		const library = getBeanStore();
 		const ek43 = library.addGrinder('EK43')!;

@@ -95,8 +95,11 @@ import {
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
 import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type SteamSetTo } from '#lib/history/recipe-capture.js';
 import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
+import { withinHistoryWait } from './app-boot.svelte.js';
+import { RecipesNotOpen } from './boot-admission.js';
 import { runWeighsOn } from '#lib/brew/recipe-scale.js';
-import { bootHistoryDb } from '#lib/history-db/start.js';
+import { bootHistoryDb, stage2Of } from '#lib/history-db/start.js';
+import type { HistoryBags } from '#lib/history/history-bags.js';
 import { isCremaJsonl, shotsFromCremaJsonl } from '#lib/history/crema-jsonl.js';
 import {
 	getProfileStore,
@@ -2229,10 +2232,6 @@ export class CremaApp {
 			: null;
 		const hub = this.#hubWrites.get(output) ?? null;
 		this.#hubWrites.delete(output);
-		// A wake or sleep the core prepared: its write is admitted by the core
-		// as it leaves the queue.
-		const admission = output.events.find((e) => e.type === 'PowerAdmission');
-		const powerToken = admission?.type === 'PowerAdmission' ? admission.content.token : null;
 		let hubWrite = false;
 		for (const command of output.commands) {
 			const forHub: boolean =
@@ -2241,7 +2240,7 @@ export class CremaApp {
 				command.type === 'WriteCharacteristic' &&
 				command.content.target === WriteTarget.De1RequestedState;
 			hubWrite ||= forHub;
-			void this.executeCommand(command, batch, applyGate, forHub ? hub : null, powerToken);
+			void this.executeCommand(command, batch, applyGate, forHub ? hub : null);
 		}
 		// Nothing to write after all: the hub hears it wasn't sent.
 		if (hub !== null && !hubWrite) hub.settle(false);
@@ -2452,8 +2451,7 @@ export class CremaApp {
 		command: Command,
 		batch: ProfileWriteBatch | null = null,
 		applyGate: (() => boolean) | null = null,
-		hub: HubWrite | null = null,
-		powerToken: string | null = null
+		hub: HubWrite | null = null
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -2561,6 +2559,9 @@ export class CremaApp {
 								if (!ok) this.state.log(`Hub power write dropped: the DE1 reports state ${latest ?? 'none'} now`);
 								return ok && idleLink === this.#de1Link;
 							};
+				// A request the core prepared (a wake, a sleep, the water after a
+				// shot): the core admits this write as it leaves the queue, once.
+				const admission = command.content.admission ?? null;
 				const guard = requested
 					? () => {
 							if (stopGeneration !== this.#stopGeneration) {
@@ -2571,8 +2572,8 @@ export class CremaApp {
 							if (stateGuard && !stateGuard()) return false;
 							// Last: the core counts what it admits as written.
 							if (
-								powerToken !== null &&
-								!this.core.acceptPower(powerToken, performance.now(), this.de1.latestMachineStateByte())
+								admission !== null &&
+								!this.core.acceptRequest(admission, performance.now(), this.de1.latestMachineStateByte())
 							) {
 								this.state.log(`Machine-state write ${command.content.data[0]} dropped: the DE1 moved on`);
 								return false;
@@ -5097,29 +5098,38 @@ export async function createCremaApp(runtime: AppRuntime | null = null): Promise
 	return createAppWithCore(await loadCore(), runtime, null);
 }
 
-/** Separate local-only boot, not selected by the production layout. Recovery
- * of the exact stage-2 checkpoint precedes construction, listeners or BLE. */
-export async function createLocalRecipeApp(runtime: AppRuntime | null = null): Promise<CremaApp> {
+/** The recipe app. Recovery of the exact stage-2 checkpoint precedes
+ * construction, listeners or BLE: the history's opener did it, with `bags`
+ * agreed, or, with none (tests), it runs here. Then only the route's facts are
+ * read, in what is left of the page's wait (#1343). */
+export async function createLocalRecipeApp(runtime: AppRuntime | null = null, bags: HistoryBags | null = null): Promise<CremaApp> {
 	requireLocalRecipeWriterAdmission();
 	const core = await loadCore();
 	const boot = await bootHistoryDb({ existingAuthorityOnly: true });
 	if (!core.recipeCore || !boot?.client || boot.choice.stage !== 2) throw new Error('Local recipe capture requires the existing history authority');
-	await boot.client.read('writeSeq'); // first owner heartbeat before once-only calls
+	// The store waits for an opener, which there is none of here.
+	if (!bags) await getHistoryStore().openWith(stage2Of(boot));
+	// first owner heartbeat before once-only calls
+	if (!bags) await boot.client.read('writeSeq').catch((e: unknown) => { throw new RecipesNotOpen(e); });
 	// Construct (or read) the library without its load migration: no
 	// writer is admitted yet, and recovery must precede any library write.
 	const library = getBeanLibraryStoreForRecovery();
-	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library);
+	const recipe = new RecipeCaptureCoordinator(core.recipeCore, boot.client, library, undefined, undefined, undefined, bags);
 	recipe.onRefused = (line) => { toast.error(line); };
 	try {
 		// Recovered, then the idempotent load migration with no ordinary
 		// library writer (a bag's debit) between its read of the
 		// library and its replacement; then the recipe route opens. While
 		// nothing waits to be written, this page's ordinary writers are
-		// admitted (1c).
-		await recipe.open({ monoMs: Math.floor(performance.now()), wallMs: Date.now() }, () => { runGrinderMigration(library); });
+		// admitted (1c). The route is the last to open: a failure leaves it
+		// closed, and the app may start without recipes.
 		await getHistoryStore().whenReady();
-		return await createAppWithCore(core, runtime, recipe);
-	} catch (e) { await recipe.close(); throw e; }
+		const at = () => ({ monoMs: Math.floor(performance.now()), wallMs: Date.now() });
+		if (bags) await recipe.openRecovered(at, withinHistoryWait);
+		else await recipe.open(at(), () => { runGrinderMigration(library); });
+	} catch (e) { await recipe.close(); throw new RecipesNotOpen(e); }
+	try { return await createAppWithCore(core, runtime, recipe); }
+	catch (e) { await recipe.close(); throw e; }
 }
 
 async function createAppWithCore(core: CremaCore, runtime: AppRuntime | null, recipe: RecipeCaptureCoordinator | null): Promise<CremaApp> {

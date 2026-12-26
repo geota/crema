@@ -72,7 +72,7 @@ fn upload(core: &mut CremaCore, at: u64) -> CoreOutput {
 fn complete(core: &mut CremaCore, upload: &CoreOutput, at: u64) -> Vec<CoreOutput> {
     let mut outs = vec![];
     for c in &upload.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
@@ -335,14 +335,14 @@ fn only_a_tapped_wake_that_runs_out_is_said() {
 #[test]
 fn two_taps_behind_a_blocked_link_write_once() {
     let mut core = linked(SLEEP);
-    core.set_power_transport_admission(true);
+    core.set_transport_admission(true);
     let tokens: Vec<_> = (0..2)
         .filter_map(|_| admission(&core.request_wake().out))
         .collect();
     assert_eq!(tokens.len(), 2);
     let went = tokens
         .iter()
-        .filter(|t| core.accept_power_at(t, ms(2_000), Some(SLEEP)))
+        .filter(|t| core.accept_request(t, ms(2_000), Some(SLEEP)))
         .count();
     assert_eq!(went, 1);
 }
@@ -352,11 +352,11 @@ fn two_taps_behind_a_blocked_link_write_once() {
 #[test]
 fn a_wake_refused_on_an_unknown_state_goes_out_once_it_is_known() {
     let mut core = linked(SLEEP);
-    core.set_power_transport_admission(true);
+    core.set_transport_admission(true);
     let token = admission(&core.request_wake().out).expect("a token");
-    assert!(!core.accept_power_at(&token, ms(2_000), None));
+    assert!(!core.accept_request(&token, ms(2_000), None));
     let token = admission(&core.on_tick(2_100)).expect("asked again");
-    assert!(core.accept_power_at(&token, ms(2_100), Some(SLEEP)));
+    assert!(core.accept_request(&token, ms(2_100), Some(SLEEP)));
 }
 
 /// Admission by the state the link knows, ahead of the core's.
@@ -370,22 +370,16 @@ fn the_links_latest_state_refuses_a_queued_wake() {
         (None, false),
     ] {
         let mut core = linked(SLEEP);
-        core.set_power_transport_admission(true);
+        core.set_transport_admission(true);
         let out = core.request_wake().out;
         let token = admission(&out).expect("a token");
-        assert_eq!(core.accept_power_at(&token, ms(2_000), latest), goes);
-        assert!(
-            !core.accept_power_at(&token, ms(2_000), Some(SLEEP)),
-            "once"
-        );
+        assert_eq!(core.accept_request(&token, ms(2_000), latest), goes);
+        assert!(!core.accept_request(&token, ms(2_000), Some(SLEEP)), "once");
     }
 }
 
 fn admission(out: &CoreOutput) -> Option<String> {
-    out.events.iter().find_map(|e| match e {
-        Event::PowerAdmission { token } => Some(token.clone()),
-        _ => None,
-    })
+    out.admission()
 }
 
 #[test]
@@ -438,7 +432,7 @@ struct Rig {
 impl Rig {
     fn new(admission: bool) -> Self {
         let mut core = linked(SLEEP);
-        core.set_power_transport_admission(admission);
+        core.set_transport_admission(admission);
         core.set_de1_link_id("AA:BB");
         Self {
             core,
@@ -494,7 +488,7 @@ impl Rig {
         };
         if self
             .core
-            .accept_power_at(&token, ms(self.now), Some(self.machine))
+            .accept_request(&token, ms(self.now), Some(self.machine))
         {
             if byte == IDLE {
                 self.wrote_wake(trace);

@@ -434,6 +434,8 @@ dependencies {
     implementation("no.nordicsemi.kotlin.ble:core:$nordicBle")
     implementation("no.nordicsemi.kotlin.ble:client-android:$nordicBle")
     implementation("no.nordicsemi.kotlin.ble:environment-android:$nordicBle")
+    // Tests only: Nordic's simulated radio, always at the client's version.
+    testImplementation("no.nordicsemi.kotlin.ble:client-android-mock:$nordicBle")
 
     // Ktor — the multi-device LAN proxy (M1) and the REST clients. The PRIMARY
     // embeds a small WebSocket server (`LanRelayServer`, CIO server engine —

@@ -254,7 +254,7 @@ describe('failed starts (SPEC §8)', () => {
 		expect(s1.client.status.health).toBe('index_fallback');
 	});
 
-	test('handles held past the install budget: unavailable; resumed, the owner tries again', async () => {
+	test('handles held past the install budget: unavailable; asked again, once, the owner opens it', async () => {
 		const env = new Env();
 		env.disk.plant('db', 0, 'history.db', 'authority');
 		env.disk.pool('db', 0).holder = 'someone-else';
@@ -262,10 +262,23 @@ describe('failed starts (SPEC §8)', () => {
 		await settle(INSTALL_BUDGET_MS + 6_000);
 		expect(a.client.status).toMatchObject({ health: 'unavailable' });
 		env.disk.pool('db', 0).holder = null;
+		// Back in front asks for nothing: opening it again is the opener's (#1343).
 		a.events.hide();
 		a.events.show();
 		await settle(1_000);
+		expect(a.client.status.health).toBe('unavailable');
+		// Asked twice, while the first still tries: opened once, and never closed again.
+		let openBy: string | null = null;
+		let opens = 0;
+		Object.defineProperty(env.disk.file('db', 0, 'history.db')!, 'openBy', { get: () => openBy, set: (by: string | null) => { if (by) opens++; openBy = by; } });
+		env.disk.pool('db', 0).holder = 'someone-else';
+		a.client.acquire();
+		a.client.acquire();
+		await settle(100);
+		env.disk.pool('db', 0).holder = null;
+		await settle(INSTALL_BUDGET_MS);
 		expect(a.client.status.health).toBe('ok');
+		expect(opens).toBe(1);
 	});
 
 	test('a file in a repair generation is opened only when it was published', async () => {

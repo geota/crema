@@ -5,8 +5,12 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
@@ -24,6 +28,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import no.nordicsemi.kotlin.ble.client.RemoteCharacteristic
+import no.nordicsemi.kotlin.ble.client.RemoteService
 import no.nordicsemi.kotlin.ble.client.RemoteServices
 import no.nordicsemi.kotlin.ble.client.android.CentralManager
 import no.nordicsemi.kotlin.ble.client.android.ConnectionPriority
@@ -53,6 +59,8 @@ import no.nordicsemi.kotlin.ble.core.WriteType
 import no.nordicsemi.kotlin.ble.environment.android.NativeAndroidEnvironment
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.toKotlinUuid
@@ -95,7 +103,7 @@ class NordicBleTransport(context: Context) : BleTransport {
      * live on it; [close] cancels it. A [SupervisorJob] so one failed
      * connection does not tear the others down.
      */
-    private val scope = CoroutineScope(SupervisorJob())
+    private val scope = CoroutineScope(SupervisorJob() + (TestRadio.current?.dispatcher ?: EmptyCoroutineContext))
 
     /**
      * Native Android BLE environment. Owns a broadcast receiver — see [close].
@@ -111,7 +119,7 @@ class NordicBleTransport(context: Context) : BleTransport {
 
     /** The Nordic central manager — one per app, created on [environment]. */
     private val centralManager: CentralManager =
-        CentralManager.native(environment, scope)
+        TestRadio.current?.make?.invoke(scope) ?: CentralManager.native(environment, scope)
 
     /**
      * Maps a [BleTransport.DeviceHandle] back to the live Nordic [Peripheral].
@@ -131,10 +139,112 @@ class NordicBleTransport(context: Context) : BleTransport {
      *  "service/characteristic", captured with [serviceUuids]. */
     private val characteristicProps = ConcurrentHashMap<NordicDeviceHandle, Map<String, Set<GattProperty>>>()
 
-    /** Per-device job mirroring [Peripheral.state] into [states]; cancelled + replaced
-     *  on every [connect] so repeated connects (each reconnect attempt) don't stack
-     *  duplicate collectors all racing to write the same state (issue 10). */
-    private val stateMirrorJobs = ConcurrentHashMap<NordicDeviceHandle, Job>()
+    /** How a [Link] ended, and what the managers then see of it. */
+    private enum class LinkEnd(val reported: BleTransport.ConnState) {
+        /** It was up and went away. */
+        LOST(BleTransport.ConnState.FAILED),
+
+        /** Its connect or its discovery failed. */
+        SETUP_FAILED(BleTransport.ConnState.FAILED),
+
+        /** We let it go: a disconnect, a withdrawn or a new connect, [close]. */
+        OURS(BleTransport.ConnState.DISCONNECTED),
+    }
+
+    /**
+     * One link to a device, from its connect on: a new one per connect, so its
+     * identity is the generation ([number] is for the log).
+     *
+     * [watched]: the background connect's ([connectWhenAvailable]). When such
+     * a link drops, Android keeps the GATT client and reconnects by itself,
+     * and Nordic's state goes from Connected back to Connecting, never
+     * Disconnected. The managers then never heard of the drop: the
+     * subscriptions had ended with it, so a DE1 stayed "ready" without data.
+     * So the transport ends it ([retire]): it closes the client and reports
+     * the drop as [BleTransport.ConnState.FAILED], as on a direct link, and
+     * the managers reconnect.
+     *
+     * A direct link isn't watched: Nordic reports its drop, and what waits on
+     * it waits as it always did.
+     */
+    private class Link(val number: Int, val peripheral: Peripheral, val watched: Boolean) {
+        /** It has been up: only then can it be lost. */
+        @Volatile var up = false
+
+        /** Mirrors [Peripheral.state] into [states] while this link is current. */
+        @Volatile var mirror: Job? = null
+
+        /** Completed once, as a watched link ends: what waits on it ends. */
+        val ended = CompletableDeferred<LinkEnd>()
+    }
+
+    /**
+     * Who has a device's link: one record per device. All of it changes under
+     * its own lock, which is never held over a BLE call.
+     */
+    private class LinkRecord(val state: MutableStateFlow<BleTransport.ConnState>) {
+        /** The current link. A watched one stays until it is [claim]ed. */
+        @get:Synchronized var current: Link? = null
+            private set
+
+        /** The close of the last link that ended. The next connect waits for
+         *  it, or it would close the new link. */
+        @get:Synchronized var closing: Job? = null
+            private set
+
+        /** A watched link ended and no later one is ready yet. Meanwhile reads,
+         *  writes and subscribes fail instead of waiting for that later link:
+         *  they were meant for the ended one, a manager's retry of a stop
+         *  included. */
+        private var barred = false
+
+        /** [link] is the device's link now. False while an earlier one must
+         *  still end or close. */
+        @Synchronized fun take(link: Link): Boolean {
+            if (current?.watched == true || closing?.isCompleted == false) return false
+            current?.mirror?.cancel()
+            current = link
+            state.value = BleTransport.ConnState.CONNECTING
+            return true
+        }
+
+        /** End [link]; only the first caller gets true. [close] is published
+         *  here, before it starts. */
+        @Synchronized fun claim(link: Link, close: Job?): Boolean {
+            if (current !== link) return false
+            current = null
+            closing = close
+            barred = true
+            return true
+        }
+
+        /** [link]'s services are discovered. False if it has ended. */
+        @Synchronized fun ready(link: Link): Boolean {
+            if (current !== link) return false
+            barred = false
+            return true
+        }
+
+        /** The link an operation starting now is for; null before the first. */
+        @Synchronized fun admit(): Link? {
+            if (barred) throw BleLinkException("the link this was meant for has ended")
+            return current
+        }
+
+        /** Report [value] for [link], or for no link at all if null; nothing
+         *  if another link is current. */
+        @Synchronized fun report(link: Link?, value: BleTransport.ConnState) {
+            if (current === link) state.value = value
+        }
+    }
+
+    private val records = ConcurrentHashMap<NordicDeviceHandle, LinkRecord>()
+    private val linkNumbers = AtomicInteger()
+
+    private fun record(handle: NordicDeviceHandle): LinkRecord = records.getOrPut(handle) { LinkRecord(stateOf(handle)) }
+
+    private fun stateOf(handle: NordicDeviceHandle): MutableStateFlow<BleTransport.ConnState> =
+        states.getOrPut(handle) { MutableStateFlow(BleTransport.ConnState.DISCONNECTED) }
 
     /** A [BleTransport.DeviceHandle] backed by a Nordic [Peripheral]. */
     private class NordicDeviceHandle(
@@ -360,8 +470,8 @@ class NordicBleTransport(context: Context) : BleTransport {
         linkScheduler.lastSighting(handle.address)?.let { peripherals[handle] = it }
         val peripheral = peripherals[handle]
             ?: error("connect() for an unknown device handle ${handle.address}")
-        awaitReleaseGap(handle.address)
-        prepareConnect(handle, peripheral)
+        val link = Link(linkNumbers.incrementAndGet(), peripheral, watched = false)
+        take(handle, link, releaseGap = true)
         val role = currentCoroutineContext()[AdmittedLink]?.role
         // Direct connection; Nordic applies its own connect timeout + retries
         // (the timeout covers them all), closing the GATT client between
@@ -398,7 +508,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         }
         // Linked; service discovery follows (timed separately by the caller).
         onLinkUp()
-        awaitServices(handle, peripheral)
+        awaitServices(handle, link)
     }
 
     override val supportsPendingConnect: Boolean get() = true
@@ -424,7 +534,8 @@ class NordicBleTransport(context: Context) : BleTransport {
             ?: peripherals[handle]
             ?: error("connectWhenAvailable() could not resolve ${handle.address}")
         peripherals[handle] = peripheral
-        prepareConnect(handle, peripheral)
+        val link = Link(linkNumbers.incrementAndGet(), peripheral, watched = true)
+        take(handle, link, releaseGap = false)
         try {
             centralManager.connect(
                 peripheral = peripheral,
@@ -435,54 +546,133 @@ class NordicBleTransport(context: Context) : BleTransport {
             // Whether connect() returns once the request is queued or once
             // linked, wait for the link itself: skip any stale state from the
             // previous drop, then take the first Connected or a failure.
-            val end = peripheral.state
+            // A link lost as it came up is closed, and never gets there.
+            val linked = peripheral.state
                 .dropWhile { it !is ConnectionState.Connecting && it !is ConnectionState.Connected }
+            val end = merge(linked, link.ended::await.asFlow())
                 .first {
-                    it is ConnectionState.Connected ||
+                    it is LinkEnd || it is ConnectionState.Connected ||
                         (it is ConnectionState.Disconnected && it.toConnState() == BleTransport.ConnState.FAILED)
                 }
-            if (end !is ConnectionState.Connected) error("pending connect failed: ${(end as ConnectionState.Disconnected).reason}")
-        } catch (c: CancellationException) {
-            // Withdraw the pending connect (closes the GATT client) — a kick
-            // or the foreground fast path is taking over.
-            withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
-            states[handle]?.value = BleTransport.ConnState.DISCONNECTED
-            throw c
+            if (end is LinkEnd) throw BleLinkException("${handle.address} dropped as it linked")
+            if (end is ConnectionState.Disconnected) error("pending connect failed: ${end.reason}")
+            link.up = true
+            // Discovery and what follows hold the radio alone (#1067).
+            currentCoroutineContext()[AdmittedLink]?.onLinkUp?.invoke()
+            onLinkUp()
+            awaitServices(handle, link)
+        } catch (t: Throwable) {
+            // Failed, or withdrawn: a kick or the foreground fast path is
+            // taking over. Either way nothing of this link stays open.
+            val close = retire(handle, link, if (t is CancellationException) LinkEnd.OURS else LinkEnd.SETUP_FAILED)
+            withContext(NonCancellable) { close?.join() }
+            throw t
         }
-        // Discovery and what follows hold the radio alone (#1067).
-        currentCoroutineContext()[AdmittedLink]?.onLinkUp?.invoke()
-        onLinkUp()
-        awaitServices(handle, peripheral)
     }
 
-    /** Mirror the peripheral's state and seed the per-connect bookkeeping. */
-    private fun prepareConnect(handle: NordicDeviceHandle, peripheral: Peripheral) {
-        val stateFlow = states.getOrPut(handle) {
-            MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
-        }
-        // Mirror the Nordic ConnectionState into the coarse ConnState flow for as
-        // long as this transport lives. Cancel any prior mirror for this handle first
-        // so repeated connect()s (every reconnect attempt) don't stack duplicate
-        // collectors all racing to write the same state (issue 10).
-        stateMirrorJobs.remove(handle)?.cancel()
-        var linked = false
-        stateMirrorJobs[handle] = peripheral.state
-            .onEach {
-                stateFlow.value = it.toConnState()
-                // A link that goes away starts the gap before the next connect.
-                if (it is ConnectionState.Connected) linked = true
-                if (it is ConnectionState.Disconnected && linked) {
-                    linked = false
-                    noteReleased(handle.address)
-                }
-            }
-            .launchIn(scope)
-
-        stateFlow.value = BleTransport.ConnState.CONNECTING
+    /**
+     * Make [link] the device's link, once nothing of an earlier one is left: a
+     * background link still up is ended and closed first. Joined instead (as
+     * Nordic's connect does with an open client), it would go on unwatched.
+     */
+    private suspend fun take(handle: NordicDeviceHandle, link: Link, releaseGap: Boolean) {
+        val record = record(handle)
+        do {
+            record.current?.takeIf { it.watched }?.let { retire(handle, it, LinkEnd.OURS) }
+            record.closing?.join()
+            if (releaseGap) awaitReleaseGap(handle.address)
+        } while (!record.take(link))
+        val mirror = if (link.watched) watch(handle, record, link) else mirror(handle, record, link)
+        link.mirror = mirror
+        if (record.current !== link) mirror.cancel() // ended meanwhile
         // Seed the advert-probe's quiet-window clock: a link with no
         // notifications yet measures its silence from the connect, not from
         // epoch (which would make it instantly probe-eligible).
         lastNotifyAtMs[handle] = SystemClock.elapsedRealtime()
+    }
+
+    /** Mirror a direct [link]'s state for as long as it is the current one. */
+    private fun mirror(handle: NordicDeviceHandle, record: LinkRecord, link: Link): Job {
+        return link.peripheral.state
+            .onEach {
+                record.report(link, it.toConnState())
+                // A link that goes away starts the gap before the next connect.
+                if (it is ConnectionState.Connected) link.up = true
+                if (it is ConnectionState.Disconnected && link.up) {
+                    link.up = false
+                    noteReleased(handle.address)
+                }
+            }
+            .launchIn(scope)
+    }
+
+    /**
+     * [mirror] for a watched link: the same, except that once it was up, any
+     * drop is its loss. Our own disconnects never get here: they [retire] the
+     * link first.
+     *
+     * The drop comes from `Peripheral.disconnections`, which doesn't replay: it
+     * is collected from before the connect. The state is watched too, for a
+     * drop just as the link comes up; alone it isn't enough, as a quick
+     * Connecting → Connected can be skipped.
+     */
+    private fun watch(handle: NordicDeviceHandle, record: LinkRecord, link: Link): Job =
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                link.peripheral.disconnections.collect { if (link.up) retire(handle, link, LinkEnd.LOST) }
+            }
+            // The state left by the last link is no news of this one.
+            val before = link.peripheral.state.value as? ConnectionState.Disconnected
+            link.peripheral.state.dropWhile { it === before }.collect {
+                val gone = it is ConnectionState.Connecting || it is ConnectionState.Disconnected
+                if (it is ConnectionState.Connected) link.up = true
+                if (link.up && gone) retire(handle, link, LinkEnd.LOST) else record.report(link, it.toConnState())
+            }
+        }
+
+    /**
+     * The one way a watched [link] ends, whatever ended it: its watch stops,
+     * what waits on it ends, its GATT client is closed (it would reconnect by
+     * itself), and then the managers hear of it, once. Returns the close, for
+     * who must wait for it; if the link had ended already, that one's.
+     */
+    private fun retire(handle: NordicDeviceHandle, link: Link, end: LinkEnd): Job? {
+        val record = record(handle)
+        // On the transport's scope: the close must outlive whoever asks.
+        val close = scope.launch(start = CoroutineStart.LAZY) {
+            withContext(NonCancellable) {
+                runCatching { link.peripheral.disconnect() }
+                    .onFailure { Log.w(TAG, "${handle.address}: closing link ${link.number} failed", it) }
+                if (link.up) noteReleased(handle.address)
+                record.report(null, end.reported)
+            }
+        }
+        if (!record.claim(link, close)) {
+            close.cancel()
+            return record.closing
+        }
+        Log.i(TAG, "${handle.address}: background link ${link.number} ended ($end); closing it")
+        link.mirror?.cancel()
+        link.ended.complete(end)
+        close.start()
+        return close
+    }
+
+    /**
+     * The device's services once discovered, for an operation on the link that
+     * is current now. If that is a watched one and it ends meanwhile, or had
+     * ended already, this throws: neither Android's own reconnect nor the
+     * managers' next link may get what was meant for it.
+     */
+    private suspend fun awaitDiscovered(handle: NordicDeviceHandle, peripheral: Peripheral): List<RemoteService> {
+        val record = record(handle)
+        val link = record.admit()?.takeIf { it.watched }
+        val discovered = (link?.peripheral ?: peripheral).services()
+            .mapNotNull { (it as? RemoteServices.Discovered)?.services }
+        if (link == null) return discovered.first()
+        val services = merge(discovered, link.ended::await.asFlow().map { null }).first()
+        if (services == null || record.current !== link) throw BleLinkException("${handle.address} lost its link")
+        return services
     }
 
     /**
@@ -490,7 +680,8 @@ class NordicBleTransport(context: Context) : BleTransport {
      * observe()/write() characteristics immediately after. services() is a
      * StateFlow that emits Unknown, then Discovering, then Discovered (or Failed).
      */
-    private suspend fun awaitServices(handle: NordicDeviceHandle, peripheral: Peripheral) {
+    private suspend fun awaitServices(handle: NordicDeviceHandle, link: Link) {
+        val peripheral = link.peripheral
         // Bounded, and ended by a drop: if the link goes during discovery,
         // Nordic puts services back to Unknown and a direct link never comes
         // back, so waiting for Discovered/Failed alone hung the connect in
@@ -500,13 +691,17 @@ class NordicBleTransport(context: Context) : BleTransport {
             merge(
                 peripheral.services().filter { it is RemoteServices.Discovered || it is RemoteServices.Failed },
                 peripheral.state.filter { it is ConnectionState.Disconnected },
+                link.ended::await.asFlow(),
             ).first()
         }
-        if (outcome == null || outcome is ConnectionState.Disconnected) {
+        if (outcome !is RemoteServices) {
             // Close what is left so the next attempt starts from a clean GATT.
-            withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
-            states[handle]?.value = BleTransport.ConnState.DISCONNECTED
-            noteReleased(handle.address)
+            // A watched link's connect retires it instead.
+            if (!link.watched) {
+                withContext(NonCancellable) { runCatching { peripheral.disconnect() } }
+                states[handle]?.value = BleTransport.ConnState.DISCONNECTED
+                noteReleased(handle.address)
+            }
             throw BleLinkException(
                 if (outcome == null) {
                     "Service discovery on ${handle.address} timed out after ${DISCOVERY_TIMEOUT_MS / 1000}s"
@@ -515,9 +710,10 @@ class NordicBleTransport(context: Context) : BleTransport {
                 },
             )
         }
-        when (val resolved = outcome as RemoteServices) {
+        when (val resolved: RemoteServices = outcome) {
             is RemoteServices.Failed -> error("Service discovery failed: ${resolved.reason}")
             is RemoteServices.Discovered -> {
+                if (!record(handle).ready(link) && link.watched) throw BleLinkException("${handle.address} dropped during service discovery")
                 // Capture the discovered service UUIDs for scale identification
                 // (a distinctive service names the codec when the advertised
                 // name can't — Acaia generation, rebrand, mixed-case).
@@ -632,9 +828,7 @@ class NordicBleTransport(context: Context) : BleTransport {
             ?: error("$caller() for an unknown device handle ${handle.address}")
         val serviceUuid = service.toKotlinUuid()
         val charUuid = characteristic.toKotlinUuid()
-        return peripheral.services()
-            .mapNotNull { (it as? RemoteServices.Discovered)?.services }
-            .first()
+        return awaitDiscovered(handle, peripheral)
             .firstOrNull { it.uuid == serviceUuid }
             ?.characteristics
             ?.firstOrNull { it.uuid == charUuid }
@@ -659,6 +853,15 @@ class NordicBleTransport(context: Context) : BleTransport {
     override suspend fun disconnect(device: BleTransport.DeviceHandle) {
         val handle = device as NordicDeviceHandle
         val peripheral = peripherals[handle] ?: return
+        val record = record(handle)
+        val link = record.current
+        if (link?.watched == true) {
+            record.report(link, BleTransport.ConnState.DISCONNECTING)
+            retire(handle, link, LinkEnd.OURS)?.join()
+            return
+        }
+        record.closing?.join()
+        if (record.current !== link) return // a new link meanwhile: not the one we were to close
         states[handle]?.value = BleTransport.ConnState.DISCONNECTING
         runCatching { peripheral.disconnect() }
             .onFailure { Log.w(TAG, "disconnect(${handle.address}) failed", it) }
@@ -711,9 +914,7 @@ class NordicBleTransport(context: Context) : BleTransport {
 
             // Resolve the characteristic from the discovered services. connect()
             // has already awaited discovery, so Discovered is expected here.
-            val remote: RemoteCharacteristic = peripheral.services()
-                .mapNotNull { (it as? RemoteServices.Discovered)?.services }
-                .first()
+            val remote: RemoteCharacteristic = awaitDiscovered(handle, peripheral)
                 .firstOrNull { it.uuid == serviceUuid }
                 ?.characteristics
                 ?.firstOrNull { it.uuid == charUuid }
@@ -760,9 +961,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         val serviceUuid = service.toKotlinUuid()
         val charUuid = characteristic.toKotlinUuid()
 
-        val remote = peripheral.services()
-            .mapNotNull { (it as? RemoteServices.Discovered)?.services }
-            .first()
+        val remote = awaitDiscovered(handle, peripheral)
             .firstOrNull { it.uuid == serviceUuid }
             ?.characteristics
             ?.firstOrNull { it.uuid == charUuid }
@@ -792,9 +991,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         val serviceUuid = service.toKotlinUuid()
         val charUuid = characteristic.toKotlinUuid()
 
-        val remote = peripheral.services()
-            .mapNotNull { (it as? RemoteServices.Discovered)?.services }
-            .first()
+        val remote = awaitDiscovered(handle, peripheral)
             .firstOrNull { it.uuid == serviceUuid }
             ?.characteristics
             ?.firstOrNull { it.uuid == charUuid }
@@ -812,20 +1009,34 @@ class NordicBleTransport(context: Context) : BleTransport {
      * must not be reused.
      */
     fun close() {
+        // Closing the radio under a background link is not its loss, and
+        // closes its client.
+        for (record in records.values) {
+            val link = record.current ?: continue
+            if (link.watched && record.claim(link, close = null)) link.ended.complete(LinkEnd.OURS)
+            link.mirror?.cancel()
+        }
         runCatching { centralManager.close() }
             .onFailure { Log.w(TAG, "centralManager.close() failed", it) }
         runCatching { environment.close() }
             .onFailure { Log.w(TAG, "environment.close() failed", it) }
         scope.cancel()
-        // Full teardown (review #36): the state-mirror jobs must cancel and
-        // EVERY per-device map must clear — serviceUuids and stateMirrorJobs
-        // used to leak here.
-        stateMirrorJobs.values.forEach { it.cancel() }
-        stateMirrorJobs.clear()
+        // Full teardown (review #36): EVERY per-device map must clear —
+        // serviceUuids used to leak here.
+        records.clear()
         serviceUuids.clear()
         characteristicProps.clear()
         peripherals.clear()
         states.clear()
+    }
+
+    /** A test's simulated radio ([make]), and the [dispatcher] whose time it runs on. */
+    @VisibleForTesting
+    internal class TestRadio(val dispatcher: CoroutineDispatcher, val make: (CoroutineScope) -> CentralManager) {
+        companion object {
+            /** Null in the app: the phone's own Bluetooth. */
+            @Volatile var current: TestRadio? = null
+        }
     }
 
     private companion object {

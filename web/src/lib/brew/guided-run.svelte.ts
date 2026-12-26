@@ -15,6 +15,7 @@ import type { BrewRecipe, BrewStep } from '#lib/core/crema-core.js';
 import { BrewStepKind } from '#lib/core/crema-core.js';
 import type { CremaApp } from '#lib/state/index.js';
 import { getBeanStore } from '#lib/bean/index.js';
+import { recipesOffLine } from '#lib/history/opening.svelte.js';
 import { guidedLogPrefill, resolveBrewBean } from './bean-pick';
 import { primeBrewCues } from './cues';
 import type { LogBrewPrefill } from './methods';
@@ -164,7 +165,7 @@ export class GuidedRun {
 	async start(): Promise<boolean> {
 		const app = this.#in.app();
 		const recipe = this.#in.recipe();
-		if (!app || !recipe) return false;
+		if (!app || !recipe || recipesOffLine()) return false;
 		primeBrewCues();
 		getRecipeStore().touch(recipe);
 		const armOnPour = this.startOnPour && this.#in.connected();

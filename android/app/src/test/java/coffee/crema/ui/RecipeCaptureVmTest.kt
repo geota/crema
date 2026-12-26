@@ -220,6 +220,73 @@ class RecipeCaptureVmTest {
         assertEquals(listOf("b" to 100f), VmHarness.ownState(vm).beans.map { it.id to it.remaining })
     }
 
+    /** The same over a start on which the history won't open (#860): the bag is deleted while it is
+     * closed, and the shot is written once it opens again. */
+    @Test fun `a shot whose bag was deleted while the history was closed is saved, and takes from none`() {
+        val vm = setup(others = listOf(newBean("Bag b", null, null, null, 1).copy(id = "b", remaining = 100f, bagSize = 250f)))
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(waits(VmHarness.library(vm)))
+        VmHarness.end(viewModels)
+        SafeFile.beforeRename = {}
+        val marker = File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_MARKER_NAME)
+        val saved = marker.readBytes()
+        assertTrue(marker.delete() && marker.mkdirs(), "a directory: its read fails with an I/O error")
+        fun next() = VmHarness.build(viewModels).also { VmHarness.awaitStartupLoaded(it); VmHarness.idle() }
+        val closed = next()
+        assertEquals(coffee.crema.history.HistoryHealth.UNAVAILABLE, VmHarness.library(closed).historyHealthForTest)
+        VmHarness.onMain("the bag deleted") { closed.deleteBean(bagId) }
+        VmHarness.idleUntil("the delete saved") { VmHarness.onMain("the file") { LibraryStore(VmHarness.app(), coreJson).load() }.beans.none { it.id == bagId } }
+        VmHarness.end(viewModels)
+        assertTrue(marker.delete())
+        marker.writeBytes(saved)
+        val open = next()
+        VmHarness.idleUntil("the shot written") { !waits(VmHarness.library(open)) }
+        assertEquals(1, VmHarness.rows(open).size)
+        assertEquals(listOf("b" to 100f), VmHarness.ownState(open).beans.map { it.id to it.remaining })
+    }
+
+    /** And in the running app (#860): the history opens, but the shot can't be written, so recipes
+     * stay off and the next try, by itself, writes it. Its bag is there, or was [deleted] meanwhile. */
+    private fun comesBackWithAShotWaiting(deleted: Boolean) {
+        val vm = setup(others = listOf(newBean("Bag b", null, null, null, 1).copy(id = "b", remaining = 100f, bagSize = 250f)))
+        SafeFile.beforeRename = { if (recording(it)) throw IOException("the entry can't be saved") }
+        finish(vm, 1_000uL, 12_000uL, ShotDisposition.Record)
+        assertTrue(waits(VmHarness.library(vm)))
+        VmHarness.end(viewModels)
+        val marker = File(VmHarness.app().filesDir, coffee.crema.history.HistoryStore.SQLITE_MARKER_NAME)
+        val saved = marker.readBytes()
+        assertTrue(marker.delete() && marker.mkdirs(), "a directory: its read fails with an I/O error")
+        val closed = VmHarness.build(viewModels).also { VmHarness.awaitStartupLoaded(it) }
+        val controller = VmHarness.library(closed)
+        if (deleted) VmHarness.onMain("the bag deleted") { closed.deleteBean(bagId) }
+        fun off() = VmHarness.ownState(closed).recipeRun.off
+        assertEquals(RecipesOff.HistoryClosed, off())
+
+        assertTrue(marker.delete())
+        marker.writeBytes(saved)
+        closed.retryHistory()
+        VmHarness.idleUntil("the try") { !closed.historyWorkForTest }
+        assertEquals(coffee.crema.history.HistoryHealth.OK, controller.historyHealthForTest)
+        assertEquals(RecipesOff.ShotWaits, off())
+        assertTrue(waits(controller))
+        assertFalse(controller.recipeRouteReadyNow)
+
+        SafeFile.beforeRename = {}
+        VmHarness.advance(15_000)
+        VmHarness.idleUntil("recipes back") { controller.recipeRouteReadyNow }
+        assertNull(off())
+        // The route's own entry, for its opening, may still be on its way.
+        assertFalse("shot" in controller.recipeInboxKindsForTest)
+        VmHarness.settleBags(closed)
+        assertEquals(1, VmHarness.rows(closed).size)
+        assertEquals(if (deleted) listOf("b" to 100f) else listOf(bagId to 22f, "b" to 100f), VmHarness.ownState(closed).beans.map { it.id to it.remaining })
+    }
+
+    @Test fun `a history that opens late takes the waiting recipe shot, then recipes come back`() = comesBackWithAShotWaiting(deleted = false)
+
+    @Test fun `so does one whose bag was deleted meanwhile`() = comesBackWithAShotWaiting(deleted = true)
+
     /** A shot written late never puts its grind back over one saved after it finished; one saved
      * before it, or by the shot ahead of it, it replaces as ever. */
     @Test fun `a shot that waited leaves a grind saved after it alone`() {
@@ -1178,13 +1245,18 @@ class RecipeCaptureVmTest {
         val controller = VmHarness.library(vm)
         val core = VmHarness.bridge(vm)
         val runId = obj(core.recipeRunViewJson()).getValue("runId").jsonPrimitive.content
+        // What the route's opening and the run queued is written first: the espresso is the first to wait.
+        VmHarness.idleUntil("the run saved") { controller.recipeInboxKindsForTest.isEmpty() && controller.recipeDrainIdleForTest }
         val shot = pull(vm, 1_000uL, 12_000uL)
         VmHarness.idleUntil("the store is free to hold") { coffee.crema.persist.StoreLock.mutex.tryLock() }
         try {
             if (delivered) {
                 VmHarness.deliverCoreOutput(vm, shot)
                 VmHarness.drainCoreLane(vm)
-                VmHarness.idleUntil("the espresso queued for saving") { controller.recipeInboxKindsForTest == listOf("shot") }
+                // Both on disk while the store is held: the shot, and the run's own change behind it.
+                var inbox = emptyList<String>()
+                runCatching { VmHarness.idleUntil("the inbox") { controller.recipeInboxKindsForTest.also { inbox = it } == listOf("shot", "session") } }
+                assertEquals(listOf("shot", "session"), inbox, "the espresso queued for saving")
             } else assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
             val answer = VmHarness.onMain("Start on the water step") { controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000) }
             assertNull(answer["refused"], "$answer")

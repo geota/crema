@@ -56,7 +56,9 @@ fn writes(out: &CoreOutput) -> Vec<String> {
     out.commands
         .iter()
         .map(|c| match c {
-            Command::WriteCharacteristic { target, data } => format!("{target:?} {}", hex(data)),
+            Command::WriteCharacteristic { target, data, .. } => {
+                format!("{target:?} {}", hex(data))
+            }
             Command::WriteScale { data, .. } => format!("Scale {}", hex(data)),
             other => format!("{other:?}"),
         })
@@ -88,6 +90,7 @@ fn idle_only(out: &CoreOutput) -> Vec<Vec<u8>> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettingsWhenIdle,
                 data,
+                ..
             } => Some(data.clone()),
             _ => None,
         })
@@ -291,6 +294,7 @@ fn ordinary(out: &CoreOutput) -> Vec<Vec<u8>> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ShotSettings,
                 data,
+                ..
             } => Some(data.clone()),
             _ => None,
         })

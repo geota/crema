@@ -49,12 +49,44 @@ internal object VmHarness {
     /** [build], with the ViewModel made by [make] (the session owner's own
      *  provider, say): the same set-up before and the same tracking after. */
     fun buildWith(make: () -> MainViewModel): MainViewModel {
-        val owner = recordOwner()
+        val owner = recordOwner() ?: UNNAMED
+        checkEarlierTestsEnded(owner)
         RelayKeyStore.backendForTests = keystore
         // One restore per process: a test's last one never outlives it.
         coffee.crema.restore.RestoreEngine.resetForTest()
         settleEnded()
-        return make().also { built += it; ownerOf[it] = owner ?: "an unnamed test" }
+        lockHeldAtBuild = coffee.crema.persist.StoreLock.mutex.isLocked
+        return make().also { built += it; ownerOf[it] = owner }
+    }
+
+    private const val UNNAMED = "an unnamed test"
+
+    /** The store lock was already held when the last ViewModel was built: not by that one. */
+    @Volatile private var lockHeldAtBuild = false
+
+    /** The tests whose ViewModels [awaitEnded] left running since the lock was last reset. */
+    private val leftBehind = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    private fun resetStoreLock() {
+        leftBehind.clear()
+        coffee.crema.persist.StoreLock.resetForTest()
+    }
+
+    /**
+     * An earlier test that didn't tear down with [end] fails here, by name.
+     * What its ViewModel still ran could lose its next step to Robolectric's
+     * looper reset while it held the store lock, and the next test's startup
+     * load then waited forever (AdoptionTest and ApplyRemoteShotTest, on CI).
+     */
+    private fun checkEarlierTestsEnded(owner: String) {
+        // One built in a `@Before` has no name, and may be this test's own.
+        val earlier = built.filter { ownerOf[it] != owner && ownerOf[it] != UNNAMED }
+        if (earlier.isEmpty()) return
+        val names = earlier.map { ownerOf[it] }.distinct()
+        // Said once: the tests after this one aren't at fault either.
+        built.removeAll(earlier.toSet())
+        resetStoreLock()
+        error("$names left a ViewModel without VmHarness.end(store) in its teardown")
     }
 
     /** The ViewModels built and not yet settled by [settleEnded]. */
@@ -80,7 +112,7 @@ internal object VmHarness {
         idle()
         settleEnded()
         // A parked erase or restore keeps the process-wide lock: not into the next test.
-        coffee.crema.persist.StoreLock.resetForTest()
+        resetStoreLock()
     }
 
     private fun job(vm: MainViewModel) = vm.viewModelScope.coroutineContext[kotlinx.coroutines.Job]!!
@@ -94,7 +126,7 @@ internal object VmHarness {
         built.remove(vm)
         // A real kill ends the process, and the StoreLock a parked restore or
         // erase holds goes with it: the next launch's loads mustn't wait on it.
-        coffee.crema.persist.StoreLock.resetForTest()
+        resetStoreLock()
     }
 
     /**
@@ -117,8 +149,9 @@ internal object VmHarness {
             if (running.isEmpty()) return
             if (System.nanoTime() > deadline) {
                 for (vm in running) {
+                    leftBehind += ownerOf[vm] ?: UNNAMED
                     System.err.println(
-                        "VmHarness: a ViewModel built by ${ownerOf[vm] ?: "an unnamed test"} still has " +
+                        "VmHarness: a ViewModel built by ${ownerOf[vm] ?: UNNAMED} still has " +
                             "${job(vm).children.toList()} ${timeoutMs}ms after its test ended; left behind",
                     )
                 }
@@ -578,7 +611,8 @@ internal object VmHarness {
         val start = System.nanoTime()
         var told = false
         fun waitingFor() = "$what still waits for ${parts().filterValues { !it }.keys} after " +
-            "${(System.nanoTime() - start) / 1_000_000}ms, store lock held: ${coffee.crema.persist.StoreLock.mutex.isLocked}, threads in the app:\n" +
+            "${(System.nanoTime() - start) / 1_000_000}ms, store lock held: ${coffee.crema.persist.StoreLock.mutex.isLocked} " +
+            "(when this ViewModel was built: $lockHeldAtBuild; ended but still running: $leftBehind), threads in the app:\n" +
             Thread.getAllStackTraces().filter { (t, stack) -> t != Thread.currentThread() && stack.any { it.className.startsWith("coffee.crema.") } }
                 .entries.joinToString("\n") { (t, stack) -> "\"${t.name}\" ${t.state}\n" + stack.joinToString("\n") { "    at $it" } }
         try {

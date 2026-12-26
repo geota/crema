@@ -129,6 +129,7 @@ fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) -> Vec<Event> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1ProfileHeader,
                 data,
+                ..
             } => Some(data.clone()),
             _ => None,
         })
@@ -139,6 +140,7 @@ fn ack(core: &mut CremaCore, out: &CoreOutput, at_ms: u64) -> Vec<Event> {
         if let Command::WriteCharacteristic {
             target: WriteTarget::De1ProfileFrame,
             data,
+            ..
         } = c
         {
             last = core
