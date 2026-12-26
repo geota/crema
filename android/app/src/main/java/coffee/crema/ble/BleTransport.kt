@@ -161,6 +161,15 @@ interface BleTransport {
         throw UnsupportedOperationException("pending connect not supported by this transport")
     }
 
+    /**
+     * Run [block] for the link [device] has now: once that link ends, every
+     * operation in it throws [LinkEndedException] rather than reach a later
+     * link, a retry or a wait for its turn included. Throws that at once when
+     * the last link has ended and no new one is ready. The default (no links
+     * of its own to tell apart: replay / LAN proxy) just runs it.
+     */
+    suspend fun <T> onCurrentLink(device: DeviceHandle, block: suspend () -> T): T = block()
+
     /** Disconnect [device] and release its GATT resources. Idempotent. */
     suspend fun disconnect(device: DeviceHandle)
 
@@ -384,3 +393,19 @@ internal fun writeTypeFor(withoutResponse: Boolean): BleWriteType =
  * rather than end the session (see [isOwnCancellation]).
  */
 open class BleLinkException(message: String, cause: Throwable? = null) : java.io.IOException(message, cause)
+
+/**
+ * The link an operation was for has ended; the operation is over and must not
+ * be tried again on a later link. [mayHaveArrived]: it was already on its way,
+ * so the device may have got it. No sign of a dead link: that one is gone.
+ */
+class LinkEndedException(message: String, val mayHaveArrived: Boolean = false, cause: Throwable? = null) :
+    BleLinkException(message, cause)
+
+/** Run a write's retry: its first try may have arrived, so if the link ends
+ *  now, say so. */
+internal suspend fun <T> afterFirstTry(retry: suspend () -> T): T = try {
+    retry()
+} catch (e: LinkEndedException) {
+    throw LinkEndedException(e.message.orEmpty(), mayHaveArrived = true, e)
+}

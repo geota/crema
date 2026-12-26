@@ -120,7 +120,9 @@ fn p1_a_hot_water_stop_is_retried_until_the_machine_winds_down() {
 fn tares(o: &CoreOutput) -> usize {
     o.commands
         .iter()
-        .filter(|c| matches!(c, Command::WriteScale { data } if data.starts_with(&[3, 0x0A, 1])))
+        .filter(
+            |c| matches!(c, Command::WriteScale { data, .. } if data.starts_with(&[3, 0x0A, 1])),
+        )
         .count()
 }
 
@@ -967,6 +969,63 @@ fn review_owed_stop_survives_a_25_s_outage() {
     core.on_notification(Source::De1State, &[4, 5], back);
     let o = core.on_notification(Source::De1ShotSample, &sample(100), back + 100);
     assert_eq!(state_writes(&o), vec![2]);
+}
+
+/// The person's Stop, pressed before the drop or while the link is down, goes
+/// out on the new link only if the same shot runs (owner, 2026-12-25), also
+/// when samples come before the link's first state, as they mostly do.
+#[test]
+fn a_stop_across_a_drop_goes_only_to_the_same_shot() {
+    for (pressed_down, samples_first, frame_back, sent) in [
+        (false, false, 4, true),
+        (false, true, 4, true),
+        (true, false, 4, true),
+        (true, true, 4, true),
+        (false, false, 1, false),
+        (false, true, 1, false),
+        (true, false, 1, false),
+        (true, true, 1, false),
+    ] {
+        let mut core = core_with_cup();
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::De1State, &[4, 5], 20);
+        let on_frame = |ms: u64, frame: u8| {
+            let mut f = sample(u16::try_from(ms / 10).unwrap());
+            f[17] = frame;
+            f
+        };
+        core.on_notification(Source::De1ShotSample, &on_frame(500, 4), 500);
+        if !pressed_down {
+            assert_eq!(
+                state_writes(&core.request_machine_state(MachineState::Idle)),
+                [2]
+            );
+        }
+        core.de1_link_lost();
+        if pressed_down {
+            // The shell refuses this one: there is no link.
+            let _ = core.request_machine_state(MachineState::Idle);
+        }
+        let mut writes = vec![];
+        if samples_first {
+            let early =
+                core.on_notification(Source::De1ShotSample, &on_frame(3_000, frame_back), 3_000);
+            writes.extend(state_writes(&early));
+        }
+        let state = core.on_notification(Source::De1State, &[4, 5], 3_100);
+        writes.extend(state_writes(&state));
+        assert!(writes.is_empty(), "not before it is known: {writes:?}");
+        for t in (3_200..9_000).step_by(200) {
+            let o = core.on_notification(Source::De1ShotSample, &on_frame(t, frame_back), t);
+            writes.extend(state_writes(&o));
+            writes.extend(state_writes(&core.on_tick(t + 10)));
+        }
+        assert_eq!(
+            writes.contains(&2),
+            sent,
+            "pressed down {pressed_down}, samples first {samples_first}, frame {frame_back}"
+        );
+    }
 }
 
 /// Outage evidence (`DESIGN.md` §3.3): an espresso shot coming back on a lower

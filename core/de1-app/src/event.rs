@@ -1428,6 +1428,21 @@ pub enum WriteTarget {
     De1FwMapRequest,
 }
 
+/// What a scale write is for, as far as a shell must tell the person when the
+/// scale's link is lost before it went out.
+#[typeshare]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScaleWriteKind {
+    /// A tare, automatic or not.
+    Tare,
+    /// The scale's timer: start, stop or reset.
+    Timer,
+    /// A setting, a query, a heartbeat: nothing to tell.
+    #[default]
+    Other,
+}
+
 /// A BLE write the shell should perform on the core's behalf.
 ///
 /// The core owns the protocol, so a command carries the exact bytes; the shell
@@ -1448,6 +1463,9 @@ pub enum Command {
     WriteScale {
         /// The bytes to write.
         data: Vec<u8>,
+        /// What the write is for.
+        #[serde(default)]
+        kind: ScaleWriteKind,
     },
     /// Write `data` to the dose scale's command characteristic (#664), as
     /// [`WriteScale`](Self::WriteScale) for the cup scale. Held on a
@@ -1455,6 +1473,9 @@ pub enum Command {
     WriteDoseScale {
         /// The bytes to write.
         data: Vec<u8>,
+        /// What the write is for.
+        #[serde(default)]
+        kind: ScaleWriteKind,
     },
     /// Write `data` to the connected grinder's write characteristic
     /// (`GrinderUuids::write`), with or without response as

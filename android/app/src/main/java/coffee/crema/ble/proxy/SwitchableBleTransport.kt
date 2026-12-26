@@ -81,6 +81,9 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
     override suspend fun connectWhenAvailable(device: BleTransport.DeviceHandle, onLinkUp: () -> Unit) =
         current.connectWhenAvailable(device, onLinkUp)
 
+    override suspend fun <T> onCurrentLink(device: BleTransport.DeviceHandle, block: suspend () -> T): T =
+        current.onCurrentLink(device, block)
+
     override suspend fun disconnect(device: BleTransport.DeviceHandle) = current.disconnect(device)
 
     override fun boundTransport(): BleTransport = current.boundTransport()

@@ -4758,14 +4758,18 @@ data class CommandWriteCharacteristicInner (
 @Serializable
 data class CommandWriteScaleInner (
 	/// The bytes to write.
-	val data: List<UByte>
+	val data: List<UByte>,
+	/// What the write is for.
+	val kind: ScaleWriteKind? = null
 )
 
 /// Generated type representing the anonymous struct variant `WriteDoseScale` of the `Command` Rust enum
 @Serializable
 data class CommandWriteDoseScaleInner (
 	/// The bytes to write.
-	val data: List<UByte>
+	val data: List<UByte>,
+	/// What the write is for.
+	val kind: ScaleWriteKind? = null
 )
 
 /// Generated type representing the anonymous struct variant `WriteGrinder` of the `Command` Rust enum
@@ -15736,6 +15740,10 @@ sealed class MachineRequestDrop {
 	@Serializable
 	@SerialName("TookTooLong")
 	object TookTooLong: MachineRequestDrop()
+	/// The DE1's link was lost first.
+	@Serializable
+	@SerialName("LinkLost")
+	object LinkLost: MachineRequestDrop()
 }
 
 /// Generated type representing the anonymous struct variant `MachineNotIdle` of the `MachineRequestRefusal` Rust enum
@@ -16931,6 +16939,21 @@ enum class ScaleTimerStage(val string: String) {
 	/// Crema sent stop, reset and start once more.
 	@SerialName("AfterStart")
 	AfterStart("AfterStart"),
+}
+
+/// What a scale write is for, as far as a shell must tell the person when the
+/// scale's link is lost before it went out.
+@Serializable
+enum class ScaleWriteKind(val string: String) {
+	/// A tare, automatic or not.
+	@SerialName("Tare")
+	Tare("Tare"),
+	/// The scale's timer: start, stop or reset.
+	@SerialName("Timer")
+	Timer("Timer"),
+	/// A setting, a query, a heartbeat: nothing to tell.
+	@SerialName("Other")
+	Other("Other"),
 }
 
 /// What the schedule asks for now.

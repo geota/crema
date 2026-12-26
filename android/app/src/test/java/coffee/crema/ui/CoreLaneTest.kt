@@ -1,11 +1,14 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.LinkEndedException
 import coffee.crema.core.Command
 import coffee.crema.core.CommandWriteCharacteristicInner
+import coffee.crema.core.CommandWriteDoseScaleInner
 import coffee.crema.core.CommandWriteScaleInner
 import coffee.crema.core.CoreOutput
 import coffee.crema.core.Event
 import coffee.crema.core.EventDecodeErrorInner
+import coffee.crema.core.ScaleWriteKind
 import coffee.crema.core.WriteTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -687,6 +690,104 @@ class CoreLaneTest {
         assertEquals(2, de1.size, "the next stop is not held back by the cancelled one")
         wedged.complete(true)
         advanceUntilIdle()
+    }
+
+    // A command dropped with its link is told of (owner, 2026-12-25).
+
+    private val told = mutableListOf<String>()
+    private var linkUp = true
+
+    private fun TestScope.losingLane(write: suspend () -> Boolean) = CoreLane(
+        scope = this,
+        json = coreJson,
+        log = { log += it },
+        writeDe1 = { target, _, urgent, _, _, _ -> de1 += target to urgent; write() },
+        writeScale = { write() },
+        writeDoseScale = { write() },
+        profileWriteFailed = { EMPTY },
+        commandLost = { told += it },
+        de1LinkUp = { linkUp },
+        dispatcher = StandardTestDispatcher(testScheduler),
+    )
+
+    private fun scaleWrite(kind: ScaleWriteKind?) = Command.WriteScale(CommandWriteScaleInner(listOf(7u), kind))
+
+    @Test
+    fun `a start, stop, tare or timer command dropped with its link is told of, once`() = runTest {
+        val lane = losingLane { throw LinkEndedException("lost") }
+        suspend fun toldOf(vararg commands: Command): List<String> {
+            told.clear()
+            lane.applyOutput(CoreOutput(emptyList(), commands.toList()))
+            advanceUntilIdle()
+            return told.toList()
+        }
+        assertEquals(listOf("The DE1 lost its connection, so Steam wasn’t sent."), toldOf(write(WriteTarget.De1RequestedState, 5)))
+        assertEquals(
+            listOf("The DE1 lost its connection, so Stop wasn’t sent. Press Stop on the machine if it is still running."),
+            toldOf(Command.Stop),
+        )
+        // Some scales get their tare twice.
+        assertEquals(
+            listOf("The scale lost its connection, so Tare wasn’t sent."),
+            toldOf(scaleWrite(ScaleWriteKind.Tare), scaleWrite(ScaleWriteKind.Tare)),
+        )
+        assertEquals(listOf("The scale lost its connection, so the timer command wasn’t sent."), toldOf(scaleWrite(ScaleWriteKind.Timer)))
+        assertEquals(
+            listOf("The dose scale lost its connection, so Tare wasn’t sent."),
+            toldOf(Command.WriteDoseScale(CommandWriteDoseScaleInner(listOf(7u), ScaleWriteKind.Tare))),
+        )
+        // Settings, heartbeats, and the Idle and Sleep that start nothing.
+        assertEquals(
+            emptyList(),
+            toldOf(
+                scaleWrite(ScaleWriteKind.Other), scaleWrite(null), write(WriteTarget.De1MmrWrite, 1),
+                write(WriteTarget.De1RequestedState, 2), write(WriteTarget.De1RequestedState, 0),
+            ),
+        )
+    }
+
+    @Test
+    fun `a command that may have arrived is told of as such`() = runTest {
+        val lane = losingLane { throw LinkEndedException("lost", mayHaveArrived = true) }
+        lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 4))))
+        advanceUntilIdle()
+        assertEquals(listOf("The DE1 lost its connection, so Start may not have arrived."), told)
+    }
+
+    @Test
+    fun `a start from before the drop is not written after it, and told of`() = runTest {
+        val lane = losingLane { true }
+        val hotWater = CoreOutput(emptyList(), listOf(write(WriteTarget.De1RequestedState, 6)))
+        lane.deliver(coreJson.encodeToString(CoreOutput.serializer(), hotWater))
+        lane.de1LinkLost()
+        advanceUntilIdle()
+        assertEquals(emptyList(), de1)
+        assertEquals(listOf("The DE1 lost its connection, so Hot water wasn’t sent."), told)
+    }
+
+    /** The lane hears of a link's steps late: the stop the core sends as the
+     *  link returns must not wait for its next retry. */
+    @Test
+    fun `a stop goes out whatever the lane heard of the link since`() = runTest {
+        val lane = losingLane { true }
+        lane.deliver(coreJson.encodeToString(CoreOutput.serializer(), CoreOutput(emptyList(), listOf(Command.Stop))))
+        lane.de1LinkLost()
+        advanceUntilIdle()
+        assertEquals(listOf(WriteTarget.De1RequestedState to true), de1)
+        assertEquals(emptyList(), told)
+    }
+
+    @Test
+    fun `a stop the core takes back as the link goes is told of, one the machine honoured isn't`() = runTest {
+        val lane = losingLane { kotlinx.coroutines.awaitCancellation() }
+        for (up in listOf(true, false)) {
+            lane.applyOutput(CoreOutput(emptyList(), listOf(Command.Stop)))
+            runCurrent()
+            linkUp = up
+            lane.applyOutput(CoreOutput(emptyList(), listOf(Command.CancelStop)))
+            runCurrent()
+            assertEquals(if (up) 0 else 1, told.size, "$told")
+        }
     }
 
     @Test

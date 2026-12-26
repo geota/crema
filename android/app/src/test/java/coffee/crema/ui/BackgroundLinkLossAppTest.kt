@@ -77,6 +77,11 @@ class BackgroundLinkLossAppTest {
     private var poured = 0.0
     private var pouring = false
     private var headTemp = 0x58
+    private var frame = 3
+
+    /** The machine states and the scale commands that reached the devices. */
+    private val requested = mutableListOf<Int>()
+    private val scaleCommands = mutableListOf<List<Int>>()
 
     @Before fun openStoreSaves() = SafeFile.openAllForTest()
 
@@ -125,7 +130,7 @@ class BackgroundLinkLossAppTest {
         val pressure = if (pouring) 0x90 else 0
         return intArrayOf(
             t shr 8, t, pressure, 0, flow shr 8, flow, headTemp, 0, 0x5C, headTemp, 0, 0x5A, 0, 0x5D, 0, 0x60, 0x40,
-            if (pouring) 3 else 0, 0x96,
+            if (pouring) frame else 0, 0x96,
         ).map { it.toByte() }.toByteArray()
     }
 
@@ -143,12 +148,14 @@ class BackgroundLinkLossAppTest {
         de1.characteristic(uuid16("a00b")).setValue(byteArrayOf(0, 150.toByte(), 120, 85, 100, 60, 200.toByte(), 0x58, 0))
         devices.launch {
             de1.characteristic(requests).writes.collect {
+                requested += it.value[0].toInt()
                 if (it.value[0].toInt() == IDLE) {
                     pouring = false
                     setState(IDLE, 0)
                 }
             }
         }
+        devices.launch { scale.characteristic(uuid16("ff12")).writes.collect { w -> scaleCommands += w.value.map { it.toInt() and 0xFF } } }
         devices.launch {
             while (true) {
                 delay(200)
@@ -240,7 +247,112 @@ class BackgroundLinkLossAppTest {
         runUntil("the new weight", 5_000) { (vm.live.value.scaleWeightG ?: 0f) > 11f }
     }
 
+    // A command and its link (owner, 2026-12-25): one the link was lost under
+    // is dropped, its retry too, and the person is told.
+
+    private fun openDe1() {
+        open(de1, """{"de1Address":"${de1.address}"}""")
+        runUntil("the DE1 is ready", 40_000) { de1Ready() }
+        run(10_000)
+        requested.clear()
+    }
+
+    private fun told(what: String) = vm.ui.value.userMessages.count { what in it && "lost its connection" in it }
+
+    /** This DE1 names no model, so each profile upload waits for it, then
+     *  fails: just after that, nothing holds a request back. */
+    private fun untilNothingHoldsRequests() {
+        logged.clear()
+        val failed = { logged.count { "Profile upload failed: MachineModelUnknown" in it } }
+        val before = failed()
+        runUntil("an upload fails", 200_000) { failed() > before }
+    }
+
+    private fun steamAsTheLinkDrops() {
+        de1.leave()
+        vm.steam()
+        run(100)
+        de1.comeBack()
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+        run(20_000)
+        assertTrue(STEAM !in requested, "$requested")
+        assertEquals(1, told("Steam"), "${vm.ui.value.userMessages}")
+    }
+
+    @Test fun `a steam asked for as the DE1's link drops never starts later`() {
+        openDe1()
+        untilNothingHoldsRequests()
+        steamAsTheLinkDrops()
+        runUntil("a later steam goes out", 60_000, stepMs = 500) {
+            vm.steam()
+            STEAM in requested
+        }
+    }
+
+    @Test fun `a steam held for the profile as the DE1's link drops never starts later`() {
+        openDe1()
+        steamAsTheLinkDrops()
+    }
+
+    @Test fun `a tare and a timer start as the scale's link drops never go out later`() {
+        fun ready() = vm.ui.value.scaleState == ScaleBleManager.State.READY
+        fun taresAndTimers() = scaleCommands.filter { it[1] == 0x0A && it[2] in 1..7 }
+        open(scale, """{"scaleAddress":"${scale.address}","scaleName":"${scale.name}"}""")
+        runUntil("the scale is ready", 40_000) { ready() }
+        run(5_000)
+        scaleCommands.clear()
+        scale.leave()
+        vm.tareScale()
+        vm.startScaleTimer()
+        run(100)
+        scale.comeBack()
+        runUntil("the drop is noticed", 5_000) { !ready() }
+        runUntil("the scale is ready after the drop", 30_000) { ready() }
+        run(20_000)
+        assertEquals(emptyList(), taresAndTimers())
+        assertEquals(listOf(1, 1), listOf(told("Tare"), told("timer")), "${vm.ui.value.userMessages}")
+        vm.tareScale()
+        run(1_000)
+        assertEquals(1, taresAndTimers().size, "$scaleCommands")
+    }
+
+    /** A shot pours, the link drops, and Stop is pressed before it is back. */
+    private fun stopDuringADrop(meanwhile: () -> Unit) {
+        openDe1()
+        setState(4, 4)
+        run(2_000)
+        setState(4, 5)
+        pouring = true
+        run(3_000)
+        requested.clear()
+        de1.leave()
+        runUntil("the drop is noticed", 2_000) { !de1Ready() }
+        vm.stopShot()
+        run(500)
+        assertEquals(1, told("Stop"), "${vm.ui.value.userMessages}")
+        meanwhile()
+        de1.comeBack()
+        runUntil("the DE1 is ready after the drop", 30_000) { de1Ready() }
+    }
+
+    @Test fun `a stop pressed during a drop goes out if the same shot still runs`() {
+        stopDuringADrop {}
+        runUntil("the stop", 2_000) { !pouring }
+        assertEquals(IDLE, requested.first())
+    }
+
+    @Test fun `a stop pressed during a drop never stops another shot`() {
+        stopDuringADrop {
+            poured = 0.0
+            frame = 1
+        }
+        run(3_000)
+        assertTrue(pouring)
+        assertTrue(IDLE !in requested, "$requested")
+    }
+
     private companion object {
+        const val STEAM = 5
         const val ML_PER_S = 3
         const val IDLE = 2
 

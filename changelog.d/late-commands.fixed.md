@@ -1,0 +1,1 @@
+- When a device loses its connection, a start, a tare or a scale timer command you gave it is no longer sent once it is back, seconds late, and Crema tells you it wasn't sent. A stop is sent after the reconnect only if the same pour is still running. Android.

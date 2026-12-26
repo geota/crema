@@ -769,7 +769,9 @@ class ScaleBleManager(
      * Used for tare (and, later, timer) commands. The exact bytes come from the
      * Rust core via a `Command.WriteScale`; this manager owns no protocol.
      * Returns true if the write was dispatched and completed, false if the
-     * scale is not connected or the write failed.
+     * scale is not connected or the write failed. The write is for the link
+     * the scale has now: once that ends, a retry included, it throws
+     * [LinkEndedException] and never reaches the next link.
      *
      * This is a `suspend fun`: it awaits the transport's suspend write on the
      * caller's coroutine instead of blocking a thread, so it must never be run
@@ -791,8 +793,10 @@ class ScaleBleManager(
             // Registered as preemptible (issue #15): the Nordic GATT mutex is
             // process-global, so a scale op in flight would make a DE1 shot
             // stop wait behind it — an urgent stop cancels us instead.
-            UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
-                writeWithOneRetry(d, service, command, data)
+            transport.onCurrentLink(d) {
+                UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
+                    writeWithOneRetry(d, service, command, data)
+                }
             }
             // Record the write as a dir:"out" SCALE_COMMAND line so tare/timer
             // writes appear in the interleaved capture. Stamp it with the same
@@ -812,6 +816,10 @@ class ScaleBleManager(
                 onStatus("Scale command dropped — ${c.message}")
             }
             throw c // the caller's scope is going away — never swallow
+        } catch (e: LinkEndedException) {
+            // Not a failure of the next link: nothing to count.
+            onStatus("Scale command dropped — the scale's link ended")
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Scale command write failed", e)
             onStatus("Scale command write was rejected")
@@ -866,13 +874,17 @@ class ScaleBleManager(
                 onStatus("Scale command dropped — ${c.message}")
             }
             throw c
+        } catch (e: LinkEndedException) {
+            throw e
         } catch (e: Exception) {
             e
         }
         Log.i(TAG, "Scale write failed (${first.message}) — one retry in ${WRITE_RETRY_DELAY_MS}ms")
         delay(WRITE_RETRY_DELAY_MS)
-        withTimeout(WRITE_TIMEOUT_MS) {
-            transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+        afterFirstTry {
+            withTimeout(WRITE_TIMEOUT_MS) {
+                transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+            }
         }
     }
 

@@ -721,7 +721,7 @@ mod tests {
         out.commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.clone()),
+                Command::WriteScale { data, .. } => Some(data.clone()),
                 _ => None,
             })
             .collect()

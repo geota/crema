@@ -78,6 +78,10 @@ internal class CoreLane(
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a Stop
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
+    /** Tell the person of a command that was dropped with its link ([LostCommands]). */
+    private val commandLost: (String) -> Unit = {},
+    /** Whether the DE1's link is up. */
+    private val de1LinkUp: () -> Boolean = { true },
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
     /** A rowless native capture may be sealed by an output with no shot event. */
@@ -98,7 +102,9 @@ internal class CoreLane(
      * delivered seconds late is not harmless: it wakes a sleeping machine and
      * kills a steam/flush the user starts right after the shot.
      */
-    private val pendingStopWrite = AtomicReference<Job?>(null)
+    private val pendingStopWrite = AtomicReference<StopWrite?>(null)
+
+    private class StopWrite(val job: Job, val lost: LostCommands)
 
     /** Bumped by each `Command.Stop`: a requested-state write queued before it
      *  never leaves the queue after it, so a Steam waiting behind an upload
@@ -246,6 +252,9 @@ internal class CoreLane(
         // is a stop, so the shell never guesses it from its own state.
         output.commands.forEach { command ->
             when (command) {
+                // Never held back on [de1Link]: that can move after a link's
+                // return, and would drop the stop the core sends then. A stop
+                // from before a drop is followed by the core's CancelStop.
                 Command.Stop -> executeStop()
                 Command.CancelStop -> cancelStaleStop()
                 Command.ReadState -> executeReadState()
@@ -258,8 +267,9 @@ internal class CoreLane(
             }
         }
         val de1Writes = output.commands.filterIsInstance<Command.WriteCharacteristic>()
-        output.commands.filterIsInstance<Command.WriteScale>().forEach(::executeCommand)
-        output.commands.filterIsInstance<Command.WriteDoseScale>().forEach(::executeCommand)
+        val lost = LostCommands(commandLost)
+        output.commands.filterIsInstance<Command.WriteScale>().forEach { executeCommand(it, lost) }
+        output.commands.filterIsInstance<Command.WriteDoseScale>().forEach { executeCommand(it, lost) }
         // The grinder's writes are the fragments of one message: in order, one
         // coroutine, each awaited; a failed one drops the rest (the core's
         // first-reading deadline then reports the link dead).
@@ -317,26 +327,31 @@ internal class CoreLane(
         // Every machine-state write queued before this Stop is dropped as it
         // leaves the queue, even when this Stop rides one already in flight.
         stopGeneration.incrementAndGet()
-        if (pendingStopWrite.get()?.isActive == true) {
+        if (pendingStopWrite.get()?.job?.isActive == true) {
             log("Stop write already in flight — not stacking another")
             return
         }
         // A debug build's armed fault drops it here, as a lost write (logged).
         if (faults.dropStop()) return
-        val job = scope.launch { deliverDe1Write(STOP_WRITE, stopWrite = true) }
-        pendingStopWrite.set(job)
-        job.invokeOnCompletion { pendingStopWrite.compareAndSet(job, null) }
+        val lost = LostCommands(commandLost)
+        val stop = StopWrite(scope.launch { deliverDe1Write(STOP_WRITE, stopWrite = true, lost = lost) }, lost)
+        pendingStopWrite.set(stop)
+        stop.job.invokeOnCompletion { pendingStopWrite.compareAndSet(stop, null) }
     }
 
     /** `Command.CancelStop`, or the machine stopped: cancel any stop write
      *  still queued or waiting on the GATT mutex. Delivered late, that same
      *  Idle byte would wake a sleeping machine or kill a steam/flush the user
-     *  starts next (issue #15 follow-up). */
+     *  starts next (issue #15 follow-up). The core also cancels it when the
+     *  link is lost: then the machine may run on, and the person is told. */
     fun cancelStaleStop() {
-        pendingStopWrite.getAndSet(null)?.let { job ->
-            if (job.isActive) {
-                job.cancel(kotlinx.coroutines.CancellationException("machine already stopped"))
-                log("Stale stop write cancelled — machine already stopped")
+        pendingStopWrite.getAndSet(null)?.let { stop ->
+            if (stop.job.isActive) {
+                val linkUp = de1LinkUp()
+                val why = if (linkUp) "machine already stopped" else "the DE1's link was lost"
+                stop.job.cancel(kotlinx.coroutines.CancellationException(why))
+                log("Stale stop write cancelled — $why")
+                if (!linkUp) stop.lost.stop(mayHaveArrived = true)
             }
         }
     }
@@ -351,7 +366,7 @@ internal class CoreLane(
      * `suspend fun`, so it awaits the BLE write on a coroutine rather than
      * blocking the BLE binder thread this may be called from.
      */
-    private fun executeCommand(command: Command) {
+    private fun executeCommand(command: Command, lost: LostCommands) {
         when (command) {
             is Command.WriteScale -> {
                 // The core hands over the exact bytes as a List<UByte>.
@@ -369,6 +384,7 @@ internal class CoreLane(
                         throw ce
                     } catch (e: Exception) {
                         log("Scale write failed: ${e.message}")
+                        LostCommands.mayHaveArrived(e)?.let { lost.scale("scale", command.content.kind, it) }
                     }
                 }
             }
@@ -384,6 +400,7 @@ internal class CoreLane(
                         throw ce
                     } catch (e: Exception) {
                         log("Dose scale write failed: ${e.message}")
+                        LostCommands.mayHaveArrived(e)?.let { lost.scale("dose scale", command.content.kind, it) }
                     }
                 }
             }
@@ -424,6 +441,7 @@ internal class CoreLane(
         // The Stops so far: a machine-state write of this batch goes only if
         // none comes before it leaves the queue (X60).
         val stops = stopGeneration.get()
+        val lost = LostCommands(commandLost)
         scope.launch {
             executeInOrder(batch.zip(places)) { (c, place) ->
                 val profile = profileBatch?.takeIf { isProfileWriteTarget(c.content.target) }
@@ -467,9 +485,14 @@ internal class CoreLane(
                     // settings, and the BLE layer writes to whichever DE1 is
                     // connected when its turn comes (#1095). Checked as the
                     // write starts, where the handle is taken.
-                    if (link != de1Link) held = true
+                    if (link != de1Link) {
+                        held = true
+                        if (c.content.target == WriteTarget.De1RequestedState) {
+                            lost.machineState(c.content.data.firstOrNull()?.toInt(), mayHaveArrived = false)
+                        }
+                    }
                     val delivered = !held &&
-                        deliverDe1Write(c, stopWrite = false, beforeDe1Write = guard, place = place)
+                        deliverDe1Write(c, stopWrite = false, lost = lost, beforeDe1Write = guard, place = place)
                     if (c.content.target == WriteTarget.De1RequestedState) settle?.invoke(delivered)
                     if (c.content.target == WriteTarget.De1MmrWrite) {
                         val bytes = c.content.data.map { it.toByte() }.toByteArray()
@@ -494,7 +517,7 @@ internal class CoreLane(
                 // Superseded, or an earlier write of this upload failed:
                 // nothing more of it reaches the DE1.
                 if (!profileWrites.mayWrite(profile)) return@executeInOrder
-                val delivered = deliverDe1Write(c, stopWrite = false) {
+                val delivered = deliverDe1Write(c, stopWrite = false, lost = lost) {
                     profile.uploadId.takeIf { profileWrites.mayWrite(profile) }
                 }
                 if (profileWrites.settle(profile, delivered) == ProfileWriteGenerations.Outcome.FAILED) {
@@ -515,6 +538,7 @@ internal class CoreLane(
     private suspend fun deliverDe1Write(
         command: Command.WriteCharacteristic,
         stopWrite: Boolean,
+        lost: LostCommands,
         beforeDe1Write: (() -> Boolean)? = null,
         place: SettingWriteOrder.Place? = null,
         ackUploadId: () -> UInt? = { null },
@@ -550,6 +574,13 @@ internal class CoreLane(
                         "DE1 write failed (${command.content.target}): ${e.message}"
                     },
                 )
+                LostCommands.mayHaveArrived(e)?.let {
+                    if (stopWrite) {
+                        lost.stop(it)
+                    } else if (command.content.target == WriteTarget.De1RequestedState) {
+                        lost.machineState(command.content.data.firstOrNull()?.toInt(), it)
+                    }
+                }
             },
         )
     }

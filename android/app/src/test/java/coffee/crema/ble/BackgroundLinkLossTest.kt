@@ -49,20 +49,25 @@ import kotlin.test.assertTrue
  * and says so once, as for a direct link. Android reconnects such a link by
  * itself and Nordic then never reports it disconnected, so the managers kept a
  * "connected" device that sent nothing more.
+ *
+ * [DirectLinkLossTest] runs the same on direct links.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = android.app.Application::class, sdk = [34])
 @OptIn(ExperimentalCoroutinesApi::class)
-class BackgroundLinkLossTest {
+open class BackgroundLinkLossTest {
+    /** The connect whose links are tested here. */
+    internal open suspend fun linkUp(onLinkUp: () -> Unit = {}) = transport.connectWhenAvailable(handle, onLinkUp)
+
     private val data = uuid16("fff1")
     private val command = uuid16("fff2")
-    private val device = SimulatedDevice(
+    internal val device = SimulatedDevice(
         "CA:FE:00:00:00:02", "Scale", uuid16("fff0"),
         mapOf(data to setOf(READ, NOTIFY), command to setOf(READ, WRITE)),
     )
-    private lateinit var transport: NordicBleTransport
-    private lateinit var handle: BleTransport.DeviceHandle
-    private val states = CopyOnWriteArrayList<ConnState>()
+    internal lateinit var transport: NordicBleTransport
+    internal lateinit var handle: BleTransport.DeviceHandle
+    internal val states = CopyOnWriteArrayList<ConnState>()
     private val received = CopyOnWriteArrayList<Byte>()
 
     @After fun tearDown() = SimulatedDevice.reset()
@@ -87,7 +92,7 @@ class BackgroundLinkLossTest {
     /** Where the transport's own work runs. */
     private lateinit var radio: Gate
 
-    private fun link(d: SimulatedDevice = device, test: suspend TestScope.() -> Unit) = runTest {
+    internal fun link(d: SimulatedDevice = device, test: suspend TestScope.() -> Unit) = runTest {
         // The transport reads Android's clock: it follows test time.
         backgroundScope.launch {
             while (true) {
@@ -117,11 +122,11 @@ class BackgroundLinkLossTest {
         transport.write(handle, device.service, command, byteArrayOf(byte.toByte()))
     }
 
-    private fun ends() = states.count { it == ConnState.FAILED || it == ConnState.DISCONNECTED }
+    internal fun ends() = states.count { it == ConnState.FAILED || it == ConnState.DISCONNECTED }
 
     /** Connect in the background; [states] then starts at this link. */
     private suspend fun background() {
-        transport.connectWhenAvailable(handle) {}
+        linkUp()
         delay(1_000)
         assertEquals(ConnState.CONNECTED, states.last())
         states.clear()
@@ -147,7 +152,7 @@ class BackgroundLinkLossTest {
         for (after in listOf(0L, 5, 20, 40, 60, 80, 100, 150, 200, 300, 400, 600)) {
             states.clear()
             link {
-                val connect = async { runCatching { transport.connectWhenAvailable(handle) {} } }
+                val connect = async { runCatching { linkUp() } }
                 transport.connectionState(handle).let { s -> while (s.value != ConnState.CONNECTED) delay(1) }
                 states.clear()
                 delay(after)
@@ -170,7 +175,7 @@ class BackgroundLinkLossTest {
             transport.connectionState(handle).first { it == ConnState.CONNECTED }
             device.spec.simulateDisconnection()
         }
-        assertFailsWith<BleLinkException> { withTimeout(10_000) { transport.connectWhenAvailable(handle) {} } }
+        assertFailsWith<BleLinkException> { withTimeout(10_000) { linkUp() } }
         delay(10_000)
         assertEquals(ConnState.FAILED, transport.connectionState(handle).value)
         assertEquals(1, states.count { it == ConnState.FAILED })
@@ -230,7 +235,7 @@ class BackgroundLinkLossTest {
             background()
             device.spec.simulateDisconnection()
             delay(after)
-            val connect = runCatching { withTimeout(30_000) { transport.connectWhenAvailable(handle) {} } }
+            val connect = runCatching { withTimeout(30_000) { linkUp() } }
             assertEquals(1, ends(), "after $after ms: $states")
             delay(30_000)
             val up = transport.connectionState(handle).value == ConnState.CONNECTED
@@ -256,7 +261,7 @@ class BackgroundLinkLossTest {
 
     @Test fun `a kick during discovery closes the background link, and the direct one is its own`() = link {
         val discovering = CompletableDeferred<Unit>()
-        val connect = launch { transport.connectWhenAvailable(handle) { discovering.complete(Unit) } }
+        val connect = launch { linkUp { discovering.complete(Unit) } }
         discovering.await()
         connect.cancelAndJoin()
         assertFalse(device.spec.isConnected)
@@ -269,7 +274,7 @@ class BackgroundLinkLossTest {
     @Test fun `a kick during the seed reads closes the background link, and the direct one is its own`() = link {
         val reading = CompletableDeferred<Unit>()
         val connect = launch {
-            transport.connectWhenAvailable(handle) {}
+            linkUp()
             reading.complete(Unit)
             transport.read(handle, device.service, data)
             awaitCancellation()
@@ -285,7 +290,7 @@ class BackgroundLinkLossTest {
 
     @Test fun `failed discovery fails the connect and leaves nothing open`() = link {
         device.failsDiscovery = true
-        assertFails { withTimeout(20_000) { transport.connectWhenAvailable(handle) {} } }
+        assertFails { withTimeout(20_000) { linkUp() } }
         assertFalse(device.spec.isConnected)
         delay(30_000)
         assertEquals(1, ends() - 1, "$states") // the first state is DISCONNECTED too
@@ -297,7 +302,7 @@ class BackgroundLinkLossTest {
     @Test fun `a read, a write and a subscribe waiting on a link end with it, whatever ends it`() {
         for (end in listOf<suspend () -> Unit>({ device.spec.simulateDisconnection() }, { transport.disconnect(handle) })) link {
             val discovering = CompletableDeferred<Unit>()
-            val connect = async { runCatching { transport.connectWhenAvailable(handle) { discovering.complete(Unit) } } }
+            val connect = async { runCatching { linkUp { discovering.complete(Unit) } } }
             discovering.await()
             val waiting = listOf<suspend () -> Unit>(
                 { transport.read(handle, device.service, data) },
@@ -332,13 +337,36 @@ class BackgroundLinkLossTest {
         }
     }
 
+    @Test fun `what began on a link never reaches the next one, however late it writes`() = link {
+        countWrites()
+        linkUp()
+        states.clear()
+        val turn = CompletableDeferred<Unit>()
+        val late = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching {
+                transport.onCurrentLink(handle) {
+                    turn.await()
+                    send(2)
+                }
+            }
+        }
+        device.spec.simulateDisconnection()
+        while (ConnState.FAILED !in states) delay(1)
+        assertFailsWith<LinkEndedException> { transport.onCurrentLink(handle) { send(5) } }
+        linkUp()
+        turn.complete(Unit)
+        assertFalse(assertIs<LinkEndedException>(late.await().exceptionOrNull()).mayHaveArrived)
+        transport.onCurrentLink(handle) { send(3) }
+        assertEquals(listOf<Byte>(3), received)
+    }
+
     @Test fun `an old link's late loss doesn't touch its replacement`() = link {
         background()
         // The drop has happened, but the transport hasn't looked yet when the
         // new connect takes over.
         radio.hold()
         device.spec.simulateDisconnection()
-        val next = async(start = CoroutineStart.UNDISPATCHED) { transport.connectWhenAvailable(handle) {} }
+        val next = async(start = CoroutineStart.UNDISPATCHED) { linkUp() }
         radio.release()
         next.await()
         delay(30_000)
@@ -357,7 +385,7 @@ class BackgroundLinkLossTest {
         }
         background()
         val old = current()
-        transport.connectWhenAvailable(handle) {}
+        linkUp()
         assertNotSame(old, current())
         states.clear()
         val lost = Class.forName("coffee.crema.ble.NordicBleTransport\$LinkEnd").enumConstants.single { (it as Enum<*>).name == "LOST" }
@@ -376,9 +404,9 @@ class BackgroundLinkLossTest {
             delay(3_000)
             background()
             transport.disconnect(handle)
-            assertFails { transport.connectWhenAvailable(handle) { device.spec.simulateDisconnection() } } // during discovery
+            assertFails { linkUp { device.spec.simulateDisconnection() } } // during discovery
             device.leave()
-            val waits = launch { transport.connectWhenAvailable(handle) {} }
+            val waits = launch { linkUp() }
             delay(1_000)
             waits.cancelAndJoin()
             device.comeBack()
@@ -394,9 +422,9 @@ class BackgroundLinkLossTest {
         assertFalse(device.spec.isConnected)
     }
 
-    @Test fun `the first background connect waits, and an absent device is no loss`() = link {
+    @Test open fun `an absent device is no loss`() = link {
         device.leave()
-        val connect = async { transport.connectWhenAvailable(handle) {} }
+        val connect = async { linkUp() }
         delay(600_000)
         assertTrue(connect.isActive)
         assertEquals(0, states.drop(1).count { it != ConnState.CONNECTING }, "$states")
@@ -407,7 +435,7 @@ class BackgroundLinkLossTest {
 
     @Test fun `withdrawing the background connect is not a loss`() = link {
         device.leave()
-        val connect = launch { transport.connectWhenAvailable(handle) {} }
+        val connect = launch { linkUp() }
         delay(5_000)
         states.clear()
         connect.cancelAndJoin()
@@ -489,4 +517,17 @@ class BackgroundLinkLossTest {
         ),
         UUID.fromString(FakeThermometer.DECENT_NOTIFY),
     )
+}
+
+/** The rules for a lost link, on the links of a direct connect. */
+class DirectLinkLossTest : BackgroundLinkLossTest() {
+    override suspend fun linkUp(onLinkUp: () -> Unit) = transport.connect(handle, onLinkUp)
+
+    /** Unlike the background connect, it doesn't wait for the device. */
+    @Test override fun `an absent device is no loss`() = link {
+        device.leave()
+        assertFailsWith<BleLinkException> { linkUp() }
+        delay(30_000)
+        assertEquals(1, ends() - 1, "$states") // the first state is DISCONNECTED too
+    }
 }

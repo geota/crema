@@ -42,7 +42,7 @@ fn dose_writes(out: &CoreOutput) -> Vec<Vec<u8>> {
     out.commands
         .iter()
         .filter_map(|c| match c {
-            Command::WriteScale { data } if data.starts_with(&[0x03, 0x0A, 0x0D]) => {
+            Command::WriteScale { data, .. } if data.starts_with(&[0x03, 0x0A, 0x0D]) => {
                 Some(data.clone())
             }
             _ => None,

@@ -233,6 +233,8 @@ class MainViewModel @JvmOverloads constructor(
         // The link can know the DE1 pours before the core has read it.
         acceptPower = { token -> bridge.acceptPower(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
+        commandLost = { notifyUser(it) },
+        de1LinkUp = { ble.linkUp },
         afterOutputApplied = {
             library.afterCoreOutputApplied()
             recipeRun.afterCoreOutput()

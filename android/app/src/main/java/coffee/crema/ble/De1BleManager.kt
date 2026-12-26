@@ -107,6 +107,10 @@ class De1BleManager(
     @Volatile
     private var device: BleTransport.DeviceHandle? = null
 
+    /** Whether the DE1's link is up now, by the transport's word. */
+    val linkUp: Boolean
+        get() = device?.let { transport.connectionState(it).value } == BleTransport.ConnState.CONNECTED
+
     /** The connected DE1's Bluetooth address (for the Settings "BLE" row), or null. */
     val connectedAddress: String? get() = device?.address
 
@@ -936,6 +940,11 @@ class De1BleManager(
      * Returns `true` once written, `false` when skipped (no link, firmware
      * lock, or a setting write's place says so: [SettingWriteOrder]); a failed, timed-out or preempted write throws
      * [De1WriteFailedException] or the transport's exception.
+     *
+     * The write is for the link the DE1 has now: once that ends, waiting for
+     * its turn or its retry, it throws [LinkEndedException] and never reaches
+     * the next link. That says nothing about the next link, so it isn't
+     * counted as a failure ([onWriteFailure]).
      */
     suspend fun writeCharacteristic(
         target: WriteTarget,
@@ -978,7 +987,7 @@ class De1BleManager(
         }
         var sent = true
         try {
-            asDe1WriteFailure(
+            transport.onCurrentLink(d) { asDe1WriteFailure(
                 "$target write",
                 onTimeout = { onWriteFailure(d) },
                 // Dropped, not failed: deliberately NOT re-queued (see
@@ -1022,13 +1031,15 @@ class De1BleManager(
                         }
                     }
                 }
-            }
+            } }
             if (!sent) return false
             consecutiveWriteFailures = 0
         } catch (e: De1WriteFailedException) {
             throw e // already counted (timeout) or not a failure (preempted)
         } catch (c: CancellationException) {
             throw c // the caller's scope is going away — never swallow
+        } catch (e: LinkEndedException) {
+            throw e
         } catch (e: Exception) {
             onWriteFailure(d)
             throw e
@@ -1188,6 +1199,8 @@ class De1BleManager(
             t
         } catch (c: CancellationException) {
             throw c
+        } catch (e: LinkEndedException) {
+            throw e
         } catch (e: Exception) {
             e
         }
@@ -1196,10 +1209,10 @@ class De1BleManager(
         // A firmware flash may have taken the link meanwhile (audit M1).
         if (firmwareExclusive) throw IllegalStateException("firmware update in progress — retry dropped")
         if (!inLane) {
-            write()
+            afterFirstTry { write() }
             return true
         }
-        val drop = writeInOrder() ?: return true
+        val drop = afterFirstTry { writeInOrder() } ?: return true
         onStatus("DE1 $target retry dropped — ${drop.why}")
         return false
     }

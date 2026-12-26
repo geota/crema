@@ -4620,6 +4620,8 @@ export type Command =
 	| { type: "WriteScale", content: {
 	/** The bytes to write. */
 	data: number[];
+	/** What the write is for. */
+	kind?: ScaleWriteKind;
 }}
 	/**
 	 * Write `data` to the dose scale's command characteristic (#664), as
@@ -4629,6 +4631,8 @@ export type Command =
 	| { type: "WriteDoseScale", content: {
 	/** The bytes to write. */
 	data: number[];
+	/** What the write is for. */
+	kind?: ScaleWriteKind;
 }}
 	/**
 	 * Write `data` to the connected grinder's write characteristic
@@ -14844,7 +14848,9 @@ export type MachineRequestDrop =
 	to: MachineState;
 }}
 	/** The profile took longer than [`MAX_HOLD`] to load. */
-	| { kind: "TookTooLong", details?: undefined };
+	| { kind: "TookTooLong", details?: undefined }
+	/** The DE1's link was lost first. */
+	| { kind: "LinkLost", details?: undefined };
 
 /** Why a machine state request was refused before it reached the DE1. */
 export type MachineRequestRefusal = 
@@ -15687,6 +15693,19 @@ export enum ScaleTimerStage {
 	 * Crema sent stop, reset and start once more.
 	 */
 	AfterStart = "AfterStart",
+}
+
+/**
+ * What a scale write is for, as far as a shell must tell the person when the
+ * scale's link is lost before it went out.
+ */
+export enum ScaleWriteKind {
+	/** A tare, automatic or not. */
+	Tare = "Tare",
+	/** The scale's timer: start, stop or reset. */
+	Timer = "Timer",
+	/** A setting, a query, a heartbeat: nothing to tell. */
+	Other = "Other",
 }
 
 /** What the schedule asks for now. */

@@ -123,8 +123,8 @@ pub use dose_follow::{
 };
 pub use error::AppError;
 pub use event::{
-    Command, CoreOutput, Event, ProfileUploadFailure, ScaleLinkDeadReason, ScaleTimerStage, Source,
-    WriteTarget,
+    Command, CoreOutput, Event, ProfileUploadFailure, ScaleLinkDeadReason, ScaleTimerStage,
+    ScaleWriteKind, Source, WriteTarget,
 };
 pub use firmware_flash::{
     FLASHABLE_MODELS, FirmwareFlash, FlashAction, FlashBlocker, FlashFailure, FlashPhase,
@@ -1003,6 +1003,10 @@ pub struct CremaCore {
     /// This shot's last samples came on a link with no state yet, so the
     /// flow they and any stop owed on them belong to is unknown.
     samples_without_state: bool,
+    /// The stop owed was made on such samples: it may be for a flow begun
+    /// during the outage. One made before the drop, or while the link was
+    /// down, is only for the flow known then.
+    stop_owed_without_state: bool,
     /// Samples at or over the flow-proof threshold since the last stop write.
     flow_proof: u32,
     /// The flush timeout the core last wrote, the bound on a flush outage.
@@ -1790,6 +1794,7 @@ impl CremaCore {
             outage_check: None,
             last_frame: None,
             samples_without_state: false,
+            stop_owed_without_state: false,
             flow_proof: 0,
             flush_timeout: None,
             reported_stop_targets: None,
@@ -3537,7 +3542,10 @@ impl CremaCore {
         // A Decent Scale that may drop commands gets the frame twice (scales
         // appendix F-03); its counter is carried across reconnects.
         for data in scale.tare_writes() {
-            out.commands.push(Command::WriteScale { data });
+            out.commands.push(Command::WriteScale {
+                data,
+                kind: ScaleWriteKind::Tare,
+            });
         }
         if let Some(counter) = scale.decent_tare_counter() {
             self.scale.decent_tare_counter = counter;
@@ -3557,7 +3565,10 @@ impl CremaCore {
             .unwrap_or_default();
         let sent = !writes.is_empty();
         for data in writes {
-            out.commands.push(Command::WriteScale { data });
+            out.commands.push(Command::WriteScale {
+                data,
+                kind: ScaleWriteKind::Tare,
+            });
         }
         sent
     }
@@ -3686,7 +3697,10 @@ impl CremaCore {
             return;
         }
         for data in writes {
-            Self::push_scale_write(out, data);
+            out.commands.push(Command::WriteScale {
+                data,
+                kind: ScaleWriteKind::Timer,
+            });
         }
         self.scale_buttons.timer_running = command == TimerCommand::Start;
     }
@@ -3925,13 +3939,17 @@ impl CremaCore {
         for bytes in writes {
             out.commands.push(Command::WriteScale {
                 data: bytes.to_vec(),
+                kind: ScaleWriteKind::Other,
             });
         }
     }
 
     /// Append a [`Command::WriteScale`] for `bytes` to `out`.
     fn push_scale_write(out: &mut CoreOutput, bytes: Vec<u8>) {
-        out.commands.push(Command::WriteScale { data: bytes });
+        out.commands.push(Command::WriteScale {
+            data: bytes,
+            kind: ScaleWriteKind::Other,
+        });
     }
 
     /// Append the connected scale's settings-query bytes (capability-gated;
@@ -4601,6 +4619,7 @@ impl CremaCore {
         out.commands.push(Command::CancelStop);
         // A new connection generation: what was pushed is forgotten.
         self.link_lost_session(&mut out);
+        self.samples_without_state = false;
         self.milk_link_lost(&mut out);
         self.stop_scale_timer_for_link_loss(&mut out);
         if self.shot_started.is_some()
@@ -4615,8 +4634,8 @@ impl CremaCore {
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();
         self.abandon_maintenance(&mut out);
-        self.abandon_shot_start(&mut out);
-        self.drop_held_request();
+        self.shot_start_lost_link(&mut out);
+        self.held_request_lost_link(&mut out);
         self.forget_steam_rinse();
         self.settle_ghc_read();
         // An upload in flight cannot finish over a dead link: fail it now so
@@ -5476,6 +5495,7 @@ impl CremaCore {
                         self.scale.last_unit_recovery_write = Some(now);
                         out.commands.push(Command::WriteScale {
                             data: bytes.to_vec(),
+                            kind: ScaleWriteKind::Other,
                         });
                     }
                     self.push_connect_queries_once(out);
@@ -5486,6 +5506,7 @@ impl CremaCore {
                         self.scale.last_unit_recovery_write = Some(now);
                         out.commands.push(Command::WriteScale {
                             data: bytes.to_vec(),
+                            kind: ScaleWriteKind::Other,
                         });
                     }
                 }
@@ -9595,7 +9616,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -9856,7 +9877,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -9984,7 +10005,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -10007,7 +10028,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -10029,7 +10050,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -10054,7 +10075,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -10078,7 +10099,7 @@ mod tests {
         core.connect_scale("Skale2", &[]);
         let out = core.query_scale_settings();
         let lit = out.commands.iter().any(|c| {
-            matches!(c, Command::WriteScale { data } if data.as_slice() == [skale::CMD_SCREEN_ON])
+            matches!(c, Command::WriteScale { data, .. } if data.as_slice() == [skale::CMD_SCREEN_ON])
         });
         assert!(lit, "expected SCREEN_ON with no DE1 state known");
     }
@@ -10093,7 +10114,7 @@ mod tests {
         core.connect_scale("Skale2", &[]);
         let out = core.query_scale_settings();
         let lit = out.commands.iter().any(|c| {
-            matches!(c, Command::WriteScale { data } if data.as_slice() == [skale::CMD_SCREEN_ON])
+            matches!(c, Command::WriteScale { data, .. } if data.as_slice() == [skale::CMD_SCREEN_ON])
         });
         assert!(!lit, "expected no SCREEN_ON while the DE1 sleeps");
     }
@@ -10110,7 +10131,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .filter(|w| {
@@ -10131,7 +10152,7 @@ mod tests {
         out.commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect()
@@ -11406,12 +11427,12 @@ mod tests {
         core.connect_scale("BOOKOO_SC", &[]);
         // An out-of-range request clamps to the Bookoo's volume max of 5
         // before the command bytes are built.
-        let Some(Command::WriteScale { data: clamped }) =
+        let Some(Command::WriteScale { data: clamped, .. }) =
             core.set_scale_volume(99).commands.into_iter().next()
         else {
             panic!("expected a WriteScale command");
         };
-        let Some(Command::WriteScale { data: at_max }) =
+        let Some(Command::WriteScale { data: at_max, .. }) =
             core.set_scale_volume(5).commands.into_iter().next()
         else {
             panic!("expected a WriteScale command");
@@ -11450,12 +11471,12 @@ mod tests {
         let mut core = CremaCore::new();
         core.connect_scale("BOOKOO_SC", &[]);
         // An out-of-range request clamps to the Bookoo's 5..=30 minute range.
-        let Some(Command::WriteScale { data: clamped }) =
+        let Some(Command::WriteScale { data: clamped, .. }) =
             core.set_scale_standby(99).commands.into_iter().next()
         else {
             panic!("expected a WriteScale command");
         };
-        let Some(Command::WriteScale { data: at_max }) =
+        let Some(Command::WriteScale { data: at_max, .. }) =
             core.set_scale_standby(30).commands.into_iter().next()
         else {
             panic!("expected a WriteScale command");
@@ -11517,7 +11538,7 @@ mod tests {
             .commands
             .into_iter()
             .map(|c| {
-                let Command::WriteScale { data } = c else {
+                let Command::WriteScale { data, .. } = c else {
                     panic!("expected a WriteScale command");
                 };
                 data
@@ -11617,8 +11638,9 @@ mod tests {
     #[test]
     fn set_scale_auto_stop_maps_each_mode_id_to_its_command() {
         let core = bookoo_core_on(141);
-        let Some(Command::WriteScale { data: flow_stop }) =
-            core.set_scale_auto_stop(0).commands.into_iter().next()
+        let Some(Command::WriteScale {
+            data: flow_stop, ..
+        }) = core.set_scale_auto_stop(0).commands.into_iter().next()
         else {
             panic!("expected a WriteScale command");
         };
@@ -11626,8 +11648,9 @@ mod tests {
             flow_stop,
             bookoo::set_auto_stop_mode(bookoo::AutoStopMode::FlowStop).unwrap()
         );
-        let Some(Command::WriteScale { data: cup_removal }) =
-            core.set_scale_auto_stop(1).commands.into_iter().next()
+        let Some(Command::WriteScale {
+            data: cup_removal, ..
+        }) = core.set_scale_auto_stop(1).commands.into_iter().next()
         else {
             panic!("expected a WriteScale command");
         };
@@ -11663,7 +11686,7 @@ mod tests {
             out.commands
                 .into_iter()
                 .filter_map(|c| match c {
-                    Command::WriteScale { data } if data[2] == 0x0B => Some(data),
+                    Command::WriteScale { data, .. } if data[2] == 0x0B => Some(data),
                     _ => None,
                 })
                 .collect()
@@ -11693,7 +11716,7 @@ mod tests {
 
     /// The `WriteScale` data of the last command in `out`, or panics.
     fn last_write_scale(out: &CoreOutput) -> &[u8] {
-        let Some(Command::WriteScale { data }) = out.commands.last() else {
+        let Some(Command::WriteScale { data, .. }) = out.commands.last() else {
             panic!("expected a trailing WriteScale command");
         };
         data
@@ -13426,7 +13449,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -13453,7 +13476,7 @@ mod tests {
             out.commands
                 .iter()
                 .filter_map(|c| match c {
-                    Command::WriteScale { data } => Some(data.as_slice()),
+                    Command::WriteScale { data, .. } => Some(data.as_slice()),
                     _ => None,
                 })
                 .collect()
@@ -13485,7 +13508,7 @@ mod tests {
         assert!(
             out.commands.iter().any(|c| matches!(
                 c,
-                Command::WriteScale { data } if data.as_slice() == bookoo::TIMER_STOP.as_slice()
+                Command::WriteScale { data, .. } if data.as_slice() == bookoo::TIMER_STOP.as_slice()
             )),
             "expected a TIMER_STOP write on ShotCompleted"
         );
@@ -13831,7 +13854,7 @@ mod tests {
             .commands
             .iter()
             .filter_map(|c| match c {
-                Command::WriteScale { data } => Some(data.as_slice()),
+                Command::WriteScale { data, .. } => Some(data.as_slice()),
                 _ => None,
             })
             .collect();
@@ -13852,7 +13875,7 @@ mod tests {
         // Bookoo: a WriteScale command.
         core.connect_scale("BOOKOO_SC", &[]);
         let out = core.start_timer();
-        let Some(Command::WriteScale { data }) = out.commands.first() else {
+        let Some(Command::WriteScale { data, .. }) = out.commands.first() else {
             panic!("expected a WriteScale command");
         };
         assert_eq!(data.as_slice(), bookoo::TIMER_START.as_slice());
@@ -15009,11 +15032,43 @@ mod tests {
             events: vec![Event::ShotStarted, Event::ShotFrameChanged { frame: 3 }],
             commands: vec![Command::WriteScale {
                 data: vec![1, 2, 3],
+                kind: ScaleWriteKind::Tare,
             }],
         };
         let json = output.to_json().unwrap();
         let parsed: CoreOutput = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, output);
+    }
+
+    #[test]
+    fn a_scale_write_says_if_it_is_a_tare_or_the_timer() {
+        fn kinds(out: &CoreOutput) -> Vec<ScaleWriteKind> {
+            let mut kinds: Vec<_> = out
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    Command::WriteScale { kind, .. } | Command::WriteDoseScale { kind, .. } => {
+                        Some(*kind)
+                    }
+                    _ => None,
+                })
+                .collect();
+            kinds.dedup();
+            kinds
+        }
+        let mut core = CremaCore::new();
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.connect_dose_scale("BOOKOO_SC", &[]);
+        assert_eq!(kinds(&core.tare_scale()), [ScaleWriteKind::Tare]);
+        assert_eq!(kinds(&core.tare_dose_scale()), [ScaleWriteKind::Tare]);
+        for out in [core.start_timer(), core.stop_timer(), core.reset_timer()] {
+            assert_eq!(kinds(&out), [ScaleWriteKind::Timer]);
+        }
+        let _ = core.on_notification(Source::De1State, &[2, 0], 900);
+        let shot = core.on_notification(Source::De1State, &[4, 5], 1_000);
+        assert!(kinds(&shot).contains(&ScaleWriteKind::Tare), "{shot:?}");
+        assert!(kinds(&shot).contains(&ScaleWriteKind::Timer), "{shot:?}");
+        assert!(!kinds(&shot).contains(&ScaleWriteKind::Other), "{shot:?}");
     }
 
     // ── Profile upload ────────────────────────────────────────────────────
