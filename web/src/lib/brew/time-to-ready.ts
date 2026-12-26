@@ -2,14 +2,16 @@
  * `#lib/brew/time-to-ready` — time to ready on web (#671): while the DE1
  * heats after a wake, when it will be ready.
  *
- * The core decides everything — the session, the estimate, the display hold,
+ * The core decides everything — the session, the estimate, the countdown,
  * the learning (`de1-app/src/warmup.rs`) — and words it
- * (`de1_domain::time_to_ready_copy`, conformance-pinned with Android). This
+ * (`de1_domain::time_to_ready_copy`, conformance-pinned with Android). It
+ * sends a view every 10 s or so; a card on screen counts the seconds in
+ * between with the core's own rule (`ttr-ticker.svelte.ts`, #1485). This
  * module only calls the wasm bridge, and holds the two web-only alerts: an
  * in-page chime on Ready and a "Ready ·" title prefix while the tab is hidden.
  */
-import { TtrStatus, type TimeToReadyView, type TtrCopy } from '#lib/core/crema-core.js';
-import { timeToReadyCopyJson } from '#lib/wasm/de1_wasm.js';
+import { TtrStatus, type TimeToReadyView, type TtrCopy, type TtrTick } from '#lib/core/crema-core.js';
+import { timeToReadyCopyJson, timeToReadyTickJson } from '#lib/wasm/de1_wasm.js';
 import { convertTemp } from '#lib/settings/format.js';
 import type { TempUnit } from '#lib/settings/store.svelte.js';
 
@@ -26,6 +28,17 @@ export function timeToReadyCopy(view: TimeToReadyView | null | undefined): TtrCo
 	}
 }
 
+/** The core's `view` and its words `elapsedMs` after it came; `null` as {@link timeToReadyCopy}. */
+export function timeToReadyTick(view: TimeToReadyView | null | undefined, elapsedMs: number): TtrTick | null {
+	if (view == null || view.status === TtrStatus.Inactive) return null;
+	try {
+		const elapsed = Math.min(Math.max(0, Math.round(elapsedMs)), 0x7fff_ffff);
+		return JSON.parse(timeToReadyTickJson(JSON.stringify(view), elapsed)) as TtrTick;
+	} catch {
+		return null;
+	}
+}
+
 /** The machine is heating after a wake (any status but Inactive and Ready). */
 export function isHeating(view: TimeToReadyView | null | undefined): boolean {
 	return view != null && view.status !== TtrStatus.Inactive && view.status !== TtrStatus.Ready;
@@ -36,6 +49,12 @@ export function ttrTemps(view: TimeToReadyView, unit: TempUnit): string | null {
 	if (view.headC == null) return null;
 	const deg = (c: number): string => `${Math.round(Number(convertTemp(c, unit).value))}°`;
 	return view.targetC == null ? deg(view.headC) : `${deg(view.headC)} → ${deg(view.targetC)}`;
+}
+
+/** The line under Ready: "Warmed up in 0:33", or "Group still warming · 78° → 88°". Empty with none. */
+export function ttrWarmed(view: TimeToReadyView, copy: TtrCopy, unit: TempUnit): string {
+	const temps = copy.warmedTemps ? ttrTemps(view, unit) : null;
+	return temps ? `${copy.warmed} · ${temps}` : copy.warmed;
 }
 
 /** The warm-up bar's fill, 0–1, or `null` when the bar doesn't show. */

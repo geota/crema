@@ -1,7 +1,8 @@
-//! Time to ready (#671) against a real cold start: the recorded session
-//! `session-20260517-122732-shot-pull.jsonl` wakes into Idle + Heating and
-//! reaches Ready about 33 s later. Every estimate the core shows must land
-//! within ±60 s of when the firmware actually said Ready.
+//! Time to ready (#671, #1485) against a real cold start: the recorded
+//! session `session-20260517-122732-shot-pull.jsonl` wakes into Idle +
+//! Heating and reaches Ready about 33 s later. Every second a screen shows
+//! must be within 10 s of when the firmware actually said Ready, and the
+//! countdown never rises or jumps.
 //!
 //! The capture holds no `ShotSettings` read, so the test feeds one with the
 //! 88 °C group target the samples' `SetHeadTemp` shows.
@@ -11,7 +12,7 @@ use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
 
 use de1_app::{CremaCore, Event, Source};
-use de1_domain::{TimeToReadyView, TtrSource, TtrStatus};
+use de1_domain::{TimeToReadyView, TtrStatus, time_to_ready_tick};
 use de1_protocol::{MachineState, ShotSettings, SubState};
 
 #[derive(serde::Deserialize)]
@@ -117,62 +118,84 @@ fn replay(core: &mut CremaCore, serial: Option<u32>) -> Replay {
 }
 
 impl Replay {
-    /// The views with an estimate, before Ready.
-    fn estimates(&self) -> Vec<&(u64, TimeToReadyView)> {
-        self.views
-            .iter()
-            .filter(|(at, v)| {
-                *at < self.ready_at
-                    && matches!(v.status, TtrStatus::Estimating | TtrStatus::AlmostReady)
+    /// What a screen that counts by itself shows from Heating to Ready,
+    /// looked at every 50 ms: the time, and the seconds (`None`: words only).
+    fn shown(&self) -> Vec<(u64, Option<u32>)> {
+        (self.heating_at..self.ready_at)
+            .step_by(50)
+            .filter_map(|now| {
+                let (at, view) = self.views.iter().rev().find(|(at, _)| *at <= now)?;
+                let age = u32::try_from(now - at).expect("a short warm-up");
+                let tick = time_to_ready_tick(view, age);
+                (tick.view.status != TtrStatus::Learning).then_some((now, tick.view.secs))
             })
             .collect()
-    }
-
-    /// How far off `view`'s ready time is, seconds.
-    fn off_s(&self, view: &TimeToReadyView) -> u64 {
-        view.ready_at_ms
-            .expect("a ready time")
-            .abs_diff(self.ready_at)
-            / 1000
     }
 
     /// How long the warm-up took, seconds.
     fn actual_s(&self) -> u64 {
         (self.ready_at - self.heating_at) / 1000
     }
+
+    /// The most a shown value was off the real time left, seconds.
+    fn worst_s(&self) -> f64 {
+        self.shown()
+            .iter()
+            .filter_map(|&(now, secs)| {
+                #[allow(clippy::cast_precision_loss)]
+                let left = (self.ready_at - now) as f64 / 1000.0;
+                Some((f64::from(secs?) - left).abs())
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// The countdown shows every second in turn, each for at least the
+    /// 0.66 s of its fastest rate (less one look), and no number comes back.
+    fn assert_smooth(&self) {
+        let mut since = None;
+        for pair in self.shown().windows(2) {
+            let ((_, was), (now, is)) = (pair[0], pair[1]);
+            if was == is {
+                continue;
+            }
+            let was = was.expect("a number came back");
+            if let Some(is) = is {
+                assert_eq!(is + 1, was, "at {now}");
+            }
+            if let Some(since) = since {
+                assert!(now - since >= 600, "{was} stood {} ms", now - since);
+            }
+            since = Some(now);
+        }
+    }
 }
 
 #[test]
-fn cold_start_eta_lands_within_60_s_of_ready() {
+fn with_nothing_learned_the_countdown_is_within_10_s_and_smooth() {
     let mut core = CremaCore::new();
     let run = replay(&mut core, None);
-    let estimates = run.estimates();
-    assert!(!estimates.is_empty(), "no estimate in {:#?}", run.views);
-    for (_, view) in &estimates {
-        assert_eq!(
-            view.source,
-            Some(TtrSource::Live),
-            "no serial, so live only"
-        );
-    }
-    // The first live slope is barely over flat and far out; the estimate
-    // comes down as the head warms. By minute 2 (here: the last estimate
-    // before Ready, 33 s in) it is within ±60 s, and it never rises.
-    let (_, last) = estimates.last().expect("an estimate");
-    assert!(run.off_s(last) <= 60, "{} s off: {last:?}", run.off_s(last));
-    for (at, view) in &estimates {
-        if at - run.heating_at >= 120_000 {
-            assert!(run.off_s(view) <= 60, "{view:?}");
-        }
-    }
-    let ready_times: Vec<u64> = estimates
+    let shown = run.shown();
+    let (first_at, first) = shown[0];
+    assert!(first_at - run.heating_at <= 1_000, "a number at once");
+    assert!(first.is_some());
+    assert!(run.worst_s() <= 10.0, "{} s off", run.worst_s());
+    run.assert_smooth();
+    // It aims at the ready point, 10 °C under the 88 °C target, and so does
+    // the bar: nearly full when the firmware says Ready.
+    let (_, last) = run
+        .views
         .iter()
-        .filter_map(|(_, v)| v.ready_at_ms)
-        .collect();
-    assert!(
-        ready_times.windows(2).all(|w| w[1] <= w[0]),
-        "{ready_times:?}"
-    );
+        .rfind(|(at, _)| *at < run.ready_at)
+        .expect("a view");
+    assert_eq!(last.ready_c, Some(78.0));
+    assert!(last.progress.expect("a bar") > 0.6, "{last:?}");
+    // Few events: remotes, the widget and MQTT hear each one.
+    let events = run
+        .views
+        .iter()
+        .filter(|(at, _)| (run.heating_at..run.ready_at).contains(at))
+        .count();
+    assert!(events <= 8, "{events} events");
     // Ready is the firmware's, with how long the warm-up took.
     let (_, ready) = run
         .views
@@ -181,29 +204,40 @@ fn cold_start_eta_lands_within_60_s_of_ready() {
         .expect("a Ready view");
     let warmed = ready.warmed_up_in_s.expect("warmed up in");
     assert!(u64::from(warmed).abs_diff(run.actual_s()) <= 2);
+    // The group is at 77.7 of 88 °C then, and still warming when the shot
+    // starts 14 s later: a few events, a degree apart, then none.
+    let after: Vec<&TimeToReadyView> = run
+        .views
+        .iter()
+        .filter(|(at, _)| *at >= run.ready_at)
+        .map(|(_, v)| v)
+        .collect();
+    let (last, line) = after.split_last().expect("views after Ready");
+    assert_eq!(last.status, TtrStatus::Inactive);
+    assert!((3..=6).contains(&line.len()), "{} events", line.len());
+    assert!(line.iter().all(|v| v.still_warming == Some(true)));
     // No serial: nothing learned.
     assert_eq!(core.warmup_model_json(), r#"{"v":1,"machines":{}}"#);
 }
 
+/// The recorded machine heats as the curve has it (within 20%): learning
+/// from its warm-ups must not make its countdown worse.
 #[test]
-fn three_learned_cold_starts_make_every_estimate_close() {
-    let mut model = String::new();
-    for _ in 0..3 {
-        let mut core = CremaCore::new();
-        core.load_warmup_model_json(Some(&model));
-        replay(&mut core, Some(42));
-        model = core.warmup_model_json();
-    }
+fn learned_cold_starts_leave_a_usual_machines_countdown_as_it_is() {
     let mut core = CremaCore::new();
-    core.load_warmup_model_json(Some(&model));
-    let run = replay(&mut core, Some(42));
-    let estimates = run.estimates();
-    let (_, first) = estimates.first().expect("an estimate");
-    assert_eq!(first.source, Some(TtrSource::Learned));
-    assert_eq!(first.prior_rows, 3);
-    // The prior knows this machine reaches Ready well short of the group
-    // target: from the first sample on, every estimate is within ±60 s.
-    for (_, view) in &estimates {
-        assert!(run.off_s(view) <= 60, "{} s off: {view:?}", run.off_s(view));
+    let unlearned = replay(&mut core, Some(42));
+    for _ in 0..3 {
+        let model = core.warmup_model_json();
+        core = CremaCore::new();
+        core.load_warmup_model_json(Some(&model));
+        let run = replay(&mut core, Some(42));
+        assert_eq!(run.shown(), unlearned.shown());
+        assert!(run.views.iter().all(|(_, v)| v.prior_rows == 0));
     }
+    // They were learned all the same.
+    assert_eq!(
+        core.warmup_model_json().matches("secsToReady").count(),
+        4,
+        "a row each"
+    );
 }

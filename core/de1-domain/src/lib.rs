@@ -865,8 +865,9 @@ pub use wake_schedule::{
     schedule_next_due, schedule_next_due_json,
 };
 pub use warmup::{
-    TimeToReadyView, TtrCopy, TtrSource, TtrStatus, WarmupModel, WarmupRow, time_to_ready_copy,
-    time_to_ready_copy_json, typical_warmup_s,
+    TimeToReadyView, TtrCopy, TtrSource, TtrStatus, TtrTick, WarmupModel, WarmupRow,
+    time_to_ready_copy, time_to_ready_copy_json, time_to_ready_tick, time_to_ready_tick_json,
+    typical_warmup_s,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
 pub use webhook::{

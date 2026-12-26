@@ -13,6 +13,7 @@ import coffee.crema.ui.LastShot
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.coreJson
 import coffee.crema.ui.formatWeight
+import coffee.crema.ui.timeToReadyAtWallMs
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable

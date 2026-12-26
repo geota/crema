@@ -6,7 +6,10 @@
 	 */
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import type { BrewReadiness } from '#lib/brew/phone-brew.js';
-	import type { TtrCopy } from '#lib/core/crema-core.js';
+	import { isHeating, ttrBar, ttrWarmed } from '#lib/brew/time-to-ready.js';
+	import { ttrTicker } from '#lib/brew/ttr-ticker.svelte.js';
+	import type { TimeToReadyView } from '#lib/core/crema-core.js';
+	import type { TempUnit } from '#lib/settings/store.svelte.js';
 	import type { ProfileSegment } from '#lib/profiles/index.js';
 	import ProfilePreview from '#lib/components/profiles/ProfilePreview.svelte';
 	import PhoneStat from './PhoneStat.svelte';
@@ -27,16 +30,19 @@
 		pressure,
 		estTime,
 		ttr = null,
-		ttrBar = null
+		ttrFromWallMs = null,
+		tempUnit = 'C'
 	}: {
 		readiness: BrewReadiness;
 		/**
-		 * The core's time-to-ready words (#671) while the DE1 heats after a
-		 * wake, or for a minute after Ready; `null` otherwise.
+		 * The core's time to ready (#671) while the DE1 heats after a wake, or
+		 * for a minute after Ready; `null` otherwise.
 		 */
-		ttr?: TtrCopy | null;
-		/** The warm-up bar's fill, 0–1, or `null` for none. */
-		ttrBar?: number | null;
+		ttr?: TimeToReadyView | null;
+		/** When `ttr` came, wall clock: the badge counts from here (#1485). */
+		ttrFromWallMs?: number | null;
+		/** For "Group still warming · 78° → 88°" (#1486). */
+		tempUnit?: TempUnit;
 		/** `Group 72.5 °C`, or `Group —`. */
 		group: string;
 		dose: Measure;
@@ -64,25 +70,31 @@
 		heating: { text: 'Heating…', tone: 'var(--warning)' },
 		ready: { text: 'Ready to brew', tone: 'var(--success)' }
 	};
-	const badge = $derived(
-		readiness === 'heating' && ttr?.phone
-			? { text: ttr.phone, tone: BADGE.heating.tone }
-			: BADGE[readiness]
+	const ticker = ttrTicker(
+		() => ttr,
+		() => ttrFromWallMs
 	);
+	const copy = $derived(ticker.current?.copy);
+	const heatingCopy = $derived(readiness === 'heating' && isHeating(ttr) ? copy : undefined);
+	const badge = $derived(
+		heatingCopy?.phone ? { text: heatingCopy.phone, tone: BADGE.heating.tone } : BADGE[readiness]
+	);
+	const warmed = $derived(ttr && copy ? ttrWarmed(ttr, copy, tempUnit) : '');
+	const bar = $derived(readiness === 'heating' ? ttrBar(ttr) : null);
 </script>
 
 <section class="pcard pready" aria-label="Next shot">
 	<div class="pready-top">
-		<span class="pready-badge" style:color={badge.tone}><span></span>{badge.text}</span>
+		<span class="pready-badge" style:color={badge.tone}><span></span>{#if heatingCopy?.hasEta}<b role="timer" aria-label={heatingCopy.foot}>{badge.text}</b>{:else}{badge.text}{/if}</span>
 		<span class="pready-group">{group}</span>
 	</div>
-	{#if readiness === 'heating' && ttrBar != null}
-		<div class="pready-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(ttrBar * 100)} aria-label="Warm-up">
-			<span style:width="{ttrBar * 100}%"></span>
+	{#if bar != null}
+		<div class="pready-bar" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(bar * 100)} aria-label="Warm-up">
+			<span style:width="{bar * 100}%"></span>
 		</div>
 	{/if}
-	{#if ttr?.warmed}
-		<p class="pready-warmed">{ttr.warmed}</p>
+	{#if warmed}
+		<p class="pready-warmed">{warmed}</p>
 	{/if}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
@@ -137,6 +149,10 @@
 		font-family: var(--font-sans);
 		font-size: 13px;
 		font-weight: 600;
+	}
+	.pready-badge b {
+		font-weight: inherit;
+		font-variant-numeric: tabular-nums;
 	}
 	.pready-badge span {
 		flex: none;

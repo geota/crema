@@ -122,7 +122,9 @@ internal class RemoteConfigController(
                 qcHotWaterRatio = ui.qcHotWaterRatio,
                 hotWaterTarget = ui.hotWaterTarget,
                 startPolicy = ui.startPolicy,
-                timeToReady = ui.timeToReady,
+                // As it stands now: a remote counts from when it gets this,
+                // so the two clocks needn't agree (#1485).
+                timeToReady = ui.timeToReadyAt(System.currentTimeMillis()),
                 retention = hubRetention(),
                 qcFlushTimeS = ui.qcFlushTimeS,
                 qcFlushTempC = ui.qcFlushTempC,

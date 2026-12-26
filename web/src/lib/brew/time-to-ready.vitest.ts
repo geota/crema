@@ -10,7 +10,9 @@ import {
 	isHeating,
 	readyTitle,
 	timeToReadyCopy,
+	timeToReadyTick,
 	ttrBar,
+	ttrWarmed,
 	ttrTemps
 } from './time-to-ready.js';
 
@@ -19,11 +21,21 @@ function view(status: TtrStatus, extra: Partial<TimeToReadyView> = {}): TimeToRe
 }
 
 describe('time to ready', () => {
+	it('counts a view on through the core', () => {
+		const v = view(TtrStatus.Estimating, { secs: 48, countdownRate: 0.5 });
+		expect(timeToReadyTick(v, 3_000)).toMatchObject({ view: { secs: 47 }, copy: { value: '0:47' }, nextMs: 1_000 });
+		// A clock set back, or a fraction of a millisecond, is no error.
+		expect(timeToReadyTick(v, -5_000)?.copy.value).toBe('0:48');
+		expect(timeToReadyTick(v, 0.4)?.copy.value).toBe('0:48');
+		expect(timeToReadyTick(null, 0)).toBeNull();
+	});
+
 	it('words an estimate through the core', () => {
 		const copy = timeToReadyCopy(
 			view(TtrStatus.Estimating, { secs: 170, source: TtrSource.Blend, priorRows: 6, progress: 0.4 })
 		);
-		expect(copy?.phone).toBe('Heating · ready in ~3 min');
+		expect(copy?.phone).toBe('Heating · ready in 2:50');
+		expect(copy?.foot).toBe('Heating · ~3 min');
 		expect(copy?.eyebrow).toBe('Heating · ready in');
 		expect(copy?.source).toBe('from your last 6 cold starts');
 	});
@@ -56,6 +68,18 @@ describe('time to ready', () => {
 		expect(becameReady(ready, ready)).toBe(false);
 		expect(becameReady(null, ready)).toBe(false);
 		expect(becameReady(view(TtrStatus.Estimating), view(TtrStatus.Inactive))).toBe(false);
+	});
+
+	it('says the group is still warming, in the person\'s unit, without another Ready (#1486)', () => {
+		const warming = (headC: number): TimeToReadyView =>
+			view(TtrStatus.Ready, { warmedUpInS: 33, stillWarming: true, headC });
+		const line = (unit: 'C' | 'F'): string => ttrWarmed(warming(77.7), timeToReadyCopy(warming(77.7))!, unit);
+		expect(line('C')).toBe('Group still warming · 78° → 88°');
+		expect(line('F')).toBe('Group still warming · 172° → 190°');
+		// Each degree is an event: only the first is the moment it became ready.
+		const events = [view(TtrStatus.AlmostReady), warming(77.7), warming(78.8), warming(79.9), view(TtrStatus.Inactive)];
+		expect(events.filter((v, i) => becameReady(events[i - 1], v))).toEqual([events[1]]);
+		expect(ttrBar(warming(77.7))).toBeNull();
 	});
 
 	it('puts "Ready ·" on the title once and takes it off', () => {

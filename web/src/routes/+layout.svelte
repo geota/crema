@@ -408,7 +408,7 @@
 			maintenance = null;
 		}
 		return {
-			machine: saverStatusLines(saverSnapshotOf(snap, prefs.wakeMachineWithSaver, maintenance, wallMs), snap.timeToReady),
+			machine: saverStatusLines(saverSnapshotOf(snap, prefs.wakeMachineWithSaver, maintenance), snap.timeToReady),
 			bean: saverBeanLine(getBeanStore().activeBean, getBrewContext().dose, wallMs),
 			lastShot: lastShotText(snap.completedShot, prefs.weightUnit, Date.now(), performance.now()),
 			weather: saverWeather.line(prefs.tempUnit)

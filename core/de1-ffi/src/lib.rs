@@ -1599,16 +1599,28 @@ pub fn time_to_ready_copy_json(input_json: String) -> Result<String, CremaError>
     de1_domain::time_to_ready_copy_json(&input_json).map_err(crema_err)
 }
 
-/// The usual warm-up of machine `serial` from `head_c` to `target_c`,
-/// seconds. See [`de1_domain::typical_warmup_s`].
+/// A time to ready `elapsed_ms` after it came (#1485), for a screen that
+/// counts the seconds itself: a `TimeToReadyView` JSON in, a JSON `TtrTick`
+/// out. See [`de1_domain::time_to_ready_tick`].
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn time_to_ready_tick_json(input_json: String, elapsed_ms: u32) -> Result<String, CremaError> {
+    de1_domain::time_to_ready_tick_json(&input_json, elapsed_ms).map_err(crema_err)
+}
+
+/// The usual warm-up of machine `serial` (its `MachineModel` in `model`, when
+/// read) from `head_c` to Ready at `target_c`, seconds. See [`de1_domain::typical_warmup_s`].
 #[uniffi::export]
 pub fn typical_warmup_s(
     model_json: String,
     serial: u32,
+    model: Option<u32>,
     head_c: f32,
     target_c: f32,
 ) -> Option<u32> {
-    de1_domain::typical_warmup_s(&model_json, serial, head_c, target_c)
+    de1_domain::typical_warmup_s(&model_json, serial, model, head_c, target_c)
 }
 
 /// The home-screen widget's snapshot to store (#824), or `null` when

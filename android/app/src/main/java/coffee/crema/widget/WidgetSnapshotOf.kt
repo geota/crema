@@ -28,6 +28,7 @@ import coffee.crema.ui.grindBag
 import coffee.crema.ui.hubLinkDown
 import coffee.crema.ui.hubRunShown
 import coffee.crema.ui.modeTargets
+import coffee.crema.ui.timeToReadyAtWallMs
 
 /** What the state on screen doesn't hold. */
 class WidgetFacts(
@@ -104,7 +105,8 @@ private fun recipeOf(run: RecipeRunView): WidgetRecipe? {
 private fun warmupOf(ui: MainUiState, live: LiveTelemetry, f: WidgetFacts): UInt? {
     val serial = ui.de1MachineInfo[MmrRegister.SerialNumber]?.takeIf { it != 0u } ?: return null
     val target = ui.de1ShotSettings?.group_temp ?: return null
-    return live.headTemp?.let { typicalWarmupS(f.warmupModel(), serial, it, target) }
+    val model = ui.de1MachineInfo[MmrRegister.MachineModel]
+    return live.headTemp?.let { typicalWarmupS(f.warmupModel(), serial, model, it, target) }
 }
 
 private fun runOf(state: MachineState, ui: MainUiState, live: LiveTelemetry, f: WidgetFacts): WidgetRun? {

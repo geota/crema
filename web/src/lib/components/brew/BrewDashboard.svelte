@@ -235,7 +235,7 @@
 	import PhoneQuickSheet from './PhoneQuickSheet.svelte';
 	import PhoneReadyCard from './PhoneReadyCard.svelte';
 	import TimeToReadyTimer from './TimeToReadyTimer.svelte';
-	import { isHeating, timeToReadyCopy, ttrBar } from '#lib/brew/time-to-ready.js';
+	import { TtrStatus } from '#lib/core/crema-core.js';
 	import PhoneShotTimer from './PhoneShotTimer.svelte';
 	import { getScaleButtonFeedback } from '#lib/scale/button-feedback.svelte.js';
 
@@ -2239,12 +2239,14 @@
 	const readiness = $derived(brewReadiness(modeReady, ui.machineStateName, ui.machineSubstate));
 	/**
 	 * The time to ready (#671) at rest, while the DE1 heats after a wake and
-	 * for a minute after Ready: the core's view and its words.
+	 * for a while after Ready: the core's view, which the card words and
+	 * counts down.
 	 */
 	const ttrView = $derived(
-		modeReady && !ui.shotInProgress && modeState === 'idle' ? ui.timeToReady : null
+		modeReady && !ui.shotInProgress && modeState === 'idle' && ui.timeToReady?.status !== TtrStatus.Inactive
+			? ui.timeToReady
+			: null
 	);
-	const ttrCopy = $derived(timeToReadyCopy(ttrView));
 	/** Live, never the pinned chart moment: these describe the machine now. */
 	const liveTel = $derived(ui.latestTelemetry);
 	const liveHeadM = $derived(convertTemp(liveTel?.temp, prefs.tempUnit));
@@ -3125,8 +3127,9 @@
 				{:else}
 					<PhoneReadyCard
 						{readiness}
-						ttr={isHeating(ttrView) || ttrCopy?.warmed ? ttrCopy : null}
-						ttrBar={ttrBar(ttrView)}
+						ttr={ttrView}
+						ttrFromWallMs={ui.timeToReadyFromWallMs}
+						tempUnit={prefs.tempUnit}
 						group={liveTel ? `Group ${formatTemp(liveTel.temp, prefs.tempUnit)}` : 'Group —'}
 						dose={convertWeight(p.dose, prefs.weightUnit)}
 						yieldOut={yieldTarget}
@@ -3301,8 +3304,8 @@
 			<!-- Main grid: timer + targets | readouts + chart -->
 			<div class="crema-dash-main">
 				<div class="crema-dash-timercol">
-					{#if ttrView && ttrCopy}
-						<TimeToReadyTimer view={ttrView} copy={ttrCopy} tempUnit={prefs.tempUnit} />
+					{#if ttrView}
+						<TimeToReadyTimer view={ttrView} fromWallMs={ui.timeToReadyFromWallMs} tempUnit={prefs.tempUnit} />
 					{:else}
 						<ExtractionTimer
 							seconds={steamClock ? modeElapsedSec : elapsedSec}

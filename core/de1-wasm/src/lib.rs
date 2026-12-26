@@ -1226,6 +1226,17 @@ pub fn time_to_ready_copy_json(input_json: &str) -> Result<String, String> {
     de1_domain::time_to_ready_copy_json(input_json)
 }
 
+/// A time to ready `elapsed_ms` after it came (#1485), for a screen that
+/// counts the seconds itself: a `TimeToReadyView` JSON in, a JSON `TtrTick`
+/// out. See `de1_domain::time_to_ready_tick`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = timeToReadyTickJson)]
+pub fn time_to_ready_tick_json(input_json: &str, elapsed_ms: u32) -> Result<String, String> {
+    de1_domain::time_to_ready_tick_json(input_json, elapsed_ms)
+}
+
 /// Machine overlay lines for both savers (#829). `SaverSnapshot` and optional
 /// `TimeToReadyView` in, `SaverLine` array out, encoded as JSON.
 /// # Errors

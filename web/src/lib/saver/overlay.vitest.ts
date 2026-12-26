@@ -3,7 +3,7 @@
  * the core's `SaverSnapshot`, the last-shot line, and which optional rows fit.
  */
 import { describe, expect, it } from 'vitest';
-import { MachineState, SaverFreshness, SaverTone, SubState } from '#lib/core/crema-core.js';
+import { MachineState, SaverFreshness, SaverTone, SubState, TtrStatus } from '#lib/core/crema-core.js';
 import { INITIAL_SNAPSHOT, type UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import { lastShotText, saverRows, saverSnapshotOf } from './overlay.js';
 import { saverStatusLines } from './rules.js';
@@ -19,17 +19,25 @@ const ready: UiSnapshot = {
 
 describe('the machine overlay', () => {
 	it("reads the core's lines from the live readouts", () => {
-		const lines = saverStatusLines(saverSnapshotOf(ready, true, null, Date.now(), 'en-US'), null);
+		const lines = saverStatusLines(saverSnapshotOf(ready, true, null, 'en-US'), null);
 		expect(lines[0]).toEqual({ text: 'Asleep · tap to wake', tone: SaverTone.Normal });
-		const plain = saverStatusLines(saverSnapshotOf(ready, false, null, Date.now(), 'en-US'), null);
+		const plain = saverStatusLines(saverSnapshotOf(ready, false, null, 'en-US'), null);
 		expect(plain[0].text).toBe('Asleep');
 	});
 
+	it('says when it will be ready from when the seconds came, not from now', () => {
+		const came = new Date(2026, 5, 1, 7, 39, 30).getTime();
+		const timeToReady = { status: TtrStatus.Estimating, secs: 150, priorRows: 0 };
+		const heating = { ...ready, machineStateName: MachineState.Idle, machineSubstate: SubState.Heating, timeToReady, timeToReadyFromWallMs: came };
+		const lines = saverStatusLines(saverSnapshotOf(heating, true, null, 'en-US'), timeToReady);
+		expect(lines[0].text).toBe('Heating · ready about 7:42 AM');
+	});
+
 	it('claims nothing about the machine without a link, and withholds old readouts while connecting', () => {
-		const gone = saverSnapshotOf({ ...ready, de1State: 'disconnected' }, true, null, 0);
+		const gone = saverSnapshotOf({ ...ready, de1State: 'disconnected' }, true, null);
 		expect(gone.connected).toBe(false);
 		expect(saverStatusLines(gone, null)[0].text).toBe('Disconnected');
-		const connecting = saverSnapshotOf({ ...ready, de1State: 'connecting' }, true, null, 0);
+		const connecting = saverSnapshotOf({ ...ready, de1State: 'connecting' }, true, null);
 		expect(connecting.connected).toBe(true);
 		expect(connecting.state).toBeUndefined();
 		expect(connecting.tankDepthMm).toBeUndefined();
