@@ -1,7 +1,7 @@
 /**
  * No kind of DE1 has passed its test of the hot water after a shot (#864), so
- * no build shows its row or lets it follow, whatever the setting says. The
- * Android twin is `NoBuildOffersWaterAfterShotTest`.
+ * the web never shows its row or lets it follow, whatever the setting says. The
+ * Android twin is `NoBuildOffersWaterAfterShotTest`; its nightly may try it.
  */
 import { expect, test } from 'vitest';
 import * as wasm from '#lib/wasm/de1_wasm.js';

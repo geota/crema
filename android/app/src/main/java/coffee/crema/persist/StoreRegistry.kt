@@ -127,7 +127,7 @@ enum class Eraser {
     SCREENSAVER,
     WIDGET,
     BLE_CAPTURES,
-
+    WATER_TRIAL,
     /** Never a stage a restore still holds. */
     RESTORE_STAGE,
     TEMP_FILES,
@@ -295,6 +295,7 @@ enum class Store(
     PROFILE_USE(prefs("crema.profileUse"), erase = Eraser.PROFILE_USE, why = "when each profile was last used, on this device"),
     SHOT_DIAG(files("last-shot.txt"), erase = Eraser.SHOT_DIAG, why = "the last shot's diagnostic"),
     SHOT_CAPTURES(dirs("shot-captures"), erase = Eraser.SHOT_CAPTURES, why = "each shot's replayable capture, on this device"),
+    WATER_TRIAL(dirs("water-trial"), erase = Eraser.WATER_TRIAL, why = "a nightly's log of the hot water after a shot, for a bug report"),
     HOT_WATER_MARKER(files("hot-water.json"), erase = Eraser.SETTINGS, why = "a marker of the settings' hot-water fields"),
     SAW_MODEL(files("sawModel.json", "sawModel.corrupt.json"), erase = Eraser.SAW_MODEL, why = "learned on this machine"),
     WARMUP_MODEL(files("warmupModel.json"), erase = Eraser.WARMUP_MODEL, why = "learned on this machine"),

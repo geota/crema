@@ -13,6 +13,9 @@ use crate::firmware_builds::{KnownBuildState, known_firmware_build};
 use crate::start_policy::{StartPolicy, start_policy};
 use crate::weight_gate::DISTURB_RATE_G_S;
 
+/// The delays the trial may try, seconds (spec, step B2).
+pub const TRIAL_DELAYS_S: [u32; 4] = [2, 4, 6, 8];
+
 /// From the DE1's first Idle report after the shot to the request.
 pub const FOLLOW_DELAY: Duration = Duration::from_secs(4);
 /// How long after [`FOLLOW_DELAY`] the request may still be let out.

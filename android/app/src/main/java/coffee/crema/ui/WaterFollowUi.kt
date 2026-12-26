@@ -10,6 +10,9 @@ data class WaterFollowUi(
     val setting: WaterFollowSetting? = null,
     /** Bumped at each change: the ready card reads its promise again. */
     val rev: Int = 0,
+    /** A nightly's trial delay in seconds; null is the usual one. In memory
+     *  only, so the app always starts with the usual one. */
+    val trialDelayS: Int? = null,
 ) {
     /** The line under the setting's name. */
     val note: String? get() = setting?.let { if (it.untested) "${it.note} $UNTESTED" else it.note }

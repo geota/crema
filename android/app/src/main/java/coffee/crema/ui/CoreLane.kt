@@ -97,6 +97,8 @@ internal class CoreLane(
     private val tellLost: (text: String, toRemotes: Boolean) -> Unit = { _, _ -> },
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
+    /** Sees each output before it applies, on the lane. */
+    private val outputSeen: ((CoreOutput) -> Unit)? = null,
     /** A rowless native capture may be sealed by an output with no shot event. */
     private val afterOutputApplied: () -> Unit = {},
 ) {
@@ -249,6 +251,7 @@ internal class CoreLane(
      *  and its state reports say nothing of a later one. */
     fun applyOutput(output: CoreOutput, links: OutputLinks, beforeDe1Write: (() -> Boolean)? = null, settle: PowerSettle? = null, asked: Asked? = null) {
         applying = true
+        outputSeen?.invoke(output)
         output.events.forEach { event ->
             if (event is Event.MachineStateChanged) machineState = links.de1 to event.content.state
             handlers[event::class]?.forEach { it(event) }

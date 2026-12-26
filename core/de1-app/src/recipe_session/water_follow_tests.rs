@@ -1790,7 +1790,8 @@ fn before_the_start_the_card_promises_only_what_will_happen() {
 
 /// However the switch came to be on in a stable build (a nightly's backup,
 /// a remote's or another device's settings, an update that left it on), the
-/// core arms nothing, shows nothing and says nothing.
+/// core arms nothing, shows nothing and says nothing. The trial's delay does
+/// nothing there either.
 #[test]
 fn no_setting_reaches_an_untested_class_in_a_stable_build() {
     let on = de1_domain::app_settings::CommonSettings {
@@ -1802,6 +1803,7 @@ fn no_setting_reaches_an_untested_class_in_a_stable_build() {
             core.set_may_try_untested_water(false);
             core.set_water_follow(false);
             core.apply_common_settings(&on);
+            core.set_water_trial_delay(Some(2));
             facts(core, ghc, 1359, 1);
         });
         assert!(!rig.core.water_follow_setting().shown);
@@ -1809,6 +1811,20 @@ fn no_setting_reaches_an_untested_class_in_a_stable_build() {
         assert_eq!(rig.waters(), 0, "{ghc}");
         assert!(rig.limits().iter().all(|ml| *ml == 250.0));
         assert_eq!((rig.told, card(&rig)), (0, None), "{ghc}");
+    }
+}
+
+/// The trial's delay moves the whole window, in a build that may try.
+#[test]
+fn the_trial_can_try_another_delay() {
+    for (asked, delay) in [(2, 2_000), (6, 6_000), (8, 8_000), (3, 4_000), (60, 4_000)] {
+        let mut rig = Rig::new();
+        rig.core.set_water_trial_delay(Some(asked));
+        let idle = rig.shot();
+        rig.run(delay - 100);
+        assert!(rig.let_out.is_empty(), "{asked}");
+        rig.run(1_100);
+        assert_eq!(rig.let_out, [idle + delay], "{asked}");
     }
 }
 
