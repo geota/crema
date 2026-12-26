@@ -134,13 +134,15 @@ class LateCommandTest {
     @Test
     fun `a DE1 write waiting its turn never goes out on the next link`() = de1 { m ->
         val gate = CompletableDeferred<Unit>()
+        val place = SettingWriteOrder().place(WriteTarget.De1ShotSettingsWhenIdle, listOf(5u), m.currentLink())
+        var asked = false
         radio.slowRead = gate
         supervisorScope {
             val read = async(Dispatchers.Default) { m.readState() }
             radio.reading.await()
             // Undispatched: it waits behind the read by the next line.
             val start = async(Dispatchers.Unconfined, CoroutineStart.UNDISPATCHED) {
-                m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(5), beforeWrite = { true })
+                m.writeCharacteristic(WriteTarget.De1ShotSettingsWhenIdle, byteArrayOf(5), beforeWrite = { asked = true; true }, order = place)
             }
             radio.newLink()
             radio.slowRead = null
@@ -149,6 +151,8 @@ class LateCommandTest {
             assertFailsWith<LinkEndedException> { start.await() }
         }
         assertEquals(emptyList(), radio.written)
+        assertFalse(asked, "a power request's token is spent only on a link that is there")
+        assertEquals(SettingWriteOrder.Drop.REFUSED, place?.dropped, "the core hears that it surely wasn't written")
         m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(5), beforeWrite = { true })
         assertEquals(listOf(listOf<Byte>(5)), radio.written)
     }
@@ -221,15 +225,5 @@ class LateCommandTest {
             withContext(old) { assertFalse(m.writeCommand(byteArrayOf(3, 10, 1))) }
             assertEquals(emptyList(), radio.written)
         }
-    }
-
-    /** A power request's token is spent only on a link that is there. */
-    @Test
-    fun `a guard isn't asked for a link that has ended`() = de1 { m ->
-        val old = m.currentLink()
-        radio.newLink()
-        var asked = false
-        runCatching { withContext(old) { m.writeCharacteristic(WriteTarget.De1RequestedState, byteArrayOf(0), beforeWrite = { asked = true; true }) } }
-        assertFalse(asked)
     }
 }
