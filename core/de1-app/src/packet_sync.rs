@@ -582,6 +582,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target,
             data: bytes.to_vec(),
+            admission: None,
         });
         if let Some(event) = self.shot_settings_projection() {
             out.events.push(event);

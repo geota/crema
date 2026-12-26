@@ -2197,10 +2197,6 @@ export class CremaApp {
 			: null;
 		const hub = this.#hubWrites.get(output) ?? null;
 		this.#hubWrites.delete(output);
-		// A request the core prepared (a wake, a sleep, the water after a
-		// shot): the core admits its write as it leaves the queue, once.
-		const admission = output.events.find((e) => e.type === 'RequestAdmission');
-		const requestToken = admission?.type === 'RequestAdmission' ? admission.content.token : null;
 		let hubWrite = false;
 		for (const command of output.commands) {
 			const forHub: boolean =
@@ -2209,7 +2205,7 @@ export class CremaApp {
 				command.type === 'WriteCharacteristic' &&
 				command.content.target === WriteTarget.De1RequestedState;
 			hubWrite ||= forHub;
-			void this.executeCommand(command, batch, applyGate, forHub ? hub : null, requestToken);
+			void this.executeCommand(command, batch, applyGate, forHub ? hub : null);
 		}
 		// Nothing to write after all: the hub hears it wasn't sent.
 		if (hub !== null && !hubWrite) hub.settle(false);
@@ -2420,8 +2416,7 @@ export class CremaApp {
 		command: Command,
 		batch: ProfileWriteBatch | null = null,
 		applyGate: (() => boolean) | null = null,
-		hub: HubWrite | null = null,
-		requestToken: string | null = null
+		hub: HubWrite | null = null
 	): Promise<void> {
 		switch (command.type) {
 			case 'WriteScale': {
@@ -2529,6 +2524,9 @@ export class CremaApp {
 								if (!ok) this.state.log(`Hub power write dropped: the DE1 reports state ${latest ?? 'none'} now`);
 								return ok && idleLink === this.#de1Link;
 							};
+				// A request the core prepared (a wake, a sleep, the water after a
+				// shot): the core admits this write as it leaves the queue, once.
+				const admission = command.content.admission ?? null;
 				const guard = requested
 					? () => {
 							if (stopGeneration !== this.#stopGeneration) {
@@ -2539,8 +2537,8 @@ export class CremaApp {
 							if (stateGuard && !stateGuard()) return false;
 							// Last: the core counts what it admits as written.
 							if (
-								requestToken !== null &&
-								!this.core.acceptRequest(requestToken, performance.now(), this.de1.latestMachineStateByte())
+								admission !== null &&
+								!this.core.acceptRequest(admission, performance.now(), this.de1.latestMachineStateByte())
 							) {
 								this.state.log(`Machine-state write ${command.content.data[0]} dropped: the DE1 moved on`);
 								return false;

@@ -76,7 +76,7 @@ fn wake_at(out: &CoreOutput) -> Option<u64> {
 fn land(core: &mut CremaCore, writes: &CoreOutput, at: u64) -> (Option<String>, CoreOutput) {
     let mut all = CoreOutput::default();
     for c in &writes.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
@@ -298,15 +298,7 @@ fn a_wake_admitted_at_transport_entry_holds_the_profile_too() {
     let mut core = holding_asleep();
     core.set_transport_admission(true);
     let asked = core.request_wake();
-    let token = asked
-        .out
-        .events
-        .iter()
-        .find_map(|e| match e {
-            Event::RequestAdmission { token } => Some(token.clone()),
-            _ => None,
-        })
-        .expect("prepared");
+    let token = asked.out.admission().expect("prepared");
     assert!(core.accept_power(&token, ms(5_050)));
     core.cancel_power(asked.intent.expect("it stands"));
     let _ = pick(&mut core, &profile("second", 92.0), 5_200);

@@ -6,17 +6,20 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { WriteTarget, type CoreOutput } from '#lib/core/crema-core.js';
+import { WriteTarget, type Command, type CoreOutput } from '#lib/core/crema-core.js';
 import { useCoreFakeTimers, useRealCoreTimers } from '#lib/testing/core-clock.js';
 
 const IDLE = 2;
+const STEAM = 5;
 const HOT_WATER = 6;
 
-const WATER: CoreOutput = {
-	events: [{ type: 'RequestAdmission', content: { token: 'water-1' } }],
-	commands: [
-		{ type: 'WriteCharacteristic', content: { target: WriteTarget.De1RequestedState, data: [HOT_WATER] } }
-	]
+const steam: Command = {
+	type: 'WriteCharacteristic',
+	content: { target: WriteTarget.De1RequestedState, data: [STEAM] }
+};
+const water: Command = {
+	type: 'WriteCharacteristic',
+	content: { target: WriteTarget.De1RequestedState, data: [HOT_WATER], admission: 'water-1' }
 };
 
 beforeEach(() => {
@@ -29,7 +32,7 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-async function setup(yes: boolean, written = true) {
+async function setup(yes: boolean, written = true, commands: Command[] = [water]) {
 	const { loadCore } = await import('#lib/core/index.js');
 	const { CremaApp } = await import('#lib/state/app.svelte.js');
 	const { De1Manager } = await import('#lib/ble/index.js');
@@ -50,8 +53,11 @@ async function setup(yes: boolean, written = true) {
 	core.reset();
 	const app = new CremaApp(core, null);
 	const accept = vi.spyOn(core, 'acceptRequest').mockImplementation(() => yes);
-	(app as unknown as { applyCoreOutput(o: CoreOutput): void }).applyCoreOutput(WATER);
-	await vi.waitFor(() => expect(held).toHaveLength(1));
+	(app as unknown as { applyCoreOutput(o: CoreOutput): void }).applyCoreOutput({
+		events: [],
+		commands
+	});
+	await vi.waitFor(() => expect(held).toHaveLength(commands.length));
 	expect(accept, 'not asked while it waits').not.toHaveBeenCalled();
 	const release = async () => {
 		for (const go of held.splice(0)) go();
@@ -89,5 +95,19 @@ describe('a request the core prepared', () => {
 		await t.release();
 		expect(t.requests).toEqual([]);
 		expect(t.accept).not.toHaveBeenCalled();
+	});
+
+	// #1456: the token belongs to its write. Another machine-state write of the
+	// same output neither uses it up nor waits on it.
+	it.each([
+		{ order: [steam, water], yes: true, sent: [STEAM, HOT_WATER] },
+		{ order: [water, steam], yes: true, sent: [HOT_WATER, STEAM] },
+		{ order: [steam, water], yes: false, sent: [STEAM] },
+		{ order: [water, steam], yes: false, sent: [STEAM] }
+	])('is the only write its token decides: $sent', async ({ order, yes, sent }) => {
+		const t = await setup(yes, true, order);
+		await t.release();
+		expect(t.requests).toEqual(sent);
+		expect(t.accept).toHaveBeenCalledExactlyOnceWith('water-1', expect.any(Number), IDLE);
 	});
 });

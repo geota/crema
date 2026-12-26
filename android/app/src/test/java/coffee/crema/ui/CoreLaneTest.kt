@@ -34,6 +34,7 @@ class CoreLaneTest {
 
     private val log = mutableListOf<String>()
     private val de1 = mutableListOf<Pair<WriteTarget, Boolean>>()
+    private val de1Bytes = mutableListOf<List<Byte>>()
     private val scaleWrites = mutableListOf<List<Byte>>()
 
     private fun TestScope.lane(
@@ -43,15 +44,17 @@ class CoreLaneTest {
         scope = this,
         json = coreJson,
         log = { log += it },
-        writeDe1 = { target, _, urgent, _, guard, _ -> if (guard?.invoke() == false) false else writeDe1(target, urgent) },
+        writeDe1 = { target, bytes, urgent, _, guard, _ ->
+            if (guard?.invoke() == false) false else writeDe1(target, urgent).also { de1Bytes += bytes.toList() }
+        },
         writeScale = { scaleWrites += it.toList() },
         profileWriteFailed = { EMPTY },
         acceptRequest = acceptRequest,
         dispatcher = StandardTestDispatcher(testScheduler),
     )
 
-    private fun write(target: WriteTarget, vararg bytes: Int) =
-        Command.WriteCharacteristic(CommandWriteCharacteristicInner(target, bytes.map { it.toUByte() }))
+    private fun write(target: WriteTarget, vararg bytes: Int, admission: String? = null) =
+        Command.WriteCharacteristic(CommandWriteCharacteristicInner(target, bytes.map { it.toUByte() }, admission))
 
     @Test
     fun `handlers run in registration order, each only for its own event`() = runTest {
@@ -545,8 +548,8 @@ class CoreLaneTest {
         val asked = mutableListOf<String>()
         val lane = lane(acceptRequest = { token -> asked += token; accept })
         val output = CoreOutput(
-            listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("power-1-1"))),
-            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00)),
+            emptyList(),
+            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
         )
         lane.applyOutput(output)
         accept = false
@@ -571,8 +574,8 @@ class CoreLaneTest {
     fun `a power write needs the caller's guard too`() = runTest {
         val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
-            listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("power-1-1"))),
-            listOf(write(WriteTarget.De1RequestedState, 0x00)),
+            emptyList(),
+            listOf(write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
         )
         lane.applyOutput(output, beforeDe1Write = { false })
         advanceUntilIdle()
@@ -605,9 +608,28 @@ class CoreLaneTest {
         assertEquals(emptyList(), asked)
     }
 
+    /** #1456: the token belongs to its write. Another machine-state write of
+     *  the same output, before or after it, neither uses it up nor waits on it. */
+    @Test
+    fun `only the write that names the token asks with it`() = runTest {
+        val steam = write(WriteTarget.De1RequestedState, 0x05)
+        val water = write(WriteTarget.De1RequestedState, 0x06, admission = "water-1")
+        for (order in listOf(listOf(steam, water), listOf(water, steam))) {
+            for (yes in listOf(true, false)) {
+                val asked = mutableListOf<String>()
+                de1Bytes.clear()
+                val lane = lane(acceptRequest = { token -> asked += token; yes })
+                lane.applyOutput(CoreOutput(emptyList(), order))
+                advanceUntilIdle()
+                assertEquals(listOf("water-1"), asked)
+                assertEquals(order.filter { yes || it == steam }.map { w -> w.content.data.map { it.toByte() } }, de1Bytes)
+            }
+        }
+    }
+
     private val preparedWater = CoreOutput(
-        listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("water-1"))),
-        listOf(write(WriteTarget.De1RequestedState, 0x06)),
+        emptyList(),
+        listOf(write(WriteTarget.De1RequestedState, 0x06, admission = "water-1")),
     )
 
     /** #827: an MQTT wake or sleep learns once whether its write went out. */
@@ -615,8 +637,8 @@ class CoreLaneTest {
     fun `a power write's asker is told once whether it went out`() = runTest {
         val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
-            listOf(Event.RequestAdmission(coffee.crema.core.EventRequestAdmissionInner("power-1-1"))),
-            listOf(write(WriteTarget.De1RequestedState, 0x00)),
+            emptyList(),
+            listOf(write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
         )
         val told = mutableListOf<Boolean>()
         lane.applyOutput(output, beforeDe1Write = { true }, settle = CoreLane.PowerSettle { told += it })

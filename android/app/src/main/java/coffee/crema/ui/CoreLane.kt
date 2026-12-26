@@ -70,10 +70,10 @@ internal class CoreLane(
      *  write failed or was skipped, and the DE1 may hold it
      *  (`shot_settings_write_unknown`, #1095). */
     private val shotSettingsWriteResult: ((ByteArray, Boolean?) -> String)? = null,
-    /** The core's final admission of a power write at transport entry
-     *  (`accept_request`): an output naming a token ([Event.RequestAdmission])
-     *  sends its requested-state write only if this accepts it, just before
-     *  the write (B1-4 review 2). */
+    /** The core's final admission of a prepared request at transport entry
+     *  (`accept_request`): a write that names a token (its `admission`) goes
+     *  out only if this accepts it, just before the write, and is never
+     *  retried (B1-4 review 2). */
     private val acceptRequest: ((String) -> Boolean)? = null,
     /** Debug-build fault injection (DESIGN.md §7): whether to drop a Stop
      *  or a plain requested-state write. [NoFaults] in a shipped build. */
@@ -265,13 +265,8 @@ internal class CoreLane(
         // first-reading deadline then reports the link dead).
         val grinderWrites = output.commands.filterIsInstance<Command.WriteGrinder>()
         if (grinderWrites.isNotEmpty()) executeGrinderWrites(grinderWrites)
-        // A request the core prepared for admission at transport entry (a
-        // wake, a sleep, the water after a shot): the requested-state write
-        // goes out only once it accepts it there, and is never retried.
-        val requestToken = output.events.firstNotNullOfOrNull { (it as? Event.RequestAdmission)?.content?.token }
-        val requestGuard: (() -> Boolean)? = requestToken?.let { token -> { acceptRequest?.invoke(token) == true } }
         if (settle != null && de1Writes.none { it.content.target == WriteTarget.De1RequestedState }) settle(false)
-        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, requestGuard, link, settle)
+        if (de1Writes.isNotEmpty()) executeDe1Writes(de1Writes, startedUploadId(output.events), beforeDe1Write, link, settle)
         afterOutputApplied()
     }
 
@@ -410,7 +405,6 @@ internal class CoreLane(
         writes: List<Command.WriteCharacteristic>,
         uploadId: UInt? = null,
         beforeDe1Write: (() -> Boolean)? = null,
-        requestGuard: (() -> Boolean)? = null,
         /** The DE1 link the core produced these writes on. */
         link: Int = de1Link,
         /** Told whether the machine-state write went out. */
@@ -436,12 +430,14 @@ internal class CoreLane(
                     return@executeInOrder
                 }
                 if (profile == null) {
-                    // The prepared request's own admission, with the caller's guard.
                     val idleOnly = c.content.target == WriteTarget.De1ShotSettingsWhenIdle
                     // The idle guard held it: surely not written.
                     var held = false
-                    val inner = if (requestGuard != null && c.content.target == WriteTarget.De1RequestedState) {
-                        { (beforeDe1Write?.invoke() ?: true) && requestGuard() }
+                    val admission = c.content.admission
+                    val inner = if (admission != null) {
+                        // A request the core prepared (a wake, a sleep, the
+                        // water after a shot): this write's own token, last.
+                        { (beforeDe1Write?.invoke() ?: true) && acceptRequest?.invoke(admission) == true }
                     } else if (idleOnly) {
                         // A steam-timeout change (#847): only to a DE1 still
                         // Idle on this link when the write leaves the queue.

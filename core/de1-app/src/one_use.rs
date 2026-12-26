@@ -2,8 +2,8 @@
 //! for at that moment: a wake, a sleep, or the water after a shot (#864).
 //!
 //! A shell's writes queue before they reach the DE1. So the core only
-//! *prepares* such a request: its output carries the write and a token
-//! ([`Event::RequestAdmission`]), and the shell asks
+//! *prepares* such a request: the write carries a token
+//! ([`Command::WriteCharacteristic`]'s `admission`), and the shell asks
 //! [`CremaCore::accept_request`] as the write leaves the queue. The core
 //! checks everything again there and answers yes at most once. A write that
 //! then fails, or may have, is not sent again by the shell.
@@ -19,15 +19,16 @@
 //!   a DE1 reported Idle, inside its deadline. It is never held for later,
 //!   never goes by way of Idle and never brings a settings packet along. It
 //!   never takes a slot in use, and any wake or sleep ask drops it. Refused,
-//!   it is gone. Whether this shot and this machine may have it is the
-//!   caller's rule (#864's PR 3; nothing calls it yet).
+//!   it is gone. This is its only way out: `request_state` has no initiator
+//!   for it. Whether this shot may have it is the caller's rule (#864's
+//!   PR 3; nothing calls it yet).
 
 use std::time::Duration;
 
 use de1_protocol::MachineState;
 
-use crate::machine_requests::Initiator;
-use crate::{CoreOutput, CremaCore, Event};
+use crate::machine_requests::push_requested_state;
+use crate::{CoreOutput, CremaCore};
 
 /// Whom a request was prepared for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +60,14 @@ impl CremaCore {
         }
     }
 
-    /// The shell's final admission, at transport entry, for the request its
-    /// output named `token` ([`Event::RequestAdmission`]). `latest`: the
+    /// The core is set aside (a replay): nothing prepared before it may go
+    /// out after.
+    pub fn drop_prepared_request(&mut self) {
+        self.invalidate_prepared_state();
+    }
+
+    /// The shell's final admission, at transport entry, for the request whose
+    /// write named `token` ([`Command::WriteCharacteristic`]'s `admission`). `latest`: the
     /// state byte the link last reported, which it can know before the core
     /// does. False: the write is dropped. A token another preparation
     /// replaced changes nothing.
@@ -82,7 +89,6 @@ impl CremaCore {
         if !self.power_auth.transport_admission
             || self.state_prepared()
             || !self.follow_water_may_go(until)
-            || !self.write_prepared(MachineState::HotWater, Initiator::Follow, out)
         {
             return false;
         }
@@ -93,24 +99,37 @@ impl CremaCore {
             self.clock.as_millis(),
             self.next_token_number()
         );
+        push_requested_state(MachineState::HotWater, Some(token.clone()), out);
         self.set_prepared(Prepared {
             state: MachineState::HotWater,
-            token: token.clone(),
+            token,
             whom: PreparedFor::Water { until },
         });
-        out.events.push(Event::RequestAdmission { token });
         true
     }
 
-    /// The water's own rules, at both ends: inside its deadline, to a DE1
-    /// reported Idle on this link, with no other request, start, upload,
-    /// firmware flash, wake or sleep pending.
+    /// Whether this machine may start water nobody taps for: its class and
+    /// firmware (#864). No machine may until PR 3 fills this in.
+    fn machine_may_have_follow_water(&self) -> bool {
+        #[cfg(test)]
+        if self.follow_water_override {
+            return true;
+        }
+        false
+    }
+
+    /// The water's own rules, at both ends: on a machine that may have it,
+    /// inside its deadline, to a DE1 reported Idle on this link, with no
+    /// other request, start, upload, firmware flash, wake or sleep pending,
+    /// nor a withdrawn wake or sleep that may still take effect.
     fn follow_water_may_go(&self, until: Duration) -> bool {
-        self.clock <= until
+        self.machine_may_have_follow_water()
+            && self.clock <= until
             && self
                 .last_state
                 .is_some_and(|i| i.state == MachineState::Idle)
             && self.power_intent().is_none()
+            && !self.power_in_flight()
             && self.quiet_dispatch_ready()
     }
 

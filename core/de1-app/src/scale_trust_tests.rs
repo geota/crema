@@ -191,6 +191,7 @@ fn an_untared_cup_skips_no_step() {
                 matches!(c, Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
+                    ..
                 } if data == &[MachineState::SkipToNext as u8])
             })
             .count();

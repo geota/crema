@@ -3273,19 +3273,6 @@ export type Event =
 	cap_min: number;
 }}
 	/**
-	 * This output's requested-state write is one the core prepared for
-	 * admission at transport entry (a wake, a sleep, the water after a
-	 * shot): it goes out only if
-	 * [`CremaCore::accept_request`](crate::CremaCore::accept_request)`(token)`
-	 * accepts it there, just before the write, and is never sent twice (only
-	 * for a shell that turned on
-	 * [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
-	 */
-	| { type: "RequestAdmission", content: {
-	/** The preparation's token. */
-	token: string;
-}}
-	/**
 	 * A Wake someone tapped ([`CremaCore::request_wake`](crate::CremaCore::request_wake))
 	 * ran out with the DE1 still not awake. Show `message`; a hub tells its
 	 * remotes too, one of which may have asked.
@@ -4617,6 +4604,16 @@ export type Command =
 	target: WriteTarget;
 	/** The bytes to write. */
 	data: number[];
+	/**
+	 * Set on a requested-state write the core only prepared (a wake, a
+	 * sleep, the water after a shot): this write, and no other of its
+	 * output, goes out only if
+	 * [`CremaCore::accept_request`](crate::CremaCore::accept_request)
+	 * accepts this token just before it, and is never sent twice (only
+	 * for a shell that turned on
+	 * [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
+	 */
+	admission?: string;
 }}
 	/** Write `data` to the connected scale's command characteristic. */
 	| { type: "WriteScale", content: {

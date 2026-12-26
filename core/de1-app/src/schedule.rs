@@ -637,6 +637,7 @@ fn mmr_frame(command: &crate::Command) -> Option<Vec<u8>> {
         crate::Command::WriteCharacteristic {
             target: crate::WriteTarget::De1MmrWrite,
             data,
+            ..
         } => Some(data.clone()),
         _ => None,
     }
@@ -689,6 +690,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })
@@ -702,6 +704,7 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1MmrWrite,
                     data,
+                    ..
                 } => Some(data.clone()),
                 _ => None,
             })
@@ -2701,10 +2704,7 @@ mod tests {
 
     /// The token an output names for its power write.
     fn admission(out: &CoreOutput) -> Option<String> {
-        out.events.iter().find_map(|e| match e {
-            Event::RequestAdmission { token } => Some(token.clone()),
-            _ => None,
-        })
+        out.admission()
     }
 
     /// With transport admission on, the schedule's wake is prepared, not

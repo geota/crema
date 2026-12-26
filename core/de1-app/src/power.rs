@@ -71,7 +71,7 @@
 //! lane) turns on transport admission
 //! ([`CremaCore::set_transport_admission`], B1-4 review 2): every
 //! wake or sleep the fence admits is then prepared, as a guarded sleep's
-//! is, and its output names the token ([`Event::RequestAdmission`]).
+//! is, and its output names the token ([`Command::WriteCharacteristic`]'s `admission`).
 //! The shell accepts it at transport entry ([`CremaCore::accept_request`]),
 //! where the fence runs again, so a write queued behind another can't go
 //! out after its intent ended.
@@ -371,6 +371,13 @@ impl CremaCore {
         self.power_flight.is_some_and(|f| {
             f.action != action && f.link == self.link.generation && self.clock < f.until
         })
+    }
+
+    /// A wake or sleep Crema sent on this link may still take effect, with
+    /// its intent standing or withdrawn.
+    pub(crate) fn power_in_flight(&self) -> bool {
+        self.power_flight
+            .is_some_and(|f| f.link == self.link.generation && self.clock < f.until)
     }
 
     /// A wake Crema sent on this link is still going: until when, at the
@@ -732,7 +739,7 @@ impl CremaCore {
             Err(admit) => return admit,
         };
         if let Some(token) = prepare.filter(|_| target == MachineState::Sleep) {
-            return if self.prepare_guarded_state(target, token.to_owned(), intent.id, out) {
+            return if self.prepare_guarded_state(target, token.to_owned(), intent.id, false, out) {
                 Admit::Sent
             } else {
                 Admit::Wait(HeadlessOutcome::Busy)
@@ -746,11 +753,10 @@ impl CremaCore {
             // Accounted at transport entry (`accept_power`), where the
             // fence runs again; its events go with the write.
             let token = format!("power-{}-{}", intent.id, self.next_token_number());
-            if !self.prepare_guarded_state(target, token.clone(), intent.id, out) {
+            if !self.prepare_guarded_state(target, token, intent.id, true, out) {
                 return Admit::Wait(HeadlessOutcome::Busy);
             }
             Self::power_events(intent, out);
-            out.events.push(Event::RequestAdmission { token });
             return Admit::Sent;
         }
         if !self.request_state(target, Initiator::Core, out) {
@@ -843,7 +849,7 @@ impl CremaCore {
     }
 
     /// The shell's final admission, at transport entry, for the power write
-    /// its output named `token` ([`Event::RequestAdmission`]): the
+    /// its write named `token` ([`Command::WriteCharacteristic`]'s `admission`): the
     /// fence runs again for the intent it was prepared for. False, the
     /// write dropped, once that intent ended, the machine moved, or a newer
     /// request or a lost link invalidated it.
@@ -1754,14 +1760,7 @@ mod tests {
             let _ = core.on_tick(due);
             let out = core.idle_sleep(IdleSleepInput::Tick, due);
             assert_eq!(sleeps(&out), 1);
-            let token = out
-                .events
-                .iter()
-                .find_map(|e| match e {
-                    crate::Event::RequestAdmission { token } => Some(token.clone()),
-                    _ => None,
-                })
-                .expect("prepared");
+            let token = out.admission().expect("prepared");
             match change {
                 "shot" => {
                     report(&mut core, ESPRESSO, due + 500);

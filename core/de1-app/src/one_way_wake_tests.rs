@@ -72,7 +72,7 @@ fn upload(core: &mut CremaCore, at: u64) -> CoreOutput {
 fn complete(core: &mut CremaCore, upload: &CoreOutput, at: u64) -> Vec<CoreOutput> {
     let mut outs = vec![];
     for c in &upload.commands {
-        if let Command::WriteCharacteristic { target, data } = c {
+        if let Command::WriteCharacteristic { target, data, .. } = c {
             let source = match target {
                 WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                 WriteTarget::De1ProfileFrame => Source::De1FrameAck,
@@ -379,10 +379,7 @@ fn the_links_latest_state_refuses_a_queued_wake() {
 }
 
 fn admission(out: &CoreOutput) -> Option<String> {
-    out.events.iter().find_map(|e| match e {
-        Event::RequestAdmission { token } => Some(token.clone()),
-        _ => None,
-    })
+    out.admission()
 }
 
 #[test]

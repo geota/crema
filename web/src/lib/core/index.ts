@@ -1175,7 +1175,7 @@ export interface CremaCore {
 	/**
 	 * Whether the request the core prepared under `token` (a wake, a sleep,
 	 * the water after a shot)
-	 * (`RequestAdmission`) may be written now, as it leaves the GATT queue.
+	 * (its write's `admission`) may be written now, as it leaves the GATT queue.
 	 * `latestState`: the state byte the link last reported, which can be
 	 * ahead of the core's. Synchronous, so nothing comes between the answer
 	 * and the write. `CremaCore::accept_request`.

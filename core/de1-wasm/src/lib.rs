@@ -5058,7 +5058,8 @@ impl CremaBridge {
         if state.stashed.is_some() {
             return Err("already in replay mode".to_owned());
         }
-        let live = std::mem::replace(&mut state.core, CremaCore::new());
+        let mut live = std::mem::replace(&mut state.core, CremaCore::new());
+        live.drop_prepared_request();
         state.stashed = Some(live);
         Ok(())
     }
@@ -6590,8 +6591,8 @@ impl CremaBridge {
     }
 
     /// The final admission, as a request the core prepared (a wake, a sleep,
-    /// the water after a shot) leaves the GATT queue (`RequestAdmission`'s
-    /// `token`): false, and it isn't written.
+    /// the water after a shot) leaves the GATT queue (its write's
+    /// `admission`): false, and it isn't written.
     /// `latest_state`: the state byte the link last reported, which can be
     /// ahead of the core's. See `CremaCore::accept_request`.
     pub fn accept_request(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {

@@ -7,8 +7,7 @@ use de1_domain::idle_sleep::IdleSleepInput;
 use de1_domain::{BrewDefaults, ConnectSweepSettings, CupChanges, HotWaterDose, blank_profile};
 use de1_protocol::{MachineState, requested_state};
 
-use crate::machine_requests::Initiator;
-use crate::{Command, CoreOutput, CremaCore, Event, Source, SteamHotWaterTargets, WriteTarget};
+use crate::{Command, CoreOutput, CremaCore, Source, SteamHotWaterTargets, WriteTarget};
 
 const IDLE: u8 = MachineState::Idle as u8;
 const T: u64 = 10_000;
@@ -21,6 +20,7 @@ fn ms(n: u64) -> Duration {
 /// reports `state`.
 fn linked(state: MachineState) -> CremaCore {
     let mut core = CremaCore::new();
+    core.follow_water_override = true;
     core.set_transport_admission(true);
     let _ = core.connect_sweep(&ConnectSweepSettings::default(), 1_000);
     let _ = core.idle_sleep(IdleSleepInput::Link { ready: true }, 1_050);
@@ -41,6 +41,7 @@ fn requests(out: &CoreOutput) -> Vec<u8> {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 data,
+                ..
             } => Some(data[0]),
             _ => None,
         })
@@ -48,10 +49,7 @@ fn requests(out: &CoreOutput) -> Vec<u8> {
 }
 
 fn token(out: &CoreOutput) -> Option<String> {
-    out.events.iter().find_map(|e| match e {
-        Event::RequestAdmission { token } => Some(token.clone()),
-        _ => None,
-    })
+    out.admission()
 }
 
 /// The water, prepared at [`T`] to be let out within a second.
@@ -251,20 +249,77 @@ fn each_preparation_has_its_own_token() {
     assert!(core.accept_request(&new, ms(T), Some(IDLE)));
 }
 
-/// The gate itself: this initiator gets a HotWater from Idle, nothing else.
+/// No machine may have it yet, asked at both ends (#864's PR 3 says which).
 #[test]
-fn the_gate_lets_a_follow_do_one_thing() {
-    for (from, state) in [
-        (MachineState::Idle, MachineState::Espresso),
-        (MachineState::Idle, MachineState::Idle),
-        (MachineState::Idle, MachineState::Sleep),
-        (MachineState::Sleep, MachineState::HotWater),
-        (MachineState::HotWaterRinse, MachineState::HotWater),
-    ] {
-        let mut out = CoreOutput::default();
-        assert!(!linked(from).request_state(state, Initiator::Follow, &mut out));
-        assert!(out.commands.is_empty(), "{from:?} to {state:?}");
-    }
+fn a_machine_that_may_not_have_it_gets_no_water() {
+    let mut core = linked(MachineState::Idle);
+    core.follow_water_override = false;
+    assert!(refused(&mut core));
+    core.follow_water_override = true;
+    let token = prepared(&mut core);
+    core.follow_water_override = false;
+    assert!(!core.accept_request(&token, ms(T + 100), Some(IDLE)));
+    assert!(!core.state_request_outstanding());
+}
+
+/// A sleep let out and then withdrawn can still put the DE1 to sleep, also
+/// after it reported Idle once more: no water until its time is up.
+#[test]
+fn a_withdrawn_sleep_still_on_its_way_holds_the_water() {
+    let until = ms(T + 60_000);
+    let ask = |core: &mut CremaCore| core.prepare_follow_water(until, &mut CoreOutput::default());
+    let mut core = linked(MachineState::Idle);
+    let (_, out) = core.headless_sleep(ms(T));
+    let sleep = token(&out).expect("prepared");
+    assert!(core.accept_request(&sleep, ms(T + 100), Some(IDLE)));
+    let id = core.power_intent().expect("stands").id;
+    core.cancel_power(id);
+    let _ = report(&mut core, MachineState::Idle, T + 200);
+    assert!(core.power_intent().is_none() && core.quiet_dispatch_ready());
+    assert!(!ask(&mut core));
+    let _ = core.on_tick(T + 10_099);
+    assert!(!ask(&mut core), "to the end of its time");
+    let _ = core.on_tick(T + 10_100);
+    assert!(ask(&mut core));
+}
+
+/// The token is on the write it lets out, so nothing else in the output can
+/// use it up.
+#[test]
+fn only_the_prepared_write_names_the_token() {
+    let mut core = linked(MachineState::Idle);
+    let mut out = core.request_machine_state(MachineState::Steam);
+    let _ = report(&mut core, MachineState::Steam, T + 10);
+    let _ = report(&mut core, MachineState::Idle, T + 20);
+    assert!(core.prepare_follow_water(ms(T + 1_000), &mut out));
+    let named: Vec<(u8, bool)> = out
+        .commands
+        .iter()
+        .filter_map(|c| match c {
+            Command::WriteCharacteristic {
+                target: WriteTarget::De1RequestedState,
+                data,
+                admission,
+            } => Some((data[0], admission.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            (requested_state(MachineState::Steam), false),
+            (requested_state(MachineState::HotWater), true),
+        ]
+    );
+}
+
+/// A replay sets the core aside: nothing prepared is left behind.
+#[test]
+fn a_replay_drops_what_is_prepared() {
+    let mut core = linked(MachineState::Idle);
+    let token = prepared(&mut core);
+    core.drop_prepared_request();
+    assert!(!core.accept_request(&token, ms(T + 100), Some(IDLE)));
 }
 
 /// A pour the user asks for brings a waiting settings packet along. This one

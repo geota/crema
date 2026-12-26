@@ -150,6 +150,7 @@ fn forbidden(out: &CoreOutput) -> Option<String> {
         Command::WriteCharacteristic {
             target: WriteTarget::De1RequestedState,
             data,
+            ..
         } if data.first().is_some_and(|b| !quiet.contains(b)) => {
             Some(format!("a flow request {data:?}"))
         }
@@ -157,6 +158,7 @@ fn forbidden(out: &CoreOutput) -> Option<String> {
         Command::WriteCharacteristic {
             target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
             data,
+            ..
         } => ShotSettings::decode(data)
             .ok()
             .filter(|s| s.steam_temp_c > 0.0)
@@ -330,6 +332,7 @@ fn a_headless_arm_never_lifts_eco() {
                 if let Command::WriteCharacteristic {
                     target: WriteTarget::De1ShotSettings | WriteTarget::De1ShotSettingsWhenIdle,
                     data,
+                    ..
                 } = c
                 {
                     let packet = ShotSettings::decode(data).expect("a packet");

@@ -233,10 +233,16 @@ pub(crate) enum Initiator {
     /// The core on its own: a stop, a skip, the purge, idle sleep or a
     /// maintenance release.
     Core,
-    /// The water after a shot (#864, [`crate::one_use`]): HotWater only, to a
-    /// machine reported Idle with no session open. It is never held or sent
-    /// by way of Idle, and never brings a settings packet along.
-    Follow,
+}
+
+/// How a request's write leaves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Leaves {
+    /// Now, and counted as sent.
+    Now,
+    /// Only prepared ([`crate::one_use`]), and not counted yet. `admission`:
+    /// the token the shell asks with; `None`, the asker's own call admits it.
+    Prepared { admission: Option<String> },
 }
 
 /// A request waiting out the guard.
@@ -266,10 +272,16 @@ pub(crate) enum Guard {
 }
 
 /// The one machine-state write: the requested-state characteristic.
-fn push_requested_state(state: MachineState, out: &mut CoreOutput) {
+/// `admission`: see [`Command::WriteCharacteristic`].
+pub(crate) fn push_requested_state(
+    state: MachineState,
+    admission: Option<String>,
+    out: &mut CoreOutput,
+) {
     out.commands.push(Command::WriteCharacteristic {
         target: WriteTarget::De1RequestedState,
         data: vec![requested_state(state)],
+        admission,
     });
 }
 
@@ -443,7 +455,7 @@ impl CremaCore {
         initiator: Initiator,
         out: &mut CoreOutput,
     ) -> bool {
-        self.request_state_inner(state, initiator, out, true)
+        self.request_state_inner(state, initiator, out, Leaves::Now)
     }
 
     /// Shared admission fence for delayed one-way commands (notification
@@ -476,18 +488,26 @@ impl CremaCore {
     /// Build the usual request, but defer its write accounting until the
     /// shell reaches transport entry. Only one such quiet command can stand.
     /// The caller binds its own immutable receipt to this preparation.
+    /// `shell_asks`: the write names the token, for the shell to ask with.
     pub(crate) fn prepare_guarded_state(
         &mut self,
         state: MachineState,
         token: String,
         intent: u32,
+        shell_asks: bool,
         out: &mut CoreOutput,
     ) -> bool {
+        let admission = shell_asks.then(|| token.clone());
         if !matches!(
             state,
             MachineState::Sleep | MachineState::Idle | MachineState::SchedIdle
         ) || !self.quiet_dispatch_ready()
-            || !self.write_prepared(state, Initiator::Core, out)
+            || !self.request_state_inner(
+                state,
+                Initiator::Core,
+                out,
+                Leaves::Prepared { admission },
+            )
         {
             return false;
         }
@@ -497,16 +517,6 @@ impl CremaCore {
             whom: PreparedFor::Power(intent),
         });
         true
-    }
-
-    /// Push a prepared request's write, with no accounting yet.
-    pub(crate) fn write_prepared(
-        &mut self,
-        state: MachineState,
-        initiator: Initiator,
-        out: &mut CoreOutput,
-    ) -> bool {
-        self.request_state_inner(state, initiator, out, false)
     }
 
     pub(crate) fn set_prepared(&mut self, prepared: Prepared) {
@@ -590,7 +600,7 @@ impl CremaCore {
         state: MachineState,
         initiator: Initiator,
         out: &mut CoreOutput,
-        account: bool,
+        leaves: Leaves,
     ) -> bool {
         self.invalidate_prepared_state();
         if self.read_only {
@@ -607,13 +617,6 @@ impl CremaCore {
         }
         let current = self.last_state.map(|info| info.state);
         let session_open = self.session.is_some();
-        if initiator == Initiator::Follow
-            && (state != MachineState::HotWater
-                || current != Some(MachineState::Idle)
-                || session_open)
-        {
-            return false;
-        }
         // The user's Stop goes on the urgent lane, ahead of a profile upload
         // or anything else queued, with a session open or not: the run may
         // have ended under the finger, and a Stop is never delayed (X60).
@@ -656,16 +659,21 @@ impl CremaCore {
                 }
                 return false;
             }
-            push_requested_state(MachineState::Idle, out);
+            push_requested_state(MachineState::Idle, None, out);
         }
         // The pending packet goes between the Idle bounce and the pour, so
         // "change the profile, then tap Hot water" pours the new target. It
         // arms nothing: the stop is armed from the state notification, for
         // every initiator.
-        if state == MachineState::HotWater && initiator != Initiator::Follow {
+        if state == MachineState::HotWater {
             self.drive_shot_settings_for_pour(out);
         }
-        push_requested_state(state, out);
+        let account = leaves == Leaves::Now;
+        let admission = match leaves {
+            Leaves::Now => None,
+            Leaves::Prepared { admission } => admission,
+        };
+        push_requested_state(state, admission, out);
         if account {
             self.note_state_written(state);
             if state == MachineState::HotWaterRinse {
@@ -683,7 +691,7 @@ impl CremaCore {
         match initiator {
             Initiator::User => true,
             Initiator::Start => self.start_may_bounce(running),
-            Initiator::Core | Initiator::Follow => false,
+            Initiator::Core => false,
         }
     }
 
@@ -894,7 +902,7 @@ mod tests {
     fn complete(core: &mut CremaCore, upload: &CoreOutput, at_ms: u64) -> CoreOutput {
         let mut last = CoreOutput::default();
         for c in &upload.commands {
-            if let Command::WriteCharacteristic { target, data } = c {
+            if let Command::WriteCharacteristic { target, data, .. } = c {
                 let source = match target {
                     WriteTarget::De1ProfileHeader => Source::De1HeaderAck,
                     WriteTarget::De1ProfileFrame => Source::De1FrameAck,
