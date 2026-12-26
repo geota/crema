@@ -966,15 +966,6 @@ pub fn new_recipe_id() -> String {
     de1_domain::new_recipe_id()
 }
 
-/// The "+ New recipe" starting point for `method` (`BrewRecipe` JSON):
-/// preset dose / water / temp and one pour, empty name, no credit.
-/// Mirrors the wasm `blankRecipeJson`; see [`de1_domain::blank_recipe`].
-#[uniffi::export]
-#[must_use]
-pub fn blank_recipe_json(method: String, id: String, now_unix_ms: i64) -> String {
-    de1_domain::blank_recipe_json(&method, &id, now_unix_ms)
-}
-
 /// The curated presets followed by the user's live custom methods
 /// (`CustomBrewMethod` JSON array in, `BrewMethodPreset` JSON array out).
 /// Mirrors the wasm `brewMethodPresetsWithCustom`; see
@@ -1012,23 +1003,6 @@ pub fn new_custom_method_id() -> String {
 #[must_use]
 pub fn is_custom_method_id(method: String) -> bool {
     de1_domain::is_custom_method_id(&method)
-}
-
-/// A custom method's first recipe (`CustomBrewMethod` JSON in,
-/// `BrewRecipe` JSON out), shaped by its style. Mirrors the wasm
-/// `blankRecipeForStyleJson`; see [`de1_domain::blank_recipe_for_style`].
-///
-/// # Errors
-///
-/// Returns a [`CremaError`] when the method JSON is malformed.
-#[uniffi::export]
-pub fn blank_recipe_for_style_json(
-    method_json: String,
-    id: String,
-    now_unix_ms: i64,
-) -> Result<String, CremaError> {
-    de1_domain::blank_recipe_for_style_json(&method_json, &id, now_unix_ms)
-        .map_err(CremaError::from)
 }
 
 /// Validate a custom method's name (`CustomMethodLabelInput` JSON in,
@@ -1196,39 +1170,6 @@ pub fn brew_pick_lock_json(input_json: String) -> Result<Option<String>, CremaEr
 #[uniffi::export]
 pub fn recipe_summary_json(recipe_json: String) -> Result<String, CremaError> {
     de1_domain::recipe_summary_json(&recipe_json).map_err(CremaError::from)
-}
-
-/// A recipe's planned cumulative pour total, grams (`BrewRecipe` JSON in),
-/// or `null` when no step carries a finite target. See
-/// [`de1_domain::BrewRecipe::planned_pour_total_g`].
-///
-/// # Errors
-///
-/// Returns a [`CremaError`] when the recipe JSON is malformed.
-#[uniffi::export]
-pub fn recipe_planned_pour_total_g_json(recipe_json: String) -> Result<Option<f32>, CremaError> {
-    de1_domain::recipe_planned_pour_total_g_json(&recipe_json).map_err(CremaError::from)
-}
-
-/// The stage mark (`StageMark` JSON) for step `step_index` of a recipe
-/// (`BrewRecipe` JSON) beginning at `at_ms` — the live chart's twin of the
-/// session engine's saved marks. See [`de1_domain::stage_mark_for`].
-///
-/// # Errors
-///
-/// Returns a [`CremaError`] when the recipe JSON is malformed.
-#[uniffi::export]
-pub fn stage_mark_for_json(
-    recipe_json: String,
-    step_index: u32,
-    at_ms: i64,
-) -> Result<String, CremaError> {
-    de1_domain::stage_mark_for_json(
-        &recipe_json,
-        u64::from(step_index),
-        u64::try_from(at_ms).unwrap_or(0),
-    )
-    .map_err(CremaError::from)
 }
 
 /// The planned-vs-poured staircase (`StairSegment` JSON array) from a
@@ -5972,45 +5913,6 @@ impl CremaBridge {
         }))
     }
 
-    // ── Guided brew sessions (issue #10) ─────────────────────────
-
-    /// Arm a guided brew session for a JSON-encoded `BrewRecipe`.
-    /// `start_on_pour` starts the clock at the first sustained pour.
-    /// Returns a JSON-encoded [`CoreOutput`].
-    pub fn brew_session_arm(&self, recipe_json: String, start_on_pour: bool) -> String {
-        self.emit(self.core().brew_session_arm(&recipe_json, start_on_pour))
-    }
-
-    /// Start an armed session's clock (the Start tap).
-    pub fn brew_session_begin(&self, now_ms: u64) -> String {
-        self.emit(self.core().brew_session_begin(now_ms))
-    }
-
-    /// Freeze a running session's clock.
-    pub fn brew_session_pause(&self, now_ms: u64) -> String {
-        self.emit(self.core().brew_session_pause(now_ms))
-    }
-
-    /// Resume a paused session.
-    pub fn brew_session_resume(&self, now_ms: u64) -> String {
-        self.emit(self.core().brew_session_resume(now_ms))
-    }
-
-    /// Advance to the next recipe step.
-    pub fn brew_session_skip(&self, now_ms: u64) -> String {
-        self.emit(self.core().brew_session_skip(now_ms))
-    }
-
-    /// End the session now; the output carries `BrewSessionCompleted`.
-    pub fn brew_session_finish(&self, now_ms: u64) -> String {
-        self.emit(self.core().brew_session_finish(now_ms))
-    }
-
-    /// Drop the session without a summary.
-    pub fn brew_session_cancel(&self) -> String {
-        self.emit(self.core().brew_session_cancel())
-    }
-
     /// Discard all session state — e.g. on disconnect. Returns the teardown's
     /// `CoreOutput` JSON: a scale-timer stop when the DE1 went away mid-shot.
     pub fn reset(&self) -> String {
@@ -9283,9 +9185,6 @@ mod tests {
         let seeds = brew_method_style_seeds_json("cold".to_owned()).unwrap();
         assert!(seeds.contains(r#""seedWaterG":700"#), "{seeds}");
         assert!(brew_method_style_seeds_json("tea".to_owned()).is_err());
-        let one = &orb[1..orb.len() - 1];
-        let recipe = blank_recipe_for_style_json(one.to_owned(), "recipe:r".to_owned(), 5).unwrap();
-        assert!(recipe.contains(r#""kind":"press""#), "{recipe}");
         let check = validate_custom_method_label_json(format!(
             r#"{{"label":" orb ","customMethods":{orb}}}"#
         ))

@@ -763,6 +763,17 @@ export interface CremaCore {
 		nowMs: number,
 		wallMs: number
 	): Promise<CoreOutput>;
+	/**
+	 * Type this cup's dose for the hand brew of the recipe on Brew (#1215);
+	 * `g` null ends it. `keepWater` keeps the recipe's water, or scales it with
+	 * the dose; left out, that stays as it is. `refused`: the core's words for
+	 * the person, and nothing changed.
+	 */
+	setBrewDose(
+		dose: { recipeId: string; g: number | null; keepWater?: boolean },
+		nowMs: number,
+		wallMs: number
+	): Promise<CoreOutput & { refused?: string }>;
 	/** Reset all of this cup's changes (`CupEnded`, reason `reset`, with Undo). */
 	resetCup(nowMs: number): Promise<CoreOutput>;
 	/** Restore the set the last `CupEnded` cleared. */
@@ -1863,6 +1874,15 @@ async function createCore(): Promise<CremaCore> {
 			return JSON.parse(
 				bridge.set_cup_value(field, value ?? undefined, nowMs, wallMs)
 			) as CoreOutput;
+		},
+		async setBrewDose(dose, nowMs, wallMs) {
+			try {
+				return JSON.parse(bridge.set_brew_dose(JSON.stringify(dose), nowMs, wallMs)) as CoreOutput;
+			} catch (e) {
+				// The core's refusal is its text; anything else is a failure.
+				if (typeof e !== 'string') throw e;
+				return { events: [], commands: [], refused: e };
+			}
 		},
 		async resetCup(nowMs) {
 			return JSON.parse(bridge.reset_cup(nowMs)) as CoreOutput;
