@@ -2492,53 +2492,43 @@ fun railItems(split: Boolean): List<RailItem> =
 fun railItemSelected(item: RailItem, active: String, devicesTab: String): Boolean =
     if (item.devicesTab != null) active == item.id && devicesTab == item.devicesTab else active == item.id
 
-/** How densely the rail lays out, picked from the rail's measured height. */
+/** How densely the rail lays out: labelled items, or icons only. */
 enum class RailDensity { Regular, Compact }
 
-/**
- * Rails shorter than this (dp) get the [RailDensity.Compact] layout. The regular
- * rail (wordmark + six labelled 56dp items + two stacked pips + M3 padding) needs
- * ≈535dp, so anything shorter would scroll Scale / Settings out of view: a phone
- * in landscape (≈360–430dp) is the case that bit. 560 leaves a little headroom;
- * a 7" tablet in landscape (≈600dp) and taller keep the regular rail.
- */
-const val COMPACT_RAIL_BELOW_DP = 560f
-
-/** Pure density decision for a rail of [heightDp] (JVM-tested in RailDensityTest). */
-fun railDensity(heightDp: Float): RailDensity =
-    if (heightDp < COMPACT_RAIL_BELOW_DP) RailDensity.Compact else RailDensity.Regular
+/** How the rail lays out: its density, and whether Devices splits into Scale and Grinder. */
+data class RailLayout(val density: RailDensity, val split: Boolean)
 
 /**
- * The heights (dp) from which each layout fits seven items (Devices split into
- * Scale and Grinder) plus both pips without scrolling. Regular: the wordmark,
- * seven 75dp labelled items and the stacked pips measure ≈755dp; with the
- * items held to [SHORT_RAIL_ITEM_DP] (the owner's ~64dp, so a 10" tablet in
- * landscape, ≈730dp of rail, splits) ≈678dp; compact: 4 + 7×48 + 48 + 4 =
- * 392dp. Each keeps a little headroom; RailSplitTest renders each at its
- * threshold and checks the last item isn't clipped.
+ * The height (dp) the labelled rail needs to show [items] and [pips] whole:
+ * M3's 56dp items and the 48dp pips, both growing with their label at a larger
+ * [fontScale], and the wordmark, padding and gaps around them. RailSplitTest
+ * renders the rail at exactly the height each layout starts from.
  */
-const val SPLIT_RAIL_FROM_DP = 768f
-const val SPLIT_SHORT_RAIL_FROM_DP = 696f
-const val SPLIT_COMPACT_RAIL_FROM_DP = 416f
+internal fun regularRailNeedsDp(items: Int, pips: Int, fontScale: Float = 1f): Float =
+    RAIL_HEADROOM_DP + 94f + items * maxOf(56f, 40f + 16f * fontScale) + pips * (4f + maxOf(48f, 31f + 12f * fontScale))
 
-/** The labelled item height a split regular rail uses below [SPLIT_RAIL_FROM_DP]. */
-const val SHORT_RAIL_ITEM_DP = 64f
+/** The same for the icon-only rail: 48dp items, DE1 and Scale on one row, each further pip on its own. */
+internal fun compactRailNeedsDp(items: Int, pips: Int, fontScale: Float = 1f): Float =
+    RAIL_HEADROOM_DP + 8f + items * 48f + (pips - 1) * maxOf(48f, 31f + 12f * fontScale)
 
-/** How the rail shows Devices: split or not, and the labelled item height (null = M3's own). */
-data class RailLayout(val split: Boolean, val itemHeightDp: Float? = null)
+/** Spare height (dp), so rounding on an odd density can't clip the last item. */
+private const val RAIL_HEADROOM_DP = 8f
 
-/** The layout for a rail of [heightDp] at [density] (JVM-tested in RailSplitTest). */
-fun railLayout(density: RailDensity, heightDp: Float): RailLayout = when (density) {
-    RailDensity.Regular -> when {
-        heightDp >= SPLIT_RAIL_FROM_DP -> RailLayout(split = true)
-        heightDp >= SPLIT_SHORT_RAIL_FROM_DP -> RailLayout(split = true, itemHeightDp = SHORT_RAIL_ITEM_DP)
-        else -> RailLayout(split = false)
+/**
+ * The roomiest layout that shows every item and all [pips] whole in a rail of
+ * [heightDp]: labelled with Devices split, labelled, icons with the split, then
+ * icons. A banner over the page, a short window and each further device's pip
+ * all take from the same height. Shorter still, the icons scroll.
+ */
+fun railLayout(heightDp: Float, pips: Int, fontScale: Float = 1f): RailLayout {
+    val whole = railItems(split = false).size
+    val split = railItems(split = true).size
+    return when {
+        heightDp >= regularRailNeedsDp(split, pips, fontScale) -> RailLayout(RailDensity.Regular, split = true)
+        heightDp >= regularRailNeedsDp(whole, pips, fontScale) -> RailLayout(RailDensity.Regular, split = false)
+        else -> RailLayout(RailDensity.Compact, split = heightDp >= compactRailNeedsDp(split, pips, fontScale))
     }
-    RailDensity.Compact -> RailLayout(split = heightDp >= SPLIT_COMPACT_RAIL_FROM_DP)
 }
-
-/** Does a rail of [heightDp] at [density] have room for Scale and Grinder? */
-fun railSplitsDevices(density: RailDensity, heightDp: Float): Boolean = railLayout(density, heightDp).split
 
 /**
  * @param devicesTab the Devices tab on show or used last (`MainUiState.devicesTab`).
@@ -2567,15 +2557,19 @@ fun CremaNavigationRail(
     // The rail's edge is where a temporary message's strip starts.
     BoxWithConstraints(Modifier.fillMaxHeight().messageAnchor(MessageAnchorSlot.Rail)) {
         val bounded = constraints.hasBoundedHeight
-        val density = if (bounded) railDensity(maxHeight.value) else RailDensity.Regular
-        val layout = if (bounded) railLayout(density, maxHeight.value) else RailLayout(split = false)
+        val pips = 2 + listOfNotNull(doseScaleConnected, grinderDot, probeDot).size
+        val layout = if (bounded) {
+            railLayout(maxHeight.value, pips, androidx.compose.ui.platform.LocalDensity.current.fontScale)
+        } else {
+            RailLayout(RailDensity.Regular, split = false)
+        }
         val items = railItems(split = layout.split)
         val nav = RailNav(active, devicesTab) { item ->
             item.devicesTab?.let(onOpenDevicesTab)
             onNav(item.id)
         }
-        when (density) {
-            RailDensity.Regular -> RegularRail(items, nav, machineConnected, scaleConnected, onConnect, layout.itemHeightDp, grinderDot, doseScaleConnected, probeDot)
+        when (layout.density) {
+            RailDensity.Regular -> RegularRail(items, nav, machineConnected, scaleConnected, onConnect, grinderDot, doseScaleConnected, probeDot)
             RailDensity.Compact -> CompactRail(items, nav, machineConnected, scaleConnected, onConnect, grinderDot, doseScaleConnected, probeDot)
         }
     }
@@ -2597,8 +2591,6 @@ private fun RegularRail(
     machineConnected: Boolean,
     scaleConnected: Boolean,
     onConnect: (String) -> Unit,
-    /** A shorter labelled item, so a split rail fits ([railLayout]); null = M3's height. */
-    itemHeightDp: Float? = null,
     grinderDot: GrinderDot? = null,
     doseScaleConnected: Boolean? = null,
     probeDot: GrinderDot? = null,
@@ -2617,9 +2609,9 @@ private fun RegularRail(
             )
         },
     ) {
-        // The nav items scroll if the rail is ever too short for them, so they never
-        // push the connection pips off the bottom edge; a bottom fade shows there's
-        // more. Short rails normally get CompactRail instead. The pips stay pinned.
+        // [railLayout] picks this rail only where everything fits. Should the items
+        // ever be taller than it reckons, they scroll behind a bottom fade and
+        // never push the connection pips off the bottom edge.
         val scroll = rememberScrollState()
         Column(
             modifier = Modifier.weight(1f).railBottomFade(scroll, containerColor).verticalScroll(scroll),
@@ -2630,7 +2622,6 @@ private fun RegularRail(
                 NavigationRailItem(
                     selected = nav.selected(item),
                     onClick = { nav.open(item) },
-                    modifier = if (itemHeightDp != null) Modifier.height(itemHeightDp.dp) else Modifier,
                     icon = { PhIcon(item.icon, sizeDp = 24) },
                     label = { Text(item.label, style = MaterialTheme.typography.labelMedium) },
                     colors = NavigationRailItemDefaults.colors(
@@ -2656,9 +2647,9 @@ private fun RegularRail(
 /*
  * Compact rail for short windows (a phone in landscape): no wordmark, icon-only
  * 48dp items (the label is the item's accessible name), and the two pips side by
- * side in one 48dp row, so the rail's content is 96dp wide. Six items + the pip row need
- * 4 + 6×48 + 48 + 4 = 344dp, so everything fits without scrolling from ≈344dp
- * up; below that the items scroll behind a bottom fade and the pips stay put.
+ * side in one 48dp row, so the rail's content is 96dp wide. Where even this
+ * doesn't fit ([compactRailNeedsDp]), the items scroll behind a bottom fade and
+ * the pips stay put.
  */
 @Composable
 private fun CompactRail(
