@@ -70,6 +70,11 @@ class FakeGrinder(
         }
     }
     /** Whether a remembered address resolves without a scan (a real radio). */
+    /** The link it has now, and what happens as a write is under way. */
+    @Volatile internal var link: BleLink = BleLink.Always
+    @Volatile internal var onWrite: (() -> Unit)? = null
+    override fun currentLink(device: BleTransport.DeviceHandle): BleLink = link
+
     @Volatile var resolvesByAddress = true
     override fun resolveByAddress(address: String, name: String?): BleTransport.DeviceHandle? =
         if (resolvesByAddress && address == Handle.address) Handle else null
@@ -88,6 +93,7 @@ class FakeGrinder(
     }
     override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) {
         check(characteristic == UUID.fromString(RX)) { "write to $characteristic" }
+        onWrite?.invoke()
         writes += data
         writeTypes += withoutResponse
         answer(data)

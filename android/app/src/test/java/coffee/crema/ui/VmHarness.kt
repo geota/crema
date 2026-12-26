@@ -512,7 +512,7 @@ internal object VmHarness {
 
     /** Apply [raw] (a `CoreOutput`) on the calling thread, as a task already
      *  on the core lane would. */
-    fun applyCoreOutput(vm: MainViewModel, raw: String) = coreLane(vm).applyJson(raw)
+    fun applyCoreOutput(vm: MainViewModel, raw: String) = coreLane(vm).run { applyJson(raw, currentLinks()) }
 
     /** The VM's core reads `GhcInfo` 0 (no GHC): the machine takes app starts
      *  (the start policy, #653), and the UI state says so. Without it the

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -763,13 +764,17 @@ class ScaleBleManager(
 
     // ---- Command write ----------------------------------------------------
 
+    /** The link work submitted now belongs to ([BleLink]). */
+    fun currentLink(): BleLink = device?.let(transport::currentLink) ?: BleLink.None
+
     /**
      * Write [data] to the Bookoo command characteristic (the command characteristic).
      *
      * Used for tare (and, later, timer) commands. The exact bytes come from the
      * Rust core via a `Command.WriteScale`; this manager owns no protocol.
      * Returns true if the write was dispatched and completed, false if the
-     * scale is not connected or the write failed.
+     * scale is not connected or the write failed. The write is for the link
+     * it was submitted on ([BleLink]), and ends with it, a retry included.
      *
      * This is a `suspend fun`: it awaits the transport's suspend write on the
      * caller's coroutine instead of blocking a thread, so it must never be run
@@ -787,12 +792,15 @@ class ScaleBleManager(
             onStatus("Cannot write scale command — scale not connected")
             return false
         }
+        val link = transport.linkFor(d)
         return try {
             // Registered as preemptible (issue #15): the Nordic GATT mutex is
             // process-global, so a scale op in flight would make a DE1 shot
             // stop wait behind it — an urgent stop cancels us instead.
-            UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
-                writeWithOneRetry(d, service, command, data)
+            link.carry {
+                UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
+                    writeWithOneRetry(d, link, service, command, data)
+                }
             }
             // Record the write as a dir:"out" SCALE_COMMAND line so tare/timer
             // writes appear in the interleaved capture. Stamp it with the same
@@ -812,6 +820,9 @@ class ScaleBleManager(
                 onStatus("Scale command dropped — ${c.message}")
             }
             throw c // the caller's scope is going away — never swallow
+        } catch (e: LinkEndedException) {
+            onStatus("Scale command dropped — the scale's connection ended")
+            false
         } catch (e: Exception) {
             Log.w(TAG, "Scale command write failed", e)
             onStatus("Scale command write was rejected")
@@ -847,6 +858,7 @@ class ScaleBleManager(
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
+        link: BleLink,
         service: UUID,
         characteristic: UUID,
         data: ByteArray,
@@ -866,13 +878,18 @@ class ScaleBleManager(
                 onStatus("Scale command dropped — ${c.message}")
             }
             throw c
+        } catch (e: LinkEndedException) {
+            throw e
         } catch (e: Exception) {
             e
         }
         Log.i(TAG, "Scale write failed (${first.message}) — one retry in ${WRITE_RETRY_DELAY_MS}ms")
-        delay(WRITE_RETRY_DELAY_MS)
-        withTimeout(WRITE_TIMEOUT_MS) {
-            transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+        // However the first try failed, the scale may have it.
+        link.whileUp(mayHaveArrived = true) {
+            delay(WRITE_RETRY_DELAY_MS)
+            withTimeout(WRITE_TIMEOUT_MS) {
+                transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+            }
         }
     }
 
@@ -882,9 +899,10 @@ class ScaleBleManager(
      *  non-user drop and its ladder takes over. No-op when not connected. */
     suspend fun presumeDead(reason: String) {
         val d = device ?: return
+        val link = transport.linkFor(d)
         Log.w(TAG, "Scale link presumed dead ($reason) — forcing teardown")
         onStatus("Scale unresponsive — reconnecting…")
-        runCatching { transport.disconnect(d) }
+        runCatching { withContext(link) { transport.disconnect(d) } }
             .onFailure { Log.w(TAG, "Forced scale teardown failed", it) }
     }
 
@@ -901,6 +919,7 @@ class ScaleBleManager(
      *    record it as a `SCALE_FF12` `dir:"in"` line and feed it to the core.
      */
     private fun handleNotification(notification: BleTransport.Notification) {
+        if (notification.link.ended) return // it waited here while its link went
         when (notification.characteristic) {
             weightNotifyUuid -> handleWeightNotification(notification)
             commandUuid -> handleCommandNotification(notification)
