@@ -50,6 +50,8 @@ struct Rig {
     t: u64,
     /// What the scale reads; `None`, it is silent.
     grams: Option<f32>,
+    /// What stands on the scale besides the coffee.
+    cup_g: f32,
     /// Grams a second into the cup during a shot.
     rate: f32,
     shell: Shell,
@@ -128,6 +130,7 @@ impl Rig {
             core,
             t: 1_000,
             grams: Some(0.0),
+            cup_g: 0.0,
             rate: 2.5,
             shell: Shell {
                 packets: true,
@@ -244,7 +247,7 @@ impl Rig {
         };
         let out = self
             .core
-            .on_notification(Source::ScaleWeight, &bookoo(g), self.t);
+            .on_notification(Source::ScaleWeight, &bookoo(g + self.cup_g), self.t);
         self.take(&out);
         out
     }
@@ -1352,4 +1355,25 @@ fn at_most_one_water_a_shot_and_only_when_nothing_happened() {
         let_out += rig.let_out.len();
     }
     assert!(let_out > 50, "{let_out}: it does start");
+}
+
+/// A cup set down after the tare, whose weight Crema takes off by itself, is
+/// compared with its own zero after the shot, though that zero is dropped
+/// once the shot's final weight is taken (#1473).
+#[test]
+fn an_untared_cup_is_compared_with_its_own_zero() {
+    for (moved_g, waters) in [(0.0, 1), (-30.0, 0), (30.0, 0)] {
+        let mut rig = Rig::new();
+        rig.heat();
+        rig.rate = 0.0;
+        assert!(rig.pour(1_000).is_empty());
+        rig.cup_g = 200.0;
+        assert!(rig.pour(4_000).is_empty());
+        rig.rate = 2.5;
+        assert_eq!(rig.pour(20_000), [StopReason::Weight]);
+        rig.idle();
+        rig.run(3_000);
+        rig.cup_g += moved_g;
+        assert_eq!(rig.waters(), waters, "{moved_g} g");
+    }
 }

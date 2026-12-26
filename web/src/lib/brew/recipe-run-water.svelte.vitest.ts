@@ -136,7 +136,13 @@ test('a recipe pour that never began offers no Try again; Pause while the machin
 		behind.length = 0;
 		const idle = seam.de1.feed('De1State', new Uint8Array([2, 0]), performance.now());
 		expect(seam.de1.stateBehind).toBe(true);
+		// The DE1's word on a Stop waits its turn behind that report.
+		const order: string[] = [];
+		void idle.then(() => order.push('report'));
+		const taken = core.stopWritten(performance.now()).then(() => order.push('stop'));
 		await drive(idle);
+		await drive(taken);
+		expect(order).toEqual(['report', 'stop']);
 		// #864: what the report's own output sends isn't refused for that report.
 		expect(behind[0]).toBe(false);
 		expect(recipeFlowRunning()).toBe(false);

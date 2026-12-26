@@ -590,7 +590,9 @@ export class De1Manager {
 		const data = new Uint8Array([STOP_BYTE]);
 		try {
 			if (device.writeUrgent) {
-				return await device.writeUrgent(De1Uuids.SERVICE, uuid, data, guard);
+				return await device.writeUrgent(De1Uuids.SERVICE, uuid, data, guard, (atMs) => {
+					if (this.device === device) this.stopWritten(atMs);
+				});
 			}
 			if (!guard()) return false;
 			await device.write(De1Uuids.SERVICE, uuid, data);
@@ -638,6 +640,18 @@ export class De1Manager {
 	 * The water after a shot asks as its write leaves the queue (#864). */
 	get stateBehind(): boolean {
 		return this.reportsWaiting > 0;
+	}
+
+	/** The DE1 acknowledged a Stop: the core hears it in turn with the DE1's
+	 * reports (#864). */
+	private stopWritten(atMs: number): void {
+		void this.core
+			.stopWritten(atMs)
+			.then(this.callbacks.onCoreOutput)
+			.catch((error: unknown) => {
+				if (isCoreStopped(error)) return;
+				this.callbacks.onStatus(`DE1 stop report failed: ${describeError(error)}`);
+			});
 	}
 
 	/** Feed a StateInfo read to the core, as its notification would be. */

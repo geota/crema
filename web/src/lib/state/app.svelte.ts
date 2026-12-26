@@ -1382,6 +1382,7 @@ export class CremaApp {
 			de1LinkLost: () => device(() => raw.de1LinkLost(), now(), { discrete: true }),
 			reset: () => device(() => raw.reset(), now(), { discrete: true }),
 			onProfileWriteAck: (...args: Parameters<CremaCore['onProfileWriteAck']>) => device(() => raw.onProfileWriteAck(...args), this.#recipeNow(args[2])),
+			stopWritten: (atMs: number) => device(() => raw.stopWritten(atMs), this.#recipeNow(atMs)),
 			onScaleWriteResult: (ok: boolean) => device(() => raw.onScaleWriteResult(ok), now()),
 			setCupValue: (...args: Parameters<CremaCore['setCupValue']>) => cup(() => raw.setCupValue(...args), this.#recipeNow(args[2], args[3])),
 			setCupYieldMode: (...args: Parameters<CremaCore['setCupYieldMode']>) => cup(() => raw.setCupYieldMode(...args), this.#recipeNow(args[2], args[3])),

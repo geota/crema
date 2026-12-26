@@ -547,6 +547,7 @@ internal class MachineSessionController(
             // One of them may have asked (#1301).
             tellRemotes(event.content.message)
         }
+        lane.on<Event.ShotStopTimed> { event -> appendLog(shotStopTimedText(event.content.ahead_ms)) }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
                 when (event.content.reason) {

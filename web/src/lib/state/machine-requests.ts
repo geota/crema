@@ -24,6 +24,11 @@ export function machineRequestRefusalText(state: MachineState, reason: MachineRe
 	}
 }
 
+/** For the log, `ShotStopTimed`. */
+export function shotStopTimedText(aheadMs: number): string {
+	return `The DE1 took the stop ${Math.abs(aheadMs)} ms ${aheadMs > 0 ? 'before' : 'after'} it reported the shot's end`;
+}
+
 /** Shown while a request the user made waits for the profile to load. */
 export const REQUEST_HELD_TEXT = 'Waiting for the profile to load…';
 

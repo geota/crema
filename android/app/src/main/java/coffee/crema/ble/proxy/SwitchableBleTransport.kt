@@ -121,6 +121,9 @@ class SwitchableBleTransport(initial: BleTransport) : BleTransport {
         withoutResponse: Boolean,
     ) = current.write(device, service, characteristic, data, withoutResponse)
 
+    override suspend fun writeStamped(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray): Long? =
+        current.writeStamped(device, service, characteristic, data)
+
     override suspend fun read(
         device: BleTransport.DeviceHandle,
         service: UUID,

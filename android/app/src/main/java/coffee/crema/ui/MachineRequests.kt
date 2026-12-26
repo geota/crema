@@ -20,6 +20,11 @@ internal fun machineRequestRefusalText(state: MachineState, reason: MachineReque
 internal fun MainUiState.maintenanceRunAllowed(): Boolean =
     coffee.crema.core.maintenanceRequestAllowed(machineStateName?.string)
 
+/** For the log, `Event.ShotStopTimed` (web twin `shotStopTimedText`). */
+internal fun shotStopTimedText(aheadMs: Int): String =
+    if (aheadMs > 0) "The DE1 took the stop $aheadMs ms before it reported the shot's end"
+    else "The DE1 took the stop ${-aheadMs} ms after it reported the shot's end"
+
 /** Shown while a request the user made waits for the profile to load. */
 internal const val REQUEST_HELD_TEXT = "Waiting for the profile to load\u2026"
 

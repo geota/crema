@@ -391,6 +391,12 @@ export interface CremaCore {
 	 */
 	onScaleWriteResult(ok: boolean): Promise<CoreOutput>;
 	/**
+	 * The DE1 acknowledged a `Stop` write at `atMs`, on the link it has now and
+	 * on the clock of the notifications' stamps. Never for one that was
+	 * cancelled, failed or timed out.
+	 */
+	stopWritten(atMs: number): Promise<CoreOutput>;
+	/**
 	 * How many times the bridge reset its core after a panicked call
 	 * (`CremaBridge::panic_recoveries`). Optional so test doubles need not
 	 * implement it; see `#lib/core/recovery-watch.js`.
@@ -1588,6 +1594,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async onTick(nowMs) {
 			return parseOutput(bridge.on_tick(nowMs));
+		},
+		async stopWritten(atMs) {
+			return parseOutput(bridge.stop_written(atMs));
 		},
 		async onScaleWriteResult(ok) {
 			return parseOutput(bridge.on_scale_write_result(ok));

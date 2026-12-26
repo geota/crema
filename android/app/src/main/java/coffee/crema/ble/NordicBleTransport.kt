@@ -966,18 +966,7 @@ class NordicBleTransport(context: Context) : BleTransport {
         data: ByteArray,
         withoutResponse: Boolean,
     ) {
-        val handle = device as NordicDeviceHandle
-        val peripheral = peripherals[handle]
-            ?: error("write() for an unknown device handle ${handle.address}")
-        val serviceUuid = service.toKotlinUuid()
-        val charUuid = characteristic.toKotlinUuid()
-
-        val remote = awaitDiscovered(handle, peripheral)
-            .firstOrNull { it.uuid == serviceUuid }
-            ?.characteristics
-            ?.firstOrNull { it.uuid == charUuid }
-            ?: error("Characteristic $characteristic not found in service $service")
-
+        val remote = writable(device, service, characteristic)
         // A flagged write goes WITHOUT_RESPONSE: an acknowledged write the
         // scale never answers stalls every later GATT request until the link
         // drops (Skale, Decenza b0c25e3e). Otherwise keep the default write
@@ -987,6 +976,32 @@ class NordicBleTransport(context: Context) : BleTransport {
             BleWriteType.DEFAULT -> remote.write(data)
             BleWriteType.WITHOUT_RESPONSE -> remote.write(data, WriteType.WITHOUT_RESPONSE)
         }
+    }
+
+    override suspend fun writeStamped(
+        device: BleTransport.DeviceHandle,
+        service: UUID,
+        characteristic: UUID,
+        data: ByteArray,
+    ): Long? {
+        val remote = writable(device, service, characteristic)
+        // The default type, as [write]: it asks for a response if it can.
+        val acknowledges = CharacteristicProperty.WRITE in remote.properties
+        remote.write(data)
+        return if (acknowledges) SystemClock.elapsedRealtime() else null
+    }
+
+    private suspend fun writable(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): RemoteCharacteristic {
+        val handle = device as NordicDeviceHandle
+        val peripheral = peripherals[handle]
+            ?: error("write() for an unknown device handle ${handle.address}")
+        val serviceUuid = service.toKotlinUuid()
+        val charUuid = characteristic.toKotlinUuid()
+        return awaitDiscovered(handle, peripheral)
+            .firstOrNull { it.uuid == serviceUuid }
+            ?.characteristics
+            ?.firstOrNull { it.uuid == charUuid }
+            ?: error("Characteristic $characteristic not found in service $service")
     }
 
     // ---- Read -------------------------------------------------------------
