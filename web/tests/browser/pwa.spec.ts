@@ -42,7 +42,9 @@ type Site = { url: string; root: string; close: () => Promise<void> };
 async function serveCopy(workerMs = 0): Promise<Site> {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crema-pwa-'));
 	fs.cpSync(build, root, { recursive: true });
+	let closed = false;
 	const server = http.createServer((req, res) => {
+		if (closed) return void res.destroy();
 		const pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname);
 		let file = path.join(root, path.normalize(pathname));
 		if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
@@ -53,7 +55,7 @@ async function serveCopy(workerMs = 0): Promise<Site> {
 			'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
 			'cache-control': 'no-cache'
 		});
-		// Open now: a test may remove the file, or the site, before it is sent.
+		// Read now: a test may remove the file, or the site, before it is sent.
 		const body = fs.readFileSync(file);
 		const send = () => res.end(body);
 		if (workerMs && pathname === '/sw.js') setTimeout(send, workerMs);
@@ -66,9 +68,13 @@ async function serveCopy(workerMs = 0): Promise<Site> {
 		root,
 		close: () =>
 			new Promise<void>((resolve) => {
+				// A request still open ends here, and the files go last: neither may fail the next test.
+				closed = true;
+				server.close(() => {
+					fs.rmSync(root, { recursive: true, force: true });
+					resolve();
+				});
 				server.closeAllConnections();
-				server.close(() => resolve());
-				fs.rmSync(root, { recursive: true, force: true });
 			})
 	};
 }
