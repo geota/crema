@@ -550,6 +550,12 @@ export interface CremaCore {
 	 */
 	disconnectScale(): Promise<void>;
 	/**
+	 * The cup scale's link dropped and is being recovered, the scale still
+	 * identified: a tare or timer command sent on it gets no second try on the
+	 * next link. Call it as the link drops.
+	 */
+	scaleLinkLost(): Promise<void>;
+	/**
 	 * Whether a user Disconnect of the DE1 should ask first: the machine is
 	 * pouring and Crema's stops need the link (#320). The core owns the rule.
 	 */
@@ -1693,6 +1699,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async disconnectScale() {
 			bridge.disconnect_scale();
+		},
+		async scaleLinkLost() {
+			bridge.scale_link_lost();
 		},
 		async disconnectNeedsConfirm() {
 			return bridge.disconnect_needs_confirm();

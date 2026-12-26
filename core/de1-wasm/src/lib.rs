@@ -5534,6 +5534,13 @@ impl CremaBridge {
         self.state().core.disconnect_scale();
     }
 
+    /// The cup scale's link dropped and is being recovered with the same
+    /// scale identified: call it before the next link's readings. See
+    /// `de1_app::CremaCore::scale_link_lost`.
+    pub fn scale_link_lost(&self) {
+        self.state().core.scale_link_lost();
+    }
+
     /// Identify and connect a grinder from its BLE `advertised_name` and
     /// discovered GATT `service_uuids`. Returns its model id, or `undefined`
     /// if nothing matched. A second connect replaces the first. See

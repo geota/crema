@@ -364,7 +364,9 @@ impl Session {
 
     /// The session after a state report. A report in the same mode keeps the
     /// session, whatever the link did meanwhile, except a pre-flow substate on
-    /// a link's first state: flow can't go backwards, so that's a new pour.
+    /// a link's first state: flow can't go backwards, so that's a new pour. A
+    /// session that owes a stop and never flowed stays: it may be the very one
+    /// the stop was for, still heating, and it must not start to pour (X82).
     /// Any other mode closes it, and a report in a new mode opens that mode's.
     /// `first_on_link` is true for the first state on this link generation.
     #[must_use]
@@ -383,7 +385,10 @@ impl Session {
         };
         match current {
             Some(session)
-                if session.mode == mode && first_on_link && is_pre_flow(info.substate) =>
+                if session.mode == mode
+                    && first_on_link
+                    && is_pre_flow(info.substate)
+                    && (session.flowed || !matches!(session.stop, StopState::Owed { .. })) =>
             {
                 (
                     Some(Session::open(mode, Observed::FromStart)),

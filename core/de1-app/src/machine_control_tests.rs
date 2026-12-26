@@ -1895,3 +1895,48 @@ fn a_pre_flow_state_after_the_outage_lets_the_tare_fire() {
     }
     assert_eq!(sent, 1, "settled, pre-flow, heard");
 }
+
+/// X82: a Stop pressed while the machine heats is still owed after a drop
+/// that finds it heating, so the shot it cancelled can't start to pour.
+#[test]
+fn a_stop_pressed_while_heating_survives_a_reconnect_still_heating() {
+    for (name, state) in [("espresso", 4), ("steam", 5), ("hot water", 6)] {
+        let mut core = CremaCore::new();
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::De1State, &[state, 1], 1_000);
+        let _ = core.request_machine_state(MachineState::Idle);
+        core.de1_link_lost();
+        let mut out = core.on_notification(Source::De1State, &[state, 1], 6_000);
+        assert!(
+            !out.commands.contains(&Command::CancelStop),
+            "{name}: the stop isn't called off"
+        );
+        let mut stops = state_writes(&out);
+        for t in (6_100..8_500).step_by(100) {
+            out = core.on_tick(t);
+            stops.extend(state_writes(&out));
+        }
+        assert!(!stops.is_empty(), "{name}: sent on the new link");
+        // Winding down honours it.
+        core.on_notification(Source::De1State, &[2, 0], 9_000);
+        assert!(core.session.is_none(), "{name}");
+        assert!(state_writes(&core.on_tick(12_000)).is_empty(), "{name}");
+    }
+}
+
+/// An espresso that flowed and heats again on return is a new shot: the old
+/// shot's stop isn't sent to it.
+#[test]
+fn a_stop_owed_by_a_shot_that_flowed_is_not_sent_to_the_next_ones_heating() {
+    let mut core = CremaCore::new();
+    core.on_notification(Source::De1State, &[2, 0], 10);
+    core.on_notification(Source::De1State, &[4, 1], 1_000);
+    core.on_notification(Source::De1State, &[4, 4], 3_000);
+    let _ = core.request_machine_state(MachineState::Idle);
+    core.de1_link_lost();
+    let out = core.on_notification(Source::De1State, &[4, 1], 6_000);
+    assert!(out.commands.contains(&Command::CancelStop));
+    for t in (6_100..10_000).step_by(100) {
+        assert!(state_writes(&core.on_tick(t)).is_empty(), "at {t}");
+    }
+}

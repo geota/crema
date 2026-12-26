@@ -138,6 +138,8 @@ interface ScaleSlot {
 	query(core: CremaCore): Promise<CoreOutput | null>;
 	/** Clear the slot: the dose slot's output (its follow going Stale), else null. */
 	disconnect(core: CremaCore): Promise<CoreOutput | null>;
+	/** The link dropped and is being recovered; the dose slot keeps nothing for it. */
+	linkLost(core: CremaCore): Promise<void>;
 	writeResult(core: CremaCore, ok: boolean): Promise<CoreOutput>;
 }
 
@@ -151,6 +153,7 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		uuids: (core) => core.scaleUuids(),
 		query: (core) => core.queryScaleSettings(),
 		disconnect: (core) => core.disconnectScale().then(() => null),
+		linkLost: (core) => core.scaleLinkLost(),
 		writeResult: (core, ok) => core.onScaleWriteResult(ok)
 	},
 	dose: {
@@ -162,6 +165,7 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		uuids: (core) => core.doseScaleUuids(),
 		query: async () => null,
 		disconnect: (core) => core.disconnectDoseScale(),
+		linkLost: async () => undefined,
 		writeResult: (core, ok) => core.onDoseScaleWriteResult(ok)
 	}
 };
@@ -443,7 +447,9 @@ export class ScaleManager {
 			return true;
 		};
 		device.onStateChanged((state) => {
-			if (current() && state === 'reconnecting') failInitialLink();
+			if (!current() || state !== 'reconnecting' || failInitialLink()) return;
+			// Before the next link's readings: the wasm bridge runs it at once.
+			void this.#slot.linkLost(this.core).catch(() => undefined);
 		});
 		// A terminal disconnect (user-initiated; auto-reconnect never gives up).
 		device.onDisconnected(() => {

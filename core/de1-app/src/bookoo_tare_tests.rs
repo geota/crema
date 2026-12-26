@@ -600,3 +600,117 @@ fn no_timer_check_on_a_read_only_mirror() {
     let (_, _, outs) = timer_shot(&mut core, |_| 9_000, |_| 0);
     assert!(timer_events(&outs).is_empty());
 }
+
+// ── A lost scale link (X82) ─────────────────────────────────────────
+
+/// The scale's link goes and comes back, as each shell tells the core:
+/// Android disconnects and identifies the scale again, web keeps it.
+const SHELLS: [bool; 2] = [true, false];
+
+fn lose_link(core: &mut CremaCore, identified_again: bool) {
+    if identified_again {
+        core.disconnect_scale();
+    } else {
+        core.scale_link_lost();
+    }
+}
+
+fn link_back(core: &mut CremaCore, identified_again: bool, t: u64) {
+    if identified_again {
+        core.connect_scale("BOOKOO_SC", &[]);
+        core.on_notification(Source::ScaleCommand, &serial(143), t);
+        core.on_notification(Source::ScaleCommand, &settings(2), t);
+    }
+}
+
+/// The shot-start tare went out on a link that dropped before it landed: the
+/// next link gets no fallback, which would zero the coffee in the cup, and
+/// the weight is not trusted.
+#[test]
+fn an_automatic_tare_lost_with_its_link_gets_no_fallback_on_the_next() {
+    for again in SHELLS {
+        let mut core = mini_auto();
+        preheat(&mut core);
+        let at = settle_until_tare(&mut core, 250.0, 1_100);
+        core.on_notification(Source::ScaleWeight, &grams(250.0), at + 100);
+        lose_link(&mut core, again);
+        core.on_notification(Source::De1State, &[4, 4], at + 200);
+        link_back(&mut core, again, at + 3_000);
+        let outs = feed(&mut core, 262.0, at + 3_100, at + 8_000);
+        for (t, out) in &outs {
+            assert_eq!(count(out, bookoo::TARE_AND_START), 0, "{again}: at {t}");
+            assert_eq!(count(out, bookoo::TARE), 0, "{again}: at {t}");
+        }
+        assert!(core.tare_gate.is_none(), "{again}: the wait ended");
+        assert!(
+            matches!(
+                core.session.expect("a shot").baseline,
+                de1_domain::session::Baseline::Refused { .. }
+            ),
+            "{again}: weight isn't trusted"
+        );
+    }
+}
+
+/// A tare that went nowhere, sent while the link was down, is no reason for a
+/// fallback either; the next tare on the new link has its own.
+#[test]
+fn a_tare_sent_with_no_link_gets_no_fallback_once_it_is_back() {
+    let mut core = mini_auto();
+    preheat(&mut core);
+    core.scale_link_lost();
+    // First flow sends the shot-start tare the scale never settled for.
+    let out = core.on_notification(Source::De1State, &[4, 4], 2_000);
+    assert_eq!(count(&out, bookoo::TARE), 1);
+    let outs = feed(&mut core, 262.0, 5_000, 9_000);
+    assert!(sent_at(&outs, bookoo::TARE_AND_START).is_empty());
+
+    let mut core = mini_auto();
+    core.on_notification(Source::ScaleWeight, &grams(250.0), 300);
+    core.scale_link_lost();
+    let _ = core.tare_scale();
+    let outs = feed(&mut core, 250.0, 5_000, 9_000);
+    assert!(sent_at(&outs, bookoo::TARE_AND_START).is_empty());
+    let _ = core.tare_scale();
+    let outs = feed(&mut core, 250.0, 9_000, 12_000);
+    assert_eq!(sent_at(&outs, bookoo::TARE_AND_START).len(), 1);
+}
+
+/// A manual tare that dropped with its link gets no fallback on the next.
+#[test]
+fn a_manual_tare_lost_with_its_link_gets_no_fallback_on_the_next() {
+    for again in SHELLS {
+        let mut core = mini_auto();
+        core.on_notification(Source::ScaleWeight, &grams(250.0), 300);
+        assert_eq!(writes(&core.tare_scale()), vec![bookoo::TARE.to_vec()]);
+        lose_link(&mut core, again);
+        link_back(&mut core, again, 3_000);
+        let outs = feed(&mut core, 250.0, 3_100, 8_000);
+        assert!(sent_at(&outs, bookoo::TARE_AND_START).is_empty(), "{again}");
+    }
+}
+
+/// The timer's start was never answered on its link, or went out with none:
+/// the next link's reading, still at 0, restarts nothing.
+#[test]
+fn a_timer_start_lost_with_its_link_restarts_nothing_on_the_next() {
+    for lost_before_start in [true, false] {
+        let mut core = bookoo_core(403, None);
+        core.set_auto_tare(false);
+        core.on_notification(Source::De1State, &[2, 0], 900);
+        core.on_notification(Source::De1State, &[4, 1], 1_000);
+        if lost_before_start {
+            core.scale_link_lost();
+        }
+        core.on_notification(Source::De1State, &[4, 4], 2_500);
+        if !lost_before_start {
+            core.scale_link_lost();
+        }
+        let outs: Vec<_> = feed(&mut core, 1.0, 5_000, 9_000)
+            .into_iter()
+            .map(|(_, o)| o)
+            .collect();
+        assert!(outs.iter().all(|o| timer_writes(o).is_empty()));
+        assert!(timer_events(&outs).is_empty());
+    }
+}

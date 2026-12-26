@@ -58,6 +58,11 @@ pub(crate) struct ScaleSlot {
     /// Which link this is: a new number on every [`connect`](Self::connect),
     /// so what was learned on one isn't read into the next.
     pub(crate) link: u32,
+    /// The link dropped and the shell is getting it back with the same codec
+    /// (web, [`CremaCore::scale_link_lost`](crate::CremaCore::scale_link_lost)),
+    /// and nothing was heard from it yet. What is sent meanwhile goes nowhere,
+    /// so its silence is no reason to send anything more (X82).
+    pub(crate) link_down: bool,
 }
 
 impl Default for ScaleSlot {
@@ -72,6 +77,7 @@ impl Default for ScaleSlot {
             last_unit_recovery_write: None,
             battery_percent: None,
             link: 0,
+            link_down: false,
         }
     }
 }
@@ -85,6 +91,7 @@ impl ScaleSlot {
     /// left as they are, as before the slot existed.
     pub(crate) fn connect(&mut self, advertised_name: &str, services: &[String], now: Duration) {
         self.link = self.link.wrapping_add(1);
+        self.link_down = false;
         self.codec = Scale::identify(advertised_name, services);
         if let Some(scale) = &mut self.codec {
             scale.seed_decent_tare_counter(self.decent_tare_counter);
@@ -116,6 +123,7 @@ impl ScaleSlot {
         self.last_reading_g = None;
         self.battery_percent = None;
         self.hds = None;
+        self.link_down = false;
         self.watch.disconnect();
         self.config_queried = false;
     }
@@ -133,6 +141,7 @@ impl ScaleSlot {
             watch,
             config_queried: self.config_queried,
             link: self.link,
+            link_down: self.link_down,
             ..ScaleSlot::default()
         }
     }

@@ -962,7 +962,8 @@ pub struct CremaCore {
     /// Whether the open [`tare_gate`](Self::tare_gate) is the extra window
     /// after the scale's fallback tare (#654): a tare that did not land by
     /// the timeout gets [`Scale::tare_fallback_writes`] once and one more
-    /// window, never a second fallback.
+    /// window, never a second fallback. Also set when the tare's link went:
+    /// the next link gets no fallback for it (X82).
     tare_fallback_sent: bool,
     /// When this shot's last tare wait that ran a fallback window ended
     /// (#654). The untared-cup guard's flow window counts from it when it
@@ -2009,10 +2010,7 @@ impl CremaCore {
         if self.scale.codec.is_some() {
             self.blind_before_gate(Blocked::ScaleDisturbed);
         }
-        // A tare's watch and the timer check were for the last link.
-        self.tare_watch = None;
-        self.timer_check = None;
-        self.last_device_timer_ms = None;
+        self.retire_scale_checks();
         // A scale arriving MID-SHOT was never tared for this shot — reopen
         // the untared-cup window so its first reading is sanity-checked
         // before the re-armed weight leg can fire (review #29). One returning
@@ -2076,9 +2074,7 @@ impl CremaCore {
         let _ = self.vessel_cup_link_lost();
         self.cup_offer.relinked();
         self.scale_buttons.scale_changed();
-        self.tare_watch = None;
-        self.timer_check = None;
-        self.last_device_timer_ms = None;
+        self.retire_scale_checks();
         self.flow = FlowEstimator::new(FlowAlgorithm::default());
         self.last_scale_estimate = None;
         // The shot's yield survives a scale drop until `ShotCompleted` (#320):
@@ -2110,6 +2106,28 @@ impl CremaCore {
         // A scale vanishing mid-shot drops the SAW leg of an armed AutoStop
         // (its weight stream is gone; volume / max-time keep the shot bounded).
         self.refresh_auto_stop_targets();
+    }
+
+    /// The cup scale's link dropped and the shell is getting it back without
+    /// identifying it again (web). Call it before the next link's readings:
+    /// what was sent on the lost link, or goes out before the scale is heard
+    /// again, gets no fallback tare and no timer restart (X82). A shell that
+    /// clears the slot calls [`disconnect_scale`](Self::disconnect_scale)
+    /// instead, which does the same. The dose scale has no such checks.
+    pub fn scale_link_lost(&mut self) {
+        self.retire_scale_checks();
+        self.scale.link_down = self.scale.codec.is_some();
+    }
+
+    /// A command belongs to the link it was sent on (X82): drop what waited
+    /// for an answer on the one that went. An automatic tare's wait stays, so
+    /// its zero stays unknown until a reading shows it, but with its fallback
+    /// spent.
+    fn retire_scale_checks(&mut self) {
+        self.tare_fallback_sent |= self.tare_gate.is_some();
+        self.tare_watch = None;
+        self.timer_check = None;
+        self.last_device_timer_ms = None;
     }
 
     /// What the connected scale can do beyond reporting a bare weight — see
@@ -3506,7 +3524,7 @@ impl CremaCore {
         self.push_tare_command(&mut out);
         // Watch for the landing, so a tare that didn't zero the scale gets
         // its fallback (#654). The watch never holds the weight.
-        if self.scale.codec.is_some() {
+        if self.scale.codec.is_some() && !self.scale.link_down {
             self.tare_watch = Some(TareWatch {
                 sent: self.clock,
                 fallback_sent: false,
@@ -3589,10 +3607,12 @@ impl CremaCore {
     }
 
     /// Whether this shot's scale timer is checked (#654): on the primary,
-    /// with a scale whose timer is known to follow the commands
-    /// ([`Scale::checks_timer`]).
+    /// with a scale on a live link whose timer is known to follow the
+    /// commands ([`Scale::checks_timer`]).
     fn timer_check_applies(&self) -> bool {
-        !self.read_only && self.scale.codec.as_ref().is_some_and(Scale::checks_timer)
+        !self.read_only
+            && !self.scale.link_down
+            && self.scale.codec.as_ref().is_some_and(Scale::checks_timer)
     }
 
     /// Run the pending scale-timer check on a reading's timer (#654), on
@@ -5173,7 +5193,15 @@ impl CremaCore {
             self.steam.on_state_info(info, now)
         };
         for event in events {
+            let ended = matches!(event, SteamEvent::Completed(_));
             self.map_steam_event(event, out);
+            // The post-steam auto-purge (the `steam_purge` setting), for an
+            // end seen as it came: after an outage the steam may be long
+            // over, and a hand or a jug under the group. That only closes
+            // the record (X82).
+            if ended && !first_on_link {
+                self.arm_auto_purge(out);
+            }
         }
         self.milk_steam_state(info, now);
         // A weigh made mid-steam is set once the DE1 is idle again (#847).
@@ -5449,6 +5477,7 @@ impl CremaCore {
 
     /// Decode and process a scale weight notification.
     fn handle_scale_weight(&mut self, data: &[u8], now: Duration, out: &mut CoreOutput) {
+        self.scale.link_down = false;
         let Some(scale) = &mut self.scale.codec else {
             return;
         };
@@ -6063,10 +6092,11 @@ impl CremaCore {
     }
 
     /// Open the tare-settling gate for a tare just sent at `now` (see
-    /// [`tare_gate`](Self::tare_gate)), with its fallback unsent.
+    /// [`tare_gate`](Self::tare_gate)), with its fallback unsent, or spent
+    /// when the scale's link is down.
     fn open_tare_gate(&mut self, now: Duration) {
         self.tare_gate = Some(now);
-        self.tare_fallback_sent = false;
+        self.tare_fallback_sent = self.scale.link_down;
         self.tare_ref_ml = self.volume_integrator.dispensed_ml();
         self.tare_last_g = None;
     }
@@ -8117,8 +8147,6 @@ impl CremaCore {
                     self.clock,
                     out,
                 );
-                // The post-steam auto-purge (the `steam_purge` setting).
-                self.arm_auto_purge(out);
             }
             SteamEvent::ClogSuspected(reason) => {
                 out.events.push(Event::SteamClogSuspected { reason });

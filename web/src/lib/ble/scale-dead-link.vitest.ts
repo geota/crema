@@ -25,7 +25,7 @@ function bookooPacket(centigrams: number): Uint8Array {
 }
 
 function fakeScale() {
-	const cbs: { attempt?: (n: number) => void; reconnected?: () => void } = {};
+	const cbs: { state?: (s: string) => void; attempt?: (n: number) => void; reconnected?: () => void } = {};
 	let sink: ((n: Notification) => void) | null = null;
 	let rejectWrites = false;
 	const device = {
@@ -38,7 +38,7 @@ function fakeScale() {
 		setReconnectTimeline: () => undefined,
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
-		onStateChanged: () => undefined,
+		onStateChanged: (l: (s: string) => void) => (cbs.state = l),
 		onReconnectAttempt: (l: (n: number) => void) => (cbs.attempt = l),
 		onReconnected: (l: () => void) => (cbs.reconnected = l),
 		onAdvertisement: () => undefined,
@@ -51,6 +51,7 @@ function fakeScale() {
 		/** Drop GATT without a user disconnect: the reconnect loop starts. */
 		recycle: vi.fn(() => {
 			device.connectionState = 'reconnecting';
+			cbs.state?.('reconnecting');
 			cbs.attempt?.(1);
 		})
 	};
@@ -61,6 +62,7 @@ function fakeScale() {
 		/** The link drops on its own: the transport is already reconnecting. */
 		drop() {
 			device.connectionState = 'reconnecting';
+			cbs.state?.('reconnecting');
 			cbs.attempt?.(1);
 		},
 		recover() {
@@ -203,5 +205,47 @@ describe('stale scale recovery', () => {
 			await settle();
 		}
 		expect(t.scale.device.recycle).not.toHaveBeenCalled();
+	});
+});
+
+describe('a tare lost with its scale link (X82)', () => {
+	/** The Bookoo Mini replies that give it a fallback tare: firmware 1.4.3, mode Auto. */
+	const reply = (...head: number[]) => {
+		const p = new Uint8Array(20);
+		p.set(head);
+		p[19] = p.slice(0, 19).reduce((a, b) => a ^ b, 0);
+		return p;
+	};
+
+	/** The writes to the scale after a tare that didn't land, dropping its
+	 *  link or not. `from` is past every time the shared core has seen. */
+	async function writesAfterTare(drop: boolean, from: number): Promise<string[]> {
+		const t = await connectedApp();
+		await core.onNotification('ScaleCommand', reply(0x03, 0x0c, 0, 143), from);
+		await core.onNotification('ScaleCommand', reply(0x03, 0x0e, 2, 7), from);
+		t.weigh(from);
+		await settle();
+		await t.app.tareScale();
+		if (drop) t.scale.drop();
+		await settle();
+		t.scale.recover();
+		await settle();
+		t.scale.device.write.mockClear();
+		for (let at = from + 2_000; at < from + 6_000; at += 200) {
+			t.weigh(at);
+			await settle();
+		}
+		return (t.scale.device.write.mock.calls as unknown[][]).map((c) =>
+			Array.from(c[2] as Uint8Array, (b) => b.toString(16).padStart(2, '0')).join('')
+		);
+	}
+
+	/** Bookoo's tare-and-start (`07`), the fallback. */
+	const fallbacks = (writes: string[]) => writes.filter((w) => w.startsWith('030a07'));
+
+	it('gets no fallback on the next link, and still does on the same one', async () => {
+		expect(fallbacks(await writesAfterTare(false, 1_000_000))).toHaveLength(1);
+		await core.disconnectScale();
+		expect(fallbacks(await writesAfterTare(true, 2_000_000))).toHaveLength(0);
 	});
 });
