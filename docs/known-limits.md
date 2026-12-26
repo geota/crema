@@ -161,8 +161,24 @@ that issue and in #965, #1015 and #1017.
 - **Android, a wake sent just as the connection drops:** with no app open, the
   background service and its notification can stay up to ten minutes longer than
   needed. Nothing is sent to the DE1 in that time (#1352).
-- **Web, a command given as its device's connection drops, or while it
-  reconnects,** isn't sent once the device is back. Only the event log says so.
+- **Android, a command given as its device's connection drops** isn't sent after
+  the reconnect. So the scale's own timer can keep running or show an old time, a
+  scheduled sleep can be missed, and a shot whose automatic tare was lost isn't
+  stopped at its weight; its volume and time limits still work.
+- **Web** has the same limits, also for a command given while the device
+  reconnects.
+- **Android, a phone that stalls across a quick reconnect** may drop a good link
+  once more, skip a connect sweep or answer a remote's read from the new
+  connection (#1465).
+- **Android, a device that changes its Bluetooth services while connected** is
+  reconnected (#1465).
+- **Start, then Stop, then a drop before the machine reports the start:** the Stop
+  isn't sent after the reconnect. The machine's own control stops it.
+- **A Stop lost to a drop, and another pour of the same kind started meanwhile:**
+  if Crema can't tell the two apart after the reconnect, it stops the new one.
+- **A scale setting lost to a drop:** Crema says so. For the anti-mistouch setting
+  and the auto-stop of a single mode it then still shows the new value, as the
+  scale can't be asked for those.
 - **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
   run late, once the tab wakes (#1393).
 

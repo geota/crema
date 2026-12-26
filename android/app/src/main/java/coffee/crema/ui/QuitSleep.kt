@@ -149,15 +149,14 @@ const val QUIT_WRITE_BUDGET_MS = 1_500L
 
 /**
  * Send the quit Sleep [writes] in order within [budgetMs]. True only when
- * every write completed; a throw, a timeout or an empty list is false (the
+ * every write went out; one refused, a throw, a timeout or an empty list is false (the
  * latch then re-arms). Cancellation of the caller still propagates.
  */
-internal suspend fun sendQuitWrites(writes: List<suspend () -> Unit>, budgetMs: Long): Boolean {
+internal suspend fun sendQuitWrites(writes: List<suspend () -> Boolean>, budgetMs: Long): Boolean {
     if (writes.isEmpty()) return false
     return try {
         withTimeoutOrNull(budgetMs) {
-            writes.forEach { it() }
-            true
+            writes.all { it() }
         } ?: false
     } catch (t: TimeoutCancellationException) {
         false // a write's own timeout, not ours

@@ -56,7 +56,7 @@ class QuitSleepTest {
         QuitSleep.install {
             processScope.async {
                 sendQuitWrites(
-                    listOf(suspend { delay(40); written += "sleep" }),
+                    listOf(suspend { delay(40); written += "sleep"; true }),
                     QUIT_WRITE_BUDGET_MS,
                 )
             }
@@ -212,6 +212,8 @@ class QuitSleepTest {
     fun aThrowingOrEmptyWriteIsNotSent() = runTest {
         assertFalse(sendQuitWrites(listOf(suspend { error("link gone") }), 1_000))
         assertFalse(sendQuitWrites(emptyList(), 1_000))
+        // Refused by the BLE layer: no DE1 any more, or a firmware update.
+        assertFalse(sendQuitWrites(listOf(suspend { true }, suspend { false }), 1_000))
     }
 
     @Test

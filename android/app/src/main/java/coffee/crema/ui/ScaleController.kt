@@ -413,7 +413,7 @@ internal class ScaleController(
                 appendLog("Set volume failed: ${it.message}")
                 return
             }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s volume", onlyHere = true))
         }
     }
 
@@ -444,7 +444,7 @@ internal class ScaleController(
                 appendLog("Set standby failed: ${it.message}")
                 return
             }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s standby time", onlyHere = true))
         }
     }
 
@@ -465,7 +465,7 @@ internal class ScaleController(
                 appendLog("Set flow smoothing failed: ${it.message}")
                 return
             }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s flow smoothing", onlyHere = true))
         }
     }
 
@@ -485,7 +485,7 @@ internal class ScaleController(
                 appendLog("Set anti-mistouch failed: ${it.message}")
                 return
             }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s anti-mistouch setting", onlyHere = true))
         }
     }
 
@@ -511,7 +511,7 @@ internal class ScaleController(
                 appendLog("Set mode failed: ${it.message}")
                 return
             }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s mode", onlyHere = true))
         }
     }
 
@@ -534,7 +534,7 @@ internal class ScaleController(
                 appendLog("Set auto-stop failed: ${it.message}")
                 return
             }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s auto-stop setting", onlyHere = true))
         }
     }
 
@@ -553,7 +553,7 @@ internal class ScaleController(
             }
             if (!raw.contains("WriteScale")) return
             updateUi { it.copy(scales = it.scales.copy(scaleAutoStopFor = it.scaleAutoStopFor + (targetId to modeId))) }
-            lane.deliver(raw)
+            lane.deliver(raw, asked = Asked("the scale\u2019s auto-stop setting", onlyHere = true))
         }
     }
 
@@ -563,7 +563,7 @@ internal class ScaleController(
             appendLog("Tare failed: ${it.message}")
             return
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = Asked("the tare"))
     }
 
     /** Tare the dose scale (#667) on the device holding the machine: the
@@ -573,7 +573,7 @@ internal class ScaleController(
             appendLog("Dose scale tare failed: ${it.message}")
             return
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = Asked("the tare"))
     }
 
     /** Hand the core the container library, tombstones included (#670). */
@@ -593,10 +593,11 @@ internal class ScaleController(
     fun applyContainerPick(role: coffee.crema.core.ScaleRole, containerId: String?): Deferred<coffee.crema.machine.CommandOutcome> =
         scope.async(lane.dispatcher) {
             try {
+                val links = lane.currentLinks()
                 when (val pick = bridge.hubPickContainer(role.toRelay(), containerId, scaleUp = scaleReady(role))) {
                     is coffee.crema.core.RelayedPick.Picked -> {
                         // The core has it by now, whatever showing it does.
-                        runCatching { lane.applyJson(pick.output) }.onFailure { appendLog("Pick container: ${it.message}") }
+                        runCatching { lane.applyJson(pick.output, links) }.onFailure { appendLog("Pick container: ${it.message}") }
                         coffee.crema.machine.CommandOutcome.Accepted
                     }
                     is coffee.crema.core.RelayedPick.Refused -> coffee.crema.machine.CommandOutcome.Refused(pick.reason)
@@ -656,7 +657,7 @@ internal class ScaleController(
             appendLog("Start timer failed: ${it.message}")
             return
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = Asked("the timer start"))
     }
 
     /**
@@ -669,7 +670,7 @@ internal class ScaleController(
             appendLog("Stop timer failed: ${it.message}")
             return
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = Asked("the timer stop"))
     }
 
     /**
@@ -682,7 +683,7 @@ internal class ScaleController(
             appendLog("Reset timer failed: ${it.message}")
             return
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = Asked("the timer reset"))
     }
 }
 

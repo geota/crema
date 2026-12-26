@@ -235,6 +235,11 @@ class MainViewModel @JvmOverloads constructor(
         // The link can know the DE1 pours before the core has read it.
         acceptRequest = { token -> bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },
         faults = faults,
+        tellLost = { text, toRemotes ->
+            notifyUser(text)
+            if (toRemotes) proxy.broadcastEvent(text)
+        },
+        currentLinks = { OutputLinks(ble.currentLink(), scale.currentLink(), doseScale.currentLink(), grinder.currentLink()) },
         afterOutputApplied = {
             library.afterCoreOutputApplied()
             recipeRun.afterCoreOutput()
@@ -342,6 +347,7 @@ class MainViewModel @JvmOverloads constructor(
         de1Ready = { ble.state.value == De1BleManager.State.READY },
         de1Address = { ble.connectedAddress },
         writeDe1 = { target, bytes -> ble.writeCharacteristic(target, bytes) },
+        currentDe1Link = { ble.currentLink() },
         persistWarmupModel = {
             val blob = bridge.warmupModelJson()
             viewModelScope.launch {
@@ -1476,7 +1482,8 @@ class MainViewModel @JvmOverloads constructor(
     internal suspend fun coreTick() = kotlinx.coroutines.withContext(lane.dispatcher) {
         val now = SystemClock.elapsedRealtime().toULong()
         bridge.setWallClock(now, System.currentTimeMillis().toULong())
-        lane.applyJson(bridge.onTick(now))
+        val links = lane.currentLinks()
+        lane.applyJson(bridge.onTick(now), links)
         refreshWeightChip()
     }
 
@@ -1486,7 +1493,8 @@ class MainViewModel @JvmOverloads constructor(
     private val wake by lazy {
         WakeTimer(viewModelScope, { SystemClock.elapsedRealtime() }, { at ->
             kotlinx.coroutines.withContext(lane.dispatcher) {
-                lane.applyJson(bridge.onTick(at.toULong()))
+                val links = lane.currentLinks()
+                lane.applyJson(bridge.onTick(at.toULong()), links)
             }
         })
     }
@@ -2252,10 +2260,10 @@ class MainViewModel @JvmOverloads constructor(
             // A shot can't run on without the link: the waiting connects go.
             proxy.transport.setShotActive(false)
             firmwareCtl.setupDone = false
+            session.endMachineInfo()
             session.sweepRunner.onDropped()
             presence.linkIdleSleep(false)
             // A steam-timeout packet still queued was for this link (#847).
-            lane.de1LinkLost()
             steamMilk.onDe1Dropped()
             // The last state the DE1 reported is history once the link is
             // gone. Until the next connect's StateInfo seed read lands, the
@@ -6251,7 +6259,7 @@ class MainViewModel @JvmOverloads constructor(
      *  register so the UI reflects what the machine accepted. */
     fun setCupWarmerTemp(tempC: Int) {
         editOwnSetting(Setting.CUP_WARMER_TEMP) {
-            lane.route("Set cup warmer temp") { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
+            lane.route("Set cup warmer temp", asked = Asked("the cup warmer\u2019s temperature", onlyHere = true)) { bridge.setCupWarmerTemperature(tempC.coerceIn(0, 80).toUByte()) }
             lane.route("Read cup warmer temp") { bridge.readMmr(MmrReg.CUP_WARMER_TEMP) }
         }
     }
@@ -6370,7 +6378,7 @@ class MainViewModel @JvmOverloads constructor(
         steamMilk.eraseInMemory()
         milkStop.eraseInMemory()
         // This cup goes with the rest (#662): the core starts an empty one.
-        lane.post { runCatching { lane.applyJson(bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong())) } }
+        lane.route("New cup") { bridge.loadCupJson(null, android.os.SystemClock.elapsedRealtime().toULong()) }
         // Every preference back to its default in memory too (barista name,
         // grinder, units, …): the next persistPrefs would otherwise write the
         // old values straight back.
