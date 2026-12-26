@@ -533,9 +533,14 @@ impl CremaCore {
         }
     }
 
-    /// Why a start can't be accepted now, if so.
+    /// Why a start can't be accepted now, if so. It needs a state from this
+    /// link: one accepted while the DE1 is away would wait for the profile
+    /// and go out on the next link (X82).
     fn start_refusal(&self, profile: &CremaProfile, qc: &CupChanges) -> Option<StartRefusal> {
-        let current = self.last_state.map(|info| info.state);
+        let current = self
+            .last_state
+            .filter(|_| self.link.state_seen)
+            .map(|info| info.state);
         if self.firmware_locks_writes() {
             Some(StartRefusal::FirmwareLocked)
         } else if self.starter.start.is_some() {

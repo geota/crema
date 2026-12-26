@@ -12,6 +12,9 @@
   tried again once it was back, zeroing the coffee already in the cup. Now it
   isn't. If that tare was the shot's own, the shot ends by volume or time, not
   weight.
+- **No late start after a dropped connection** — a shot started from a scale
+  button while the DE1 was disconnected could begin by itself once it was back.
+  It is now refused, and Crema says that the DE1 isn't connected.
 - **No late flush after steam** — with the automatic flush after steam on,
   steam that ended while the DE1 was disconnected started a flush on
   reconnecting. Crema now flushes only when it saw the steam end.
