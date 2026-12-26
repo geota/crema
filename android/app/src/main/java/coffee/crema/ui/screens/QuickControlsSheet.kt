@@ -75,6 +75,8 @@ import coffee.crema.ui.components.QuickSaveNameDialog
 import coffee.crema.ui.components.QuickSavePrompt
 import coffee.crema.ui.components.title
 import coffee.crema.core.QuickSavePlan
+import coffee.crema.ui.components.fieldLabel
+import coffee.crema.ui.components.savePromptOf
 import coffee.crema.ui.profileNeedsName
 import coffee.crema.ui.NO_QUICK_SAVE
 import coffee.crema.ui.components.CremaSearchPill
@@ -155,8 +157,8 @@ fun QuickControlsSheet(
     onYieldMode: (coffee.crema.core.YieldMode) -> Unit = {},
     /** What Quick Controls' Save would write ([quickSavePlan]). */
     quickSave: QuickSavePlan = NO_QUICK_SAVE,
-    /** Run the Save: a copy's name (null: none needed), and "Save as new…". */
-    onQuickSave: (copyName: String?, asNew: Boolean) -> Unit = { _, _ -> },
+    /** Run the Save: a copy's name and the prompt that asked it (null: none needed). */
+    onQuickSave: (copyName: String?, asked: QuickSavePrompt?) -> Unit = { _, _ -> },
     /** "Save to profile instead…" of an armed recipe (#1390). */
     onSaveToProfile: () -> Unit = {},
     onAutoTare: (Boolean) -> Unit,
@@ -289,7 +291,7 @@ fun QuickControlsSheet(
                     }
                     Box {
                         CremaButton(
-                            onClick = { if (quickSave.needsName) savePrompt = QuickSavePrompt.Copy else onQuickSave(null, false) },
+                            onClick = { if (quickSave.needsName) savePrompt = savePromptOf(quickSave) else onQuickSave(null, null) },
                             variant = CremaButtonVariant.Text,
                             icon = "bookmark-simple",
                             label = quickSave.label,
@@ -647,7 +649,8 @@ fun QuickControlsSheet(
         QuickSaveNameDialog(
             title = prompt.title,
             seed = quickSave.copyNameSeed,
-            onSave = { name -> savePrompt = null; onQuickSave(name, prompt == QuickSavePrompt.AsNew) },
+            label = prompt.fieldLabel,
+            onSave = { name -> savePrompt = null; onQuickSave(name, prompt) },
             onDismiss = { savePrompt = null },
         )
     }

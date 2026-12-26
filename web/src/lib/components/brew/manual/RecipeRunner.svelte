@@ -41,9 +41,8 @@
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import HouseIcon from 'phosphor-svelte/lib/HouseIcon';
-	import ScalesIcon from 'phosphor-svelte/lib/ScalesIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
-	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, WaterFollowKind, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
+	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, WaterFollowKind, type RecipeRunView, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { previewSteps, recipeWeighsOn, waterCountdown, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
@@ -55,6 +54,7 @@
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import ExtractionTimer from '../ExtractionTimer.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
+	import BrewDose from './BrewDose.svelte';
 	import ManualSteps from './ManualSteps.svelte';
 	import { currentRow, stepRows } from './step-rows.js';
 	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
@@ -78,6 +78,7 @@
 		tareFlash = false,
 		dose = null,
 		steam = null,
+		onBrewDose,
 		phone = false,
 		chart
 	}: {
@@ -97,6 +98,8 @@
 		tareFlash?: boolean;
 		/** The dose scale, for a recipe that weighs on it. */
 		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
+		/** Set this cup's dose for the recipe's hand brew (#1215); null goes back. */
+		onBrewDose?: (recipeId: string, g: number | null, keepWater?: boolean) => void;
 		/** Brew's side of a Steam step. */
 		steam?: {
 			/** The steam running now, and for how long. */
@@ -247,6 +250,16 @@
 	});
 </script>
 
+<!-- This cup's dose for the hand brew, while it can change (designs/brew-dose). -->
+{#snippet brewDose(v: RecipeRunView | null | undefined)}
+	{#if v?.brewDose?.open}
+		{@const id = v.recipeId}
+		<BrewDose dose={v.brewDose} onSet={(g, keepWater) => onBrewDose?.(id, g, keepWater)} />
+	{/if}
+{/snippet}
+{#snippet doseLocked()}
+	{#if view?.brewDose?.lockedLine}<p class="rr-note rr-dose-locked" data-testid="brew-dose-locked">{view.brewDose.lockedLine}</p>{/if}
+{/snippet}
 {#snippet steaming()}
 	{#if steam?.run}
 		<SteamRunCard bare run={steam.run} elapsedSec={steam.elapsedSec} unit={prefs.weightUnit} onSooner={steamMilk.stopSooner} onStop={steam.onStop} />
@@ -321,13 +334,7 @@
 						{/if}
 					</p>
 				{/if}
-				{#if ready?.brewNote}
-					<!-- This cup's own dose, and what it does to the targets (designs/recipes/runner.html). -->
-					<p class="rr-brew-note" role="status" data-testid="recipe-brew-note">
-						<ScalesIcon aria-hidden="true" />
-						<span>{ready.brewNote}</span>
-					</p>
-				{/if}
+				{@render brewDose(ready)}
 				{#if readySteps.length > 0}
 					<ol class="rr-ready-steps">
 						{#each readySteps as s (s.id)}
@@ -349,7 +356,10 @@
 <div class="crema-dash-main mb rr" data-testid="recipe-runner">
 	<div class="crema-dash-timercol">
 		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		{#if !phone}<ManualSteps items={rows} current={currentIndex} />{/if}
+		{#if !phone}
+			<ManualSteps items={rows} current={currentIndex} />
+			{@render doseLocked()}
+		{/if}
 	</div>
 	<div class="crema-dash-chartcol">
 		<div class="crema-readouts mb-tiles">
@@ -418,6 +428,7 @@
 							</div>
 						{/if}
 						{@render steamAfter()}
+						{@render brewDose(view)}
 					{/if}
 				</div>
 			</div>
@@ -426,7 +437,10 @@
 		{#if run.stopped}
 			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
 		{/if}
-		{#if phone}<ManualSteps items={rows} current={currentIndex} follow={false} />{/if}
+		{#if phone}
+			<ManualSteps items={rows} current={currentIndex} follow={false} />
+			{@render doseLocked()}
+		{/if}
 	</div>
 </div>
 {/if}
@@ -599,6 +613,9 @@
 	.rr-body {
 		color: var(--fg-2);
 	}
+	.rr-dose-locked {
+		padding: 10px 16px;
+	}
 	.rr-scale {
 		display: flex;
 		align-items: center;
@@ -649,23 +666,6 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-	}
-	.rr-brew-note {
-		margin: 0;
-		display: flex;
-		gap: 10px;
-		padding: 10px 12px;
-		border-radius: 12px;
-		background: rgba(var(--warning-rgb), 0.1);
-		font-size: 13px;
-		line-height: 1.45;
-		color: var(--fg-2);
-	}
-	.rr-brew-note :global(svg) {
-		flex: none;
-		margin-top: 1px;
-		font-size: 16px;
-		color: var(--warning);
 	}
 	.rr-progress {
 		height: 4px;

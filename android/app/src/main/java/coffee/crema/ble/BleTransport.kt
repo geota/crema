@@ -320,6 +320,18 @@ interface BleTransport {
     )
 
     /**
+     * [write], and when the device acknowledged it: taken as the stack reports
+     * it, on the clock of [Notification.atMs]. Null when nothing is
+     * acknowledged: a write that needs no response, or a transport that has
+     * no radio of its own. Run it on the dispatcher that collects [observe],
+     * so that both stamps come equally late.
+     */
+    suspend fun writeStamped(device: DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray): Long? {
+        write(device, service, characteristic, data)
+        return null
+    }
+
+    /**
      * Read the current value of [characteristic] once (a GATT read), suspending
      * until it arrives; throws on failure. Used for the connect-time seed reads
      * (firmware / machine-state / shot-settings) the DE1 answers on a direct

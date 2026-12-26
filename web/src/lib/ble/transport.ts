@@ -937,9 +937,12 @@ export class BleDevice implements De1Transport {
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
-		guard: () => boolean
+		guard: () => boolean,
+		acknowledged?: (atMs: number) => void
 	): Promise<boolean> {
-		return this.gattQueue.enqueueFront(() => this.writeNow(serviceUuid, characteristicUuid, data, true, guard));
+		return this.gattQueue.enqueueFront(() =>
+			this.writeNow(serviceUuid, characteristicUuid, data, true, guard, acknowledged)
+		);
 	}
 
 	/**
@@ -957,7 +960,8 @@ export class BleDevice implements De1Transport {
 		characteristicUuid: string,
 		data: Uint8Array,
 		withResponse: boolean,
-		guard?: () => boolean
+		guard?: () => boolean,
+		acknowledged?: (atMs: number) => void
 	): Promise<boolean> {
 		return this.bounded('write', async () => {
 			this.assertLive();
@@ -973,6 +977,7 @@ export class BleDevice implements De1Transport {
 			const buffer = data.slice().buffer;
 			if (withResponse) {
 				await characteristic.writeValueWithResponse(buffer);
+				acknowledged?.(performance.now());
 			} else {
 				await characteristic.writeValueWithoutResponse(buffer);
 			}

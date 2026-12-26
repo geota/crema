@@ -4,12 +4,13 @@
  * and nothing once a `CancelStop` made the guard refuse.
  */
 
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { CremaCore } from '#lib/core/index.js';
 import { MachineState, WriteTarget } from '#lib/core/crema-core.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { de1WriteTargetUuid } from '#lib/wasm/de1_wasm.js';
 import { De1Manager, STOP_BYTE } from './de1';
+import type { De1Transport } from './de1-transport';
 
 type Written = { uuid: string; data: number[]; urgent: boolean };
 
@@ -56,6 +57,31 @@ describe('De1Manager.writeStop', () => {
 		expect(written).toEqual([
 			{ uuid: de1WriteTargetUuid(WriteTarget.De1RequestedState), data: [STOP_BYTE], urgent: true }
 		]);
+	});
+
+	it("gives the core the DE1's acknowledgement, on the same link only (#864)", async () => {
+		const stopWritten = vi.fn(async () => ({ events: [], commands: [] }));
+		const m = manager({
+			write: async () => undefined,
+			writeUrgent: async (...[, , , , acknowledged]: Parameters<NonNullable<De1Transport['writeUrgent']>>) => {
+				acknowledged?.(1234);
+				return true;
+			}
+		});
+		(m as unknown as { core: unknown }).core = { stopWritten };
+		await m.writeStop(() => true);
+		expect(stopWritten).toHaveBeenCalledExactlyOnceWith(1234);
+		const late = manager({
+			write: async () => undefined,
+			writeUrgent: async (...[, , , , acknowledged]: Parameters<NonNullable<De1Transport['writeUrgent']>>) => {
+				(late as unknown as { device: unknown }).device = {};
+				acknowledged?.(1234);
+				return true;
+			}
+		});
+		(late as unknown as { core: unknown }).core = { stopWritten };
+		await late.writeStop(() => true);
+		expect(stopWritten).toHaveBeenCalledTimes(1);
 	});
 
 	it('writes nothing once the guard refuses', async () => {

@@ -17,7 +17,7 @@
  * then just applies the returned snapshot.
  */
 
-import { machineRequestDropText, machineRequestRefusalText } from './machine-requests';
+import { machineRequestDropText, machineRequestRefusalText, shotStopTimedText } from './machine-requests';
 import { calibrationRefusalMessage } from '#lib/calibration/refusal.js';
 import type {
 	Event,
@@ -1309,6 +1309,10 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...snapshot,
 				eventLog: appendLog(snapshot.eventLog, `Stop not honoured: ${event.content.message}`)
 			};
+		case 'CancelledWaterStopped':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
+		case 'ShotStopTimed':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, shotStopTimedText(event.content.ahead_ms)) };
 		case 'StopRetried':
 			// The machine hasn't honoured a commanded stop — the core is
 			// re-commanding it (issue #15). Loud on purpose.

@@ -332,6 +332,22 @@ class BackgroundLinkLossTest {
         }
     }
 
+    /** #864: only a write that the device answers proves anything. */
+    @Test fun `a stamped write says when the device acknowledged it, if it does`() {
+        val silent = uuid16("fff3")
+        val both = SimulatedDevice(
+            "CA:FE:00:00:00:03", "Both", uuid16("fff0"),
+            mapOf(command to setOf(WRITE, SimulatedDevice.WRITE_NO_RESPONSE), silent to setOf(SimulatedDevice.WRITE_NO_RESPONSE)),
+        )
+        link(both) {
+            transport.connect(handle)
+            val before = android.os.SystemClock.elapsedRealtime()
+            val at = transport.writeStamped(handle, both.service, command, byteArrayOf(2))
+            assertTrue(at != null && at in before..android.os.SystemClock.elapsedRealtime(), "$at")
+            assertEquals(null, transport.writeStamped(handle, both.service, silent, byteArrayOf(2)))
+        }
+    }
+
     @Test fun `an old link's late loss doesn't touch its replacement`() = link {
         background()
         // The drop has happened, but the transport hasn't looked yet when the

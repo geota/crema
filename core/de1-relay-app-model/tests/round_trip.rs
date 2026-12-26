@@ -1,8 +1,8 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet, decode_command,
-    encode_command, jvm, refusal,
+    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet,
+    decode_command, encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
 
@@ -102,6 +102,17 @@ fn command() -> impl Strategy<Value = C> {
             ])
         )
             .prop_map(|(tap, set)| C::SetSteamStep { tap, set }),
+        (
+            recipe_tap(),
+            prop::option::of((any::<u16>(), any::<Option<bool>>()))
+        )
+            .prop_map(|(tap, set)| C::SetBrewDose {
+                tap,
+                set: set.map(|(tenths_g, keep_water)| BrewDoseSet {
+                    tenths_g,
+                    keep_water
+                }),
+            }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
         (any::<bool>(), opt_text()).prop_map(|(dose, id)| C::PickContainer {
             role: if dose {
@@ -140,10 +151,12 @@ fn command() -> impl Strategy<Value = C> {
             de1_domain::CupField::Preinf,
         ])
         .prop_map(|f| C::ResetCup { field: Some(f) }),
-        (opt_text(), any::<bool>()).prop_map(|(copy_name, as_new)| C::QuickSave {
-            to_profile: copy_name.is_some(),
-            copy_name,
-            as_new
+        (opt_text(), any::<bool>(), any::<bool>()).prop_map(|(copy_name, as_new, to)| {
+            C::QuickSave {
+                to_profile: copy_name.is_some() && (as_new || to),
+                copy_name,
+                as_new,
+            }
         }),
     ]
 }

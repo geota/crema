@@ -354,9 +354,15 @@ export interface CremaCore {
 	/**
 	 * Feed a raw GATT notification — `source` identifies the characteristic,
 	 * `data` is the payload, `nowMs` is a `performance.now()` timestamp.
-	 * Resolves to the parsed `CoreOutput`.
+	 * Resolves to the parsed `CoreOutput`. `handled` runs once the core has
+	 * read it, before its output goes anywhere.
 	 */
-	onNotification(source: NotificationSource, data: Uint8Array, nowMs: number): Promise<CoreOutput>;
+	onNotification(
+		source: NotificationSource,
+		data: Uint8Array,
+		nowMs: number,
+		handled?: () => void
+	): Promise<CoreOutput>;
 	/**
 	 * The synthesised ack for a profile write of upload `uploadId` (its
 	 * `ProfileUploadStarted` number); the core ignores it unless that upload is
@@ -384,6 +390,12 @@ export interface CremaCore {
 	 * in between) — see `CremaCore::on_scale_write_result`.
 	 */
 	onScaleWriteResult(ok: boolean): Promise<CoreOutput>;
+	/**
+	 * The DE1 acknowledged a `Stop` write at `atMs`, on the link it has now and
+	 * on the clock of the notifications' stamps. Never for one that was
+	 * cancelled, failed or timed out.
+	 */
+	stopWritten(atMs: number): Promise<CoreOutput>;
 	/**
 	 * How many times the bridge reset its core after a panicked call
 	 * (`CremaBridge::panic_recoveries`). Optional so test doubles need not
@@ -763,6 +775,17 @@ export interface CremaCore {
 		nowMs: number,
 		wallMs: number
 	): Promise<CoreOutput>;
+	/**
+	 * Type this cup's dose for the hand brew of the recipe on Brew (#1215);
+	 * `g` null ends it. `keepWater` keeps the recipe's water, or scales it with
+	 * the dose; left out, that stays as it is. `refused`: the core's words for
+	 * the person, and nothing changed.
+	 */
+	setBrewDose(
+		dose: { recipeId: string; g: number | null; keepWater?: boolean },
+		nowMs: number,
+		wallMs: number
+	): Promise<CoreOutput & { refused?: string }>;
 	/** Reset all of this cup's changes (`CupEnded`, reason `reset`, with Undo). */
 	resetCup(nowMs: number): Promise<CoreOutput>;
 	/** Restore the set the last `CupEnded` cleared. */
@@ -1561,9 +1584,13 @@ async function createCore(): Promise<CremaCore> {
 	let lastNotificationAtMs: number | null = null;
 	return {
 		recipeCore: bridge,
-		async onNotification(source, data, nowMs) {
+		async onNotification(source, data, nowMs, handled) {
 			lastNotificationAtMs = nowMs;
-			return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
+			try {
+				return parseOutput(bridge.on_notification(toWasmSource(source), data, nowMs));
+			} finally {
+				handled?.();
+			}
 		},
 		async onProfileWriteAck(source, data, nowMs, uploadId) {
 			return parseOutput(
@@ -1575,6 +1602,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async onTick(nowMs) {
 			return parseOutput(bridge.on_tick(nowMs));
+		},
+		async stopWritten(atMs) {
+			return parseOutput(bridge.stop_written(atMs));
 		},
 		async onScaleWriteResult(ok) {
 			return parseOutput(bridge.on_scale_write_result(ok));
@@ -1871,6 +1901,15 @@ async function createCore(): Promise<CremaCore> {
 			return JSON.parse(
 				bridge.set_cup_value(field, value ?? undefined, nowMs, wallMs)
 			) as CoreOutput;
+		},
+		async setBrewDose(dose, nowMs, wallMs) {
+			try {
+				return JSON.parse(bridge.set_brew_dose(JSON.stringify(dose), nowMs, wallMs)) as CoreOutput;
+			} catch (e) {
+				// The core's refusal is its text; anything else is a failure.
+				if (typeof e !== 'string') throw e;
+				return { events: [], commands: [], refused: e };
+			}
 		},
 		async resetCup(nowMs) {
 			return JSON.parse(bridge.reset_cup(nowMs)) as CoreOutput;

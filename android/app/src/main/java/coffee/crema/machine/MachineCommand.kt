@@ -3,6 +3,7 @@ package coffee.crema.machine
 import coffee.crema.core.HotWaterDose
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.RelayRecipeStepAction
+import coffee.crema.core.RelayBrewDoseSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.ScaleRole
 import coffee.crema.profiles.ProfileBounds
@@ -141,6 +142,10 @@ sealed interface MachineCommand {
      *  recipe's own (#1207): as [RecipeStep]. Never the hub's own steam time. */
     data class SetSteamStep(val run: String, val step: String, val set: RelaySteamStepSet?, val tappedMs: ULong) : Control
 
+    /** Type the hand brew's dose of the hub's run for this cup, null for the
+     *  weighed one or the recipe's own (#1215): as [RecipeStep]. */
+    data class SetBrewDose(val run: String, val step: String, val set: RelayBrewDoseSet?, val tappedMs: ULong) : Control
+
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config
 
@@ -190,8 +195,8 @@ sealed interface MachineCommand {
      * than writing its own library, which the hub never reads, and shows
      * nothing until the hub's snapshot and message arrive. [copyName] names a
      * copy (a built-in's, or "Save as new…" when [asNew]). With a recipe armed
-     * the cup goes to it, unless [toProfile] ("Save to profile instead…", and
-     * always with a [copyName]).
+     * the cup goes to it, unless [toProfile] ("Save to profile instead…");
+     * with a [copyName] and not [toProfile], to a built-in recipe's copy (#1215).
      */
     data class QuickSave(val copyName: String?, val asNew: Boolean, val toProfile: Boolean = copyName != null) : Control
 

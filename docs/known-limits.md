@@ -56,9 +56,6 @@ that issue and in #965, #1015 and #1017.
 - **A curve with no frame numbers** reads back as frame 0 (#1293).
 - **A device whose move to `history.db` never passed** keeps the older way of
   saving shots until that path is retired (#483, #1297).
-- **Android, a damaged `history.db` while a finished recipe shot waits:** every
-  recovery choice says "History recovery waits for the recipe capture". Nothing
-  is deleted, but don't use Erase all (#1373).
 
 ## Recipes
 
@@ -72,6 +69,9 @@ that issue and in #965, #1015 and #1017.
   back when a backup from the other is merged. It can be taken out again (#1225).
 - **A guided run saved by an older version** has no record of the target its shot
   stopped at, so hot water × that shot uses the step's own profile (#1370).
+- **A recipe shot waiting when the history is lost** can take its dose from the
+  bag twice, only if the daily copy that is restored has the bag's weight from
+  after the shot but not the shot (#1343).
 - **Web, the core restarting while Undo of an aborted recipe shot is on offer:**
   the Undo fails (#1361).
 
@@ -133,6 +133,8 @@ that issue and in #965, #1015 and #1017.
 - **The scale drops out, and the DE1 misses the smaller limit Crema then sends**
   (the retry too) while it stays connected: water started at the group head can
   run to the 250 ml set before. Crema doesn't stop it, so stop it by hand (#864).
+- **Another app that changes the DE1's settings while a water step waits,** more
+  than the water amount: Crema can send its own settings again each time (#864).
 
 ## Sleep, wake and remote commands
 

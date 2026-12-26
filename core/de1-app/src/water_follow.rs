@@ -23,7 +23,15 @@
 //!   it did with it, no settings packet, profile or calibration goes out:
 //!   the DE1 may still act on a late request, and nothing yet proves that it
 //!   dropped one. A start of the user's own ends that wait after 5 s, and
-//!   any state but Idle ends it at once.
+//!   any state but Idle ends it at once. Water that starts in that time
+//!   stops at the amounts it was let out for, or at once if the user ended it
+//!   meanwhile (a Stop, a scale button, End) or its step is over. That holds
+//!   for [`FOLLOW_LATE`]; later water is an ordinary group-head start.
+//! - **Crema stopped the shot** only if the DE1 acknowledged Crema's Stop
+//!   before it first reported the end. Otherwise someone may have stopped it
+//!   at the machine and taken the cup.
+//! - **A cup is there** only if the shot put coffee on the scale, over a zero
+//!   that stood all through it.
 //!
 //! A shell turns it on only for a session with a screen, never for a
 //! headless window. The setting alone never does it: the machine's class
@@ -35,15 +43,19 @@
 
 use std::time::Duration;
 
+use de1_domain::hot_water::HotWaterTarget;
+use de1_domain::scale_trust::WeightAuthority;
+use de1_domain::session::is_wind_down;
 use de1_domain::water_follow::{
-    CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_WINDOW, FollowClass, FollowWait, MachineFacts,
-    TRIAL_DELAYS_S, WaterFollowSetting, follow_class, follow_offered, follow_setting,
+    CUP_PROOF_G, CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_LATE, FOLLOW_WINDOW, FollowClass,
+    FollowWait, MachineFacts, TRIAL_DELAYS_S, WaterFollowSetting, follow_class, follow_offered,
+    follow_setting,
 };
 use de1_domain::{
     FlowClaim, MachineSession, RecipeDoc, RecipeRunView, RunAction, RunActionKind, RunPhase,
     StepKind, ViewUnits, WaterFollowKind, WaterFollowView, water_countdown_line,
 };
-use de1_protocol::{MachineState, MmrRegister};
+use de1_protocol::{MachineState, MmrRegister, StateInfo};
 
 use crate::shot_start::StartOrigin;
 use crate::water_limit::WaterLimitClaim;
@@ -58,6 +70,7 @@ pub(crate) struct WaterFollow {
     trial_delay: Option<Duration>,
     facts: MachineFacts,
     state: Follow,
+    stop: Option<StopProof>,
     /// Why the last shot's water waits, for the card.
     waiting: Option<Waiting>,
     /// What the shells were last told ([`Event::WaterFollowChanged`]).
@@ -81,6 +94,37 @@ struct Shown {
     setting: WaterFollowSetting,
 }
 
+/// Whether Crema's own stop is what ended the shot. All on the clock of the
+/// DE1's reports, so the order in which the core hears of them doesn't matter.
+#[derive(Debug, Clone, Copy)]
+struct StopProof {
+    decided: Duration,
+    /// When the DE1 acknowledged the first write of it.
+    written: Option<Duration>,
+    /// When its first report of the shot's end came.
+    ended: Option<Duration>,
+}
+
+impl StopProof {
+    /// `None` while one of the two is missing. A tie proves nothing.
+    fn came_first(self) -> Option<bool> {
+        Some(self.written? < self.ended?)
+    }
+
+    /// Both are known: by how much the stop was ahead of the end.
+    fn told(self) -> Option<Event> {
+        let (written, ended) = (self.written?, self.ended?);
+        let millis = |d: Duration| i32::try_from(d.as_millis()).unwrap_or(i32::MAX);
+        Some(Event::ShotStopTimed {
+            ahead_ms: if written < ended {
+                millis(ended - written)
+            } else {
+                -millis(written - ended)
+            },
+        })
+    }
+}
+
 #[derive(Debug, Default)]
 enum Follow {
     #[default]
@@ -93,18 +137,26 @@ enum Follow {
         /// The one request was made.
         prepared: bool,
     },
+    /// Let out: the DE1 has a few seconds to start water.
     Requested(Asked),
-    Unresolved,
+    /// It didn't, and may yet.
+    Unresolved(Asked),
 }
 
-/// Let out.
-#[derive(Debug)]
+/// What was let out, kept until the DE1 shows what it did with it.
+#[derive(Debug, Clone)]
 struct Asked {
     /// The DE1 has until this time to start water.
     until: Duration,
-    /// What the card says if it doesn't.
+    /// Its run and step, and what the card says if it doesn't start.
     shot: Waiting,
     settled_g: Option<f32>,
+    /// The amounts it was let out for: a late start stops at these.
+    target: Option<HotWaterTarget>,
+    /// Something ended it after it was let out: a late start is stopped.
+    withdrawn: bool,
+    /// From here on, water that starts is no longer taken for it.
+    late: Duration,
 }
 
 /// The one physical shot, and what is known of it so far.
@@ -136,7 +188,14 @@ impl WaterFollow {
     const fn shot_mut(&mut self) -> Option<&mut FollowShot> {
         match &mut self.state {
             Follow::Armed(shot) | Follow::Countdown { shot, .. } => Some(shot),
-            Follow::Off | Follow::Requested(_) | Follow::Unresolved => None,
+            Follow::Off | Follow::Requested(..) | Follow::Unresolved(_) => None,
+        }
+    }
+
+    const fn asked(&self) -> Option<&Asked> {
+        match &self.state {
+            Follow::Requested(asked) | Follow::Unresolved(asked) => Some(asked),
+            Follow::Off | Follow::Armed(_) | Follow::Countdown { .. } => None,
         }
     }
 
@@ -153,6 +212,7 @@ impl WaterFollow {
         self.facts = MachineFacts::default();
         self.end(Some(FollowWait::LinkLost));
         self.state = Follow::Off;
+        self.stop = None;
     }
 
     /// The setting and the build's one fact outlive a DE1 reset, and so do
@@ -201,7 +261,7 @@ impl CremaCore {
     pub fn set_water_follow(&mut self, on: bool) {
         self.water_follow.on = on;
         if !on {
-            self.cancel_water_follow(None);
+            self.withdraw_water_follow(None);
             self.release_water_limit();
         }
     }
@@ -272,29 +332,59 @@ impl CremaCore {
     /// The user's Stop. A request already let out may still start: the card
     /// says "stopped" once it is clear that it didn't.
     pub(crate) fn stop_water_follow(&mut self) {
-        let why = match &mut self.water_follow.state {
+        let why = match &self.water_follow.state {
             Follow::Armed(_) => FollowWait::StoppedShot,
-            Follow::Requested(asked) => {
-                asked.shot.why = FollowWait::Stopped;
-                return;
-            }
             _ => FollowWait::Stopped,
         };
-        self.cancel_water_follow(Some(why));
+        self.withdraw_water_follow(Some(why));
+    }
+
+    /// The user ended it, let out or not: a Stop, a press on the scale, End.
+    /// One already let out can't be called back, so the DE1 is stopped if it
+    /// still starts it.
+    pub(crate) fn withdraw_water_follow(&mut self, why: Option<FollowWait>) {
+        self.cancel_water_follow(why);
+        // A Stop of theirs may be written next: it is not Crema's own.
+        self.water_follow.stop = None;
+        if let Follow::Requested(asked) | Follow::Unresolved(asked) = &mut self.water_follow.state {
+            asked.withdrawn = true;
+            asked.shot.why = why.unwrap_or(asked.shot.why);
+        }
+    }
+
+    /// What was let out, while water that starts is taken for it.
+    fn follow_asked(&self) -> Option<&Asked> {
+        self.water_follow
+            .asked()
+            .filter(|asked| self.clock < asked.late)
+    }
+
+    /// Water that starts now is taken for the request.
+    pub(crate) fn follow_may_start(&self) -> bool {
+        self.follow_asked().is_some()
+    }
+
+    /// Let out and withdrawn, or its step is over: the DE1 may not pour it.
+    pub(crate) fn follow_is_withdrawn(&self) -> bool {
+        self.follow_asked().is_some_and(|asked| {
+            asked.withdrawn || !self.water_pending_for(&asked.shot.run_id, &asked.shot.step_id)
+        })
+    }
+
+    /// The amounts of the water that was let out, for the pour that starts.
+    pub(crate) fn follow_asked_target(&self) -> Option<HotWaterTarget> {
+        self.follow_asked()?.target
     }
 
     /// Let out, and the DE1 may yet start it within its time: another start
     /// is ignored.
     pub(crate) fn follow_requested(&self) -> bool {
-        matches!(self.water_follow.state, Follow::Requested(_))
+        matches!(self.water_follow.state, Follow::Requested(..))
     }
 
     /// Let out, and the DE1 hasn't shown what it did with it.
     pub(crate) fn follow_on_its_way(&self) -> bool {
-        matches!(
-            self.water_follow.state,
-            Follow::Requested(_) | Follow::Unresolved
-        )
+        self.water_follow.asked().is_some()
     }
 
     /// The user starts something of their own: whether it may go. It ends
@@ -314,6 +404,7 @@ impl CremaCore {
         let origin = self.starter.take_asked();
         self.water_follow.state = Follow::Off;
         self.water_follow.waiting = None;
+        self.water_follow.stop = None;
         let elsewhere = origin == Some(StartOrigin::Elsewhere);
         if elsewhere
             || self.shot_began_unseen
@@ -347,16 +438,69 @@ impl CremaCore {
     /// A stop of this session was decided. Only Crema's weight or volume
     /// stop leads on; the cup is watched from here.
     pub(crate) fn follow_stop_decided(&mut self, reason: StopReason, now: Duration) {
+        if self.last_state.map(|info| info.state) == Some(MachineState::Espresso) {
+            self.water_follow.stop = Some(StopProof {
+                decided: now,
+                written: None,
+                ended: None,
+            });
+        }
         let offset_g = self.pre_shot_zero_offset_g + self.saw_zero_offset_g;
+        // What the scale reads is the coffee's: its zero stood all along.
+        let zeroed = self.espresso_authority() == WeightAuthority::Trusted;
         let Follow::Armed(shot) = &mut self.water_follow.state else {
             return;
         };
-        if matches!(reason, StopReason::Weight | StopReason::Volume) {
+        let why = if !matches!(reason, StopReason::Weight | StopReason::Volume) {
+            FollowWait::ShotEnded
+        } else if !zeroed {
+            FollowWait::Missed
+        } else {
             shot.stopped_at.get_or_insert(now);
             shot.cup.start(offset_g);
-        } else {
-            self.cancel_water_follow(Some(FollowWait::ShotEnded));
+            return;
+        };
+        self.cancel_water_follow(Some(why));
+    }
+
+    /// The DE1 acknowledged a write of [`Command::Stop`](crate::Command::Stop)
+    /// at `at`, on this link and on the clock of its notifications' stamps
+    /// (#864). Never for one that was cancelled, failed or timed out. The
+    /// first since Crema decided to stop the shot counts.
+    pub fn stop_written(&mut self, at: Duration) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        let Some(stop) = self.water_follow.stop.as_mut() else {
+            return out;
+        };
+        if stop.written.is_some() || at <= stop.decided {
+            return out;
         }
+        stop.written = Some(at);
+        out.events.extend(stop.told());
+        self.drive_water_follow(&mut out);
+        self.emit_wake(&mut out);
+        self.gate_read_only(out)
+    }
+
+    /// The DE1's first report that the shot winds down, or is over.
+    pub(crate) fn follow_shot_ending(
+        &mut self,
+        info: StateInfo,
+        at: Duration,
+        out: &mut CoreOutput,
+    ) {
+        let over = info.state != MachineState::Espresso || is_wind_down(info.substate);
+        if let Some(stop) = self.water_follow.stop.as_mut()
+            && over
+            && stop.ended.is_none()
+        {
+            stop.ended = Some(at);
+            out.events.extend(stop.told());
+        }
+    }
+
+    fn follow_stop_came_first(&self) -> Option<bool> {
+        self.water_follow.stop?.came_first()
     }
 
     /// The cup scale read `g`, before any filter.
@@ -377,9 +521,17 @@ impl CremaCore {
         }
     }
 
-    /// The shot's drip settled at `final_g`, if a scale measured it.
+    /// The shot's drip settled at `final_g`, if a scale measured it. Without
+    /// coffee on the scale nothing shows that there is a cup.
     pub(crate) fn follow_shot_settled(&mut self, final_g: Option<f32>) {
-        if let Some(shot) = self.water_follow.shot_mut() {
+        if !final_g.is_some_and(|g| g >= CUP_PROOF_G) {
+            let why = if self.scale_operational() {
+                FollowWait::NoCoffee
+            } else {
+                FollowWait::ScaleLost
+            };
+            self.cancel_water_follow(Some(why));
+        } else if let Some(shot) = self.water_follow.shot_mut() {
             shot.settled_g = final_g;
         }
     }
@@ -462,7 +614,9 @@ impl CremaCore {
             }
             _ if state == MachineState::Idle => {}
             Follow::Countdown { .. } => self.cancel_water_follow(Some(FollowWait::Missed)),
-            Follow::Requested(_) | Follow::Unresolved => self.water_follow.state = Follow::Off,
+            Follow::Requested(_) | Follow::Unresolved(_) => {
+                self.water_follow.state = Follow::Off;
+            }
         }
         // The water runs, by whatever start: nothing waits.
         if state == MachineState::HotWater {
@@ -476,11 +630,11 @@ impl CremaCore {
     pub(crate) fn drive_water_follow(&mut self, out: &mut CoreOutput) {
         let queued = self.prepared_water_until().is_some();
         match &mut self.water_follow.state {
-            Follow::Off | Follow::Unresolved => {}
+            Follow::Off | Follow::Unresolved(_) => {}
             Follow::Requested(asked) => {
                 if self.clock >= asked.until {
                     self.water_follow.waiting = Some(asked.shot.clone());
-                    self.water_follow.state = Follow::Unresolved;
+                    self.water_follow.state = Follow::Unresolved(asked.clone());
                 }
             }
             Follow::Armed(shot) => {
@@ -496,6 +650,7 @@ impl CremaCore {
                 let dropped = *prepared && !queued;
                 if dropped
                     || self.clock > until
+                    || self.follow_stop_came_first() == Some(false)
                     || !self.follow_allowed()
                     || !self.follow_cup_is_still()
                     || !self.follow_run_leads_on()
@@ -521,6 +676,8 @@ impl CremaCore {
         };
         if !self.power_auth.transport_admission {
             Some(FollowWait::LinkLost)
+        } else if self.follow_stop_came_first() == Some(false) {
+            Some(FollowWait::ShotEnded)
         } else if !self.scale_operational() || (shot.cup.started() && shot.cup.silent(self.clock)) {
             Some(FollowWait::ScaleLost)
         } else if shot.cup.started()
@@ -562,6 +719,7 @@ impl CremaCore {
             .as_ref()
             .is_some_and(|id| !self.recipe_shot_waits(id));
         self.clock >= *opens
+            && self.follow_stop_came_first() == Some(true)
             && self.follow_allowed()
             && self.link.state_seen
             && self.follow_run_leads_on()
@@ -586,6 +744,9 @@ impl CremaCore {
                 until: self.clock + FOLLOW_ENTRY,
                 shot: shot.waiting(FollowWait::NotStarted),
                 settled_g: shot.settled_g,
+                target: self.hot_water_target(),
+                withdrawn: false,
+                late: self.clock + FOLLOW_LATE,
             });
         }
     }
@@ -593,7 +754,7 @@ impl CremaCore {
     /// The next time this needs a tick.
     pub(crate) fn follow_deadline(&self) -> Option<Duration> {
         match &self.water_follow.state {
-            Follow::Off | Follow::Armed(_) | Follow::Unresolved => None,
+            Follow::Off | Follow::Armed(_) | Follow::Unresolved(_) => None,
             Follow::Countdown { opens, .. } => Some(if self.clock < *opens {
                 *opens
             } else {
@@ -696,7 +857,7 @@ impl CremaCore {
         let shown = Shown {
             before_start: self.follow_before_start(),
             kind: match &self.water_follow.state {
-                Follow::Off | Follow::Unresolved => None,
+                Follow::Off | Follow::Unresolved(_) => None,
                 Follow::Armed(_) => Some(WaterFollowKind::Follows),
                 Follow::Countdown { .. } | Follow::Requested(_) => Some(WaterFollowKind::Countdown),
             },

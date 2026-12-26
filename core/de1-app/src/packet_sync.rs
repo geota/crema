@@ -859,7 +859,11 @@ impl CremaCore {
         let Some(i) = self.idle_settings_pending.iter().position(|p| p.id == id) else {
             return out;
         };
-        let Some(pending) = self.idle_settings_pending.remove(i) else {
+        // Writes land in order, so a delivered packet replaced every older
+        // one: their outcomes say nothing any more, as in
+        // [`WaterLimit::outcome`](crate::water_limit).
+        let first = if delivered == Some(true) { 0 } else { i };
+        let Some(pending) = self.idle_settings_pending.drain(first..=i).next_back() else {
             return out;
         };
         let bytes = pending.bytes;

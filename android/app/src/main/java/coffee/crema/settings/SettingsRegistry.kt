@@ -330,6 +330,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.setBeanImageFromUri(String, Uri)" to "library data",
     "$VM.toggleBeanFavourite(String)" to "library data",
     "$VM.setSteamStep(CupSteam, RelaySteamStepSet?)" to "this cup's Steam step (#1207), in the core's run",
+    "$VM.setBrewDose(BrewDose, Double?, Boolean?)" to "this cup's hand brew dose (#1215), in the core's cup",
     "$VM.setShotPrivacy(String, String?)" to "library data (a shot)",
     "$VM.setShotGrind(String, Double?, GrindScale)" to "library data (a shot)",
     "$VM.setShotBean(String, String?)" to "library data (a shot)",

@@ -26,8 +26,8 @@ use crate::recipe::{
     step_kind_table,
 };
 use crate::recipe_rules::{
-    CupDoseFrom, RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep,
-    ResolvedTarget, StepEnd, resolve_steps,
+    RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep, ResolvedTarget,
+    StepEnd, resolve_steps,
 };
 use crate::recipe_validate::{
     IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
@@ -1008,10 +1008,6 @@ pub struct RecipeRunView {
     /// water. `None` for a recipe without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew: Option<ResolvedBrew>,
-    /// Before it starts, what this cup's own dose does to the hand brew
-    /// ([`recipe_brew_note`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub brew_note: Option<String>,
     /// This cup's dose for the hand brew, and what can be done to it (#1215).
     /// `None` for a recipe without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1158,7 +1154,6 @@ pub fn recipe_armed_view(
         page: recipe_page(doc),
         weighs_on: recipe_weighs_on(doc),
         scale_note: None,
-        brew_note: recipe_brew_note(doc, &resolved, units),
         brew_dose: brew_dose_view(doc, &resolved, cup, true, units),
         brew: resolved.brew,
         current: steps.first().map(|s| s.id.clone()),
@@ -1206,41 +1201,6 @@ pub fn recipe_brew_dose_step(doc: &RecipeDoc) -> Option<usize> {
         .filter(|i| doc.steps[*i].group() == StepGroup::Hand)
 }
 
-/// "Coffee 16.2 g weighed for this cup. Targets × 1.08 from the recipe's
-/// 15 g: bloom 49 g, total 270 g." The second sentence only when the targets
-/// move. `None` while the recipe's own dose applies.
-#[must_use]
-pub fn recipe_brew_note(
-    doc: &RecipeDoc,
-    resolved: &ResolvedRecipe,
-    units: &ViewUnits,
-) -> Option<String> {
-    let brew = resolved.brew.as_ref()?;
-    let unit = units.weight.as_str();
-    let source = match brew.dose_from {
-        CupDoseFrom::Recipe => return None,
-        CupDoseFrom::Scale => "weighed for this cup",
-        CupDoseFrom::Typed => "for this cup",
-    };
-    let coffee = format!("Coffee {} {source}.", weight(brew.dose_g, unit));
-    let factor = num(brew.factor, 2);
-    if factor == "1" {
-        return Some(coffee);
-    }
-    let recipe_g = weight(doc.brew.as_ref()?.dose_g, unit);
-    let bloom = resolved
-        .steps
-        .iter()
-        .find(|s| s.kind == Some(StepKindName::Bloom))
-        .and_then(|s| s.target.filter(|t| t.scaled))
-        .map(|t| format!("bloom {}, ", weight(t.g, unit)))
-        .unwrap_or_default();
-    let total = weight(brew.water_g, unit);
-    Some(format!(
-        "{coffee} Targets \u{d7} {factor} from the recipe\u{2019}s {recipe_g}: {bloom}total {total}."
-    ))
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ArmedInput {
@@ -1267,56 +1227,6 @@ pub fn recipe_armed_view_json(input_json: &str) -> Result<String, String> {
 mod tests {
     use super::*;
     use serde_json::json;
-
-    /// The approved drawing's words (`designs/recipes/runner.html`), without
-    /// the scale's name: one scale can weigh the dose too ("Use 18 g as dose").
-    #[test]
-    fn the_brew_note_says_what_the_weighed_dose_does() {
-        let note = |water: serde_json::Value, dose_g: Option<f32>, dose_from, unit: &str| {
-            let doc = RecipeDoc::from_value(json!({
-                "v": 1, "id": "recipe:v", "name": "V60", "createdAt": 1, "updatedAt": 1,
-                "brew": {"method": "pourover", "doseG": 15, "water": water},
-                "steps": [
-                    {"id": "s_bloom001", "kind": "bloom", "advance": "manual",
-                     "target": {"mode": "total", "g": 45, "on": "cupScale"}},
-                    {"id": "s_pour0001", "kind": "pour", "advance": "manual",
-                     "target": {"mode": "total", "g": 250, "on": "cupScale"}}
-                ]
-            }))
-            .unwrap();
-            let cup = ResolveCup {
-                dose_g,
-                dose_from,
-                ..ResolveCup::default()
-            };
-            let units = ViewUnits {
-                weight: unit.to_owned(),
-                ..ViewUnits::default()
-            };
-            recipe_armed_view(&doc, &cup, &units, None).brew_note
-        };
-        let ratio = || json!({"mode": "ratio", "value": 16.667});
-        let scale = CupDoseFrom::Scale;
-        assert_eq!(
-            note(ratio(), Some(16.2), scale, "g").unwrap(),
-            "Coffee 16.2 g weighed for this cup. Targets \u{d7} 1.08 from the recipe\u{2019}s 15 g: bloom 49 g, total 270 g."
-        );
-        // The weigh is the recipe's dose, or the water is in grams.
-        assert_eq!(
-            note(ratio(), Some(15.0), scale, "g").unwrap(),
-            "Coffee 15 g weighed for this cup."
-        );
-        let grams = json!({"mode": "grams", "value": 250});
-        assert_eq!(
-            note(grams, Some(16.2), scale, "g").unwrap(),
-            "Coffee 16.2 g weighed for this cup."
-        );
-        assert_eq!(
-            note(ratio(), Some(16.2), scale, "oz").unwrap(),
-            "Coffee 0.57 oz weighed for this cup. Targets \u{d7} 1.08 from the recipe\u{2019}s 0.53 oz: bloom 1.73 oz, total 9.52 oz."
-        );
-        assert_eq!(note(ratio(), None, CupDoseFrom::Recipe, "g"), None);
-    }
 
     /// X68: a Water step's × the shot stops where the shot before it
     /// reaches 250 g; past that, its row says what runs, and keeps its value.

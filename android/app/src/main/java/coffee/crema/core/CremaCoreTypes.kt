@@ -1355,6 +1355,8 @@ data class BrewDoseView (
 	val label: String,
 	/// Grams.
 	val g: Float,
+	/// The water it makes, grams.
+	val waterG: Float,
 	/// The badge.
 	val from: CupDoseFrom,
 	/// It can still change: show the stepper. Else show [`Self::locked_line`].
@@ -3831,6 +3833,20 @@ data class EventMachineRequestDroppedInner (
 	val reason: MachineRequestDrop
 )
 
+/// Generated type representing the anonymous struct variant `CancelledWaterStopped` of the `Event` Rust enum
+@Serializable
+data class EventCancelledWaterStoppedInner (
+	/// What to tell the user.
+	val message: String
+)
+
+/// Generated type representing the anonymous struct variant `ShotStopTimed` of the `Event` Rust enum
+@Serializable
+data class EventShotStopTimedInner (
+	/// The stop's lead over the report.
+	val ahead_ms: Int
+)
+
 /// Generated type representing the anonymous struct variant `MachineRequestRefused` of the `Event` Rust enum
 @Serializable
 data class EventMachineRequestRefusedInner (
@@ -4577,6 +4593,17 @@ sealed class Event {
 	@Serializable
 	@SerialName("MachineRequestDropped")
 	data class MachineRequestDropped(val content: EventMachineRequestDroppedInner): Event()
+	/// The DE1 started the hot water after a shot late, after the user had
+	/// ended it, and Crema stopped it (#864).
+	@Serializable
+	@SerialName("CancelledWaterStopped")
+	data class CancelledWaterStopped(val content: EventCancelledWaterStoppedInner): Event()
+	/// How far ahead of the DE1's first report of the shot's end it
+	/// acknowledged Crema's own stop, in milliseconds; zero or less, it
+	/// didn't come first (#864). Once a shot, for the log.
+	@Serializable
+	@SerialName("ShotStopTimed")
+	data class ShotStopTimed(val content: EventShotStopTimedInner): Event()
 	/// A machine state request was refused before anything was written: a
 	/// maintenance cycle needs the machine in Idle or Sleep.
 	@Serializable
@@ -10673,9 +10700,6 @@ data class RecipeRunView (
 	/// The hand brew for this cup: its dose and where that came from, its
 	/// water. `None` for a recipe without one.
 	val brew: ResolvedBrew? = null,
-	/// Before it starts, what this cup's own dose does to the hand brew
-	/// ([`recipe_brew_note`]).
-	val brewNote: String? = null,
 	/// This cup's dose for the hand brew, and what can be done to it (#1215).
 	/// `None` for a recipe without one.
 	val brewDose: BrewDoseView? = null,
@@ -15819,6 +15843,11 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("MachineStateUnknown")
 	object MachineStateUnknown: MachineRequestRefusal()
+	/// The hot water after a shot was asked for a moment ago and may still
+	/// start (#864).
+	@Serializable
+	@SerialName("AlreadyStarting")
+	object AlreadyStarting: MachineRequestRefusal()
 }
 
 /// The machine session that ends a machine step.

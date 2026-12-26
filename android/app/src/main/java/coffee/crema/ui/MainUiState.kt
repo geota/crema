@@ -615,7 +615,11 @@ data class DocRecipe(
     val stepChain: String get() = stepLabels.joinToString(" → ")
 
     /** "15 g · 250 g water · 92 °C · ~3:00" when it has a hand brew, else null. */
-    val brewLine: String? get() = summary?.takeIf { it.method.isNotBlank() && it.doseG > 0f }?.headerLine()
+    val brewLine: String? get() = brewLine(null)
+
+    /** [brewLine] with this cup's [dose] and its water (#1215). */
+    fun brewLine(dose: coffee.crema.core.BrewDoseView?): String? = summary?.takeIf { it.method.isNotBlank() && it.doseG > 0f }
+        ?.withDose(dose)?.headerLine()
 
     /** What a picker row shows under the name: a hub recipe's chain, else the method, else the steps. */
     val pickerMeta: String get() = chainLine ?: methodName ?: stepChain

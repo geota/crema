@@ -52,6 +52,10 @@ class InputBehindTest {
         override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> = state
         override suspend fun enableNotifications(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID) = Unit
         override suspend fun write(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray, withoutResponse: Boolean) = Unit
+
+        /** What a write answers: when the DE1 took it, null if it never says. */
+        @Volatile var takenAt: Long? = null
+        override suspend fun writeStamped(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray) = takenAt
         override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray = byteArrayOf(2, 0)
     }
 
@@ -92,6 +96,15 @@ class InputBehindTest {
         t.deliver(De1Uuids.SHOT_SAMPLE, 0)
         assertFalse(m.stateBehind, "a sample is not a state report")
 
+        // The DE1's settings may say that the water's limit is another's.
+        gate.hold = true
+        gate.permits.drainPermits()
+        t.deliver(De1Uuids.SHOT_SETTINGS, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        assertTrue(m.stateBehind, "settings the core hasn't read")
+        gate.hold = false
+        gate.permits.release(100)
+        ready("the settings handled") { !m.stateBehind }
+
         // One that went with an old link's buffer is no longer waited for.
         t.lose(De1Uuids.STATE_INFO)
         assertTrue(m.stateBehind)
@@ -100,6 +113,45 @@ class InputBehindTest {
         m.connect(de1)
         ready("the DE1 again") { m.state.value == De1BleManager.State.READY }
         assertFalse(m.stateBehind)
+        m.disconnect()
+    }
+
+    /** #864: the core hears when the DE1 took a Stop, in one stream with its
+     *  reports, so one that came before is handled first. */
+    @Test
+    fun `the DE1's acknowledgement of a Stop reaches the core behind its earlier reports`() {
+        val t = CountingTransport()
+        val gate = Gate()
+        val heard = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val bridge = object : CremaBridge() {
+            override fun onNotification(source: coffee.crema.core.NotificationSource, data: ByteArray, nowMs: ULong): String {
+                if (gate.hold) heard += "report"
+                return super.onNotification(source, data, nowMs)
+            }
+            override fun stopWritten(atMs: ULong): String = super.stopWritten(atMs).also { heard += "stop $atMs" }
+        }
+        val m = De1BleManager(
+            transport = t,
+            bridge = bridge,
+            recorder = BleSessionRecorder(ContextWrapper(null)),
+            onCoreOutput = { gate.pass() },
+            onStatus = {},
+        )
+        m.connect(Handle("DE1", "AA:BB:CC:DD:EE:10"))
+        ready("the DE1") { m.state.value == De1BleManager.State.READY }
+        val stop = suspend { m.writeCharacteristic(coffee.crema.core.WriteTarget.De1RequestedState, byteArrayOf(2), urgent = true) }
+        kotlinx.coroutines.runBlocking { stop() }
+        t.takenAt = 1_234
+        // Only a Stop is reported.
+        kotlinx.coroutines.runBlocking { m.writeCharacteristic(coffee.crema.core.WriteTarget.De1RequestedState, byteArrayOf(6)) }
+        gate.hold = true
+        t.deliver(De1Uuids.STATE_INFO, 4, 5)
+        ready("the report") { heard.isNotEmpty() }
+        kotlinx.coroutines.runBlocking { stop() }
+        gate.hold = false
+        gate.permits.release(100)
+        ready("the stop") { heard.size == 2 }
+        assertTrue(heard.toList() == listOf("report", "stop 1234"), heard.toString())
         m.disconnect()
     }
 

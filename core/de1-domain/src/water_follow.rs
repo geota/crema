@@ -23,6 +23,11 @@ pub const FOLLOW_WINDOW: Duration = Duration::from_secs(1);
 /// How long a request that was let out may take to start water before the
 /// card says that it didn't.
 pub const FOLLOW_ENTRY: Duration = Duration::from_secs(5);
+/// How long after a request was let out the water that starts is still taken
+/// for it: stopped at its amounts, or at once if the user ended it. Later
+/// water is the user's own, from the group head. A guess: how long a DE1
+/// keeps a request is to be measured (`shot-water.md`, step A7).
+pub const FOLLOW_LATE: Duration = Duration::from_secs(60);
 
 /// The first build whose group head may take the app's water. An owner's
 /// decision (#864) that hardware still has to confirm.
@@ -88,6 +93,10 @@ pub fn follow_class(facts: &MachineFacts) -> Option<FollowClass> {
 pub fn follow_offered(class: FollowClass, may_try: bool) -> bool {
     may_try || FOLLOW_CLASSES_PASSED.contains(&class)
 }
+
+/// The least coffee, in grams over the shot's own zero, that shows a cup under
+/// the spout. A shot that ended near 0 g ran past the cup, or past the scale.
+pub const CUP_PROOF_G: f32 = 5.0;
 
 /// The row of "Hot water after the shot" in Settings, on the DE1 connected
 /// now.
@@ -179,6 +188,9 @@ pub enum FollowWait {
     Stopped,
     /// Crema's weight or volume stop didn't end the shot.
     ShotEnded,
+    /// The shot put no coffee on the scale, so nothing shows that a cup is
+    /// there.
+    NoCoffee,
     CupMoved,
     Tared,
     ScaleLost,
@@ -197,6 +209,7 @@ impl FollowWait {
             Self::StoppedShot => "You stopped the shot, so the water is waiting.",
             Self::Stopped => "Stopped before the water.",
             Self::ShotEnded => "The shot didn’t stop at its target, so the water is waiting.",
+            Self::NoCoffee => "No coffee on the scale, so the water didn’t start.",
             Self::CupMoved => "The cup moved, so the water didn’t start.",
             Self::Tared => "The scale was tared, so the water didn’t start.",
             Self::ScaleLost => "The scale dropped out, so the water didn’t start.",

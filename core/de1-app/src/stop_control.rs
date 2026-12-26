@@ -132,9 +132,12 @@ impl CremaCore {
     /// Build a hot-water pour's [`AutoStop`] when its session opens, at
     /// `opened`: for an Unseen pour that's the attach. The weight target is
     /// the pour's only if the app saw it begin; the user's volume `V` stands
-    /// in when the scale can't stop it.
+    /// in when the scale can't stop it. The water after a shot has the amounts
+    /// it was let out for, however late it starts (#864).
     pub(crate) fn arm_hot_water_stop(&mut self, opened: Duration) {
-        let target = self.hot_water_target();
+        let target = self
+            .follow_asked_target()
+            .or_else(|| self.hot_water_target());
         let legs = StopLegs::HotWater {
             weight_g: target
                 .and_then(|t| t.stop_weight_g)

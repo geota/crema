@@ -92,6 +92,7 @@ class BleTransportDecoratorTest {
         java.lang.Long.TYPE -> 1L
         java.lang.Boolean.TYPE -> false
         UUID::class.java -> UUID(0, 0)
+        ByteArray::class.java -> ByteArray(0)
         coffee.crema.ble.LinkRequest::class.java ->
             coffee.crema.ble.LinkRequest(coffee.crema.ble.LinkRole.DE1, handle, coffee.crema.ble.Admission.Pending)
         Function0::class.java -> noop

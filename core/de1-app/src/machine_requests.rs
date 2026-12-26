@@ -116,6 +116,9 @@ pub enum MachineRequestRefusal {
     },
     /// No machine state has been reported yet (fail closed).
     MachineStateUnknown,
+    /// The hot water after a shot was asked for a moment ago and may still
+    /// start (#864).
+    AlreadyStarting,
 }
 
 /// The guard's bookkeeping.

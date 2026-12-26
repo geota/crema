@@ -70,8 +70,8 @@ use crate::recipe_rules::{
 };
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
-    RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_brew_dose_step, recipe_brew_note,
-    recipe_needs, recipe_page, recipe_weighs_on, step_views,
+    RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_brew_dose_step, recipe_needs,
+    recipe_page, recipe_weighs_on, step_views,
 };
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
@@ -3363,9 +3363,6 @@ impl RecipeRun {
             weighs_on: recipe_weighs_on(&self.doc),
             scale_note: None,
             brew: self.resolved.brew.clone(),
-            brew_note: (self.phase == RunPhase::Armed)
-                .then(|| recipe_brew_note(&self.doc, &self.resolved, &self.arm.units))
-                .flatten(),
             brew_dose: brew_dose_view(
                 &self.doc,
                 &self.resolved,

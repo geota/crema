@@ -1437,6 +1437,8 @@ export interface BrewDoseView {
 	label: string;
 	/** Grams. */
 	g: number;
+	/** The water it makes, grams. */
+	waterG: number;
 	/** The badge. */
 	from: CupDoseFrom;
 	/** It can still change: show the stepper. Else show [`Self::locked_line`]. */
@@ -4326,6 +4328,23 @@ export type Event =
 	state: MachineState;
 	/** Why. */
 	reason: MachineRequestDrop;
+}}
+	/**
+	 * The DE1 started the hot water after a shot late, after the user had
+	 * ended it, and Crema stopped it (#864).
+	 */
+	| { type: "CancelledWaterStopped", content: {
+	/** What to tell the user. */
+	message: string;
+}}
+	/**
+	 * How far ahead of the DE1's first report of the shot's end it
+	 * acknowledged Crema's own stop, in milliseconds; zero or less, it
+	 * didn't come first (#864). Once a shot, for the log.
+	 */
+	| { type: "ShotStopTimed", content: {
+	/** The stop's lead over the report. */
+	ahead_ms: number;
 }}
 	/**
 	 * A machine state request was refused before anything was written: a
@@ -10260,11 +10279,6 @@ export interface RecipeRunView {
 	 */
 	brew?: ResolvedBrew;
 	/**
-	 * Before it starts, what this cup's own dose does to the hand brew
-	 * ([`recipe_brew_note`]).
-	 */
-	brewNote?: string;
-	/**
 	 * This cup's dose for the hand brew, and what can be done to it (#1215).
 	 * `None` for a recipe without one.
 	 */
@@ -14925,7 +14939,12 @@ export type MachineRequestRefusal =
 	state: MachineState;
 }}
 	/** No machine state has been reported yet (fail closed). */
-	| { kind: "MachineStateUnknown", details?: undefined };
+	| { kind: "MachineStateUnknown", details?: undefined }
+	/**
+	 * The hot water after a shot was asked for a moment ago and may still
+	 * start (#864).
+	 */
+	| { kind: "AlreadyStarting", details?: undefined };
 
 /** The machine session that ends a machine step. */
 export enum MachineSession {

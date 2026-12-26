@@ -128,6 +128,8 @@ internal class MachineSessionController(
     private val persistCup: () -> Unit = {},
     /** What Save writes to the armed recipe (#1390), read on the lane. */
     private val recipeToSave: () -> coffee.crema.core.QuickSaveRecipe? = { null },
+    /** This cup's dose for the hand brew on Brew (#1215). */
+    private val brewDose: () -> BrewDose? = { null },
     /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
     private val postReadyNotification: () -> Unit = {},
     /** Send a webhook event (#661): the sender decides whether it goes out. */
@@ -464,7 +466,12 @@ internal class MachineSessionController(
             // Only a pick's own end (a profile this device sent), not a set-aside
             // cup's ended by a later edit (#806 review).
             if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null && sendingProfile) {
-                offerPickUndo(e.content.ended)
+                offerPickUndo(pickedName, e.content.ended, PickBack(++pickUndoSeq, profileId = pickedFrom))
+            }
+            // Leaving a recipe ends the dose typed for its hand brew (#1215).
+            val left = recipeLeft
+            if (e.content.brew_g != null && left != null) {
+                offerPickUndo(left.second, e.content.ended, PickBack(++pickUndoSeq, recipeId = left.first), e.content.brew_g)
             }
         }
         // A recipe's prepared Shot step (recipes-unified §3.6): the core holds
@@ -536,12 +543,19 @@ internal class MachineSessionController(
             appendLog("Stop not honoured: ${event.content.message}")
             notify(event.content.message)
         }
+        lane.on<Event.CancelledWaterStopped> { event ->
+            appendLog(event.content.message)
+            notify(event.content.message)
+            // One of them may have cancelled it.
+            tellRemotes(event.content.message)
+        }
         lane.on<Event.WakeExpired> { event ->
             appendLog(event.content.message)
             notify(event.content.message)
             // One of them may have asked (#1301).
             tellRemotes(event.content.message)
         }
+        lane.on<Event.ShotStopTimed> { event -> appendLog(shotStopTimedText(event.content.ahead_ms)) }
         lane.on<Event.StopTriggered> { event ->
             appendLog(
                 when (event.content.reason) {
@@ -918,13 +932,14 @@ internal class MachineSessionController(
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
     /** Run a cup call on the lane, apply its output, and read the next cup. */
-    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, call: () -> String) {
+    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, call: () -> String) {
         scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
                 return@launch
             }
             lane.applyJson(raw)
+            applied()
             refreshCupOnLane()
             scope.launch {
                 refreshStopTargetProjection()
@@ -969,18 +984,55 @@ internal class MachineSessionController(
     private var sendingProfile = false
     private var pickedName: String = ""
     private var pickUndoSeq = 0L
-    /** The pick whose message offers Undo: its seq and the profile before it. */
-    private var pickUndo: Pair<Long, String?>? = null
+    /** The pick whose message offers Undo, and what was picked before it. */
+    private class PickBack(val seq: Long, val profileId: String? = null, val recipeId: String? = null)
+    private var pickUndo: PickBack? = null
+
+    /** The recipe a pick is leaving and what was picked, while the core is told (on the lane). */
+    private var recipeLeft: Pair<String, String>? = null
+    private var pickedRecipe: String? = null
+
+    /** The recipe whose typed dose a Save put in a copy: leaving it for that copy loses nothing. */
+    @Volatile private var doseSavedFrom: String? = null
+    fun brewDoseSavedAway(recipeId: String) { doseSavedFrom = recipeId }
+
+    /** Hand the core Brew's recipe [id], called [name], as [doc]; null for a profile or none. */
+    fun pushPickedRecipe(id: String?, name: String, doc: String?) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
+        val before = pickedRecipe.takeIf { it != id }
+        val saved = before != null && doseSavedFrom == before
+        if (before != null) doseSavedFrom = null
+        pickedRecipe = id
+        recipeLeft = before?.takeUnless { saved || uiState().mirror != null }?.let { it to name }
+        bridge.setPickedRecipe(doc, nowMs())
+    }
+
+    /** Type this cup's dose for the hand brew of [recipeId] (#1215); null ends it. [refused] gets the core's words. */
+    fun setBrewDose(recipeId: String, g: Double?, keepWater: Boolean?, refused: (String) -> Unit, done: () -> Unit = {}) {
+        val request = kotlinx.serialization.json.buildJsonObject {
+            put("recipeId", kotlinx.serialization.json.JsonPrimitive(recipeId))
+            g?.let { put("g", kotlinx.serialization.json.JsonPrimitive(it)) }
+            keepWater?.let { put("keepWater", kotlinx.serialization.json.JsonPrimitive(it)) }
+        }
+        cupCall("Set the brew's dose", onOutput = { done() }) {
+            try {
+                bridge.setBrewDose(request.toString(), nowMs(), wallMs())
+            } catch (e: coffee.crema.core.CremaException.Failed) {
+                scope.launch { refused(e.message ?: "The dose couldn’t change") }
+                throw e
+            }
+        }
+    }
 
     /**
      * A pick that cleared this cup's changes says so, with Undo (#662): the
      * core's line ("Blooming · this cup's 40 g, 94 °C cleared"). On the lane.
      */
-    private fun offerPickUndo(ended: CupChanges) {
+    private fun offerPickUndo(name: String, ended: CupChanges, back: PickBack, brewG: Float? = null) {
         val s = uiState()
         val input = coffee.crema.core.CupClearedInput(
-            profileName = pickedName,
+            profileName = name,
             ended = ended,
+            brewG = brewG,
             tempUnit = s.tempUnit,
             weightUnit = s.weightUnit,
         )
@@ -990,25 +1042,24 @@ internal class MachineSessionController(
                 coffee.crema.core.cupClearedLineJson(json.encodeToString(coffee.crema.core.CupClearedInput.serializer(), input)),
             ).line
         }.getOrNull() ?: return
-        val seq = ++pickUndoSeq
-        pickUndo = seq to pickedFrom
-        updateUi { it.copy(cupPickUndo = UndoNotice(line, seq)) }
+        pickUndo = back
+        updateUi { it.copy(cupPickUndo = UndoNotice(line, back.seq)) }
     }
 
     /** Undo the pick [seq]: put the cleared set back, and pick the profile
-     *  before it again ([pick]), where the set applies. */
-    fun undoPick(seq: Long, pick: (String) -> Unit) {
-        val (at, before) = pickUndo?.takeIf { it.first == seq } ?: return
+     *  ([pick]) or recipe ([pickRecipe]) before it again, where the set applies. */
+    fun undoPick(seq: Long, pick: (String) -> Unit, pickRecipe: (String) -> Unit) {
+        val back = pickUndo?.takeIf { it.seq == seq } ?: return
         pickUndo = null
-        updateUi { st -> if (st.cupPickUndo?.seq == at) st.copy(cupPickUndo = null) else st }
-        // The profile before comes back only with its cup: past the window,
+        updateUi { st -> if (st.cupPickUndo?.seq == seq) st.copy(cupPickUndo = null) else st }
+        // What was picked before comes back only with its cup: past the window,
         // or after a change since, nothing does and the pick stays (#806 review).
-        undoCupEnd { restored -> if (restored) before?.let(pick) }
+        undoCupEnd { restored -> if (restored) back.recipeId?.let(pickRecipe) ?: back.profileId?.let(pick) }
     }
 
     /** The pick [seq]'s message went without Undo. */
     fun consumePickUndo(seq: Long) {
-        if (pickUndo?.first == seq) pickUndo = null
+        if (pickUndo?.seq == seq) pickUndo = null
         updateUi { st -> if (st.cupPickUndo?.seq == seq) st.copy(cupPickUndo = null) else st }
     }
 
@@ -1073,6 +1124,7 @@ internal class MachineSessionController(
                 val input = coffee.crema.core.CupViewInput(
                     cup = cup, grind = null, nowMs = System.currentTimeMillis(), tzOffsetMin = tz,
                     tempUnit = s.tempUnit, weightUnit = s.weightUnit,
+                    brew = s.hubBrewInput(),
                 )
                 coffee.crema.core.cupViewJson(json.encodeToString(coffee.crema.core.CupViewInput.serializer(), input))
             }
@@ -1162,8 +1214,9 @@ internal class MachineSessionController(
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
         val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed, it.copy) } else null
+        val dose = if (mirror == null) brewDose() else null
         beforeCupShows?.invoke()
-        showCup(read, cup, save)
+        showCup(read, cup, save, dose)
     }
 
     /**
@@ -1176,10 +1229,10 @@ internal class MachineSessionController(
 
     /** Show [cup], unless a later [read] than its own is shown, and in one step with it the recipe
      *  [save] writes to (none on a remote): Save's button never names the wrong owner for the cup. */
-    @Synchronized private fun showCup(read: Long, cup: ResolvedCup, save: coffee.crema.core.RecipeSaveTarget? = null) {
+    @Synchronized private fun showCup(read: Long, cup: ResolvedCup, save: coffee.crema.core.RecipeSaveTarget? = null, dose: BrewDose? = null) {
         if (read < cupShown) return
         cupShown = read
-        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save)) }
+        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save, dose = dose)) }
     }
 
     /** Test seam: the cup is worked out and not shown yet, on the reading thread. */
@@ -1428,8 +1481,9 @@ internal class MachineSessionController(
 
     /** A user's machine request (a control, or one relayed from a peer). The
      *  core cancels a pending shot start with it (05 F2, F16): a Stop, or
-     *  another mode, during the sync or the pre-flush never ends in Espresso. */
-    fun applyMachineState(state: MachineRequest) {
+     *  another mode, during the sync or the pre-flush never ends in Espresso.
+     *  Why the core refused it, or null; its event says so here. */
+    fun applyMachineState(state: MachineRequest): String? {
         if (state == MachineRequest.SLEEP) markAppSleepRequest()
         val flow = when (state) {
             MachineRequest.STEAM -> MachineState.Steam
@@ -1439,7 +1493,9 @@ internal class MachineSessionController(
         }
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
-        writeMachineState(state)
+        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), writeMachineState(state) ?: return null) }
+            .getOrNull()?.events?.firstNotNullOfOrNull { it as? Event.MachineRequestRefused }?.content
+        return refused?.let { machineRequestRefusalText(it.state, it.reason) }
     }
 
     /** A user's Wake, here or from a peer: the core's one-way wake (#1301).
@@ -1461,12 +1517,13 @@ internal class MachineSessionController(
      *  Never relayed: an automated write on a mirror is not a user's intent,
      *  and the primary would run it as one (a relayed Flush cancels its
      *  pending start). A mirror's read-only core drops the write. */
-    private fun writeMachineState(state: MachineRequest) {
+    private fun writeMachineState(state: MachineRequest): String? {
         val raw = runCatching { bridge.requestMachineState(state) }.getOrElse {
             appendLog("requestMachineState failed: ${it.message}")
-            return
+            return null
         }
         lane.deliver(raw)
+        return raw
     }
 
     /**

@@ -37,4 +37,16 @@ class LocalMachineStartRefusedTest {
         machine.run(MachineCommand.StartShot, CommandOrigin("peer", "Phone"))
         assertEquals(emptyList(), shown)
     }
+
+    /** #864: the start while the DE1 already starts the water after a shot.
+     *  Here its event has said so. */
+    @Test
+    fun `a peer is told that the core refused its machine request`() {
+        val actions = RecordingMachineActions().apply { stateRefusal = "busy" }
+        val shown = mutableListOf<String>()
+        val machine = LocalMachine(actions, notify = { shown += it })
+        assertEquals(CommandOutcome.Refused("busy"), machine.run(MachineCommand.StartSteam, CommandOrigin("peer", "Phone")))
+        machine.execute(MachineCommand.StartSteam)
+        assertEquals(emptyList(), shown, "not twice")
+    }
 }

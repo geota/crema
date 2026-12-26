@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, WaterFollowKind, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
+import { CupDoseFrom, ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, WaterFollowKind, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -296,22 +296,28 @@ describe('RecipeRunner', () => {
 		}
 	});
 
-	it("the ready card follows this cup's weighed dose, armed or not (#861)", () => {
-		const brewNote = 'Coffee 16.2 g weighed for this cup.';
+	it("the ready card has this cup's dose and what it does, armed or not (#1215)", () => {
+		const brewDose = { label: 'Dose', g: 20, waterG: 333, from: CupDoseFrom.Typed, open: true, minG: 1, maxG: 200, stepG: 0.5,
+			line: 'Water follows: 333 g · 1:16.7', waterAction: { label: 'Keep 250 g', keepWater: true }, backLabel: 'Back to 15 g' };
 		const steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', primary: 'to 270 g', kind: StepKindName.Pour })];
-		const view = { phase: RunPhase.Armed, brewNote, steps };
-		const note = (t: HTMLElement) => t.querySelector('[data-testid="recipe-brew-note"]')?.textContent?.trim();
+		const view = { phase: RunPhase.Armed, brewDose, steps, recipeId: RECIPE.id };
+		const card = (t: HTMLElement) => t.querySelector('[data-testid="brew-dose"]')?.textContent?.replace(/\s+/g, ' ').trim();
+		const shown = 'Dose Typed 20.0 g Water follows: 333 g · 1:16.7 Keep 250 g Back to 15 g';
 		preview.steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', primary: 'to 250 g' })];
 		try {
 			const unarmed = fakeRun({}, { view: null, live: false, ready: () => ({ ...view, runId: null }) }).run;
-			const t = render(unarmed, { recipe: RECIPE });
-			expect(note(t)).toBe(brewNote);
+			const onBrewDose = vi.fn();
+			const t = render(unarmed, { recipe: RECIPE, onBrewDose });
+			expect(card(t)).toBe(shown);
+			for (const b of t.querySelectorAll<HTMLButtonElement>('[data-testid="brew-dose"] button')) if (b.textContent?.trim() !== '20.0') b.click();
+			const id = RECIPE.id;
+			expect(onBrewDose.mock.calls).toEqual([[id, 19.5, undefined], [id, 20.5, undefined], [id, 20, true], [id, null, undefined]]);
 			expect(t.querySelector('.rr-ready-spec')?.textContent).toBe('to 270 g');
 			if (component) unmount(component);
-			expect(note(render(fakeRun(view, { live: false }).run, { recipe: RECIPE }))).toBe(brewNote);
+			expect(card(render(fakeRun(view, { live: false }).run, { recipe: RECIPE }))).toBe(shown);
 			if (component) unmount(component);
 			const own = render(fakeRun({}, { view: null, live: false }).run, { recipe: RECIPE });
-			expect(note(own)).toBeUndefined();
+			expect(card(own)).toBeUndefined();
 			expect(own.querySelector('.rr-ready-spec')?.textContent).toBe('to 250 g');
 		} finally {
 			preview.steps = [];

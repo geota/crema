@@ -1375,18 +1375,20 @@ export class CremaApp {
 			this.#orderedRecipeInput(perform, (output) => output, at, { ...opts, device: true });
 		const now = () => this.#recipeNow();
 		return Object.assign(Object.create(raw) as CremaCore, {
-			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number) => {
+			onNotification: (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array, monoMs: number, handled?: () => void) => {
 				// The BLE sink can reuse the original buffer while this input waits.
 				const bytes = data.slice();
-				return device(() => raw.onNotification(source, bytes, monoMs), this.#recipeNow(monoMs));
+				return device(() => raw.onNotification(source, bytes, monoMs, handled), this.#recipeNow(monoMs));
 			},
 			onTick: (monoMs: number) => device(() => raw.onTick(monoMs), this.#recipeNow(monoMs), { tick: true }),
 			de1LinkLost: () => device(() => raw.de1LinkLost(), now(), { discrete: true }),
 			reset: () => device(() => raw.reset(), now(), { discrete: true }),
 			onProfileWriteAck: (...args: Parameters<CremaCore['onProfileWriteAck']>) => device(() => raw.onProfileWriteAck(...args), this.#recipeNow(args[2])),
+			stopWritten: (atMs: number) => device(() => raw.stopWritten(atMs), this.#recipeNow(atMs)),
 			onScaleWriteResult: (ok: boolean) => device(() => raw.onScaleWriteResult(ok), now()),
 			setCupValue: (...args: Parameters<CremaCore['setCupValue']>) => cup(() => raw.setCupValue(...args), this.#recipeNow(args[2], args[3])),
 			setCupYieldMode: (...args: Parameters<CremaCore['setCupYieldMode']>) => cup(() => raw.setCupYieldMode(...args), this.#recipeNow(args[2], args[3])),
+			setBrewDose: (...args: Parameters<CremaCore['setBrewDose']>) => cup(() => raw.setBrewDose(...args), this.#recipeNow(args[1], args[2])),
 			resetCup: (monoMs: number) => cup(() => raw.resetCup(monoMs), this.#recipeNow(monoMs)),
 			undoCupEnd: (monoMs: number) => cup(() => raw.undoCupEnd(monoMs), this.#recipeNow(monoMs)),
 			cupSaved: (...args: Parameters<CremaCore['cupSaved']>) => cup(() => raw.cupSaved(...args), this.#recipeNow(args[1])),
@@ -1875,6 +1877,7 @@ export class CremaApp {
 				this.wake.arm(event.content.at_ms);
 			}
 			if (event.type === 'MachineRequestRefused') {
+				this.#setFlowAsked(false);
 				toast.error(machineRequestRefusalText(event.content.state, event.content.reason));
 			}
 			if (event.type === 'StartHint') {
@@ -1906,6 +1909,7 @@ export class CremaApp {
 				// The machine ignores Crema's stop: the user must press it.
 				toast.error(event.content.message, 15_000);
 			}
+			if (event.type === 'CancelledWaterStopped') toast.info(event.content.message, 8000);
 			if (event.type === 'WakeExpired') toast.info(event.content.message, 6000);
 			if (event.type === 'MachineRequestHeld') {
 				// The user's request waits for the profile to load (up to 3 s).
@@ -3407,12 +3411,39 @@ export class CremaApp {
 		return recipeId == null ? null : (getRecipeStore().docJson(recipeId) ?? undefined);
 	}
 
+	/** The recipe whose typed dose went into a copy, about to be left for it. */
+	#brewDoseSavedAway: string | null = null;
+
+	/** Save wrote recipe `id`'s typed dose into a copy (#1215): the pick that follows offers no Undo of it. */
+	brewDoseSavedAway(id: string | null): void {
+		this.#brewDoseSavedAway = id;
+	}
+
+	/** The recipe the core was last told is on Brew. */
+	#pushedRecipeId: string | null = null;
+
 	/** Hand the core Brew's recipe; one that can't be read says nothing. */
 	#pushPickedRecipe(doc: string | null | undefined): void {
 		if (doc === undefined) return;
+		const before = this.#pushedRecipeId;
+		const { recipeId } = this.brewPicks;
+		this.#pushedRecipeId = recipeId;
+		const saved = before !== null && this.#brewDoseSavedAway === before;
+		if (before !== recipeId) this.#brewDoseSavedAway = null;
 		void this.core
 			.setPickedRecipe(doc)
-			.then((out) => this.applyCoreOutput(out))
+			.then((out) => {
+				this.applyCoreOutput(out);
+				// The typed dose shows only beside its own recipe.
+				void this.refreshCup();
+				for (const e of out.events) {
+					// Leaving a recipe ends the dose typed for its hand brew (#1215).
+					if (e.type !== 'CupEnded' || e.content.brew_g == null || saved || before === null || before === recipeId) continue;
+					const store = getProfileStore();
+					const name = recipeId ? getRecipeStore().doc(recipeId)?.name : store.activeId ? store.get(store.activeId)?.name : '';
+					this.#offerCupUndo(String(name ?? ''), { ended: e.content.ended, brewG: e.content.brew_g }, () => getBrewSelectionStore().pickRecipe(before));
+				}
+			})
 			.catch((e: unknown) => this.state.log(`Picked recipe not handed to the core: ${describeError(e)}`));
 	}
 
@@ -3644,12 +3675,17 @@ export class CremaApp {
 	 * set applies. With nothing cleared the core gives no line.
 	 */
 	#offerPickUndo(before: string | null, picked: CremaProfile | null, ended: CupChanges): void {
+		this.#offerCupUndo(picked?.name ?? '', { ended }, () => getProfileStore().setActive(before));
+	}
+
+	/** The core's line for what a pick of `name` cleared, with Undo: the cup, then `pickBack`. */
+	#offerCupUndo(name: string, cleared: { ended: CupChanges; brewG?: number }, pickBack: () => void): void {
 		const s = getSettingsStore().current;
 		const { line } = JSON.parse(
 			cupClearedLineJson(
 				JSON.stringify({
-					profileName: picked?.name ?? '',
-					ended,
+					profileName: name,
+					...cleared,
 					tempUnit: s.tempUnit,
 					weightUnit: s.weightUnit
 				})
@@ -3658,10 +3694,10 @@ export class CremaApp {
 		if (line === null) return;
 		toast.action(line, 'Undo', () => {
 			void (async () => {
-				// The profile before comes back only with its cup: past the
-				// window, or after a change since, Undo brings nothing back
-				// and the pick stays (#806 review).
-				if (await this.undoCupEnd()) getProfileStore().setActive(before);
+				// What was picked before comes back only with its cup: past
+				// the window, or after a change since, Undo brings nothing
+				// back and the pick stays (#806 review).
+				if (await this.undoCupEnd()) pickBack();
 			})();
 		});
 	}
@@ -3707,6 +3743,18 @@ export class CremaApp {
 		);
 		await this.refreshCup();
 		await this.refreshStopTargets();
+	}
+
+	/**
+	 * Type this cup's dose for recipe `recipeId`'s hand brew (#1215); `null`
+	 * goes back to the weighed one or the recipe's. The core's refusal (the
+	 * brew has begun, say) changed nothing and is returned as its message.
+	 */
+	async setBrewDose(recipeId: string, g: number | null, keepWater?: boolean): Promise<string | null> {
+		const out = await this.core.setBrewDose({ recipeId, g, keepWater }, performance.now(), Date.now());
+		this.applyCoreOutput(out);
+		await this.refreshCup();
+		return out.refused ?? null;
 	}
 
 	/** The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the number. */
