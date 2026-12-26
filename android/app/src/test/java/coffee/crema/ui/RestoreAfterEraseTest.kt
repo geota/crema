@@ -131,7 +131,7 @@ class RestoreAfterEraseStage1Test : RestoreAfterErase(stage2 = false) {
             vm.eraseAll()
             VmHarness.idleUntil("the erase", 20_000) { vm.ui.value.userMessages.any { it.startsWith("Erase all data couldn't delete") } }
             assertEquals(HistoryHealth.LOST, vm.ui.value.historyHealth, "the banner stays")
-            runBlocking { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.MERGE) }
+            VmHarness.onMain("the restore refused") { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.MERGE) }
             VmHarness.idle()
             assertTrue(vm.ui.value.userMessages.last().startsWith("Couldn't read your shot history just now"), "${vm.ui.value.userMessages}")
         }
@@ -162,7 +162,7 @@ class RestoreAfterEraseStage1Test : RestoreAfterErase(stage2 = false) {
         app.deleteDatabase(HistoryStore.NEXT_DB_NAME)
         val vm = launch()
         assertEquals(HistoryHealth.LOST, vm.ui.value.historyHealth)
-        runBlocking { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.MERGE) }
+        VmHarness.onMain("the restore refused") { vm.restoreBackupBytes(backup, MainViewModel.RestoreMode.MERGE) }
         VmHarness.idle()
         assertTrue(vm.ui.value.userMessages.last().startsWith("Couldn't read your shot history just now"), "${vm.ui.value.userMessages}")
         assertEquals(emptyList(), ids(vm))
