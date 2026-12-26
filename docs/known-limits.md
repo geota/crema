@@ -149,6 +149,8 @@ that issue and in #965, #1015 and #1017.
 - **Android, a wake sent just as the connection drops:** with no app open, the
   background service and its notification can stay up to ten minutes longer than
   needed. Nothing is sent to the DE1 in that time (#1352).
+- **Web, a command given as its device's connection drops, or while it
+  reconnects,** isn't sent once the device is back. Only the event log says so.
 - **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
   run late, once the tab wakes (#1393).
 
