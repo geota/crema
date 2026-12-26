@@ -50,6 +50,7 @@ function fakeDevice() {
 		disconnect: nothing,
 		setSink: (s: (n: Notification) => void) => (sink = s),
 		onDisconnected: nothing,
+		onLinkEnded: nothing,
 		onReconnectAttempt: nothing,
 		onReconnected: nothing,
 		setReconnectTimeline: nothing,

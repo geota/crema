@@ -139,7 +139,7 @@ interface ScaleSlot {
 	query(core: CremaCore): Promise<CoreOutput | null>;
 	/** Clear the slot: the dose slot's output (its follow going Stale), else null. */
 	disconnect(core: CremaCore): Promise<CoreOutput | null>;
-	/** The link dropped and is being recovered. */
+	/** A link ended. */
 	linkLost(core: CremaCore): Promise<void>;
 	/** The recovered link takes writes again; the dose slot waits for nothing. */
 	linkReady(core: CremaCore): Promise<void>;
@@ -461,9 +461,11 @@ export class ScaleManager {
 			return true;
 		};
 		device.onStateChanged((state) => {
-			if (!current() || state !== 'reconnecting' || failInitialLink()) return;
+			if (current() && state === 'reconnecting') failInitialLink();
+		});
+		device.onLinkEnded(() => {
 			// In line with the readings: after the lost link's, before the next's.
-			void this.#slot.linkLost(this.core).catch(() => undefined);
+			if (current()) void this.#slot.linkLost(this.core).catch(() => undefined);
 		});
 		// A terminal disconnect (user-initiated; auto-reconnect never gives up).
 		device.onDisconnected(() => {

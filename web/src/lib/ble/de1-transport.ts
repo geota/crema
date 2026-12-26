@@ -70,6 +70,13 @@ export interface De1Transport {
 	onDisconnected(listener: () => void): void;
 
 	/**
+	 * Register a callback for the end of each connection, once and as it
+	 * ends: an unexpected drop, one during the setup after a reconnect, or a
+	 * {@link disconnect}. Nothing of that connection arrives after it.
+	 */
+	onLinkEnded(listener: () => void): void;
+
+	/**
 	 * Register a callback for every {@link connectionState} transition —
 	 * lets a manager surface `reconnecting` without polling.
 	 */

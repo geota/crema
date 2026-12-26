@@ -47,6 +47,7 @@ async function de1Sink(core: ReturnType<typeof failingCore>, lines: string[]): P
 		disconnect: vi.fn(),
 		setSink: (s: Sink) => (sink = s),
 		onDisconnected: () => undefined,
+		onLinkEnded: () => undefined,
 		onReconnectAttempt: () => undefined,
 		onReconnected: () => undefined
 	} as unknown as De1Transport;
@@ -74,6 +75,7 @@ async function scaleSink(core: ReturnType<typeof failingCore>, lines: string[]):
 		setConnectRole: vi.fn(),
 		onDisconnected: () => undefined,
 		onStateChanged: () => undefined,
+		onLinkEnded: () => undefined,
 		onReconnectAttempt: () => undefined,
 		onReconnected: () => undefined,
 		onAdvertisement: () => undefined,

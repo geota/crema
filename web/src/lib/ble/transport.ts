@@ -144,12 +144,72 @@ export const GATT_TIMEOUTS = {
 	optionalMs: OPTIONAL_SUBSCRIBE_TIMEOUT_MS
 } as const;
 
+const DEVICE_DISCONNECTED = 'Device was disconnected';
+
 /** A GATT operation that never settled within its time limit. */
 export class GattTimeoutError extends Error {
 	override name = 'GattTimeoutError';
 }
 
-/** `p`, bounded by a timeout and, for connection setup, device disposal. */
+/** The link an operation was asked for on has ended, so it wasn't sent, or its
+ *  answer isn't the device's now. */
+export class LinkEndedError extends Error {
+	override name = 'LinkEndedError';
+	constructor() {
+		super('its connection ended');
+	}
+}
+
+/**
+ * One GATT connection, from the moment it is up until it drops; the next
+ * connect makes another. The object is the identity.
+ *
+ * Every operation belongs to the link that is up as it is asked for, and ends
+ * with it: one asked for with no link fails at once, one under way stops
+ * waiting as the link ends, and nothing in the queue goes out on a later link
+ * (owner, 2026-12-25). The core looks at the state it finds after a reconnect
+ * and decides afresh. The transport never knows what kind of command it
+ * carries.
+ */
+class Link {
+	/** Characteristics resolved on it, by UUID: they are stale on the next. */
+	readonly characteristics = new Map<string, BluetoothRemoteGATTCharacteristic>();
+	readonly #abort = new AbortController();
+	readonly #listening = new Set<BluetoothRemoteGATTCharacteristic>();
+
+	get ended(): boolean {
+		return this.#abort.signal.aborted;
+	}
+
+	/** Aborts as the link ends, with the error its operations reject with. */
+	get signal(): AbortSignal {
+		return this.#abort.signal;
+	}
+
+	end(why: Error): void {
+		this.#abort.abort(why);
+	}
+
+	/**
+	 * Listen to `characteristic` until the link ends, once however often it is
+	 * subscribed to, or every packet would arrive twice. The browser may hand
+	 * the next link the same object: that link listens to it anew.
+	 */
+	listen(characteristic: BluetoothRemoteGATTCharacteristic, handlers: Record<string, (event: Event) => void>): void {
+		if (this.#listening.has(characteristic)) return;
+		this.#listening.add(characteristic);
+		for (const [type, handler] of Object.entries(handlers)) {
+			// An event already on its way as the link ends goes nowhere either.
+			const whileUp = (event: Event): void => {
+				if (!this.ended) handler(event);
+			};
+			characteristic.addEventListener(type, whileUp);
+			this.signal.addEventListener('abort', () => characteristic.removeEventListener(type, whileUp), { once: true });
+		}
+	}
+}
+
+/** `p`, bounded by a timeout and by `signal`, whose reason it then rejects with. */
 function withGattTimeout<T>(p: Promise<T>, ms: number, what: string, signal?: AbortSignal): Promise<T> {
 	return new Promise<T>((resolve, reject) => {
 		const cleanup = (): void => {
@@ -158,7 +218,7 @@ function withGattTimeout<T>(p: Promise<T>, ms: number, what: string, signal?: Ab
 		};
 		const onAbort = (): void => {
 			cleanup();
-			reject(new Error('Device was disconnected'));
+			reject(signal?.reason);
 		};
 		const timer = setTimeout(
 			() => {
@@ -301,23 +361,6 @@ export class BleDevice implements De1Transport {
 	/** The single sink every notification on this device is dispatched to. */
 	private sink: NotificationSink | null = null;
 
-	/** Characteristics resolved via {@link getCharacteristic}, by UUID. */
-	private readonly characteristics = new Map<string, BluetoothRemoteGATTCharacteristic>();
-
-	/**
-	 * Characteristic objects the `characteristicvaluechanged` listener is
-	 * already attached to.
-	 *
-	 * `addEventListener` only de-duplicates an *identical* (object, type,
-	 * handler) triple — and after a reconnect the characteristic is re-resolved
-	 * to a fresh object, so the de-dup does not apply. Without this set the
-	 * reconnect loop's subscription replay would attach the listener a second
-	 * time to a characteristic that survived as the same object across the
-	 * replay, delivering every packet twice. Tracked by object identity so a
-	 * post-reconnect fresh object is correctly treated as not-yet-listening.
-	 */
-	private readonly listenerAttached = new WeakSet<BluetoothRemoteGATTCharacteristic>();
-
 	/**
 	 * Per-device serial GATT operation queue. Every GATT call — connect,
 	 * service / characteristic resolution, notification subscribe, write —
@@ -343,9 +386,8 @@ export class BleDevice implements De1Transport {
 	 * which is what arms the reconnect.
 	 */
 	private userDisconnected = false;
-	/** Counts the links this device has brought up: a GATT timeout drops
-	 * the link only if it is still the one its operation started on. */
-	private linkEpoch = 0;
+	/** The latest link this device brought up, ended or not. */
+	private link: Link | null = null;
 
 	/** `true` while the auto-reconnect backoff loop is running. */
 	private reconnecting = false;
@@ -388,11 +430,8 @@ export class BleDevice implements De1Transport {
 	private timelineExpectsPostConnect = false;
 
 	/**
-	 * The bound `characteristicvaluechanged` handler — one per device.
-	 *
-	 * Re-used across reconnects: the listener is attached per characteristic in
-	 * {@link startNotifications}, and after a reconnect the characteristics are
-	 * re-resolved (fresh objects) and the listener re-attached.
+	 * The `characteristicvaluechanged` handler — one per device. Each link
+	 * attaches it to the characteristics it subscribes to ({@link Link.listen}).
 	 */
 	private readonly onValueChanged = (event: Event): void => {
 		const target = event.target as BluetoothRemoteGATTCharacteristic;
@@ -423,6 +462,7 @@ export class BleDevice implements De1Transport {
 	 * runs without a user gesture.
 	 */
 	private readonly onGattDisconnected = (): void => {
+		this.endLink();
 		if (this.userDisconnected) {
 			this.connectionState = 'disconnected';
 			this.notifyDisconnected();
@@ -446,6 +486,8 @@ export class BleDevice implements De1Transport {
 	};
 
 	private readonly onDisconnectedListeners = new Set<() => void>();
+
+	private readonly onLinkEndedListeners = new Set<() => void>();
 
 	private readonly onStateChangedListeners = new Set<(state: ConnState) => void>();
 
@@ -537,6 +579,11 @@ export class BleDevice implements De1Transport {
 	 */
 	onDisconnected(listener: () => void): void {
 		this.onDisconnectedListeners.add(listener);
+	}
+
+	/** Register a callback for each link's end — see {@link De1Transport.onLinkEnded}. */
+	onLinkEnded(listener: () => void): void {
+		this.onLinkEndedListeners.add(listener);
 	}
 
 	/**
@@ -632,9 +679,7 @@ export class BleDevice implements De1Transport {
 		this.connectionState = 'connecting';
 		this.notifyStateChanged();
 		try {
-			await this.connectGattRaw();
-			this.assertLive();
-			this.linkEpoch++;
+			this.assertUp(await this.connectGattRaw());
 			this.connectionState = 'connected';
 			this.notifyStateChanged();
 		} catch (error) {
@@ -658,15 +703,11 @@ export class BleDevice implements De1Transport {
 	}
 
 	/** Read the primary services within the connect slot so discovery cannot overlap another connect. */
-	private async discoverServiceUuids(gatt: BluetoothRemoteGATTServer): Promise<readonly string[]> {
+	private async discoverServiceUuids(gatt: BluetoothRemoteGATTServer, link: Link): Promise<readonly string[]> {
 		try {
 			// Bounded like every other GATT operation: an answer that never
 			// comes would hold the connect slot (and the UI's "Connecting…").
-			const services = await this.bounded(
-				'service discovery',
-				() => gatt.getPrimaryServices(),
-				this.connectAbort.signal
-			);
+			const services = await this.runOn(link, 'service discovery', () => gatt.getPrimaryServices());
 			return services.map((s) => s.uuid.toLowerCase());
 		} catch (error) {
 			this.assertLive();
@@ -679,7 +720,7 @@ export class BleDevice implements De1Transport {
 	 * The raw queued `gatt.connect()` — used by both {@link connectGatt} and
 	 * the reconnect loop, so it does not touch {@link connectionState} itself.
 	 */
-	private connectGattRaw(services: readonly string[] = []): Promise<void> {
+	private connectGattRaw(services: readonly string[] = []): Promise<Link> {
 		return this.gattQueue.enqueue(async () => {
 			const gatt = this.device.gatt as FastConnectServer | undefined;
 			if (gatt === undefined) {
@@ -698,8 +739,9 @@ export class BleDevice implements De1Transport {
 				// replacement connect and interfere with its shared link (audit r10 L-1).
 				this.assertLive();
 				try {
-					await withConnectGate(this.connectRole, this.connectAbort.signal, () => this.connectAndDiscover(gatt, services));
-					return;
+					const link = await withConnectGate(this.connectRole, this.connectAbort.signal, () => this.connectAndDiscover(gatt, services));
+					this.assertUp(link);
+					return link;
 				} catch (error) {
 					this.assertLive();
 					// Quick retries are for flaky-but-fast failures. After a timeout
@@ -715,7 +757,7 @@ export class BleDevice implements De1Transport {
 		});
 	}
 
-	private async connectAndDiscover(gatt: FastConnectServer, services: readonly string[]): Promise<void> {
+	private async connectAndDiscover(gatt: FastConnectServer, services: readonly string[]): Promise<Link> {
 		// A disconnected device never connects again. Check after waiting for
 		// the slot and before checking the shared GATT server: a replacement
 		// device on the same DE1 may have connected it (audit r10 L-1).
@@ -747,12 +789,101 @@ export class BleDevice implements De1Transport {
 			this.assertLive();
 		}
 		this.consecutiveAdvertisementMisses = 0;
-		if (typeof fastConnect === 'function') return;
+		const link = this.linkUp();
+		if (typeof fastConnect === 'function') return link;
 		if (this.reconnecting && this.timelineLabel !== null) {
 			this.timeline.mark(this.timelineLabel, 'discover');
 			this.assertLive();
 		}
-		this.serviceUuids = await this.discoverServiceUuids(gatt);
+		this.serviceUuids = await this.discoverServiceUuids(gatt, link);
+		return link;
+	}
+
+	/** GATT is connected: its link, the one there is if only its setup is tried again. */
+	private linkUp(): Link {
+		if (this.link !== null && this.isUp(this.link)) return this.link;
+		this.endLink();
+		this.link = new Link();
+		return this.link;
+	}
+
+	/** The one way a link ends, whatever ended it. Its end is told once. */
+	private endLink(): void {
+		if (this.link === null || this.link.ended) return;
+		this.link.end(this.userDisconnected ? new Error(DEVICE_DISCONNECTED) : new LinkEndedError());
+		this.onLinkEndedListeners.forEach((listener) => listener());
+	}
+
+	private isUp(link: Link): boolean {
+		return this.link === link && !link.ended && this.device.gatt?.connected === true;
+	}
+
+	/** Refuse an operation whose link has ended, or whose device was dropped. */
+	private assertUp(link: Link): void {
+		this.assertLive();
+		if (!this.isUp(link)) throw new LinkEndedError();
+	}
+
+	/**
+	 * Run one GATT operation of `link`. It ends with the link, and a result
+	 * that comes as the link has ended is none: it says nothing of the device
+	 * now.
+	 *
+	 * Its time limit runs from its start, not from when it was queued. An
+	 * operation that never settles means the link is wedged: drop it, which
+	 * frees the queue and hands recovery to the reconnect loop like any other
+	 * drop (not if `optional`). Only its own link: the browser shares one GATT
+	 * server per device, so a late timeout could otherwise drop a replacement's
+	 * (#1055 review).
+	 */
+	private async runOn<T>(link: Link, what: string, operation: () => Promise<T>, optional = false): Promise<T> {
+		this.assertUp(link);
+		let result: T;
+		try {
+			result = await withGattTimeout(
+				operation(),
+				optional ? OPTIONAL_SUBSCRIBE_TIMEOUT_MS : GATT_OP_TIMEOUT_MS,
+				what,
+				link.signal
+			);
+		} catch (error) {
+			if (error instanceof GattTimeoutError && !optional && this.isUp(link)) {
+				this.endLink();
+				this.device.gatt?.disconnect();
+			}
+			throw error;
+		}
+		this.assertUp(link);
+		return result;
+	}
+
+	/**
+	 * Queue one GATT operation ({@link runOn}) on the link that is up now,
+	 * `front` ahead of every waiting one. Rejects at once with no link, and at
+	 * its turn if the link has ended by then. `done` and `failed` hear of the
+	 * outcome before the next queued operation runs.
+	 */
+	private onLink<T>(
+		what: string,
+		step: (link: Link) => Promise<T>,
+		{ front = false, optional, done, failed }: { front?: boolean; optional?: boolean; done?: (result: T) => void; failed?: () => void } = {}
+	): Promise<T> {
+		const link = this.link;
+		const operation = async (): Promise<T> => {
+			let result: T;
+			try {
+				this.assertLive();
+				if (link === null) throw new LinkEndedError();
+				result = await this.runOn(link, what, () => step(link), optional);
+			} catch (error) {
+				failed?.();
+				throw error;
+			}
+			done?.(result);
+			return result;
+		};
+		if (link === null || !this.isUp(link)) return operation();
+		return front ? this.gattQueue.enqueueFront(operation) : this.gattQueue.enqueue(operation);
 	}
 
 	/**
@@ -764,35 +895,7 @@ export class BleDevice implements De1Transport {
 		serviceUuid: string,
 		characteristicUuid: string
 	): Promise<BluetoothRemoteGATTCharacteristic> {
-		return this.gattQueue.enqueue(() =>
-			this.bounded('characteristic lookup', () => {
-				this.assertLive();
-				return this.resolveCharacteristic(serviceUuid, characteristicUuid);
-			})
-		);
-	}
-
-	/**
-	 * Run one GATT operation under {@link GATT_OP_TIMEOUT_MS}, timed from when
-	 * it starts (inside the queue), not when it was queued. An operation that
-	 * never settles means the link is wedged: drop it, which frees the queue
-	 * and hands recovery to the reconnect loop like any other drop.
-	 */
-	private async bounded<T>(what: string, operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-		const link = this.linkEpoch;
-		try {
-			return await withGattTimeout(operation(), GATT_OP_TIMEOUT_MS, what, signal);
-		} catch (error) {
-			// Only the link this operation ran on: the browser shares one GATT
-			// server per device, so after a Cancel and Reconnect (a new
-			// BleDevice) or a reconnect of this one, a late timeout would
-			// otherwise drop the replacement link (#1055 review).
-			if (error instanceof GattTimeoutError && !this.userDisconnected && this.linkEpoch === link) {
-				const gatt = this.device.gatt;
-				if (gatt?.connected) gatt.disconnect();
-			}
-			throw error;
-		}
+		return this.onLink('characteristic lookup', (link) => this.resolveCharacteristic(link, serviceUuid, characteristicUuid));
 	}
 
 	/**
@@ -801,6 +904,7 @@ export class BleDevice implements De1Transport {
 	 * call it from inside its own single queued step without self-deadlocking.
 	 */
 	private async resolveCharacteristic(
+		link: Link,
 		serviceUuid: string,
 		characteristicUuid: string
 	): Promise<BluetoothRemoteGATTCharacteristic> {
@@ -809,8 +913,10 @@ export class BleDevice implements De1Transport {
 			throw new Error('GATT not connected');
 		}
 		const service = await gatt.getPrimaryService(serviceUuid);
+		this.assertUp(link);
 		const characteristic = await service.getCharacteristic(characteristicUuid);
-		this.characteristics.set(characteristicUuid.toLowerCase(), characteristic);
+		this.assertUp(link);
+		link.characteristics.set(characteristicUuid.toLowerCase(), characteristic);
 		return characteristic;
 	}
 
@@ -824,12 +930,7 @@ export class BleDevice implements De1Transport {
 	 * runs as one queued GATT step.
 	 */
 	async startNotifications(serviceUuid: string, characteristicUuid: string): Promise<void> {
-		await this.gattQueue.enqueue(() =>
-			this.bounded('subscribe', () => {
-				this.assertLive();
-				return this.subscribeRaw(serviceUuid, characteristicUuid);
-			})
-		);
+		await this.onLink('subscribe', (link) => this.subscribeRaw(link, serviceUuid, characteristicUuid));
 		// Record only after a successful subscribe, so a failed attempt is not
 		// replayed on reconnect. Keyed by characteristic UUID — de-duplicated.
 		this.subscriptions.set(characteristicUuid.toLowerCase(), {
@@ -840,24 +941,23 @@ export class BleDevice implements De1Transport {
 
 	/**
 	 * Subscribe to a characteristic the link works without — see
-	 * {@link De1Transport.startOptionalNotifications}. Not {@link bounded}: a
-	 * timeout there drops the link. Not recorded, so never replayed.
+	 * {@link De1Transport.startOptionalNotifications}. A timeout doesn't cost
+	 * the link. Not recorded, so never replayed.
 	 */
 	startOptionalNotifications(
 		serviceUuid: string,
 		characteristicUuid: string,
 		guard: () => boolean
 	): Promise<boolean> {
-		return this.gattQueue.enqueue(async () => {
-			if (!guard()) return false;
-			this.assertLive();
-			await withGattTimeout(
-				this.subscribeRaw(serviceUuid, characteristicUuid),
-				OPTIONAL_SUBSCRIBE_TIMEOUT_MS,
-				'optional subscribe'
-			);
-			return true;
-		});
+		return this.onLink(
+			'optional subscribe',
+			async (link) => {
+				if (!guard()) return false;
+				await this.subscribeRaw(link, serviceUuid, characteristicUuid);
+				return true;
+			},
+			{ optional: true }
+		);
 	}
 
 	/**
@@ -865,18 +965,12 @@ export class BleDevice implements De1Transport {
 	 * notifications. The un-queued body of {@link startNotifications}, also
 	 * called by the reconnect loop's replay.
 	 */
-	private async subscribeRaw(serviceUuid: string, characteristicUuid: string): Promise<void> {
-		const characteristic = await this.resolveCharacteristic(serviceUuid, characteristicUuid);
-		// Attach the value-change listener at most once per characteristic
-		// object. A re-subscribe of an already-subscribed characteristic — the
-		// reconnect loop replaying the same object, or a manager subscribing the
-		// same characteristic twice — must not double up the listener, or every
-		// packet would be delivered twice.
-		if (!this.listenerAttached.has(characteristic)) {
-			characteristic.addEventListener('characteristicvaluechanged', this.onValueChanged);
-			characteristic.addEventListener('beacio:overflow', this.onOverflow);
-			this.listenerAttached.add(characteristic);
-		}
+	private async subscribeRaw(link: Link, serviceUuid: string, characteristicUuid: string): Promise<void> {
+		const characteristic = await this.resolveCharacteristic(link, serviceUuid, characteristicUuid);
+		link.listen(characteristic, {
+			characteristicvaluechanged: this.onValueChanged,
+			'beacio:overflow': this.onOverflow
+		});
 		await characteristic.startNotifications();
 	}
 
@@ -894,8 +988,8 @@ export class BleDevice implements De1Transport {
 		data: Uint8Array,
 		withResponse = true
 	): Promise<void> {
-		return this.gattQueue.enqueue(async () => {
-			await this.writeNow(serviceUuid, characteristicUuid, data, withResponse);
+		return this.onLink('write', async (link) => {
+			await this.writeNow(link, serviceUuid, characteristicUuid, data, withResponse);
 		});
 	}
 
@@ -914,17 +1008,12 @@ export class BleDevice implements De1Transport {
 		settled?: (written: boolean) => void,
 		withResponse = true
 	): Promise<boolean> {
-		return this.gattQueue.enqueue(async () => {
-			let written: boolean;
-			try {
-				written = await this.writeNow(serviceUuid, characteristicUuid, data, withResponse, guard);
-			} catch (error) {
-				settled?.(false);
-				throw error;
-			}
+		return this.onLink('write', (link) => this.writeNow(link, serviceUuid, characteristicUuid, data, withResponse, guard), {
 			// A refusal is the guard's own answer: its caller knows.
-			if (written) settled?.(true);
-			return written;
+			done: (written) => {
+				if (written) settled?.(true);
+			},
+			failed: () => settled?.(false)
 		});
 	}
 
@@ -940,49 +1029,48 @@ export class BleDevice implements De1Transport {
 		guard: () => boolean,
 		acknowledged?: (atMs: number) => void
 	): Promise<boolean> {
-		return this.gattQueue.enqueueFront(() =>
-			this.writeNow(serviceUuid, characteristicUuid, data, true, guard, acknowledged)
-		);
+		return this.onLink('write', (link) => this.writeNow(link, serviceUuid, characteristicUuid, data, true, guard), {
+			front: true,
+			// Not in the write itself: one that finishes after its link ended is no word of the next.
+			done: (written) => {
+				if (written) acknowledged?.(performance.now());
+			}
+		});
 	}
 
 	/**
 	 * The un-queued body of {@link write}, {@link writeIf} and
 	 * {@link writeUrgent}: resolve the characteristic (cached after the
-	 * first lookup) and write, bounded like every GATT step. Callers run it
+	 * first lookup) and write. Callers run it
 	 * inside one queued step (V3 #10: the copies could drift).
 	 *
 	 * `guard`, when given, is the last thing before the write: after every
 	 * await, with nothing between its answer and `writeValue`. Resolves
 	 * `false` when it refuses (nothing sent), `true` once written.
 	 */
-	private writeNow(
+	private async writeNow(
+		link: Link,
 		serviceUuid: string,
 		characteristicUuid: string,
 		data: Uint8Array,
 		withResponse: boolean,
-		guard?: () => boolean,
-		acknowledged?: (atMs: number) => void
+		guard?: () => boolean
 	): Promise<boolean> {
-		return this.bounded('write', async () => {
-			this.assertLive();
-			let characteristic = this.characteristics.get(characteristicUuid.toLowerCase());
-			if (characteristic === undefined) {
-				characteristic = await this.resolveCharacteristic(serviceUuid, characteristicUuid);
-			}
-			if (guard !== undefined && !guard()) return false;
-			// `writeValueWithResponse` is the equivalent of the Android
-			// transport's acknowledged write; copy into a fresh buffer for a
-			// clean ArrayBuffer. `withResponse = false` for characteristics
-			// that only accept unacknowledged writes (gen-1/IPS Acaia).
-			const buffer = data.slice().buffer;
-			if (withResponse) {
-				await characteristic.writeValueWithResponse(buffer);
-				acknowledged?.(performance.now());
-			} else {
-				await characteristic.writeValueWithoutResponse(buffer);
-			}
-			return true;
-		});
+		const characteristic =
+			link.characteristics.get(characteristicUuid.toLowerCase()) ??
+			(await this.resolveCharacteristic(link, serviceUuid, characteristicUuid));
+		if (guard !== undefined && !guard()) return false;
+		// `writeValueWithResponse` is the equivalent of the Android
+		// transport's acknowledged write; copy into a fresh buffer for a
+		// clean ArrayBuffer. `withResponse = false` for characteristics
+		// that only accept unacknowledged writes (gen-1/IPS Acaia).
+		const buffer = data.slice().buffer;
+		if (withResponse) {
+			await characteristic.writeValueWithResponse(buffer);
+		} else {
+			await characteristic.writeValueWithoutResponse(buffer);
+		}
+		return true;
 	}
 
 	/**
@@ -994,18 +1082,13 @@ export class BleDevice implements De1Transport {
 	 * with a notification subscribe, a write, or a reconnect.
 	 */
 	readCharacteristic(serviceUuid: string, characteristicUuid: string): Promise<Uint8Array> {
-		return this.gattQueue.enqueue(() => this.bounded('read', async () => {
-			this.assertLive();
-			let characteristic = this.characteristics.get(characteristicUuid.toLowerCase());
-			if (characteristic === undefined) {
-				characteristic = await this.resolveCharacteristic(
-					serviceUuid,
-					characteristicUuid
-				);
-			}
+		return this.onLink('read', async (link) => {
+			const characteristic =
+				link.characteristics.get(characteristicUuid.toLowerCase()) ??
+				(await this.resolveCharacteristic(link, serviceUuid, characteristicUuid));
 			const view = await characteristic.readValue();
 			return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-		}));
+		});
 	}
 
 	/**
@@ -1013,11 +1096,10 @@ export class BleDevice implements De1Transport {
 	 * operation (connect, subscribe, read, write, characteristic lookup)
 	 * refuses and service discovery reports nothing, so a stale connect
 	 * program that outlives its device can't touch the DE1 / scale or feed
-	 * the core (audit r10–r12). The reconnect loop's private replay is not
-	 * gated, so it can still close its own ghost link.
+	 * the core (audit r10–r12).
 	 */
 	private assertLive(): void {
-		if (this.userDisconnected) throw new Error('Device was disconnected');
+		if (this.userDisconnected) throw new Error(DEVICE_DISCONNECTED);
 	}
 
 	/**
@@ -1030,13 +1112,14 @@ export class BleDevice implements De1Transport {
 	 */
 	recycle(): void {
 		if (this.userDisconnected || this.reconnecting) return;
+		this.endLink();
 		this.device.gatt?.disconnect();
 	}
 
 	/**
 	 * Hold the auto-reconnect loop while the owner checks a fresh link: its
 	 * connect program (first connect) or the re-seed after a reconnect. A
-	 * drop during the hold — including one {@link bounded} forces on a hung
+	 * drop during the hold — including one {@link runOn} forces on a hung
 	 * read — is noted, not acted on, so no loop races the owner's program.
 	 * Call it synchronously from the `onReconnected` listener so nothing can
 	 * slip in between the recovery and the hold. Always end it with
@@ -1076,6 +1159,7 @@ export class BleDevice implements De1Transport {
 		}
 		// Still held while dropping: a synchronous `gattserverdisconnected`
 		// is only noted, so the loop below is the only one.
+		this.endLink();
 		if (gatt?.connected) gatt.disconnect();
 		this.held = false;
 		if (!this.reconnecting) {
@@ -1094,6 +1178,7 @@ export class BleDevice implements De1Transport {
 	 */
 	disconnect(): void {
 		this.userDisconnected = true;
+		this.endLink();
 		if (this.reconnecting && this.timelineLabel !== null) {
 			this.timeline.end(this.timelineLabel, 'cancelled');
 		}
@@ -1107,7 +1192,7 @@ export class BleDevice implements De1Transport {
 		if (gatt !== undefined) {
 			gatt.disconnect();
 		}
-		this.connectAbort.abort();
+		this.connectAbort.abort(new Error(DEVICE_DISCONNECTED));
 		// A device is single-use after a disconnect: drop its sink (and refuse
 		// a new one, see setSink) so a link that connected anyway (a browser
 		// that doesn't cancel a pending connect, or characteristics shared
@@ -1125,9 +1210,8 @@ export class BleDevice implements De1Transport {
 	 *
 	 * Runs after an *unexpected* drop. Each attempt waits an exponentially
 	 * growing delay (≈500 ms, doubling, capped at 30 s), then reconnects GATT,
-	 * clears the stale characteristic cache, re-resolves and replays every
-	 * recorded subscription, and re-stamps the link `connected`. The sink is
-	 * untouched — it is replayed implicitly because the re-attached listeners
+	 * re-resolves and replays every recorded subscription, and re-stamps the
+	 * link `connected`. The sink is untouched — it is replayed implicitly because the re-attached listeners
 	 * dispatch to the same `sink` field.
 	 *
 	 * After {@link RECONNECT_MAX_ATTEMPTS} failed fast attempts the loop drops
@@ -1148,9 +1232,8 @@ export class BleDevice implements De1Transport {
 		if (label !== null) this.timeline.begin(label, 'drop');
 		// Clamped so days of slow retries can't grow the counter without bound.
 		let attempt = Math.min(startAttempt ?? 0, RECONNECT_MAX_ATTEMPTS + 1);
-		// Whether this outage has been announced (attempt 1 tells the core
-		// the link was lost) — a kick before the first backoff ends must not
-		// skip that.
+		// Whether this outage has been announced: a kick before the first
+		// backoff ends must not skip that.
 		let announced = attempt > 0;
 		let needsAdvertisement = startAttempt !== null;
 		while (true) {
@@ -1244,7 +1327,6 @@ export class BleDevice implements De1Transport {
 				this.reconnecting = false;
 				this.resetRequested = false;
 				this.lastRecoveredAttempt = attempt;
-				this.linkEpoch++;
 				this.connectionState = 'connected';
 				if (label !== null) this.timeline.ready(label, this.timelineExpectsPostConnect);
 				this.notifyStateChanged();
@@ -1289,32 +1371,23 @@ export class BleDevice implements De1Transport {
 
 	/**
 	 * One reconnect attempt: reconnect GATT, then re-resolve and replay every
-	 * recorded subscription. The characteristic cache is dropped first because
-	 * its `BluetoothRemoteGATTCharacteristic` objects are stale after a drop.
-	 *
-	 * All GATT work goes through the queue, so a reconnect cannot collide with
-	 * a write that a manager issued before noticing the drop.
+	 * recorded subscription: a fresh setup of the new link, in the queue like
+	 * all GATT work.
 	 */
 	private async reconnectAndReplay(): Promise<void> {
 		const label = this.timelineLabel;
 		if (label !== null) this.timeline.mark(label, 'gatt');
 		const services = new Set([...this.subscriptions.values()].map((s) => s.serviceUuid));
-		await this.connectGattRaw([...services]);
-		this.assertLive();
-		// The cached characteristics belong to the dead GATT session.
-		this.characteristics.clear();
+		const link = await this.connectGattRaw([...services]);
 		// Web Bluetooth discovers services lazily. Even after primary service
 		// discovery, resolving each characteristic and subscribing share one span.
 		if (label !== null) this.timeline.mark(label, 'subscribe');
 		// Replay subscriptions in their recorded order; each is one queued step
 		// so they never overlap.
 		for (const sub of this.subscriptions.values()) {
-			await this.gattQueue.enqueue(() =>
-				this.bounded('resubscribe', () =>
-					this.subscribeRaw(sub.serviceUuid, sub.characteristicUuid)
-				)
-			);
+			await this.onLink('resubscribe', (l) => this.subscribeRaw(l, sub.serviceUuid, sub.characteristicUuid));
 		}
+		this.assertUp(link);
 	}
 
 	private notifyDisconnected(): void {
