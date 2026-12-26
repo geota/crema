@@ -1,9 +1,8 @@
 <script lang="ts">
 	/**
 	 * `RecipeRunner` — Brew's Manual page on the recipe runner (recipes-unified
-	 * §3.2, R10): the core's `RecipeRunView` in the dashboard's frame, for the
-	 * stage-2 boot. It takes `ManualBrew`'s place; the old facade boot keeps
-	 * `ManualBrew`.
+	 * §3.2, R10): the core's `RecipeRunView` in the dashboard's frame, and in
+	 * a page that started without recipes, the recipe and its steps to read.
 	 *
 	 * - Left column: the run clock, then the steps (glyph, label, the core's
 	 *   key numbers, status), the current one highlighted.
@@ -311,7 +310,7 @@
 			<section class="rr-sheet" data-testid="recipe-run-ready">
 				{#if readyMethod}<div class="t-eyebrow rr-accent">{readyMethod}</div>{/if}
 				<h2 class="rr-title">{readyName}</h2>
-				{#if readyOnDose}
+				{#if readyOnDose && run.enabled}
 					<p class="rr-note">Tap Start when you pour</p>
 					<div class="rr-scale" data-testid="recipe-ready-dose">
 						<span class="rr-dot" class:is-on={dose?.connected} aria-hidden="true"></span>

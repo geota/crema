@@ -18,18 +18,13 @@ import kotlin.test.assertEquals
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FwMapSubscriptionTest {
-    private object Handle : BleTransport.DeviceHandle {
-        override val address = "AA:BB"
-        override val name: String? = null
-    }
-
     @Test
     fun aResubscribeReArmsTheCccdInsteadOfStackingCollectors() = runTest {
         val wire = mutableListOf<String>()
         val frames = MutableSharedFlow<ByteArray>()
         var collectors = 0
         val sub = FwMapSubscription(
-            device = Handle,
+            link = BleLink.Always,
             scope = backgroundScope,
             observe = {
                 callbackFlow {

@@ -159,7 +159,6 @@ import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pe
 import { historyBags } from './history-bags.js';
 import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
-import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 import {
 	markerSaysDone,
 	migrationDue,
@@ -566,6 +565,8 @@ export class HistoryStore {
 	private fromLost = false;
 	/** Told that the store can't be used now. */
 	onClosed: (() => void) | null = null;
+	/** The person's choice for a lost history was made: how the store stands on the new file. */
+	onRecovered: ((health: HistoryHealth) => void) | null = null;
 	/** Settles once the rows have loaded, on either backend. */
 	readonly ready: Promise<void>;
 
@@ -579,7 +580,18 @@ export class HistoryStore {
 	/** Ids whose heavy parts are to write with the row. */
 	private dirtyDetails = new Set<string>();
 	/** Writes and deletes, in order. */
-	private writeChain: Promise<void> = Promise.resolve();
+	private get writeChain(): Promise<void> {
+		return this.lastWrite;
+	}
+	private set writeChain(next: Promise<void>) {
+		this.lastWrite = next;
+		this.writesOut++;
+		const landed = () => { this.writesOut--; };
+		next.then(landed, landed);
+	}
+	private lastWrite: Promise<void> = Promise.resolve();
+	/** How many of them are still to land. */
+	private writesOut = 0;
 	private flushQueued = false;
 	/** The store's write counter, as this tab last saw it. */
 	private lastSeq = 0;
@@ -938,6 +950,11 @@ export class HistoryStore {
 		// Made before the rows loaded: the row is in the journal, the curve maybe
 		// only in memory yet (S1). Blocked, those not kept whole are in `unsavedIds`.
 		return this.mode === 'booting' && this.notKept([...this.bootJournal]).length > 0;
+	}
+
+	/** Whether a reload now would cut off a write: one that isn't kept yet, a removal, or one on its way. */
+	get writing(): boolean {
+		return this.hasUnsaved || this.removing.size > 0 || this.writingDetails.size > 0 || this.writesOut > 0;
 	}
 
 	/** The marker can't be read: "lost" may mean a device that never moved. */
@@ -2015,7 +2032,9 @@ export class HistoryStore {
 		this.healthState = 'loading';
 		this.oldCopyInfo = null;
 		this.fromLost = true;
-		return this.load(db);
+		const open = await this.load(db);
+		this.onRecovered?.(this.healthState);
+		return open;
 	}
 
 	private recovering = false;
@@ -4931,7 +4950,7 @@ export function getHistoryStore(): HistoryStore {
 	if (!store) {
 		clearLight();
 		// The app's store waits for this tab's stage (#310 W5); tests set their own.
-		store = new HistoryStore(stagedBootActive() ? { stage2: historyStage, opener: RECIPE_BOOT_ENABLED } : {});
+		store = new HistoryStore(stagedBootActive() ? { stage2: historyStage, opener: true } : {});
 	}
 	return store;
 }

@@ -5,14 +5,15 @@
 //! ticks, each with the time on both clocks ([`RunNow`]); the run answers
 //! with [`RunEvent`]s and a [`RecipeRunView`] the shells draw as it is.
 //!
-//! **The hand-step engine is `BrewSessionMonitor`'s logic, moved, not
-//! rewritten**: the session clock, start on first pour, pause and resume, the
+//! **The hand-step engine is the first guided brew's, moved, not rewritten**:
+//! the session clock, start on first pour, pause and resume, the
 //! approach and boundary cues with the sensor-lag lead, expected durations,
 //! the 4 Hz weight recording and the stage marks. A differential test runs
 //! both on migrated recipes and asserts the same events, cues, marks and
-//! series. What is new for hand steps: this cup's targets ([`resolve_steps`]:
-//! ratio scaling, the scale a target is weighed on) and Add targets measured
-//! from the weight when the step began.
+//! series (`tests/recipe_run_oracle.rs`, which holds the old engine). What is
+//! new for hand steps: this cup's targets ([`resolve_steps`]: ratio scaling,
+//! the scale a target is weighed on) and Add targets measured from the weight
+//! when the step began.
 //!
 //! **Machine steps** (Shot, Steam, Water) end with their machine flow,
 //! whoever started it (§3.9): [`RecipeRun::flow_started`] claims the step a
@@ -42,6 +43,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use de1_protocol::MachineState;
 use serde::{Deserialize, Serialize};
@@ -50,9 +52,6 @@ use typeshare::typeshare;
 
 use crate::brew::{BrewSample, BrewSeries, StageMark};
 use crate::brew_dose::{BrewDose, brew_dose_view, recipe_brew_step};
-use crate::brew_session::{
-    APPROACH_LEAD, BREW_SAMPLE_MIN_INTERVAL, BrewCue, MAX_BREW_SAMPLES, START_ON_POUR_THRESHOLD_G,
-};
 use crate::container::{DeviceRole, TargetMode};
 use crate::crema_profile::CremaProfile;
 use crate::cup_lines::weight;
@@ -78,6 +77,34 @@ use crate::run_record::{
 };
 use crate::start_policy::group_head_button;
 use crate::steam_input::{SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
+
+/// Hard cap on recorded samples — ~18 minutes at the 4 Hz recording
+/// rate, far beyond any guided brew; recording stops at the cap, the
+/// session itself keeps running.
+pub const MAX_BREW_SAMPLES: usize = 4_500;
+
+/// Minimum spacing between recorded samples (~4 Hz from a ~10 Hz scale
+/// stream).
+pub const BREW_SAMPLE_MIN_INTERVAL: Duration = Duration::from_millis(200);
+
+/// Net weight that counts as "the pour started" while armed.
+pub const START_ON_POUR_THRESHOLD_G: f32 = 2.0;
+
+/// How far ahead of a *timed* boundary the get-ready cue fires.
+pub const APPROACH_LEAD: Duration = Duration::from_secs(3);
+
+/// A cue the shell renders as sound/haptic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BrewCue {
+    /// A boundary is coming: ~3 s before a countdown ends, or a pour is
+    /// within sensor-lag + reaction of its weight target. Once per step.
+    Approach,
+    /// The boundary itself: stop pouring / countdown hit zero on a step
+    /// that holds for a tap. Steps that auto-advance signal the boundary
+    /// via [`RunEvent::StepChanged`] instead. Once per step.
+    Boundary,
+}
 
 /// 20 minutes with no progress ends an in-progress run as Partial (§3.10).
 pub const RUN_TIMEOUT_MS: u64 = 20 * 60 * 1000;
@@ -107,7 +134,7 @@ const SNAPSHOT_V: u32 = 1;
 const APPROACH_MIN_STEP_MS: u64 = 5_000;
 
 /// The human stop-reaction allowance added to the scale's sensor lag when
-/// leading a weight target (as `BrewSessionMonitor`).
+/// leading a weight target.
 const REACTION_ALLOWANCE_S: f32 = 0.8;
 
 /// The reason tags a closed run carries ([`RunRecord::end_reason`]).
@@ -971,8 +998,8 @@ pub struct RecipeRun {
     last_sample_at: Option<u64>,
     weights: Vec<(DeviceRole, f32)>,
     /// The last weight for the record, from the scale the run weighs on
-    /// ([`recipe_weighs_on`]): as `BrewSessionMonitor` keeps it, every reading
-    /// but those waiting for the first pour.
+    /// ([`recipe_weighs_on`]): every reading but those waiting for the first
+    /// pour.
     final_weight: Option<f32>,
     pour_hits: u8,
     /// After a re-arm with the last cup still on the scale: first-pour
@@ -2229,14 +2256,6 @@ impl RecipeRun {
     pub fn tick(&mut self, now: RunNow) -> Vec<RunEvent> {
         let now = self.local(now);
         self.tick_at(now, end_reason::TIMED_OUT)
-    }
-
-    /// The old guided-brew facade had no inactivity deadline. Until the
-    /// shells consume unified close reasons and run history, drive exactly
-    /// its countdowns without silently logging a timed-out legacy session.
-    pub fn tick_legacy_brew(&mut self, now: RunNow) -> Vec<RunEvent> {
-        let now = self.local(now);
-        self.timer_tick(now)
     }
 
     /// Nothing has moved this run for [`RUN_TIMEOUT_MS`]: its next tick

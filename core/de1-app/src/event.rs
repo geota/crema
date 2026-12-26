@@ -3,8 +3,8 @@
 
 use de1_domain::idle_sleep::IdleSleepBlock;
 use de1_domain::{
-    BrewCue, BrewSessionSummary, MaintenanceFailure, MaintenancePhase, ShotDisposition, ShotPhase,
-    SteamClogReason, StopReason, WaterSessionKind,
+    MaintenanceFailure, MaintenancePhase, ShotDisposition, ShotPhase, SteamClogReason, StopReason,
+    WaterSessionKind,
 };
 use de1_protocol::{CalCommand, CalTarget, MachineState, MmrRegister, SubState};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,25 @@ pub enum Source {
     /// Its battery characteristic, read or notified
     /// (`de1_thermometer::ThermometerUuids::battery`, MEATER).
     ThermometerBattery,
+}
+
+impl Source {
+    /// Whether the DE1 sent it. An ack isn't: a shell makes it from its own
+    /// write's result.
+    pub(crate) fn is_from_de1(self) -> bool {
+        matches!(
+            self,
+            Self::De1State
+                | Self::De1ShotSample
+                | Self::De1WaterLevels
+                | Self::De1Version
+                | Self::De1MmrRead
+                | Self::De1Calibration
+                | Self::De1ShotSettings
+                | Self::De1ProfileHeader
+                | Self::De1BengleSample
+        )
+    }
 }
 
 /// Something the core observed that the UI may want to react to.
@@ -510,40 +529,6 @@ pub enum Event {
         kind: WaterSessionKind,
         /// Total session duration, milliseconds.
         duration: u32,
-    },
-    /// A guided brew session's clock started — the Start tap, or the
-    /// first sustained pour when armed for start-on-pour (issue #10).
-    /// Purely scale/timer-driven: no DE1 involvement anywhere in the
-    /// brew-session events.
-    BrewSessionStarted {
-        /// The recipe's brew method (`"pourover"`, …).
-        method: String,
-        /// The recipe's display name.
-        recipe_name: String,
-    },
-    /// A guided brew session advanced to a new recipe step. Fires for
-    /// step 0 at start; shells chime/haptic here for auto-advanced
-    /// boundaries.
-    BrewStepChanged {
-        /// Zero-based index into the recipe's steps.
-        step_index: u32,
-        /// Session time at the boundary, milliseconds.
-        at_ms: u32,
-    },
-    /// A guided brew cue is due — the shell renders it as sound/haptic
-    /// (Settings-gated). Never accompanied by any machine write.
-    BrewCueDue {
-        /// Which cue.
-        cue: BrewCue,
-        /// The step the cue belongs to.
-        step_index: u32,
-    },
-    /// A guided brew session ended — the last step finished, or the
-    /// user tapped Finish. The summary carries everything the shell
-    /// needs to pre-fill the log form and persist the row.
-    BrewSessionCompleted {
-        /// The measured session summary, weight series included.
-        summary: BrewSessionSummary,
     },
     /// A steam session began (the DE1 entered the `Steam` state).
     SteamSessionStarted,

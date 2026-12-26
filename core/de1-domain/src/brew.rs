@@ -17,11 +17,10 @@
 //! - the curated method presets and their seeds ([`brew_method_presets`]),
 //! - the Log-brew form's seeding rule ([`brew_log_seeds`]),
 //! - the guided-brew data types ([`BrewSeries`], [`BrewRecipe`],
-//!   [`BrewStep`]), the live/saved stage-mark rule ([`stage_mark_for`]) and the
-//!   planned-vs-poured staircase ([`planned_staircase`]).
+//!   [`BrewStep`]) and the planned-vs-poured staircase ([`planned_staircase`]).
 //!
-//! The live session state machine lives in
-//! [`brew_session`](crate::brew_session); this module stays data-only.
+//! A brew runs in [`recipe_run`](crate::recipe_run); this module stays
+//! data-only.
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
@@ -984,45 +983,6 @@ pub fn blank_recipe_json(method: &str, id: &str, now_ms: i64) -> String {
 
 // ── Stage marks + the planned-vs-poured staircase ────────────────────
 
-/// The stage mark for step `step_index` of `recipe` beginning at `at_ms`,
-/// snapshotting the step's cumulative planned water target. A step-less
-/// recipe runs as one implicit pour to its water target (see
-/// [`BrewSessionMonitor::new`](crate::BrewSessionMonitor::new)), so its
-/// step 0 carries `water_g`. The one rule for the session engine's saved
-/// marks and the shells' live marks, so the live staircase matches the
-/// saved one.
-#[must_use]
-pub fn stage_mark_for(recipe: &BrewRecipe, step_index: u64, at_ms: u64) -> StageMark {
-    let target = if recipe.steps.is_empty() {
-        (step_index == 0 && recipe.water_g.is_finite() && recipe.water_g > 0.0)
-            .then_some(recipe.water_g)
-    } else {
-        usize::try_from(step_index)
-            .ok()
-            .and_then(|i| recipe.steps.get(i))
-            .and_then(|s| s.target_water_g)
-    };
-    StageMark {
-        elapsed_ms: at_ms,
-        step_index,
-        target_water_g: target,
-    }
-}
-
-/// JSON-bridged [`stage_mark_for`]. Input: a [`BrewRecipe`] JSON; output:
-/// a [`StageMark`] JSON.
-///
-/// # Errors
-/// The JSON parse error string on a malformed `recipe_json`.
-pub fn stage_mark_for_json(
-    recipe_json: &str,
-    step_index: u64,
-    at_ms: u64,
-) -> Result<String, String> {
-    let recipe: BrewRecipe = serde_json::from_str(recipe_json).map_err(|e| e.to_string())?;
-    serde_json::to_string(&stage_mark_for(&recipe, step_index, at_ms)).map_err(|e| e.to_string())
-}
-
 /// One horizontal run of the planned-water staircase: level `target_g`
 /// from `t0_ms` to `t1_ms` (session ms).
 #[typeshare]
@@ -1908,40 +1868,6 @@ mod tests {
             credit: None,
             source_url: None,
         }
-    }
-
-    #[test]
-    fn stage_marks_snapshot_the_recipe_targets() {
-        let r = v60_recipe();
-        assert_eq!(stage_mark_for(&r, 0, 0), mark(0, 0, Some(45.0)));
-        assert_eq!(stage_mark_for(&r, 1, 45_000), mark(45_000, 1, None));
-        // Past the end of the plan: a mark, no target.
-        assert_eq!(stage_mark_for(&r, 7, 99_000), mark(99_000, 7, None));
-        // A step-less recipe runs as one implicit pour to its water.
-        let stepless = BrewRecipe {
-            steps: vec![],
-            ..r.clone()
-        };
-        assert_eq!(stage_mark_for(&stepless, 0, 0), mark(0, 0, Some(250.0)));
-        assert_eq!(stage_mark_for(&stepless, 1, 5), mark(5, 1, None));
-        let dry = BrewRecipe {
-            water_g: 0.0,
-            ..stepless
-        };
-        assert_eq!(stage_mark_for(&dry, 0, 0), mark(0, 0, None));
-    }
-
-    #[test]
-    fn stage_mark_json_facade_round_trips() {
-        let json = serde_json::to_string(&v60_recipe()).unwrap();
-        let out = stage_mark_for_json(&json, 0, 1_500).unwrap();
-        assert_eq!(
-            out,
-            r#"{"elapsedMs":1500,"stepIndex":0,"targetWaterG":45.0}"#
-        );
-        let timed = stage_mark_for_json(&json, 1, 45_000).unwrap();
-        assert_eq!(timed, r#"{"elapsedMs":45000,"stepIndex":1}"#);
-        assert!(stage_mark_for_json("[]", 0, 0).is_err());
     }
 
     #[test]

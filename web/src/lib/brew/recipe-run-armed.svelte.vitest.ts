@@ -46,7 +46,7 @@ test("an armed run's Start now begins the first step that runs here", async () =
 	const { createBootedApp } = await import('#lib/state/app-boot.svelte.js');
 	const apps = await import('#lib/state/app.svelte.js');
 	const app = await drive(
-		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+		createBootedApp(null, { history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
 	);
 	explicitTicks(app);
 	const toasts = (await import('#lib/components/shared/toast.svelte.js')).getToasts;

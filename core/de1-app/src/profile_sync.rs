@@ -663,6 +663,7 @@ impl CremaCore {
         self.tell_water_follow(out);
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
+        self.link.heard = false;
         self.link.state_seen = false;
         self.link.headless_written = false;
         self.packet_sync_new_generation();

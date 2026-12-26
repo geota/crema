@@ -5,7 +5,6 @@
  * file: the local recipe session is one per module load.
  */
 import { vi } from 'vitest';
-vi.hoisted(() => vi.stubEnv('VITE_RECIPE_BOOT', '1'));
 const { bootHistoryDb } = vi.hoisted(() => ({ bootHistoryDb: vi.fn() }));
 vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	...(await importOriginal<typeof import('#lib/history-db/start.js')>()),
@@ -51,7 +50,7 @@ test('a tap waiting behind device input and ticks is taken, and only on the step
 	const { createBootedApp } = await import('#lib/state/app-boot.svelte.js');
 	const apps = await import('#lib/state/app.svelte.js');
 	const app = await drive(
-		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+		createBootedApp(null, { history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
 	);
 	explicitTicks(app);
 	const core = (app as unknown as { core: CremaCore }).core;

@@ -1,4 +1,4 @@
-/** The boot selector (R10): the recipe app on the stage-2 history, else the old facade. */
+/** The boot selector (R10): the recipe app on the stage-2 history, else the app without recipes. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CremaApp } from './app.svelte.js';
 import { RecipesNotOpen } from './boot-admission.js';
@@ -8,11 +8,9 @@ const RECIPES = { name: 'recipes' } as unknown as CremaApp;
 const FACADE = { name: 'facade' } as unknown as CremaApp;
 
 function deps(
-	history: HistoryBootChoice | null,
-	enabled = true
+	history: HistoryBootChoice | null
 ): BootDeps & { recipes: ReturnType<typeof vi.fn>; facade: ReturnType<typeof vi.fn> } {
 	return {
-		enabled,
 		history: async () => history,
 		recipes: vi.fn(async () => RECIPES),
 		facade: vi.fn(async () => FACADE)
@@ -35,36 +33,21 @@ describe('the boot selector', () => {
 		['stage 1 (the flip has not run, or failed)', { client: {}, choice: { stage: 1 } }],
 		['stage 2, unavailable this boot', { client: null, choice: { stage: 2, unavailable: 'scan:timeout' } }],
 		['stage 2 with no client', { client: null, choice: { stage: 2 } }]
-	] as const)('boots the old facade otherwise: %s', async (_, history) => {
+	] as const)('boots without recipes otherwise: %s', async (_, history) => {
 		const d = deps(history);
 		expect(await createBootedApp(null, d)).toBe(FACADE);
 		expect(d.recipes).not.toHaveBeenCalled();
 		expect(appBoot.kind).toBe('facade');
-		expect(appBoot.held).toBe(false);
-	});
-
-	it('with the switch off, never boots the recipe app, even on stage 2', async () => {
-		const d = deps(stage2, false);
-		expect(await createBootedApp(null, d)).toBe(FACADE);
-		expect(d.recipes).not.toHaveBeenCalled();
-		expect(appBoot).toEqual({ kind: 'facade', held: true });
-		expect(chooseAppBoot(stage2, false)).toBe('facade');
 	});
 
 	it.each([
-		['stage 2, out of reach this time', { client: null, choice: { stage: 2, unavailable: 'scan:timeout' } }, true, true],
-		['stage 1', { client: {}, choice: { stage: 1 } }, true, false],
-		['no history store', null, true, false],
-		['the switch off', stage2, false, false]
-	] as const)('a facade\'s shots take in history.db only where it holds the bags (X70): %s', async (_, history, enabled, takes) => {
-		const d = deps(history, enabled);
+		['stage 2, out of reach this time', { client: null, choice: { stage: 2, unavailable: 'scan:timeout' } }, true],
+		['stage 1', { client: {}, choice: { stage: 1 } }, false],
+		['no history store', null, false]
+	] as const)('a facade\'s shots take in history.db only where it holds the bags (X70): %s', async (_, history, takes) => {
+		const d = deps(history);
 		await createBootedApp(null, d);
 		expect(d.facade).toHaveBeenCalledWith(null, takes);
-	});
-
-	it('the build ships with the switch off', async () => {
-		const { RECIPE_BOOT_ENABLED } = await import('./app-boot.svelte.js');
-		expect(RECIPE_BOOT_ENABLED).toBe(false);
 	});
 
 	it('starts without recipes when the history does not open in time, and once only', async () => {
@@ -124,7 +107,7 @@ describe('the boot selector', () => {
 	});
 
 	it('reads an unavailable stage 2 as the facade even with a client', () => {
-		expect(chooseAppBoot({ client: {}, choice: { stage: 2, unavailable: 'x' } }, true)).toBe('facade');
-		expect(chooseAppBoot(stage2, true)).toBe('recipes');
+		expect(chooseAppBoot({ client: {}, choice: { stage: 2, unavailable: 'x' } })).toBe('facade');
+		expect(chooseAppBoot(stage2)).toBe('recipes');
 	});
 });

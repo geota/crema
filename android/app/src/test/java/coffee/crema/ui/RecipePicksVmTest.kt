@@ -99,7 +99,7 @@ class RecipePicksVmTest {
     }
 
     /** A pick, as a person makes it: after what the last action changed is written, so no write begins under it. */
-    private fun <T> tap(vm: MainViewModel, block: () -> T): T {
+    private fun <T> tap(vm: MainViewModel, block: suspend () -> T): T {
         VmHarness.idleUntil("nothing waits to be written") {
             VmHarness.library(vm).recipeInputSettled && VmHarness.bridge(vm).recipeWaiting() == 0u
         }
@@ -609,7 +609,7 @@ class RecipePicksVmTest {
     }
 
     /** With [then] done to a picked recipe that isn't armed, the button's words before and after. */
-    private fun pickedThen(then: (MainViewModel, String) -> Unit): Pair<String?, String?> {
+    private fun pickedThen(then: suspend (MainViewModel, String) -> Unit): Pair<String?, String?> {
         val vm = session()
         startButton(vm)
         val id = storeRecipe(vm)
@@ -636,6 +636,7 @@ class RecipePicksVmTest {
     @Test
     fun aPickedRecipeGoneInARestoreFreesTheScaleButton() =
         assertEquals(picked to "Shot started", pickedThen { vm, _ ->
-            kotlinx.coroutines.runBlocking { VmHarness.guidedBrew(vm).restoreRecipes(emptyList(), emptyList(), null, null) }
+            // Not runBlocking: the pick's own write may hold the store's lock, and needs Main to let go.
+            VmHarness.guidedBrew(vm).restoreRecipes(emptyList(), emptyList(), null, null)
         })
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -154,6 +155,7 @@ class ScaleBleManager(
 
     /** What one subscription's [streams] delivered and the core has handled. */
     private inner class Heard(private val device: BleTransport.DeviceHandle, private val streams: Set<UUID>) {
+        val link = transport.currentLink(device)
         val handled = java.util.concurrent.atomic.AtomicLong(delivered())
         fun delivered(): Long = streams.sumOf { transport.delivered(device, it) }
     }
@@ -163,10 +165,11 @@ class ScaleBleManager(
 
     /**
      * A reading or a button press has arrived and the core hasn't handled it
-     * yet: it may be the cup coming off. The water after a shot asks as its
-     * write leaves the queue (#864).
+     * yet: it may be the cup coming off. Or the scale's link is gone, which
+     * the core may not know yet. The water after a shot asks as its write
+     * leaves the queue (#864).
      */
-    val inputBehind: Boolean get() = heard?.let { it.delivered() != it.handled.get() } ?: false
+    val inputBehind: Boolean get() = heard?.let { it.link.ended || it.delivered() != it.handled.get() } ?: false
 
     /**
      * Whether this manager currently holds a slot in the shared [recorder]'s
@@ -467,6 +470,10 @@ class ScaleBleManager(
             awaitDrop = {
                 transport.connectionState(device).first {
                     it == BleTransport.ConnState.FAILED || it == BleTransport.ConnState.DISCONNECTED
+                }
+                if (gen == sessionGen) {
+                    runCatching { slot.linkLost(bridge)?.let(onCoreOutput) }
+                        .onFailure { Log.e(TAG, "core scale link-lost failed", it) }
                 }
             },
             onConnected = {
@@ -789,48 +796,54 @@ class ScaleBleManager(
 
     // ---- Command write ----------------------------------------------------
 
+    /** The link work submitted now belongs to ([BleLink]). */
+    fun currentLink(): BleLink = device?.let(transport::currentLink) ?: BleLink.None
+
     /**
      * Write [data] to the Bookoo command characteristic (the command characteristic).
      *
      * Used for tare (and, later, timer) commands. The exact bytes come from the
      * Rust core via a `Command.WriteScale`; this manager owns no protocol.
-     * Returns true if the write was dispatched and completed, false if the
-     * scale is not connected or the write failed.
+     * Throws a [BleLinkException] or the transport's own if it wasn't written.
+     * The write is for the link it was submitted on ([BleLink]), and ends with
+     * it, a retry included ([LinkEndedException]).
      *
      * This is a `suspend fun`: it awaits the transport's suspend write on the
      * caller's coroutine instead of blocking a thread, so it must never be run
      * on the BLE binder thread (a `runBlocking` there risks an ANR).
      */
-    suspend fun writeCommand(data: ByteArray): Boolean {
+    suspend fun writeCommand(data: ByteArray) {
         val d = device
         if (d == null) {
             onStatus("Cannot write scale command — scale not connected")
-            return false
+            throw LinkEndedException("the scale is not connected")
         }
         val service = serviceUuid
         val command = commandUuid
         if (service == null || command == null) {
             onStatus("Cannot write scale command — scale not connected")
-            return false
+            throw LinkEndedException("the scale is not connected")
         }
-        return try {
+        val link = transport.linkFor(d)
+        try {
             // Registered as preemptible (issue #15): the Nordic GATT mutex is
             // process-global, so a scale op in flight would make a DE1 shot
             // stop wait behind it — an urgent stop cancels us instead.
-            UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
-                writeWithOneRetry(d, service, command, data)
+            link.carry {
+                UrgentWriteGate.preemptible(coroutineContext[Job], "scale command") {
+                    writeWithOneRetry(d, link, service, command, data)
+                }
             }
             // Record the write as a dir:"out" SCALE_COMMAND line so tare/timer
             // writes appear in the interleaved capture. Stamp it with the same
             // elapsedRealtime() clock the recorder and inbound lines use.
             recorder.recordOutbound("SCALE_COMMAND", data, SystemClock.elapsedRealtime())
             reportWriteResult(true)
-            true
         } catch (t: TimeoutCancellationException) {
             Log.w(TAG, "Scale command write timed out", t)
             onStatus("Scale command write timed out")
             reportWriteResult(false)
-            false
+            throw BleLinkException("the scale command timed out", t)
         } catch (c: CancellationException) {
             if (c is UrgentWriteGate.WritePreempted) {
                 // Dropped for a stop write, deliberately not re-queued —
@@ -838,11 +851,14 @@ class ScaleBleManager(
                 onStatus("Scale command dropped — ${c.message}")
             }
             throw c // the caller's scope is going away — never swallow
+        } catch (e: LinkEndedException) {
+            onStatus("Scale command dropped — the scale's connection ended")
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Scale command write failed", e)
             onStatus("Scale command write was rejected")
             reportWriteResult(false)
-            false
+            throw e
         }
     }
 
@@ -873,6 +889,7 @@ class ScaleBleManager(
      */
     private suspend fun writeWithOneRetry(
         d: BleTransport.DeviceHandle,
+        link: BleLink,
         service: UUID,
         characteristic: UUID,
         data: ByteArray,
@@ -892,13 +909,18 @@ class ScaleBleManager(
                 onStatus("Scale command dropped — ${c.message}")
             }
             throw c
+        } catch (e: LinkEndedException) {
+            throw e
         } catch (e: Exception) {
             e
         }
         Log.i(TAG, "Scale write failed (${first.message}) — one retry in ${WRITE_RETRY_DELAY_MS}ms")
-        delay(WRITE_RETRY_DELAY_MS)
-        withTimeout(WRITE_TIMEOUT_MS) {
-            transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+        // However the first try failed, the scale may have it.
+        link.whileUp(mayHaveArrived = true) {
+            delay(WRITE_RETRY_DELAY_MS)
+            withTimeout(WRITE_TIMEOUT_MS) {
+                transport.write(d, service, characteristic, data, withoutResponse = noResponse)
+            }
         }
     }
 
@@ -908,9 +930,10 @@ class ScaleBleManager(
      *  non-user drop and its ladder takes over. No-op when not connected. */
     suspend fun presumeDead(reason: String) {
         val d = device ?: return
+        val link = transport.linkFor(d)
         Log.w(TAG, "Scale link presumed dead ($reason) — forcing teardown")
         onStatus("Scale unresponsive — reconnecting…")
-        runCatching { transport.disconnect(d) }
+        runCatching { withContext(link) { transport.disconnect(d) } }
             .onFailure { Log.w(TAG, "Forced scale teardown failed", it) }
     }
 
@@ -927,6 +950,7 @@ class ScaleBleManager(
      *    record it as a `SCALE_FF12` `dir:"in"` line and feed it to the core.
      */
     private fun handleNotification(notification: BleTransport.Notification) {
+        if (notification.link.ended) return // it waited here while its link went
         when (notification.characteristic) {
             weightNotifyUuid -> handleWeightNotification(notification)
             commandUuid -> handleCommandNotification(notification)

@@ -381,7 +381,7 @@ impl CremaCore {
     /// The recipe run changed: a suggestion its shots make waits for its
     /// end, so none asks for an answer between two steps (#865).
     pub(crate) fn flow_cal_follow_run(&mut self) {
-        if !self.brew_session_live() {
+        if !self.recipe_run_live() {
             // The next output tells the shells to read the view again.
             self.flow_cal.dirty |= self.flow_cal.held_from.take().is_some();
         } else if self.flow_cal.held_from.is_none() {

@@ -1,5 +1,10 @@
 package coffee.crema.ui
 
+import coffee.crema.ble.BleLink
+import coffee.crema.ble.LinkEndedException
+import coffee.crema.ble.TestLink
+import coffee.crema.ble.checkUp
+import coffee.crema.ble.whileUp
 import coffee.crema.core.Command
 import coffee.crema.core.CommandWriteCharacteristicInner
 import coffee.crema.core.CommandWriteScaleInner
@@ -9,6 +14,7 @@ import coffee.crema.core.EventDecodeErrorInner
 import coffee.crema.core.WriteTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -37,11 +43,35 @@ class CoreLaneTest {
     private val de1Bytes = mutableListOf<List<Byte>>()
     private val scaleWrites = mutableListOf<List<Byte>>()
 
+    /** The DE1's link, as the BLE layer has it: [newDe1Link] ends it and brings up another. */
+    private var de1Link = TestLink()
+    private val links = { testLinks(de1Link) }
+
+    /** Applied at once: on the links there are. */
+    private fun CoreLane.applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, settle: CoreLane.PowerSettle? = null) =
+        applyOutput(output, currentLinks(), beforeDe1Write, settle)
+
+    private fun CoreLane.applyJson(raw: String, settle: CoreLane.PowerSettle? = null) = applyJson(raw, currentLinks(), settle = settle)
+
+    private fun newDe1Link() {
+        de1Link.end()
+        de1Link = TestLink()
+    }
+
+    /** What the BLE layer asks at a write's turn. */
+    private suspend fun checkLink(place: coffee.crema.ble.SettingWriteOrder.Place?) = try {
+        currentCoroutineContext()[BleLink]!!.checkUp()
+    } catch (e: LinkEndedException) {
+        place?.refused()
+        throw e
+    }
+
     private fun TestScope.lane(
         writeDe1: suspend (WriteTarget, Boolean) -> Boolean = { target, urgent -> de1 += target to urgent; true },
         acceptRequest: ((String) -> Boolean)? = null,
     ) = CoreLane(
         scope = this,
+        currentLinks = links,
         json = coreJson,
         log = { log += it },
         writeDe1 = { target, bytes, urgent, _, guard, _ ->
@@ -188,6 +218,7 @@ class CoreLaneTest {
             writeScale = {},
             profileWriteFailed = { EMPTY },
             shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            currentLinks = links,
             dispatcher = StandardTestDispatcher(testScheduler),
         )
         fun state(state: coffee.crema.core.MachineState) = CoreOutput(
@@ -206,7 +237,7 @@ class CoreLaneTest {
         lane.applyOutput(packet)
         runCurrent()
         // The link drops and comes back Idle: still not this link's DE1.
-        lane.de1LinkLost()
+        newDe1Link()
         lane.applyOutput(state(coffee.crema.core.MachineState.Idle))
         gate.removeAt(0).complete(Unit)
         advanceUntilIdle()
@@ -215,7 +246,7 @@ class CoreLaneTest {
         gate.removeAt(0).complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(false, false, true), landed)
-        assertEquals(listOf<Boolean?>(false, false, true), reported)
+        assertEquals(listOf<Boolean?>(false, true), reported, "none for the lost link's: the core forgot it with the link")
     }
 
     /** #1095: an idle-only packet that passed its guard and then failed may
@@ -225,6 +256,7 @@ class CoreLaneTest {
         val reported = mutableListOf<Boolean?>()
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { _, _, _, _, guard, _ -> if (guard?.invoke() == false) false else false },
@@ -265,7 +297,8 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, _, urgent, _, guard, _ ->
+            writeDe1 = { target, _, urgent, _, guard, place ->
+                checkLink(place)
                 if (target == WriteTarget.De1MmrWrite) gate.await()
                 if (guard?.invoke() == false) {
                     false
@@ -277,6 +310,7 @@ class CoreLaneTest {
             writeScale = {},
             profileWriteFailed = { EMPTY },
             shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            currentLinks = links,
             dispatcher = StandardTestDispatcher(testScheduler),
         )
         lane.applyOutput(
@@ -290,11 +324,11 @@ class CoreLaneTest {
             ),
         )
         runCurrent()
-        lane.de1LinkLost()
+        newDe1Link()
         gate.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf(WriteTarget.De1MmrWrite to false), de1, "the stalled write was already on its way")
-        assertEquals(listOf<Boolean?>(false), reported, "surely not written")
+        assertEquals(emptyList(), reported, "the core forgot it with the link")
         de1.clear()
         // A batch for the new link goes out.
         lane.applyOutput(CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettings, 0, 148, 60))))
@@ -312,12 +346,14 @@ class CoreLaneTest {
             scope = this,
             json = coreJson,
             log = { log += it },
-            writeDe1 = { target, _, urgent, _, guard, _ ->
+            writeDe1 = { target, _, urgent, _, guard, place ->
+                checkLink(place)
                 if (guard?.invoke() == false) false else { de1 += target to urgent; true }
             },
             writeScale = {},
             profileWriteFailed = { EMPTY },
             shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            currentLinks = links,
             dispatcher = StandardTestDispatcher(testScheduler),
         )
         val fromA = CoreOutput(
@@ -325,7 +361,7 @@ class CoreLaneTest {
             listOf(write(WriteTarget.De1ShotSettings, 0, 148, 32)),
         )
         lane.deliver(coreJson.encodeToString(CoreOutput.serializer(), fromA))
-        lane.de1LinkLost() // before the lane runs A's output
+        newDe1Link() // before the lane runs A's output
         advanceUntilIdle()
         assertEquals(emptyList(), de1, "A's packet never reaches B")
         // B's own idle-only packet: A's Idle report didn't make B Idle.
@@ -333,6 +369,35 @@ class CoreLaneTest {
         advanceUntilIdle()
         assertEquals(emptyList(), de1)
         assertEquals(listOf<Boolean?>(false), reported)
+    }
+
+    /** The same packet may wait for its outcome on the next link: a lost
+     *  link's write has none, though its write was already out. */
+    @Test
+    fun `a setting written as its link is lost has no outcome`() = runTest {
+        val reported = mutableListOf<Boolean?>()
+        val turn = CompletableDeferred<Unit>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, _, _ -> currentCoroutineContext()[BleLink]!!.whileUp(mayHaveArrived = true) { turn.await(); true } },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            shotSettingsWriteResult = { _, delivered -> reported += delivered; EMPTY },
+            currentLinks = links,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val packet = CoreOutput(emptyList(), listOf(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 148, 40)))
+        lane.applyOutput(packet)
+        runCurrent()
+        newDe1Link()
+        lane.applyOutput(packet)
+        advanceUntilIdle()
+        assertEquals(emptyList(), reported)
+        turn.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf<Boolean?>(true), reported)
     }
 
     /** The BLE queue as `De1BleManager` runs it: one write at a time, 100 ms
@@ -354,6 +419,7 @@ class CoreLaneTest {
             writeDe1 = { target, bytes, _, _, guard, place ->
                 val name = "$target ${bytes.joinToString(" ")}"
                 suspend fun attempt(): Boolean = link.withLock {
+                    checkLink(place)
                     if (place?.drop() != null || guard?.invoke() == false) return@withLock false
                     attempts += name
                     delay(100)
@@ -374,6 +440,7 @@ class CoreLaneTest {
             profileWriteFailed = { EMPTY },
             mmrWriteResult = { bytes, ok -> mmrResults += "${bytes.joinToString(" ")} $ok"; EMPTY },
             shotSettingsWriteResult = { _, delivered -> packetResults += delivered; EMPTY },
+            currentLinks = links,
             dispatcher = StandardTestDispatcher(testScheduler),
         )
     }
@@ -553,12 +620,93 @@ class CoreLaneTest {
         runCurrent()
         lane.applyOutput(writes(write(WriteTarget.De1ShotSettingsWhenIdle, 0, 110)))
         runCurrent() // in the queue, behind the water level
-        lane.de1LinkLost()
+        newDe1Link()
         lane.applyOutput(writes(write(WriteTarget.De1WaterLevels, 6)))
         advanceUntilIdle()
         assertEquals(listOf("De1WaterLevels 5", "De1WaterLevels 6"), landed)
         assertEquals(listOf("4 1 1 1 100 false"), mmr)
-        assertEquals(listOf<Boolean?>(false), packets)
+        assertEquals(emptyList(), packets, "the core forgot it with the link")
+    }
+
+    /** Asked of the lane while it was busy, answered by the core after the
+     *  reconnect: still the old link's. */
+    @Test
+    fun `an output asked for on one link goes out on no other`() = runTest {
+        val ended = mutableListOf<Boolean>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, _, _ -> ended += currentCoroutineContext()[BleLink]!!.ended; true },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            currentLinks = links,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val packet = coreJson.encodeToString(CoreOutput.serializer(), writes(write(WriteTarget.De1ShotSettings, 0)))
+        lane.route("edit") { packet }
+        newDe1Link()
+        lane.route("edit") { packet }
+        advanceUntilIdle()
+        assertEquals(listOf(true, false), ended)
+    }
+
+    /** The core's stop for the link the DE1 has now isn't taken for the one
+     *  still hanging on the last link. */
+    @Test
+    fun `a stop left over from the last link doesn't swallow the next one`() = runTest {
+        val stops = mutableListOf<BleLink>()
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, _, _ -> stops += currentCoroutineContext()[BleLink]!!; delay(5_000); true },
+            writeScale = {},
+            profileWriteFailed = { EMPTY },
+            currentLinks = links,
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val stop = CoreOutput(emptyList(), listOf(Command.Stop))
+        val first = de1Link
+        lane.applyOutput(stop)
+        lane.applyOutput(stop) // not stacked on the same link
+        runCurrent()
+        newDe1Link()
+        lane.applyOutput(stop)
+        advanceUntilIdle()
+        assertEquals(listOf<BleLink>(first, de1Link), stops)
+    }
+
+    /** Each device's writes go with its own link: the DE1's loss takes
+     *  nothing from the scales or the grinder. */
+    @Test
+    fun `each write carries its own device's link`() = runTest {
+        val own = OutputLinks(TestLink(), TestLink(), TestLink(), TestLink())
+        val seen = mutableMapOf<String, BleLink?>()
+        suspend fun saw(device: String) { seen[device] = currentCoroutineContext()[BleLink] }
+        val lane = CoreLane(
+            scope = this,
+            json = coreJson,
+            log = { log += it },
+            writeDe1 = { _, _, _, _, _, _ -> saw("de1"); true },
+            writeScale = { saw("scale") },
+            writeDoseScale = { saw("dose"); true },
+            writeGrinder = { saw("grinder"); true },
+            readState = { saw("read") },
+            profileWriteFailed = { EMPTY },
+            currentLinks = { own },
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        lane.applyOutput(
+            writes(
+                write(WriteTarget.De1ShotSettings, 0), Command.ReadState,
+                Command.WriteScale(coffee.crema.core.CommandWriteScaleInner(listOf(1u))),
+                Command.WriteDoseScale(coffee.crema.core.CommandWriteDoseScaleInner(listOf(1u))),
+                Command.WriteGrinder(coffee.crema.core.CommandWriteGrinderInner(listOf(1u))),
+            ),
+        )
+        advanceUntilIdle()
+        assertEquals(mapOf<String, BleLink?>("de1" to own.de1, "read" to own.de1, "scale" to own.scale, "dose" to own.doseScale, "grinder" to own.grinder), seen)
     }
 
     /** B1-4 review 2: a wake or sleep the core prepared for admission goes
@@ -703,6 +851,7 @@ class CoreLaneTest {
         val written = mutableListOf<Byte>()
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { target, data, urgent, _, guard, _ ->
@@ -739,6 +888,7 @@ class CoreLaneTest {
         val bytes = mutableListOf<List<Byte>>()
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { target, data, urgent, _, _, _ -> de1 += target to urgent; bytes += data.toList(); wedged.await() },
@@ -781,6 +931,7 @@ class CoreLaneTest {
         var reads = 0
         val lane = CoreLane(
             scope = this,
+            currentLinks = links,
             json = coreJson,
             log = { log += it },
             writeDe1 = { _, _, _, _, _, _ -> true },

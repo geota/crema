@@ -51,7 +51,7 @@ test('a built-in arms, starts, steps, goes back and ends on the real local recip
 	const apps = await import('#lib/state/app.svelte.js');
 	// The switch is off in the build; this drives the recipe boot it gates.
 	const app = await drive(
-		createBootedApp(null, { enabled: true, history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
+		createBootedApp(null, { history: () => bootHistoryDb(), recipes: apps.createLocalRecipeApp, facade: apps.createCremaApp })
 	);
 	explicitTicks(app);
 	expect(appBoot.kind).toBe('recipes');

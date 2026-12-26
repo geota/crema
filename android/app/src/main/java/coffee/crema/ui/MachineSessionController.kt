@@ -90,7 +90,7 @@ internal class MachineSessionController(
     /** Presence's half of a state report, before the new state is shown. */
     private val onMachineState: (prev: MachineState?, state: MachineState, mode: Boolean) -> Unit,
     /** The DE1 link's connection priority: HIGH for the shot window. */
-    private val setLinkPriority: suspend (Boolean) -> Unit,
+    private val setLinkPriority: (Boolean) -> Unit,
     /** The library records a completed shot ([LibraryController.captureCompletedShot]). */
     private val captureCompletedShot: (Long, Float?, Float?, Float?, Long, String, ShotDisposition, Float?, UInt, UInt?, ShotStartClaim?) -> Unit,
     /** Keep a completed shot's replayable capture ([LibraryController.saveShotCapture], #645). */
@@ -122,6 +122,7 @@ internal class MachineSessionController(
     private val de1Address: () -> String?,
     /** One direct DE1 write, outside the lane (sleep-on-quit). */
     private val writeDe1: suspend (WriteTarget, ByteArray) -> Boolean,
+    private val currentDe1Link: () -> coffee.crema.ble.BleLink,
     /** Save the core's learned warm-ups (#671; device-local, not in backups). */
     private val persistWarmupModel: () -> Unit = {},
     /** Save this cup (#662; device-local, not in backups) on each `CupChanged`. */
@@ -332,7 +333,7 @@ internal class MachineSessionController(
             // Tighten the DE1 link for the shot window (steadier ShotSample
             // cadence + lower-latency SAW stop write); restored to BALANCED
             // on ShotCompleted. Best-effort — see De1BleManager.
-            scope.launch { setLinkPriority(true) }
+            setLinkPriority(true)
             appendLog("Shot started")
         }
         lane.on<Event.ShotPhaseChanged> { event ->
@@ -613,7 +614,7 @@ internal class MachineSessionController(
             }
             // Shot window over — release the HIGH-priority link hint
             // requested on ShotStarted.
-            scope.launch { setLinkPriority(false) }
+            setLinkPriority(false)
             captureCompletedShot(
                 c.duration.toLong(), c.final_weight, c.peak_pressure, c.peak_temp, now, shotId,
                 // Core-classified (review #40); null only on a version-skewed
@@ -754,7 +755,11 @@ internal class MachineSessionController(
             updateUi { it.copy(shotStarting = false) }
             val end = event.content.end
             appendLog("Shot start ended: ${end::class.simpleName}")
-            event.content.message?.let(notify)
+            event.content.message?.let {
+                notify(it)
+                // Lost with the DE1's link; a remote may have asked for it.
+                if (end is coffee.crema.core.StartEnd.Cancelled) tellRemotes(it)
+            }
         }
         lane.on<Event.StartNotice> { event ->
             // No scale for a shot that stops on weight: non-blocking — the
@@ -782,6 +787,7 @@ internal class MachineSessionController(
             val text = machineRequestDropText(event.content.state, event.content.reason)
             appendLog(text)
             notify(text)
+            if (event.content.reason is coffee.crema.core.MachineRequestDrop.LinkLost) tellRemotes(text)
         }
         lane.on<Event.MachineRequestRefused> { event ->
             flowNotStarting()
@@ -933,12 +939,13 @@ internal class MachineSessionController(
 
     /** Run a cup call on the lane, apply its output, and read the next cup. */
     private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, call: () -> String) {
+        val links = lane.currentLinks() // as asked: a later link gets none of it
         scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
                 return@launch
             }
-            lane.applyJson(raw)
+            lane.applyJson(raw, links)
             applied()
             refreshCupOnLane()
             scope.launch {
@@ -1314,7 +1321,7 @@ internal class MachineSessionController(
             appendLog("Start shot failed: ${it.message}")
             return CommandOutcome.Refused("Can\u2019t start shot \u2014 profile conversion failed")
         }
-        lane.post { lane.applyOutput(result.output) }
+        lane.deliver(result.output)
         // The start made its profile the desired one: the targets with it.
         refreshStopTargetProjection()
         if (result.accepted) {
@@ -1351,6 +1358,7 @@ internal class MachineSessionController(
      * profile.
      */
     private fun setDesiredOnLane(cremaJson: String?, qcJson: String?): ProfileSyncStatus? {
+        val links = lane.currentLinks()
         val sync = runCatching {
             json.decodeFromString(
                 ProfileSyncOutput.serializer(),
@@ -1360,7 +1368,7 @@ internal class MachineSessionController(
             appendLog("Setting the desired profile failed: ${it.message}")
             return null
         }
-        lane.applyOutput(sync.output)
+        lane.applyOutput(sync.output, links)
         if (sync.output.events.any { it is Event.DecodeError }) return null
         return sync.status
     }
@@ -1431,7 +1439,7 @@ internal class MachineSessionController(
      *  for the next connection rather than freezing on the last machine's
      *  values. Wired as [ConnectionController]'s onDe1SessionClosed. */
     fun clearDe1SessionUi() {
-        machineInfoJob?.cancel() // stop any in-flight connect-time register sweep
+        endMachineInfo()
         // A pending start ends in the core on the drop (Decenza cancels its
         // deferred start on disconnect too).
         updateUi { it.copy(
@@ -1493,7 +1501,20 @@ internal class MachineSessionController(
         }
         // Before the write: its output may already end the wait. A remote's core watches none.
         updateUi { it.copy(flowStarting = flow != null && it.mirror == null && it.machineStateName != flow) }
-        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), writeMachineState(state) ?: return null) }
+        val raw = writeMachineState(state, asked = when (state) {
+            MachineRequest.STEAM -> "Steam"
+            MachineRequest.HOT_WATER -> "Hot water"
+            MachineRequest.FLUSH -> "the flush"
+            MachineRequest.DESCALE -> "the descale"
+            MachineRequest.CLEAN -> "the cleaning"
+            MachineRequest.SKIP_TO_NEXT -> "the skip"
+            MachineRequest.STEAM_RINSE -> "the steam rinse"
+            MachineRequest.AIR_PURGE -> "the purge"
+            MachineRequest.SLEEP -> "Sleep"
+            // The lane tells of a stop itself.
+            else -> null
+        }?.let(::Asked)) ?: return null
+        val refused = runCatching { json.decodeFromString(CoreOutput.serializer(), raw) }
             .getOrNull()?.events?.firstNotNullOfOrNull { it as? Event.MachineRequestRefused }?.content
         return refused?.let { machineRequestRefusalText(it.state, it.reason) }
     }
@@ -1517,12 +1538,12 @@ internal class MachineSessionController(
      *  Never relayed: an automated write on a mirror is not a user's intent,
      *  and the primary would run it as one (a relayed Flush cancels its
      *  pending start). A mirror's read-only core drops the write. */
-    private fun writeMachineState(state: MachineRequest): String? {
+    private fun writeMachineState(state: MachineRequest, asked: Asked? = null): String? {
         val raw = runCatching { bridge.requestMachineState(state) }.getOrElse {
             appendLog("requestMachineState failed: ${it.message}")
             return null
         }
-        lane.deliver(raw)
+        lane.deliver(raw, asked = asked)
         return raw
     }
 
@@ -1545,12 +1566,11 @@ internal class MachineSessionController(
             emptyList()
         }
         if (de1Address() == null) return CompletableDeferred(false)
-        return ProcessScope.main.async {
+        return ProcessScope.main.async(currentDe1Link()) {
             sendQuitWrites(
                 writes.map { cmd ->
                     suspend {
                         writeDe1(cmd.content.target, cmd.content.data.map { it.toByte() }.toByteArray())
-                        Unit
                     }
                 },
                 QUIT_WRITE_BUDGET_MS,
@@ -1624,6 +1644,11 @@ internal class MachineSessionController(
         val bm = app.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
     }.getOrNull()
+
+    /** The link is gone: what is left of its identity reads isn't the next one's. */
+    fun endMachineInfo() {
+        machineInfoJob?.cancel()
+    }
 
     fun readMachineInfo() {
         // The core's identity table (web reads the same one): firmware build

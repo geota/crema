@@ -645,12 +645,8 @@ enum CaptureOwner {
 /// Link-bearing components that need a loss transition remain separate.
 #[derive(Debug)]
 struct UserSession {
-    /// The live guided-brew session, when one is armed/running — the
-    /// scale-only sibling of `monitor` (issue #10). `None` outside a
-    /// session; the shell arms one via
-    /// [`brew_session_arm`](CremaCore::brew_session_arm) and it is dropped on
-    /// completion / cancel. Deliberately NOT reset with DE1 session
-    /// state: a pourover survives a DE1 reconnect.
+    /// The recipe run on this device, armed, going or over. Deliberately NOT
+    /// reset with DE1 session state: a pourover survives a DE1 reconnect.
     recipe_run: recipe_session::RunSlot,
     /// The last closed run of a recipe no longer armed
     /// ([`CremaCore::recipe_relay_fields`]); the armed one keeps its own.
@@ -658,8 +654,8 @@ struct UserSession {
     /// The run as last relayed to the remotes, so its clocks keep their
     /// anchors.
     recipe_relayed_run: Option<de1_domain::RecipeRunView>,
-    /// Unified attribution is explicitly selected by the future gated arm
-    /// path, never by the legacy facade or a portable import. Still unbound.
+    /// The run counts the machine's flows and is saved through the local
+    /// route: set by an arm or a resume there, never by a portable import.
     recipe_attribution: bool,
     /// The dose reading owned by the recipe's current cup, not a newer
     /// weigh held for the next cup.
@@ -968,7 +964,8 @@ pub struct CremaCore {
     /// Whether the open [`tare_gate`](Self::tare_gate) is the extra window
     /// after the scale's fallback tare (#654): a tare that did not land by
     /// the timeout gets [`Scale::tare_fallback_writes`] once and one more
-    /// window, never a second fallback.
+    /// window, never a second fallback. Also set when the tare's link went:
+    /// the next link gets no fallback for it (X82).
     tare_fallback_sent: bool,
     /// When this shot's last tare wait that ran a fallback window ended
     /// (#654). The untared-cup guard's flow window counts from it when it
@@ -1009,9 +1006,11 @@ pub struct CremaCore {
     /// The frame the last espresso sample heard in flow was on, for the frame
     /// checks. Before a link's first state, a sample only raises it.
     last_frame: Option<u8>,
-    /// This shot's last samples came on a link with no state yet, so the
-    /// flow they and any stop owed on them belong to is unknown.
-    samples_without_state: bool,
+    /// The person pressed Stop since the link came back, before the core knew
+    /// which flow runs: it's for that one, whichever it turns out to be. Any
+    /// other stop is for the flow it was made on
+    /// ([`user_stop`](Self::user_stop)).
+    stop_for_current: bool,
     /// Samples at or over the flow-proof threshold since the last stop write.
     flow_proof: u32,
     /// The flush timeout the core last wrote, the bound on a flush outage.
@@ -1805,7 +1804,7 @@ impl CremaCore {
             accepted_dispensed_ml: None,
             outage_check: None,
             last_frame: None,
-            samples_without_state: false,
+            stop_for_current: false,
             flow_proof: 0,
             flush_timeout: None,
             reported_stop_targets: None,
@@ -2025,10 +2024,7 @@ impl CremaCore {
         if self.scale.codec.is_some() {
             self.blind_before_gate(Blocked::ScaleDisturbed);
         }
-        // A tare's watch and the timer check were for the last link.
-        self.tare_watch = None;
-        self.timer_check = None;
-        self.last_device_timer_ms = None;
+        self.retire_scale_checks();
         // A scale arriving MID-SHOT was never tared for this shot — reopen
         // the untared-cup window so its first reading is sanity-checked
         // before the re-armed weight leg can fire (review #29). One returning
@@ -2093,9 +2089,7 @@ impl CremaCore {
         let _ = self.vessel_cup_link_lost();
         self.cup_offer.relinked();
         self.scale_buttons.scale_changed();
-        self.tare_watch = None;
-        self.timer_check = None;
-        self.last_device_timer_ms = None;
+        self.retire_scale_checks();
         self.flow = FlowEstimator::new(FlowAlgorithm::default());
         self.last_scale_estimate = None;
         // The shot's yield survives a scale drop until `ShotCompleted` (#320):
@@ -2128,6 +2122,54 @@ impl CremaCore {
         // A scale vanishing mid-shot drops the SAW leg of an armed AutoStop
         // (its weight stream is gone; volume / max-time keep the shot bounded).
         self.refresh_auto_stop_targets();
+    }
+
+    /// The cup scale's link dropped and the shell is getting it back without
+    /// identifying it again (web). Call it before the next link's readings:
+    /// what was sent on the lost link, or goes out before
+    /// [`scale_link_ready`](Self::scale_link_ready), gets no fallback tare and
+    /// no timer restart (X82). A shell that clears the slot calls
+    /// [`disconnect_scale`](Self::disconnect_scale) instead, which does the
+    /// same.
+    pub fn scale_link_lost(&mut self) {
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
+        self.retire_scale_checks();
+        self.scale.link_lost();
+    }
+
+    /// The cup scale's link dropped, for a shell that connects the scale anew
+    /// ([`connect_scale`](Self::connect_scale)) once it is back (Android): it
+    /// ends the water after a shot (#864) at once, however soon that is.
+    /// Nothing else changes until then.
+    pub fn scale_link_lost_for_water(&mut self) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::ScaleLost));
+        self.tell_water_follow(&mut out);
+        out
+    }
+
+    /// The shell can write to the cup scale again after
+    /// [`scale_link_lost`](Self::scale_link_lost). Its readings can come
+    /// earlier, and say nothing about writes.
+    pub fn scale_link_ready(&mut self) {
+        self.scale.link_down = false;
+    }
+
+    /// [`scale_link_lost`](Self::scale_link_lost) for the dose scale, which
+    /// has no fallback tare or timer check.
+    pub fn dose_scale_link_lost(&mut self) {
+        self.dose_scale.link_lost();
+    }
+
+    /// A command belongs to the link it was sent on (X82): drop what waited
+    /// for an answer on the one that went. An automatic tare's wait stays, so
+    /// its zero stays unknown until a reading shows it, but with its fallback
+    /// spent.
+    fn retire_scale_checks(&mut self) {
+        self.tare_fallback_sent |= self.tare_gate.is_some();
+        self.tare_watch = None;
+        self.timer_check = None;
+        self.last_device_timer_ms = None;
     }
 
     /// What the connected scale can do beyond reporting a bare weight — see
@@ -2627,6 +2669,15 @@ impl CremaCore {
         power: Option<u32>,
         out: &mut CoreOutput,
     ) -> Option<bool> {
+        // A start needs a state from this link (`start_refusal`), a raw
+        // request too.
+        if state == MachineState::Espresso && !self.link.state_seen && !self.read_only {
+            out.events.push(Event::MachineRequestRefused {
+                state,
+                reason: MachineRequestRefusal::MachineStateUnknown,
+            });
+            return None;
+        }
         let current = self.last_state.map(|info| info.state);
         if state == MachineState::Espresso && current == Some(MachineState::Espresso) {
             return None;
@@ -3555,7 +3606,7 @@ impl CremaCore {
         self.push_tare_command(&mut out);
         // Watch for the landing, so a tare that didn't zero the scale gets
         // its fallback (#654). The watch never holds the weight.
-        if self.scale.codec.is_some() {
+        if self.scale.codec.is_some() && !self.scale.link_down {
             self.tare_watch = Some(TareWatch {
                 sent: self.clock,
                 fallback_sent: false,
@@ -3642,10 +3693,12 @@ impl CremaCore {
     }
 
     /// Whether this shot's scale timer is checked (#654): on the primary,
-    /// with a scale whose timer is known to follow the commands
-    /// ([`Scale::checks_timer`]).
+    /// with a scale on a live link whose timer is known to follow the
+    /// commands ([`Scale::checks_timer`]).
     fn timer_check_applies(&self) -> bool {
-        !self.read_only && self.scale.codec.as_ref().is_some_and(Scale::checks_timer)
+        !self.read_only
+            && !self.scale.link_down
+            && self.scale.codec.as_ref().is_some_and(Scale::checks_timer)
     }
 
     /// Run the pending scale-timer check on a reading's timer (#654), on
@@ -4346,6 +4399,7 @@ impl CremaCore {
 
     /// The decode side of [`on_notification`](Self::on_notification).
     fn decode_notification(&mut self, source: Source, data: &[u8], now_ms: u64) -> CoreOutput {
+        self.link.heard |= source.is_from_de1();
         let now = ms_to_duration(now_ms);
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
@@ -4595,7 +4649,6 @@ impl CremaCore {
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
-        self.tick_recipe_run(now, &mut out);
         self.drive_water_follow(&mut out);
         self.emit_wake(&mut out);
         self.save_steam_steps();
@@ -4677,8 +4730,8 @@ impl CremaCore {
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();
         self.abandon_maintenance(&mut out);
-        self.abandon_shot_start(&mut out);
-        self.drop_held_request();
+        self.shot_start_lost_link(&mut out);
+        self.held_request_lost_link(&mut out);
         self.forget_steam_rinse();
         self.settle_ghc_read();
         // An upload in flight cannot finish over a dead link: fail it now so
@@ -5038,8 +5091,11 @@ impl CremaCore {
         }
         // A closed or replaced session owes nothing: a stop still queued would
         // land on whatever the machine does next (§3.3).
+        // Except the person's Stop for whatever runs now.
         if matches!(change, SessionChange::Closed | SessionChange::Replaced) {
-            out.commands.push(Command::CancelStop);
+            if !self.carry_current_stop(now) {
+                out.commands.push(Command::CancelStop);
+            }
             self.outage_check = None;
         }
         if change == SessionChange::Kept {
@@ -5048,6 +5104,8 @@ impl CremaCore {
                 self.stop_on_return(info, now, out);
             }
         }
+        // The flow is known, unless a sample's frame must still tell.
+        self.stop_for_current &= self.outage_check.is_some();
         let changed = self.last_state != Some(info);
         self.note_report_for_found_wake(first_on_link, info.state);
         // The shells forget the state when the link drops (their idle-only
@@ -5235,7 +5293,15 @@ impl CremaCore {
             self.steam.on_state_info(info, now)
         };
         for event in events {
+            let ended = matches!(event, SteamEvent::Completed(_));
             self.map_steam_event(event, out);
+            // The post-steam auto-purge (the `steam_purge` setting), for an
+            // end seen as it came: after an outage the steam may be long
+            // over, and a hand or a jug under the group. That only closes
+            // the record (X82).
+            if ended && !first_on_link {
+                self.arm_auto_purge(out);
+            }
         }
         self.milk_steam_state(info, now);
         // A weigh made mid-steam is set once the DE1 is idle again (#847).
@@ -5310,26 +5376,20 @@ impl CremaCore {
         // first state, samples are still the outage's and may be another
         // flow's: they only raise it, since the same shot's frame never goes
         // back (#427: hot water's frame 0, heard with its states lost, matched
-        // the next shot's). They mark the session too, so a stop owed on them
-        // survives the return (`settle_outage_on_sample`). Only a sample in
-        // flow counts, by its own pressure and flow as well as the substate:
-        // the DE1 reports the last shot's frame until flow begins on frame 0
-        // (the captures: frame 3 or 4 in FinalHeating, at 0 bar), and an
-        // unnamed substate or a late sample mustn't carry it in (REVIEW-438).
+        // the next shot's). Only a sample in flow counts, by its own pressure
+        // and flow as well as the substate: the DE1 reports the last shot's
+        // frame until flow begins on frame 0 (the captures: frame 3 or 4 in
+        // FinalHeating, at 0 bar), and an unnamed substate or a late sample
+        // mustn't carry it in (REVIEW-438).
         let in_flow = flowing
             && self
                 .last_state
                 .is_some_and(|s| !de1_domain::session::is_pre_flow(s.substate));
-        if self.monitor.is_shot_in_progress() && self.link.state_seen {
-            if in_flow {
-                self.last_frame = Some(sample.frame_number);
-            }
-            self.samples_without_state = false;
-        } else if self.monitor.is_shot_in_progress() {
-            self.samples_without_state = true;
-            if in_flow && self.last_frame.is_none_or(|f| sample.frame_number > f) {
-                self.last_frame = Some(sample.frame_number);
-            }
+        if self.monitor.is_shot_in_progress()
+            && in_flow
+            && (self.link.state_seen || self.last_frame.is_none_or(|f| sample.frame_number > f))
+        {
+            self.last_frame = Some(sample.frame_number);
         }
         // A skip needs telemetry newer than its last write.
         self.step_weight.on_evidence(now);
@@ -5895,10 +5955,6 @@ impl CremaCore {
             device_auto_stop: reading.auto_stop,
             net: None,
         });
-        // The guided brew session rides the same smoothed estimate the
-        // ScaleReading event carries (issue #10). No DE1 coupling: this
-        // runs identically with the machine absent.
-        self.feed_brew_session_weight(estimate.weight, estimate.flow, now, out);
         self.refresh_auto_stop_targets();
         let reason = self
             .auto_stop
@@ -6128,10 +6184,11 @@ impl CremaCore {
     }
 
     /// Open the tare-settling gate for a tare just sent at `now` (see
-    /// [`tare_gate`](Self::tare_gate)), with its fallback unsent.
+    /// [`tare_gate`](Self::tare_gate)), with its fallback unsent, or spent
+    /// when the scale's link is down.
     fn open_tare_gate(&mut self, now: Duration) {
         self.tare_gate = Some(now);
-        self.tare_fallback_sent = false;
+        self.tare_fallback_sent = self.scale.link_down;
         self.tare_ref_ml = self.volume_integrator.dispensed_ml();
         self.tare_last_g = None;
     }
@@ -7981,7 +8038,6 @@ impl CremaCore {
                 // Reset the arming reporter so the NEXT shot re-announces its
                 // targets.
                 self.last_frame = None;
-                self.samples_without_state = false;
                 self.reported_stop_targets = None;
                 // End-of-shot latch reset (review #26). The software zero
                 // stays until the drip settles: the readings in the settle
@@ -8217,8 +8273,6 @@ impl CremaCore {
                     self.clock,
                     out,
                 );
-                // The post-steam auto-purge (the `steam_purge` setting).
-                self.arm_auto_purge(out);
             }
             SteamEvent::ClogSuspected(reason) => {
                 out.events.push(Event::SteamClogSuspected { reason });
@@ -8546,163 +8600,35 @@ mod tests {
         merged
     }
 
-    /// A minimal V60 recipe JSON for the guided-brew wiring tests:
-    /// pour to 50 g (auto), then wait 30 s (auto).
-    fn brew_recipe_json() -> String {
-        r#"{
-            "id": "recipe:test", "name": "Test V60", "method": "pourover",
-            "doseG": 15.0, "waterG": 250.0,
-            "steps": [
-                {"kind": "pour", "targetWaterG": 50.0, "advance": "auto"},
-                {"kind": "wait", "durationS": 30, "advance": "auto"}
-            ],
-            "favourite": false, "createdAt": 0, "updatedAt": 0
-        }"#
-        .to_owned()
-    }
+    const HAND_BREW: &str = r#"{"id": "recipe:test", "name": "Test V60",
+        "method": "pourover", "doseG": 15, "waterG": 250, "createdAt": 0, "updatedAt": 0,
+        "steps": [{"kind": "pour", "targetWaterG": 50, "advance": "auto"},
+                  {"kind": "wait", "durationS": 30, "advance": "manual"}]}"#;
 
+    /// Issue #10: no DE1 write is ever issued by a hand brew, with the DE1
+    /// there and idle.
     #[test]
-    fn guided_brew_session_runs_on_scale_and_tick_with_no_de1() {
-        let mut core = CremaCore::new();
-        core.connect_scale("BOOKOO_SC", &[]);
-
-        // Arm with start-on-pour. No DE1 state exists anywhere in this test.
-        let out = core.brew_session_arm(&brew_recipe_json(), true);
-        assert!(out.events.is_empty(), "arm is quiet: {:?}", out.events);
-
-        // A couple of baseline readings, then a sustained pour.
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(0), 500);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(400), 1_000);
-        assert!(
-            !out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionStarted { .. })),
-            "one over-threshold reading must not start the clock"
-        );
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(600), 1_200);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionStarted { .. })),
-            "sustained pour starts the session: {:?}",
-            out.events
-        );
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewStepChanged { step_index: 0, .. })),
-        );
-
-        // Pour past the 50 g target → step 1.
-        core.on_notification(Source::ScaleWeight, &bookoo_packet(3_000), 5_000);
-        let out = core.on_notification(Source::ScaleWeight, &bookoo_packet(5_100), 9_000);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewStepChanged { step_index: 1, .. })),
-            "target reach advances: {:?}",
-            out.events
-        );
-
-        // The 30 s wait completes on the tick — last step, so the whole
-        // session completes with a summary carrying the weight series.
-        let out = core.on_tick(45_000);
-        let completed = out.events.iter().find_map(|e| match e {
-            Event::BrewSessionCompleted { summary } => Some(summary.clone()),
-            _ => None,
-        });
-        let summary = completed.expect("countdown end completes the session");
-        assert_eq!(summary.method, "pourover");
-        assert_eq!(summary.recipe_name, "Test V60");
-        assert!(!summary.series.samples.is_empty());
-        assert_eq!(summary.series.stage_marks.len(), 2);
-        // The monitor is gone; further commands are no-ops.
-        assert!(core.brew_session_finish(46_000).events.is_empty());
-    }
-
-    #[test]
-    fn brew_session_arm_refuses_while_running_and_reports_bad_json() {
-        let mut core = CremaCore::new();
-        let out = core.brew_session_arm("not json", false);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::DecodeError { .. })),
-        );
-        core.brew_session_arm(&brew_recipe_json(), false);
-        core.brew_session_begin(1_000);
-        let out = core.brew_session_arm(&brew_recipe_json(), false);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::DecodeError { .. })),
-            "re-arm over a running session is refused"
-        );
-        // Cancel drops it; re-arm is fine again.
-        core.brew_session_cancel();
-        let out = core.brew_session_arm(&brew_recipe_json(), false);
-        assert!(out.events.is_empty());
-    }
-
-    #[test]
-    fn a_guided_brew_session_never_issues_a_machine_command() {
-        // Spec §8 Phase 2: "No DE1 write is ever issued by a brew session."
-        // Drive every session entry point — arm, start-on-pour, scale
-        // readings, pause / resume, skip, the tick, finish — and collect
-        // every CoreOutput: none may carry a DE1 write
-        // (`Command::WriteCharacteristic`, the only path to the machine).
-        // Scale housekeeping writes from the scale driver are not the
-        // session's and are allowed. Cues surface as events for the shell.
-        let mut core = CremaCore::new();
-        core.connect_scale("BOOKOO_SC", &[]);
-        let mut outs = vec![core.brew_session_arm(&brew_recipe_json(), true)];
-        let mut t = 500;
-        for w in [0, 400, 600, 1_500, 3_000, 4_900, 5_100] {
-            outs.push(core.on_notification(Source::ScaleWeight, &bookoo_packet(w), t));
-            outs.push(core.on_tick(t));
-            t += 700;
-        }
-        outs.push(core.brew_session_pause(t));
-        outs.push(core.brew_session_resume(t + 2_000));
-        outs.push(core.brew_session_skip(t + 3_000));
-        outs.push(core.on_tick(t + 4_000));
-        outs.push(core.brew_session_finish(t + 5_000));
-        // A scale-less run too, cancelled mid-way.
-        outs.push(core.brew_session_arm(&brew_recipe_json(), false));
-        outs.push(core.brew_session_begin(100_000));
-        outs.push(core.on_tick(140_000));
-        outs.push(core.brew_session_cancel());
-        let events: usize = outs.iter().map(|o| o.events.len()).sum();
-        assert!(events > 0, "the session did emit events");
-        for o in &outs {
-            assert!(
-                !o.commands
-                    .iter()
-                    .any(|c| matches!(c, Command::WriteCharacteristic { .. })),
-                "brew session issued a DE1 write: {:?}",
-                o.commands
-            );
+    fn a_hand_brew_never_writes_to_the_de1() {
+        use de1_domain::RunActionKind::{End, Next, Pause, Resume, Start};
+        let mut core = CremaCore::new_app_start(1);
+        core.on_notification(Source::De1State, &[2, 0], 0);
+        core.arm_hand_brew(HAND_BREW);
+        for (kind, at) in [Start, Pause, Resume, Next, End].into_iter().zip(1..) {
+            let out = core.tap_hand_brew(kind, at * 1_000);
+            assert!(out.commands.is_empty(), "{kind:?}: {:?}", out.commands);
         }
     }
 
     #[test]
-    fn brew_session_survives_a_de1_reset() {
+    fn a_hand_brew_survives_a_de1_reset() {
         let mut core = CremaCore::new();
-        core.brew_session_arm(&brew_recipe_json(), false);
-        core.brew_session_begin(1_000);
-        // The BLE manager resets the core on a DE1 drop — mid-pourover.
+        core.arm_hand_brew(HAND_BREW);
+        core.tap_hand_brew(de1_domain::RunActionKind::Start, 1_000);
+        // The BLE manager resets the core on a DE1 drop, mid-pourover.
         core.reset();
-        // The session clock is still running: skipping both steps
-        // completes it rather than finding no session.
-        core.brew_session_skip(60_000);
-        let out = core.brew_session_finish(70_000);
-        assert!(
-            out.events
-                .iter()
-                .any(|e| matches!(e, Event::BrewSessionCompleted { .. })),
-            "session survived the reset: {:?}",
-            out.events
-        );
+        let run = core.recipe_run_view().expect("the run");
+        assert_eq!(run.phase, de1_domain::RunPhase::Running);
+        core.tap_hand_brew(de1_domain::RunActionKind::End, 2_000);
     }
 
     #[test]

@@ -4603,10 +4603,11 @@ class LibraryController internal constructor(
      * only if the Uri can't be minted (no FileProvider configured).
      */
     fun newCameraOutputUri(beanId: String): Uri? = runCatching {
-        val dir = java.io.File(app.cacheDir, "bean-capture").apply { mkdirs() }
-        val file = java.io.File(dir, BeanImageStore.sanitize(beanId) + ".jpg")
-        FileProvider.getUriForFile(app, "${coffee.crema.BuildConfig.APPLICATION_ID}.fileprovider", file)
+        cameraUri(BeanImageStore.captureFile(app, beanId).apply { parentFile?.mkdirs() })
     }.getOrNull()
+
+    private fun cameraUri(file: java.io.File): Uri =
+        FileProvider.getUriForFile(app, "${coffee.crema.BuildConfig.APPLICATION_ID}.fileprovider", file)
 
     /**
      * Held across a bag photo's file write and its `imageRef` (#704): the
@@ -4628,13 +4629,22 @@ class LibraryController internal constructor(
      * write them via [BeanImageStore], and mark the bean (`imageRef` + `updatedAt`)
      * so the library + editor show it without an app restart. Handles both a
      * library bean and a not-yet-saved new-bean [MainUiState.draftBean]. Persisted.
+     * The camera's original goes once the photo is stored; it stays when storing
+     * fails, or when a newer photo of the bag was taken over it meanwhile.
      */
     fun setBeanImageFromUri(beanId: String, uri: Uri) {
         scope.launch {
+            // Null for a photo picked from another app.
+            val original = BeanImageStore.captureFile(app, beanId).takeIf { runCatching { cameraUri(it) }.getOrNull() == uri }
+            val takenAt = original?.lastModified()
             val bytes = readUriBytes(uri)
             if (bytes == null || bytes.isEmpty()) { notify(readFailure("Couldn't read that image")); return@launch }
             photoWrites.withLock {
-                withContext(Dispatchers.IO) { BeanImageStore.put(app, beanId, bytes) }
+                val stored = withContext(Dispatchers.IO) {
+                    runCatching { BeanImageStore.put(app, beanId, bytes) }
+                        .onSuccess { if (original?.lastModified() == takenAt) original?.delete() }
+                }
+                stored.onFailure { notify("Couldn't save that photo"); return@launch }
                 val ref = BeanImageStore.refForBean(beanId)
                 val now = System.currentTimeMillis()
                 editRows(

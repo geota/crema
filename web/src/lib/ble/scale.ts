@@ -139,6 +139,10 @@ interface ScaleSlot {
 	query(core: CremaCore): Promise<CoreOutput | null>;
 	/** Clear the slot: the dose slot's output (its follow going Stale), else null. */
 	disconnect(core: CremaCore): Promise<CoreOutput | null>;
+	/** The link dropped and is being recovered. */
+	linkLost(core: CremaCore): Promise<void>;
+	/** The recovered link takes writes again; the dose slot waits for nothing. */
+	linkReady(core: CremaCore): Promise<void>;
 	writeResult(core: CremaCore, ok: boolean): Promise<CoreOutput>;
 }
 
@@ -152,6 +156,8 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		uuids: (core) => core.scaleUuids(),
 		query: (core) => core.queryScaleSettings(),
 		disconnect: (core) => core.disconnectScale().then(() => null),
+		linkLost: (core) => core.scaleLinkLost(),
+		linkReady: (core) => core.scaleLinkReady(),
 		writeResult: (core, ok) => core.onScaleWriteResult(ok)
 	},
 	dose: {
@@ -163,6 +169,8 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		uuids: (core) => core.doseScaleUuids(),
 		query: async () => null,
 		disconnect: (core) => core.disconnectDoseScale(),
+		linkLost: (core) => core.doseScaleLinkLost(),
+		linkReady: async () => undefined,
 		writeResult: (core, ok) => core.onDoseScaleWriteResult(ok)
 	}
 };
@@ -199,10 +207,10 @@ export interface ScaleManagerOptions {
  */
 export class ScaleManager {
 	private device: BleDevice | null = null;
-	/** Readings and presses given to the core and not handled by it yet. */
+	/** Readings, presses and a lost link given to the core and not handled by it yet. */
 	private inputsWaiting = 0;
 
-	/** A reading or a button press has arrived and the core hasn't handled it
+	/** A reading, a button press or the link's loss has arrived and the core hasn't handled it
 	 * yet: it may be the cup coming off. The water after a shot asks as its
 	 * write leaves the queue (#864). */
 	get inputBehind(): boolean {
@@ -453,7 +461,15 @@ export class ScaleManager {
 			return true;
 		};
 		device.onStateChanged((state) => {
-			if (current() && state === 'reconnecting') failInitialLink();
+			if (!current() || state !== 'reconnecting' || failInitialLink()) return;
+			// In line with the readings: after the lost link's, before the next's.
+			// Until the core has read it, it counts as input the water after a
+			// shot waits for (#864).
+			this.inputsWaiting += 1;
+			void this.#slot
+				.linkLost(this.core)
+				.catch(() => undefined)
+				.finally(() => (this.inputsWaiting -= 1));
 		});
 		// A terminal disconnect (user-initiated; auto-reconnect never gives up).
 		device.onDisconnected(() => {
@@ -478,6 +494,7 @@ export class ScaleManager {
 		device.onReconnected(() => {
 			if (!current() || failInitialLink()) return;
 			this.setState('ready');
+			void this.#slot.linkReady(this.core).catch(() => undefined);
 			this.callbacks.onStatus(`Reconnected — receiving ${name.toLowerCase()} weight`);
 			// The app re-queries the settings here.
 			this.noteQuery();

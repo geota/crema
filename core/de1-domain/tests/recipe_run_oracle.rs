@@ -1,15 +1,20 @@
 //! The hand-step engine's proof (recipes-unified §3.1, Arch 3): `RecipeRun`
 //! on a migrated recipe gives the same events, cues, stage marks and series
-//! as `BrewSessionMonitor` on the original, for generated recipes and event
-//! traces, and for each of `brew_session.rs`'s scenarios.
+//! as `BrewSessionMonitor`, the engine the first guided brew ran on, does on
+//! the original, for generated recipes and event traces, and for each of the
+//! monitor's own scenarios. Only this test has the monitor now.
+
+#[path = "recipe_run_oracle/monitor.rs"]
+mod monitor;
 
 use std::time::Duration;
 
 use de1_domain::{
-    BrewCue, BrewRecipe, BrewSessionEvent, BrewSessionMonitor, BrewStep, BrewStepKind, DeviceRole,
-    MigrateCtx, RecipeRun, RunAction, RunActionKind, RunArm, RunEvent, RunNow, RunReading,
-    StepAdvance, migrate_recipe,
+    BrewCue, BrewRecipe, BrewStep, BrewStepKind, DeviceRole, MigrateCtx, RecipeRun, RunAction,
+    RunActionKind, RunArm, RunEvent, RunNow, RunReading, StepAdvance, migrate_recipe,
 };
+
+use monitor::{BrewSessionEvent, BrewSessionMonitor};
 
 /// A seeded SplitMix64: the same cases on every run (cargo-deny bans
 /// proptest here).
@@ -348,7 +353,7 @@ fn the_engine_matches_the_monitor_on_generated_recipes_and_traces() {
     }
 }
 
-// ── `brew_session.rs`'s scenarios, run on both ──
+// ── The monitor's scenarios, run on both ──
 
 fn lag() -> u64 {
     380
