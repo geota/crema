@@ -1970,3 +1970,27 @@ fn a_delivered_packet_retires_the_older_ones() {
     let b = core.packet_result(&idle_only_bytes(&stepper)[0], true);
     assert!(idle_only_bytes(&a).is_empty() && idle_only_bytes(&b).is_empty());
 }
+
+/// Which of two idle-only packets is newer is read from their tokens: a shell
+/// may apply their outputs the other way round. Across a new link too.
+#[test]
+fn packet_tokens_count_up() {
+    let mut core = connected(ratio(3.0));
+    let token = |out: &CoreOutput| -> u32 {
+        out.commands
+            .iter()
+            .find_map(|c| match c {
+                Command::WriteCharacteristic {
+                    target: WriteTarget::De1ShotSettingsWhenIdle,
+                    token: Some(token),
+                    ..
+                } => token.strip_prefix("packet-")?.parse().ok(),
+                _ => None,
+            })
+            .expect("an idle-only packet with its number")
+    };
+    let a = token(&core.set_steam_time(30.0));
+    let b = token(&core.set_steam_time(45.0));
+    let _ = core.reset();
+    assert!(a < b && b < core.next_token_number(), "{a} {b}");
+}

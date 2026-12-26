@@ -8106,6 +8106,9 @@ impl CremaCore {
     fn map_water_event(&mut self, event: WaterEvent, now: Duration, out: &mut CoreOutput) {
         match event {
             WaterEvent::Started(kind) => {
+                // The water after a shot, started after the user ended it.
+                let withdrawn =
+                    kind == de1_domain::WaterSessionKind::HotWater && self.follow_is_withdrawn();
                 // Hot water or a flush right after a shot: the shot's settle
                 // ends first, before any tare below (Decenza `6f81941b`).
                 self.end_settle_for_water(now, out);
@@ -8126,7 +8129,12 @@ impl CremaCore {
                 if kind == de1_domain::WaterSessionKind::HotWater {
                     // The run claims the Water step this pour counts for
                     // (§3.9), as a shot start claims its Shot step.
-                    self.recipe_rowless_started(de1_domain::MachineSession::Water, now, out);
+                    // Withdrawn water counts for none.
+                    if withdrawn {
+                        self.recipe_rowless_lost();
+                    } else {
+                        self.recipe_rowless_started(de1_domain::MachineSession::Water, now, out);
+                    }
                     if !self.user_session.auto_tare {
                         self.take_users_zero(false);
                     }
@@ -8142,8 +8150,7 @@ impl CremaCore {
                     }
                 }
                 out.events.push(Event::WaterSessionStarted { kind });
-                // The water after a shot, started after the user ended it.
-                if kind == de1_domain::WaterSessionKind::HotWater && self.follow_is_withdrawn() {
+                if withdrawn {
                     self.user_stop(now, out);
                     out.events.push(Event::CancelledWaterStopped {
                         message: "The DE1 started the hot water you had cancelled, so Crema \

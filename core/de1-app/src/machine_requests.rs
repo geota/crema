@@ -196,6 +196,9 @@ impl CremaCore {
     pub(crate) fn note_state_written(&mut self, state: MachineState) {
         // A flow or a maintenance cycle on its way: no flow-calibration write
         // until a report shows the machine took it (#674).
+        if is_flow_state(state) {
+            self.follow_start_written();
+        }
         if !matches!(state, MachineState::Idle | MachineState::Sleep) {
             let from = self.last_state.map(|s| s.state);
             self.flow_cal.requested = Some((state, from, self.clock + self.request_hold()));

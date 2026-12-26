@@ -320,11 +320,11 @@ interface BleTransport {
     )
 
     /**
-     * [write], and when the device acknowledged it: taken as the stack reports
-     * it, on the clock of [Notification.atMs]. Null when nothing is
-     * acknowledged: a write that needs no response, or a transport that has
-     * no radio of its own. Run it on the dispatcher that collects [observe],
-     * so that both stamps come equally late.
+     * [write], and when the device acknowledged it, on the clock of
+     * [Notification.atMs]. Taken once the write has returned, so on a busy
+     * thread it is late, never early. Null when nothing is acknowledged: a
+     * write that needs no response, or a transport that has no radio of its
+     * own.
      */
     suspend fun writeStamped(device: DeviceHandle, service: UUID, characteristic: UUID, data: ByteArray): Long? {
         write(device, service, characteristic, data)

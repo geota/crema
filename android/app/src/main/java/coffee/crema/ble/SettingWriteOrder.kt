@@ -14,7 +14,9 @@ import java.util.concurrent.atomic.AtomicLong
  * a failed write's retry can come after a newer write. The core has already
  * moved on to the new value, so nothing would put it right.
  *
- * Every setting write is numbered as the core issues it ([place]). At its turn
+ * Every setting write is numbered as its output is applied ([place]). Two
+ * outputs can be applied the other way round than the core made them, so of
+ * two packets that carry the core's own number, that one decides. At its turn
  * on the link, retry included, it is dropped if a newer write of that setting
  * was delivered, or if the link it was issued for is gone. Nothing waits, and
  * an older write whose newer one failed or was held still goes out.
@@ -22,9 +24,12 @@ import java.util.concurrent.atomic.AtomicLong
 class SettingWriteOrder {
     private val issued = AtomicLong()
 
-    /** The newest write of each setting this link's DE1 took; a new map per link. */
+    /** The newest writes of a setting the DE1 took, by [Place]'s numbers; 0: none. */
+    private data class Newest(val plain: Long = 0, val tokened: Long = 0, val core: Long = 0)
+
+    /** What this link's DE1 took of each setting; a new map per link. */
     @Volatile
-    private var delivered = ConcurrentHashMap<List<Any>, Long>()
+    private var delivered = ConcurrentHashMap<List<Any>, Newest>()
 
     /** Why a write was dropped. */
     enum class Drop(val why: String) {
@@ -41,7 +46,13 @@ class SettingWriteOrder {
 
     /** One setting write's place. Ask and tell while holding the link, so no
      *  other write goes between a delivery and its record. */
-    inner class Place internal constructor(private val setting: List<Any>, private val number: Long) {
+    inner class Place internal constructor(
+        private val setting: List<Any>,
+        /** Its place among the outputs applied. */
+        private val number: Long,
+        /** The core's own number for it, if it has one. */
+        private val core: Long?,
+    ) {
         private val link = delivered
 
         /** Why the write was dropped, or null. */
@@ -53,11 +64,14 @@ class SettingWriteOrder {
         fun drop(): Drop? {
             dropped = when {
                 link !== delivered -> Drop.LINK_LOST
-                (link[setting] ?: 0L) > number -> Drop.SUPERSEDED
+                supersededBy(link[setting] ?: Newest()) -> Drop.SUPERSEDED
                 else -> null
             }
             return dropped
         }
+
+        private fun supersededBy(newest: Newest): Boolean =
+            newest.plain > number || if (core != null) newest.core > core else newest.tokened > number
 
         /** Nothing was sent, whatever the order says. */
         fun refused() {
@@ -67,13 +81,14 @@ class SettingWriteOrder {
         /** The DE1 took the write, or may have: it timed out. An older write
          *  must not land on top of either. */
         fun delivered() {
-            link.merge(setting, number, ::maxOf)
+            val now = if (core == null) Newest(plain = number) else Newest(tokened = number, core = core)
+            link.merge(setting, now) { a, b -> Newest(maxOf(a.plain, b.plain), maxOf(a.tokened, b.tokened), maxOf(a.core, b.core)) }
         }
     }
 
-    /** The place of a write of [target], null when it isn't a setting. Call in
-     *  the order the core issued the writes. */
-    fun place(target: WriteTarget, data: List<UByte>): Place? {
+    /** The place of a write of [target], null when it isn't a setting. [token]:
+     *  the core's name for the write. Call as the outputs are applied. */
+    fun place(target: WriteTarget, data: List<UByte>, token: String? = null): Place? {
         val setting: List<Any> = when (target) {
             // One characteristic, and each packet carries every steam and
             // hot-water setting: a newer one replaces an older one whole.
@@ -87,7 +102,9 @@ class SettingWriteOrder {
             WriteTarget.De1WaterLevels -> listOf(target)
             else -> return null
         }
-        return Place(setting, issued.incrementAndGet())
+        // `packet-N`: the core counts N up over all its writes.
+        val core = token?.takeIf { target == WriteTarget.De1ShotSettingsWhenIdle }?.removePrefix("packet-")?.toLongOrNull()
+        return Place(setting, issued.incrementAndGet(), core)
     }
 
     /** The link dropped: the next DE1 holds none of it. */

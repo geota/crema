@@ -4784,7 +4784,9 @@ data class CommandWriteCharacteristicInner (
 	/// for a shell that turned on
 	/// [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
 	/// - On a [`WriteTarget::De1ShotSettingsWhenIdle`] write: its outcome
-	/// is reported with it.
+	/// is reported with it. It is `packet-N`, and N grows with each: the
+	/// packet with the higher N is the newer one, whatever order the
+	/// outputs are applied in. Never let an older one land last.
 	val token: String? = null
 )
 
