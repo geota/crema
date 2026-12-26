@@ -105,6 +105,7 @@ pub mod vessel_readout;
 #[cfg(test)]
 mod vessel_tests;
 mod warmup;
+mod water_limit;
 #[cfg(test)]
 mod weight_chip_tests;
 #[cfg(test)]
@@ -854,6 +855,8 @@ pub struct CremaCore {
     /// written, or an idle-only one delivered. A held packet's fields are
     /// compared with it, not sent again blind (#1095).
     settings_landed: Option<[u8; 9]>,
+    /// The lower water limit of a recipe step (#864, `water_limit`).
+    water_limit: water_limit::WaterLimit,
     /// This generation's one restore after a foreign packet change is used.
     foreign_restore_used: bool,
     /// The hot-water target last sent in [`Event::HotWaterTarget`] this
@@ -1750,6 +1753,7 @@ impl CremaCore {
             idle_settings_pending: VecDeque::new(),
             settings_deferred: None,
             settings_landed: None,
+            water_limit: water_limit::WaterLimit::default(),
             timeout_in_doubt: false,
             steam_time_waits: None,
             foreign_restore_used: false,
@@ -4778,6 +4782,8 @@ impl CremaCore {
         // it would mis-record the next cleaning run as a shot.
         let active_beverage_type = self.active_beverage_type;
         let step_weight = std::mem::take(&mut self.step_weight);
+        // Only its mark is left: a pour the DE1 goes on with is still behind it.
+        let water_limit = std::mem::take(&mut self.water_limit);
         // Held for the end of a shot the DE1 may still be pulling: kept
         // unapplied until the machine is seen out of Espresso.
         let held_activation = self.held_activation.take();
@@ -4852,6 +4858,7 @@ impl CremaCore {
         self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
+        self.water_limit = water_limit;
         self.held_activation = held_activation;
         self.low_water.set_warn_ml(water_warn_ml);
         self.profile_sync = profile_sync;

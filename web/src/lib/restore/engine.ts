@@ -36,7 +36,7 @@ import { coerceGrinder, type Grinder } from '#lib/bean/grinder.js';
 import { coerceContainer, type Container } from '#lib/bean/container.js';
 import { bagsOf, runGrinderMigration } from '#lib/bean/store.svelte.js';
 import { BAG_NOT_SET, bagsSettable, setBags } from '#lib/history/history-bags.js';
-import { getBeanImageStore, refForBean } from '#lib/bean/image-storage.js';
+import { getBeanImageStore, photoKey, refForBean } from '#lib/bean/image-storage.js';
 import type { StoredShot } from '#lib/history/index.js';
 import { coerceStoredShot, getHistoryStore } from '#lib/history/store.svelte.js';
 import { getHistorySource } from '#lib/history-source/source.js';
@@ -346,19 +346,22 @@ function defaultLocks(): LockManagerLike | undefined {
 		: undefined;
 }
 
-/** Bean ids a stored photo exists for. */
+/** Bean ids a stored photo exists for, and those whose photo isn't there. */
 async function storedPhotoBeans(beans: readonly Bean[]): Promise<{ have: string[]; missing: string[] }> {
 	let keys: Set<string>;
 	try {
 		keys = new Set(await getBeanImageStore().keys());
 	} catch {
-		keys = new Set();
+		// Not readable is not missing: a Merge would put the backup's photo
+		// over the one here.
+		return { have: [], missing: [] };
 	}
 	const have: string[] = [];
 	const missing: string[] = [];
 	for (const b of beans) {
-		if (keys.has(refForBean(b.id))) have.push(b.id);
-		else if (b.imageRef) missing.push(b.id);
+		const key = photoKey(b, keys);
+		if (key || keys.has(refForBean(b.id))) have.push(b.id);
+		if (b.imageRef && !key) missing.push(b.id);
 	}
 	return { have, missing };
 }
@@ -676,6 +679,30 @@ export function keepLocalGrinds(next: Bean[], local: readonly Bean[], keep: read
 	});
 }
 
+/**
+ * The bags a restore writes, each pointing at the photo this browser has for
+ * it: the reference in the file is another device's, or another bag's, and is
+ * never used. `put` names the bags whose photo this restore stored, under
+ * their own key; `held` the keys there were before it, or null when they
+ * couldn't be read. A bag from the backup whose photo isn't in it shows none,
+ * also when an older one of its own is still here; if none is, its reference
+ * stays set, so a later Merge can bring the photo.
+ */
+export function ownPhotoRefs(
+	next: Bean[],
+	plan: StorePlan,
+	put: ReadonlySet<string>,
+	held: ReadonlySet<string> | null
+): Bean[] {
+	const theirs = new Set([...plan.add, ...plan.overwrite]);
+	return next.map((b) => {
+		const own = refForBean(b.id);
+		if (put.has(b.id)) return { ...b, imageRef: own };
+		if (!theirs.has(b.id) || !b.imageRef) return b;
+		return { ...b, imageRef: held && !held.has(own) ? own : null };
+	});
+}
+
 // ── Applying ────────────────────────────────────────────────────────────────
 
 /** Where a restore that stopped got to. */
@@ -934,14 +961,18 @@ async function applyPlan(
 	}
 
 	// 3. Photos first, so a bean never points at one that isn't there.
+	const photosPut = new Set<string>();
+	let photosHeld: Set<string> | null = null;
 	if (
 		!(await step('photos', async () => {
 			const images = getBeanImageStore();
+			photosHeld = await images.keys().then((keys) => new Set(keys), () => null);
 			for (const beanId of plan.photos.put) {
 				try {
 					const bytes = await prepared.photo(beanId);
 					if (!bytes) continue;
 					await images.put(refForBean(beanId), new Blob([bytes as BlobPart]));
+					photosPut.add(beanId);
 				} catch {
 					return false;
 				}
@@ -976,7 +1007,12 @@ async function applyPlan(
 		!(await step('beans', async () => {
 			const beans = getBeanStore();
 			const next = () =>
-				keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds);
+				ownPhotoRefs(
+					keepLocalGrinds(nextRows(beans.allBeans, records.beans, plan.beans), beans.allBeans, plan.beansKeepGrinds),
+					plan.beans,
+					photosPut,
+					photosHeld
+				);
 			let ok = false;
 			// All the weights there are, in history.db first where it holds them.
 			const set = await setBags(beans, () => bagsOf(next()), () => {
