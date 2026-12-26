@@ -112,10 +112,10 @@ impl CremaCore {
     /// firmware (#864). No machine may until PR 3 fills this in.
     fn machine_may_have_follow_water(&self) -> bool {
         #[cfg(test)]
-        if self.follow_water_override {
-            return true;
-        }
-        false
+        let may = self.follow_water_override;
+        #[cfg(not(test))]
+        let may = false;
+        may
     }
 
     /// The water's own rules, at both ends: on a machine that may have it,
