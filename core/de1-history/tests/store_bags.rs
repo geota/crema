@@ -9,8 +9,9 @@ use common::test;
 use common::{create, dir, file, reopen, row};
 use de1_domain::{BagWeight, BrewDebitBag};
 use de1_history::store::{
-    Applied, HistoryBags, LibraryBags, OpenOptions, RecipeEntryTaken, RecipeEntryWrite, Recovery,
-    Role, RowIn, SetBags, Store, StoreError, WaitingDebit, Write, Written,
+    Applied, HistoryBags, LibraryBags, OpenOptions, RecipeCaptureCommit, RecipeEntryTaken,
+    RecipeEntryWrite, Recovery, Role, RowIn, SetBags, Store, StoreError, WaitingDebit, Write,
+    Written,
 };
 use serde_json::{Value, json};
 
@@ -832,6 +833,137 @@ fn a_recipe_row_with_no_plan_takes_nothing() {
     );
     assert_eq!(weights(&mut s), (100.0, 100.0));
     assert!(stored(&mut s, SHOT).is_some());
+}
+
+// ── A lost history's entries (#1343) ───────────────────────────────────────
+
+/// An entry of another file: a shot of 18 g from bag A at 100 g, or with
+/// `aborted` a pull with no row.
+fn lost_entry(id: &str, aborted: bool) -> RecipeCaptureCommit {
+    let run = json!({"runId": "run:example", "stepId": "s_shot", "stepNo": 1, "stepCount": 1});
+    let mut v = plain(id, Some(A), Some(18.0));
+    v["formatVersion"] = 1.into();
+    v["record"] = json!({"duration": 1000, "samples": []});
+    v["run"] = run.clone();
+    v["recipeName"] = "Example drink".into();
+    let plan = json!({
+        "rowId": id, "bag": bag(A, 100.0, 250.0), "doseG": 18.0,
+        "debit": {"bagDebit": 18.0, "remaining": 82.0, "emptied": false}
+    });
+    let mut c = json!({
+        "expected": null, "run_id": "run:example", "closed_run_json": null, "rows": [],
+        "checkpoint": {
+            "stamp": {"authority": {"generation": 0, "epoch": "lost"}, "lineage": "local-example", "revision": 1},
+            "openRun": {"runId": "run:example", "shots": [{"id": id, "link": run}]},
+            "sessionJson": r#"{"v":1,"cup":{},"run":{"id":"run:example"}}"#
+        }
+    });
+    if aborted {
+        c["checkpoint"]["openRun"]["shots"] = json!([]);
+        c["aborted_ground"] = json!({"plan": plan, "shotJson": v.to_string()});
+    } else {
+        c["rows"] = json!([{"row_json": v.to_string(), "heavy": null, "pulled": false}]);
+        c["component_debit"] = plan;
+    }
+    serde_json::from_value(c).unwrap()
+}
+
+/// Each file a recovery makes, with bag A at 60 g by the library.
+fn recovered() -> Vec<(common::TestDir, Store)> {
+    let init = Recovery {
+        migration_source: vec![],
+        late_baseline: String::new(),
+    };
+    let d = dir();
+    let empty = Store::create_recovery(
+        file(&d, "test.db"),
+        OpenOptions::new(Role::Authority),
+        &init,
+    )
+    .unwrap();
+    let (copy_dir, mut copy) = store(100.0, 100.0);
+    copy.raw()
+        .execute(
+            "INSERT INTO meta (key, value) VALUES ('migration', '{\"state\":\"done\"}')",
+            [],
+        )
+        .unwrap();
+    copy.set_recovery(2, &init).unwrap();
+    let mut out = vec![(d, empty), (copy_dir, copy)];
+    for (_, s) in &mut out {
+        s.prepare_recipe_capture_authority().unwrap();
+        s.reconcile_bags(&library(None, &[bag(A, 60.0, 250.0)]))
+            .unwrap();
+    }
+    out
+}
+
+fn verdict(s: &mut Store, c: &RecipeCaptureCommit) -> RecipeEntryWrite {
+    match s.take_recipe_entry(c).unwrap() {
+        RecipeEntryTaken::Done { write, .. } => write,
+        again => panic!("{again:?}"),
+    }
+}
+
+#[test]
+fn a_recovered_file_keeps_the_shot_of_a_lost_historys_entry_and_charges_it_once() {
+    for (d, mut s) in recovered() {
+        let entry = lost_entry(SHOT, false);
+        let RecipeEntryWrite::SetAside { plain, .. } = verdict(&mut s, &entry) else {
+            panic!("its shot is kept")
+        };
+        assert_eq!(plain.parts.len(), 1, "{:?}", plain.left_out);
+        assert!(plain.parts[0].debit.is_none(), "the store took it");
+        let row = stored(&mut s, SHOT).unwrap();
+        assert!(row.get("run").is_none() && row.get("recipeName").is_none());
+        assert_eq!(debit(&mut s, SHOT), Some(18.0));
+        assert_eq!(weight(&mut s, A), Some(42.0));
+        assert_eq!(s.recipe_capture_checkpoint().unwrap(), None);
+        // Sent again after a kill: it is there, and nothing moves.
+        drop(s);
+        let mut s = reopen(&file(&d, "test.db"));
+        s.reconcile_bags(&library(None, &[bag(A, 42.0, 250.0)]))
+            .unwrap();
+        let before = weight(&mut s, A);
+        assert_eq!(verdict(&mut s, &entry), RecipeEntryWrite::Discarded);
+        assert_eq!(weight(&mut s, A), before);
+    }
+}
+
+#[test]
+fn a_recovered_file_charges_a_lost_historys_aborted_pull_once_with_no_row() {
+    for (_d, mut s) in recovered() {
+        for _ in 0..2 {
+            let out = verdict(&mut s, &lost_entry(SHOT, true));
+            assert!(matches!(out, RecipeEntryWrite::SetAside { .. }), "{out:?}");
+            assert_eq!(weight(&mut s, A), Some(42.0));
+            assert!(stored(&mut s, SHOT).is_none());
+        }
+    }
+}
+
+#[test]
+fn a_file_made_after_an_erase_keeps_nothing_of_the_history_before_it() {
+    for aborted in [false, true] {
+        let (_d, mut s) = store(100.0, 100.0);
+        s.prepare_recipe_capture_authority().unwrap();
+        let out = verdict(&mut s, &lost_entry(SHOT, aborted));
+        assert_eq!(out, RecipeEntryWrite::Discarded);
+        assert!(stored(&mut s, SHOT).is_none());
+        assert_eq!(weight(&mut s, A), Some(100.0));
+    }
+}
+
+#[test]
+fn a_recovered_files_own_first_entry_lands_after_a_lost_ones() {
+    for (_d, mut s) in recovered() {
+        verdict(&mut s, &lost_entry(SHOT, false));
+        let mut own = lost_entry("shot:own", false);
+        own.checkpoint.stamp.authority = s.prepare_recipe_capture_authority().unwrap();
+        own.component_debit = None;
+        assert_eq!(verdict(&mut s, &own), RecipeEntryWrite::Written);
+        assert!(stored(&mut s, "shot:own").unwrap().get("run").is_some());
+    }
 }
 
 // ── Kills, backups, older files ────────────────────────────────────────────

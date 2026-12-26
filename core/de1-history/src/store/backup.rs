@@ -569,6 +569,7 @@ impl Store {
         super::recipe_capture::invalidate_authority(&tx).map_err(sql)?;
         // The library's weights are newer than the snapshot's (X70).
         super::bags::forget_all(&tx).map_err(sql)?;
+        super::recipe_capture::mark_recovered(&tx).map_err(sql)?;
         for (k, v) in [
             ("generation", generation.to_string()),
             ("late_baseline", init.late_baseline.clone()),
@@ -688,6 +689,7 @@ impl Store {
                 "INSERT INTO migration_source (id) SELECT DISTINCT value FROM json_each(?1)",
                 [&ids],
             )?;
+            super::recipe_capture::mark_recovered(&tx)?;
             for (k, v) in [
                 ("late_baseline", init.late_baseline.as_str()),
                 ("migration", r#"{"state":"done","source":"recovery"}"#),

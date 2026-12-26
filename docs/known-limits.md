@@ -72,6 +72,9 @@ that issue and in #965, #1015 and #1017.
   back when a backup from the other is merged. It can be taken out again (#1225).
 - **A guided run saved by an older version** has no record of the target its shot
   stopped at, so hot water × that shot uses the step's own profile (#1370).
+- **A recipe shot waiting when the history is lost** can take its dose from the
+  bag twice, only if the daily copy that is restored has the bag's weight from
+  after the shot but not the shot (#1343).
 - **Web, the core restarting while Undo of an aborted recipe shot is on offer:**
   the Undo fails (#1361).
 
