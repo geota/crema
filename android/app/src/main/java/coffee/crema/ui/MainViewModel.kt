@@ -6572,7 +6572,10 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
             coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
-            coffee.crema.persist.Eraser.WATER_TRIAL -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { waterTrial?.erase() } }
+            coffee.crema.persist.Eraser.WATER_TRIAL -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) {
+                // Also what a nightly left behind, in a build without the trial.
+                waterTrial?.erase() ?: java.io.File(getApplication<Application>().filesDir, coffee.crema.diag.WaterTrialLog.DIR).deleteRecursively()
+            } }
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
             coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }

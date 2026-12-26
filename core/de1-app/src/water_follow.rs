@@ -765,13 +765,11 @@ impl CremaCore {
     }
 
     /// What a tap on Start here would lead to: the class, and whether a cup
-    /// scale is there. `None`: today's shot, and no words.
+    /// scale is there. `None`: today's shot, and no words. Start arms the
+    /// recipe, so none needs to have run here yet.
     fn follow_before_start(&self) -> Option<(FollowClass, bool)> {
         let class = self.follow_machine()?;
-        (self.water_follow.on
-            && self.user_session.auto_tare
-            && self.user_session.recipe_attribution
-            && !self.read_only)
+        (self.water_follow.on && self.user_session.auto_tare && !self.read_only)
             .then(|| (class, self.scale_operational()))
     }
 

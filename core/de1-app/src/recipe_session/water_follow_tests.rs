@@ -1447,6 +1447,27 @@ fn the_card_follows_the_water() {
     assert_eq!(rig.told, told + 3);
 }
 
+/// Nothing was armed since the app started: Start arms the recipe, so its
+/// ready card says already then that the water follows.
+#[test]
+fn the_first_recipe_after_a_restart_says_that_the_water_follows() {
+    let mut core = CremaCore::new();
+    core.set_water_follow(true);
+    core.set_may_try_untested_water(true);
+    core.connect_scale("BOOKOO_SC", &[]);
+    facts(&mut core, 0, 1333, 1);
+    let request = json!({"doc": {
+        "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+        "steps": americano(),
+    }});
+    let view = core.recipe_ready_view_json(&request.to_string()).unwrap();
+    let view: Value = serde_json::from_str(&view).unwrap();
+    assert!(
+        ["ready", "willWait"].contains(&view["waterFollow"]["kind"].as_str().unwrap_or("none")),
+        "{view}"
+    );
+}
+
 /// Times the shot: the line says what is in the cup.
 #[test]
 fn the_countdown_says_what_the_water_is_worked_out_from() {
