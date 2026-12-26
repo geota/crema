@@ -371,12 +371,14 @@ impl CremaCore {
             StopCause::User => Initiator::User,
             StopCause::Auto(_) => Initiator::Core,
         };
+        let without_state = self.samples_without_state;
         let Some(session) = self.session.as_mut() else {
             self.request_state(MachineState::Idle, initiator, out);
             return;
         };
         match session.stop {
             StopState::Armed => {
+                self.stop_owed_without_state = without_state;
                 session.stop = StopState::Owed {
                     cause,
                     last_write: now,
@@ -398,7 +400,10 @@ impl CremaCore {
             }
             StopState::Owed {
                 ref mut last_write, ..
-            } => *last_write = now,
+            } => {
+                *last_write = now;
+                self.stop_owed_without_state |= without_state;
+            }
             StopState::Honoured { .. } => {}
         }
         self.flow_proof = 0;
@@ -546,14 +551,15 @@ impl CremaCore {
             return false;
         }
         if check.frame_before.is_some_and(|before| frame < before) {
-            // A stop owed while samples came on a link with no state may be
-            // this flow's: the new session keeps it and sends it, since a
-            // wrong "new" would drop a stop (§3.3). It costs one Idle on a
-            // shot begun during the outage.
+            // A stop made on samples of a link with no state yet may be this
+            // flow's: the new session keeps it and sends it, since a wrong
+            // "new" would drop a stop (§3.3). It costs one Idle on a shot
+            // begun during the outage. A stop made before that, pressed while
+            // the link was down for one, was for the shot now over.
             let owed = self
                 .session
                 .map(|s| s.stop)
-                .filter(|s| self.samples_without_state && matches!(s, StopState::Owed { .. }));
+                .filter(|s| self.stop_owed_without_state && matches!(s, StopState::Owed { .. }));
             let mut session = split_session();
             if let Some(stop) = owed {
                 session.stop = stop;

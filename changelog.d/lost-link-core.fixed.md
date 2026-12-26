@@ -2,6 +2,10 @@
   connection dropped before the stop arrived and came back with the DE1 still
   heating, the stop was forgotten and the shot could start. It is now sent
   again. The same goes for steam and hot water.
+- **A stop no longer reaches the next shot after a dropped connection** — a stop
+  pressed just before the drop, or while disconnected, could end a new shot
+  started at the machine in the meantime. It now goes only to the shot it was
+  for, or when Crema can't tell the two apart.
 - **A scale that reconnects mid-shot isn't tared for the old connection** — a
   tare or timer start that got no answer before the scale dropped could be
   tried again once it was back, zeroing the coffee already in the cup. Now it

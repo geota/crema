@@ -1010,6 +1010,10 @@ pub struct CremaCore {
     /// This shot's last samples came on a link with no state yet, so the
     /// flow they and any stop owed on them belong to is unknown.
     samples_without_state: bool,
+    /// The stop owed was made on such samples: it may be for a flow begun
+    /// during the outage. One made before the drop, or while the link was
+    /// down, is only for the flow known then.
+    stop_owed_without_state: bool,
     /// Samples at or over the flow-proof threshold since the last stop write.
     flow_proof: u32,
     /// The flush timeout the core last wrote, the bound on a flush outage.
@@ -1802,6 +1806,7 @@ impl CremaCore {
             outage_check: None,
             last_frame: None,
             samples_without_state: false,
+            stop_owed_without_state: false,
             flow_proof: 0,
             flush_timeout: None,
             reported_stop_targets: None,
@@ -4642,6 +4647,7 @@ impl CremaCore {
         out.commands.push(Command::CancelStop);
         // A new connection generation: what was pushed is forgotten.
         self.link_lost_session(&mut out);
+        self.samples_without_state = false;
         self.milk_link_lost(&mut out);
         self.stop_scale_timer_for_link_loss(&mut out);
         if self.shot_started.is_some()
