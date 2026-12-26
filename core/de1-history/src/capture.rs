@@ -176,7 +176,8 @@ pub enum RecipeEntryWrite {
         plain: RecipeCapturePlain,
     },
     /// It belongs to a history that is gone (erased, or restored over):
-    /// nothing is written, not even a plain shot.
+    /// nothing is written, not even a plain shot. In a file a recovery made
+    /// after a lost history, one with a new shot is [`Self::SetAside`] (#1343).
     Discarded,
 }
 

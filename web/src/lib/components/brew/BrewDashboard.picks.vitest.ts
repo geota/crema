@@ -61,6 +61,7 @@ async function brew(verdict: PickVerdict) {
 		setDesiredProfile: vi.fn(async () => {}),
 		grinderSettingsFor: () => null,
 		setCupGrind: vi.fn(),
+		recipeToSave: () => null,
 		localRecipesEnabled: true,
 		localRecipeStopped: false,
 		localRecipeView: null,

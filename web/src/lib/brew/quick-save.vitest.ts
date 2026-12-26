@@ -5,7 +5,7 @@
  * new profile. Since #488 the grind goes to the (bag, active grinder) row of
  * `Bean.grinds`, and the old `grinderSetting` is never written.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { blankBean, getBeanStore, type Bean } from '#lib/bean/index.js';
 import { grindText } from '#lib/bean/grinder.js';
 import {
@@ -334,6 +334,31 @@ describe('Quick Controls Save', () => {
 		expect(r.loadNow).toEqual({ profileId: copy.id });
 		expect(r.message).toBe('Saved “My blooming” · grind 13 saved to Guji · Finish the current shot first');
 		expect(r.undo).toBeNull();
+	});
+
+	it("a built-in recipe's Save needs a name, makes a copy, and one a running brew holds back offers Load now (#1215)", () => {
+		const doc = { id: 'builtin:x', name: 'Example V60' };
+		const base = dialled(builtin, 12, undefined).plan;
+		const plan = { ...base, enabled: true, writesRecipe: false, recipe: { id: doc.id, name: doc.name, copy: true, runId: '', doc } } as unknown as typeof base;
+		const saveCopy = vi.fn((): string | null => 'recipe:copy');
+		const pickRecipeCopy = vi.fn((): string | null => null);
+		const d: QuickSaveDeps = { ...deps, recipes: { doc: () => null, putDoc: vi.fn(() => true), saveCopy }, pickRecipeCopy };
+		const opts = { profile: null, overrides: {} };
+		expect(runQuickSave(plan, d, opts)).toBeNull();
+		expect(saveCopy).not.toHaveBeenCalled();
+
+		expect(runQuickSave(plan, d, { ...opts, copyName: 'Mine' })).toMatchObject({ message: 'Saved “Mine”', undo: null, loadNow: null });
+		expect(saveCopy).toHaveBeenCalledWith(doc, 'Mine');
+		expect(pickRecipeCopy).toHaveBeenCalledWith('recipe:copy', 'Mine', doc.id);
+		expect(d.recipes!.putDoc).not.toHaveBeenCalled();
+
+		pickRecipeCopy.mockReturnValue('Finish the brew first');
+		const held = runQuickSave(plan, d, { ...opts, copyName: 'Mine' })!;
+		expect(held.loadNow).toEqual({ recipeId: 'recipe:copy' });
+		expect(held.message).toContain('Finish the brew first');
+
+		saveCopy.mockReturnValue(null);
+		expect(() => runQuickSave(plan, d, { ...opts, copyName: 'Mine' })).toThrow("Couldn't write the library");
 	});
 
 	it('a copy the recipe boot refuses to pick is saved, not made active, and says what to finish', () => {

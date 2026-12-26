@@ -1437,6 +1437,8 @@ export interface BrewDoseView {
 	label: string;
 	/** Grams. */
 	g: number;
+	/** The water it makes, grams. */
+	waterG: number;
 	/** The badge. */
 	from: CupDoseFrom;
 	/** It can still change: show the stepper. Else show [`Self::locked_line`]. */

@@ -1355,6 +1355,8 @@ data class BrewDoseView (
 	val label: String,
 	/// Grams.
 	val g: Float,
+	/// The water it makes, grams.
+	val waterG: Float,
 	/// The badge.
 	val from: CupDoseFrom,
 	/// It can still change: show the stepper. Else show [`Self::locked_line`].
