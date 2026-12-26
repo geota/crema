@@ -1175,7 +1175,7 @@ export interface CremaCore {
 	/**
 	 * Whether the request the core prepared under `token` (a wake, a sleep,
 	 * the water after a shot)
-	 * (its write's `admission`) may be written now, as it leaves the GATT queue.
+	 * (its write's `token`) may be written now, as it leaves the GATT queue.
 	 * `latestState`: the state byte the link last reported, which can be
 	 * ahead of the core's. Synchronous, so nothing comes between the answer
 	 * and the write. `CremaCore::accept_request`.
@@ -1260,17 +1260,17 @@ export interface CremaCore {
 	 */
 	onMmrWriteResult(data: Uint8Array, ok: boolean): Promise<CoreOutput>;
 	/**
-	 * Report one `De1ShotSettingsWhenIdle` write's outcome
+	 * Report one `De1ShotSettingsWhenIdle` write's outcome, by its token
 	 * (`CremaCore::shot_settings_write_result`, #847): `delivered` false when
 	 * its idle guard held it, so the core writes it again on the next idle
 	 * DE1.
 	 */
-	shotSettingsWriteResult(data: Uint8Array, delivered: boolean): Promise<CoreOutput>;
+	shotSettingsWriteResult(token: string, delivered: boolean): Promise<CoreOutput>;
 	/**
 	 * Report a `De1ShotSettingsWhenIdle` write that failed or was skipped
 	 * (`CremaCore::shot_settings_write_unknown`, #1095): the DE1 may hold it.
 	 */
-	shotSettingsWriteUnknown(data: Uint8Array): Promise<CoreOutput>;
+	shotSettingsWriteUnknown(token: string): Promise<CoreOutput>;
 	/**
 	 * The user typed a steam time (`CremaCore::set_steam_time`, #847): it wins
 	 * over a time set from milk weight.
@@ -2203,11 +2203,11 @@ async function createCore(): Promise<CremaCore> {
 		async onMmrWriteResult(data, ok) {
 			return parseOutput(bridge.on_mmr_write_result(data, ok));
 		},
-		async shotSettingsWriteResult(data, delivered) {
-			return parseOutput(bridge.shot_settings_write_result(data, delivered));
+		async shotSettingsWriteResult(token, delivered) {
+			return parseOutput(bridge.shot_settings_write_result(token, delivered));
 		},
-		async shotSettingsWriteUnknown(data) {
-			return parseOutput(bridge.shot_settings_write_unknown(data));
+		async shotSettingsWriteUnknown(token) {
+			return parseOutput(bridge.shot_settings_write_unknown(token));
 		},
 		async setSteamTime(seconds) {
 			return parseOutput(bridge.set_steam_time(seconds));

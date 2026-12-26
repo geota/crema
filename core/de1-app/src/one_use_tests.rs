@@ -299,8 +299,8 @@ fn only_the_prepared_write_names_the_token() {
             Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 data,
-                admission,
-            } => Some((data[0], admission.is_some())),
+                token,
+            } => Some((data[0], token.is_some())),
             _ => None,
         })
         .collect();

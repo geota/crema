@@ -53,8 +53,8 @@ class CoreLaneTest {
         dispatcher = StandardTestDispatcher(testScheduler),
     )
 
-    private fun write(target: WriteTarget, vararg bytes: Int, admission: String? = null) =
-        Command.WriteCharacteristic(CommandWriteCharacteristicInner(target, bytes.map { it.toUByte() }, admission))
+    private fun write(target: WriteTarget, vararg bytes: Int, token: String? = if (target == WriteTarget.De1ShotSettingsWhenIdle) "packet-1" else null) =
+        Command.WriteCharacteristic(CommandWriteCharacteristicInner(target, bytes.map { it.toUByte() }, token))
 
     @Test
     fun `handlers run in registration order, each only for its own event`() = runTest {
@@ -549,7 +549,7 @@ class CoreLaneTest {
         val lane = lane(acceptRequest = { token -> asked += token; accept })
         val output = CoreOutput(
             emptyList(),
-            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
+            listOf(write(WriteTarget.De1ShotSettings, 0x01), write(WriteTarget.De1RequestedState, 0x00, token = "power-1-1")),
         )
         lane.applyOutput(output)
         accept = false
@@ -575,7 +575,7 @@ class CoreLaneTest {
         val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
             emptyList(),
-            listOf(write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
+            listOf(write(WriteTarget.De1RequestedState, 0x00, token = "power-1-1")),
         )
         lane.applyOutput(output, beforeDe1Write = { false })
         advanceUntilIdle()
@@ -613,7 +613,7 @@ class CoreLaneTest {
     @Test
     fun `only the write that names the token asks with it`() = runTest {
         val steam = write(WriteTarget.De1RequestedState, 0x05)
-        val water = write(WriteTarget.De1RequestedState, 0x06, admission = "water-1")
+        val water = write(WriteTarget.De1RequestedState, 0x06, token = "water-1")
         for (order in listOf(listOf(steam, water), listOf(water, steam))) {
             for (yes in listOf(true, false)) {
                 val asked = mutableListOf<String>()
@@ -629,7 +629,7 @@ class CoreLaneTest {
 
     private val preparedWater = CoreOutput(
         emptyList(),
-        listOf(write(WriteTarget.De1RequestedState, 0x06, admission = "water-1")),
+        listOf(write(WriteTarget.De1RequestedState, 0x06, token = "water-1")),
     )
 
     /** #827: an MQTT wake or sleep learns once whether its write went out. */
@@ -638,7 +638,7 @@ class CoreLaneTest {
         val lane = lane(acceptRequest = { true })
         val output = CoreOutput(
             emptyList(),
-            listOf(write(WriteTarget.De1RequestedState, 0x00, admission = "power-1-1")),
+            listOf(write(WriteTarget.De1RequestedState, 0x00, token = "power-1-1")),
         )
         val told = mutableListOf<Boolean>()
         lane.applyOutput(output, beforeDe1Write = { true }, settle = CoreLane.PowerSettle { told += it })

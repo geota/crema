@@ -5819,19 +5819,19 @@ impl CremaBridge {
     /// as the core emitted it, `delivered` = it reached the DE1; false when
     /// its idle guard held it), #847. A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_result`.
-    pub fn shot_settings_write_result(&self, data: &[u8], delivered: bool) -> String {
+    pub fn shot_settings_write_result(&self, token: &str, delivered: bool) -> String {
         json(
             self.state()
                 .core
-                .shot_settings_write_result(data, delivered),
+                .shot_settings_write_result(token, delivered),
         )
     }
 
     /// The same for a write that failed or timed out: the DE1 may hold it
     /// (#1095). A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_unknown`.
-    pub fn shot_settings_write_unknown(&self, data: &[u8]) -> String {
-        json(self.state().core.shot_settings_write_unknown(data))
+    pub fn shot_settings_write_unknown(&self, token: &str) -> String {
+        json(self.state().core.shot_settings_write_unknown(token))
     }
 
     /// The DE1 this link is to: the shell's own id for it, the same on every
@@ -6592,7 +6592,7 @@ impl CremaBridge {
 
     /// The final admission, as a request the core prepared (a wake, a sleep,
     /// the water after a shot) leaves the GATT queue (its write's
-    /// `admission`): false, and it isn't written.
+    /// `token`): false, and it isn't written.
     /// `latest_state`: the state byte the link last reported, which can be
     /// ahead of the core's. See `CremaCore::accept_request`.
     pub fn accept_request(&self, token: &str, now_ms: f64, latest_state: Option<u8>) -> bool {

@@ -227,8 +227,8 @@ class MainViewModel @JvmOverloads constructor(
         readState = { ble.readState() },
         profileWriteFailed = { id -> bridge.profileWriteFailed(SystemClock.elapsedRealtime().toULong(), id) },
         mmrWriteResult = { data, ok -> bridge.onMmrWriteResult(data, ok) },
-        shotSettingsWriteResult = { data, delivered ->
-            if (delivered == null) bridge.shotSettingsWriteUnknown(data) else bridge.shotSettingsWriteResult(data, delivered)
+        shotSettingsWriteResult = { token, delivered ->
+            if (delivered == null) bridge.shotSettingsWriteUnknown(token) else bridge.shotSettingsWriteResult(token, delivered)
         },
         // The link can know the DE1 pours before the core has read it.
         acceptRequest = { token -> bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State()) },

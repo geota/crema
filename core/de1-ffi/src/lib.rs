@@ -6370,15 +6370,15 @@ impl CremaBridge {
     /// as the core emitted it, `delivered` = it reached the DE1; false when
     /// its idle guard held it), #847. A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_result`.
-    pub fn shot_settings_write_result(&self, data: Vec<u8>, delivered: bool) -> String {
-        self.emit(self.core().shot_settings_write_result(&data, delivered))
+    pub fn shot_settings_write_result(&self, token: String, delivered: bool) -> String {
+        self.emit(self.core().shot_settings_write_result(&token, delivered))
     }
 
     /// The same for a write that failed or timed out: the DE1 may hold it
     /// (#1095). A JSON [`CoreOutput`].
     /// See `CremaCore::shot_settings_write_unknown`.
-    pub fn shot_settings_write_unknown(&self, data: Vec<u8>) -> String {
-        self.emit(self.core().shot_settings_write_unknown(&data))
+    pub fn shot_settings_write_unknown(&self, token: String) -> String {
+        self.emit(self.core().shot_settings_write_unknown(&token))
     }
 
     /// Turn "Steam from milk weight" on or off (#847; on by default, inert

@@ -2558,7 +2558,7 @@ export class CremaApp {
 							};
 				// A request the core prepared (a wake, a sleep, the water after a
 				// shot): the core admits this write as it leaves the queue, once.
-				const admission = command.content.admission ?? null;
+				const admission = requested ? (command.content.token ?? null) : null;
 				const guard = requested
 					? () => {
 							if (stopGeneration !== this.#stopGeneration) {
@@ -2603,11 +2603,11 @@ export class CremaApp {
 				if (command.content.target === WriteTarget.De1MmrWrite) {
 					this.applyCoreOutput(await this.core.onMmrWriteResult(data, delivered));
 				}
-				if (idleOnly) {
+				if (idleOnly && command.content.token !== undefined) {
 					this.applyCoreOutput(
 						delivered || held
-							? await this.core.shotSettingsWriteResult(data, delivered)
-							: await this.core.shotSettingsWriteUnknown(data)
+							? await this.core.shotSettingsWriteResult(command.content.token, delivered)
+							: await this.core.shotSettingsWriteUnknown(command.content.token)
 					);
 				}
 				if (profileBatch !== null) {

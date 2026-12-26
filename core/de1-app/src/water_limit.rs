@@ -40,59 +40,45 @@ pub(crate) struct WaterLimitClaim {
     pub(crate) step_id: String,
 }
 
-/// The most outcomes waited for: a shell that never reports keeps no more,
-/// and proves nothing.
-const WAITING_MAX: usize = 32;
+/// The most packets kept: past it the oldest are only counted as there
+/// ([`WaterLimit::older`]).
+const ON_THE_WAY_MAX: usize = 32;
 
-/// An idle-only packet whose outcome hasn't come.
+/// A packet written on this link that may still land, as far as Crema knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Waiting {
+struct OnTheWay {
+    /// Its token's number. `None`: an ordinary packet, whose outcome the
+    /// shell doesn't report.
+    id: Option<u32>,
     bytes: [u8; 9],
     /// Written with no claim: the user's own packet.
     users: bool,
-    /// Another packet was on its way beside it, so its outcome doesn't say
-    /// what the DE1 took last.
-    doubtful: bool,
-    /// No ordinary packet was written since.
-    newest: bool,
-}
-
-/// The ordinary packets that could still be on their way: they have no
-/// outcome, but one written after them has them behind it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Loose {
-    #[default]
-    None,
-    /// All of them with these bytes.
-    One([u8; 9]),
-    Several,
-}
-
-impl Loose {
-    /// None could put anything but `bytes` on the DE1.
-    fn is_only(self, bytes: [u8; 9]) -> bool {
-        self == Self::None || self == Self::One(bytes)
-    }
+    /// The DE1 may have taken another packet after this one, so that this
+    /// one was delivered doesn't say what the DE1 holds.
+    crossed: bool,
 }
 
 /// The claim, and what the DE1 is known to hold or may still hold.
 ///
-/// Only two things say what it holds: the delivered outcome of a packet that
-/// was alone on its way, or a read-back, unless a different packet could
-/// still land after it. An outcome names no write, only bytes, so one that is
-/// overdue keeps its place, and the next to come is taken as its.
+/// Two things say what it holds: a delivered packet, or a read-back, unless
+/// a different packet could still land after it. Each outcome names its own
+/// write. Once a packet was delivered, no older one can land any more: web
+/// writes in order, and Android drops an older packet for a delivered one
+/// (`SettingWriteOrder`). A packet that failed or was refused says nothing
+/// about the older ones.
 #[derive(Debug, Default)]
 pub(crate) struct WaterLimit {
     claim: Option<WaterLimitClaim>,
     /// The packet the DE1 was last known to hold ([`held`](Self::held): and
     /// still does).
     known: Option<[u8; 9]>,
-    loose: Loose,
-    /// The idle-only packets with no outcome yet, on this link.
-    waiting: VecDeque<Waiting>,
+    /// In the order they were written.
+    on_the_way: VecDeque<OnTheWay>,
+    /// Packets older than all of those may be on their way too.
+    older: bool,
     /// The packet last sent for its outcome, so that one another controller
     /// replaced isn't sent for ever.
-    asked: Option<[u8; 9]>,
+    asked: Option<(u32, [u8; 9])>,
     /// The packets with the lower limit that the DE1 may still hold.
     lower: Vec<[u8; 9]>,
     /// A packet with the lower limit went out, and the user's, written
@@ -109,92 +95,93 @@ impl WaterLimit {
     /// The packet the DE1 is known to hold now: no different one can still
     /// land.
     fn held(&self) -> Option<[u8; 9]> {
-        self.known.filter(|known| {
-            self.loose.is_only(*known) && self.waiting.iter().all(|w| w.bytes == *known)
-        })
+        self.known
+            .filter(|known| !self.older && self.on_the_way.iter().all(|w| w.bytes == *known))
     }
 
     /// Whether `bytes`, though written already, have to go again for their
-    /// outcome: alone, so not while another's is still to come. The user's
-    /// packet, while owed, needs one even if the DE1 already shows it: an
-    /// older one could be on its way.
+    /// outcome: not while another's is still to come. The user's packet,
+    /// while owed, needs one even if the DE1 already shows it: an older one
+    /// could be on its way.
     pub(crate) fn unproved(&self, bytes: [u8; 9]) -> bool {
         self.proves()
-            && self.waiting.is_empty()
-            && self.asked != Some(bytes)
+            && self.on_the_way.iter().all(|w| w.id.is_none())
+            && self.asked.is_none_or(|(_, asked)| asked != bytes)
             && (self.claim.is_none() || self.held() != Some(bytes))
     }
 
-    /// A packet went out: idle-only, or an ordinary one with no outcome.
-    /// `lower`: with the lower limit.
-    pub(crate) fn wrote(&mut self, bytes: [u8; 9], lower: bool, idle_only: bool) {
+    /// A packet went out: idle-only, with its token's number, or an ordinary
+    /// one. `lower`: with the lower limit.
+    pub(crate) fn wrote(&mut self, bytes: [u8; 9], lower: bool, id: Option<u32>) {
         self.lower.retain(|l| *l != bytes);
         if lower {
             self.lower.push(bytes);
             self.owed = true;
         }
-        let beside = !self.waiting.is_empty();
-        for w in &mut self.waiting {
-            w.doubtful = true;
+        self.asked = id.map(|id| (id, bytes));
+        if id.is_none() {
+            // The same one again: the later of the two stands for both.
+            self.on_the_way
+                .retain(|w| w.id.is_some() || w.bytes != bytes);
         }
-        self.asked = idle_only.then_some(bytes);
-        if !idle_only {
-            self.known = None;
-            self.loose = match self.loose {
-                Loose::None => Loose::One(bytes),
-                Loose::One(one) if one == bytes => self.loose,
-                _ => Loose::Several,
-            };
-            for w in &mut self.waiting {
-                w.newest = false;
-            }
-        } else if self.waiting.len() < WAITING_MAX {
-            self.waiting.push_back(Waiting {
-                bytes,
-                users: self.claim.is_none(),
-                doubtful: beside,
-                newest: true,
-            });
+        self.on_the_way.push_back(OnTheWay {
+            id,
+            bytes,
+            users: self.claim.is_none(),
+            crossed: false,
+        });
+        if self.on_the_way.len() > ON_THE_WAY_MAX {
+            self.on_the_way.pop_front();
+            self.older = true;
         }
     }
 
-    /// The outcome of an idle-only packet with these `bytes`: delivered,
-    /// surely not (`Some(false)`), or not known.
-    pub(crate) fn outcome(&mut self, bytes: [u8; 9], delivered: Option<bool>) {
-        let Some(w) = self
-            .waiting
-            .iter()
-            .position(|w| w.bytes == bytes)
-            .and_then(|i| self.waiting.remove(i))
-        else {
+    /// The outcome of the idle-only packet numbered `id`: delivered, surely
+    /// not (`Some(false)`), or not known. One no longer on its way says
+    /// nothing new.
+    pub(crate) fn outcome(&mut self, id: u32, delivered: Option<bool>) {
+        let Some(i) = self.on_the_way.iter().position(|w| w.id == Some(id)) else {
             return;
         };
-        // It had its turn, so what was written before it had too, perhaps
-        // after what was known.
-        if w.newest {
-            let known = self.known.filter(|known| self.loose.is_only(*known));
-            self.known = known;
-            self.loose = Loose::None;
-        }
-        let proved = delivered == Some(true) && !w.doubtful;
-        if proved {
-            self.known = Some(bytes);
-            self.owed &= !w.users;
-        } else {
-            // One that surely wasn't written changed nothing.
-            if delivered != Some(false) {
-                self.known = None;
+        let w = self.on_the_way[i];
+        if delivered == Some(true) {
+            self.on_the_way.drain(..=i);
+            self.older = false;
+            self.known = (!w.crossed).then_some(w.bytes);
+            if w.users && self.held() == Some(w.bytes) {
+                self.owed = false;
             }
-            self.asked = None;
+        } else {
+            self.on_the_way.remove(i);
+            if delivered.is_none() {
+                // It may have landed, and after an older one that did.
+                self.known = None;
+                for older in self.on_the_way.iter_mut().take(i) {
+                    older.crossed = true;
+                }
+            }
+            if self.asked.is_some_and(|(asked, _)| asked == id) {
+                self.asked = None;
+            }
         }
         self.settle();
     }
 
+    #[cfg(test)]
+    pub(crate) fn oldest_with(&self, bytes: &[u8]) -> Option<u32> {
+        self.on_the_way
+            .iter()
+            .filter(|w| w.bytes == bytes)
+            .find_map(|w| w.id)
+    }
+
     /// The DE1 shows that it holds `bytes`. A different packet on its way
-    /// may still land, and its outcome no longer says when it did.
+    /// may have landed before that or may still land, and its outcome won't
+    /// say which. It isn't sent again for that: another controller could be
+    /// answering each one.
     pub(crate) fn read_back(&mut self, bytes: [u8; 9]) {
-        for w in self.waiting.iter_mut().filter(|w| w.bytes != bytes) {
-            w.doubtful = true;
+        for w in self.on_the_way.iter_mut().filter(|w| w.bytes != bytes) {
+            w.crossed = true;
         }
         self.known = Some(bytes);
         self.settle();
@@ -308,20 +295,31 @@ mod tests {
         }
     }
 
-    /// The link's queue and the DE1 behind it. Writes land in order; their
-    /// outcomes come later, in any order, and some are not known.
+    /// A packet in the shell's queue.
+    #[derive(Clone, Copy)]
+    struct Queued {
+        number: u32,
+        bytes: [u8; 9],
+        idle_only: bool,
+    }
+
+    /// The shell and the DE1 behind it. A write may overtake an older one,
+    /// which is then dropped once the newer was delivered. Outcomes come
+    /// later, in any order, twice, or never, also on the next link.
     #[derive(Default)]
     struct World {
         limit: WaterLimit,
-        /// Bytes, and whether idle-only.
-        queue: VecDeque<([u8; 9], bool)>,
-        outcomes: Vec<([u8; 9], Option<bool>)>,
+        queue: Vec<Queued>,
+        numbers: u32,
+        /// The newest delivered: no older one lands.
+        delivered: u32,
+        outcomes: Vec<(u32, Option<bool>)>,
         de1: [u8; 9],
         /// Whether the packet on the DE1 is one Crema wrote as a lower limit.
         lower_there: bool,
     }
 
-    const USERS: [u8; 9] = [250; 9];
+    const USERS: [[u8; 9]; 2] = [[250; 9], [251; 9]];
     const LOWER: [[u8; 9]; 2] = [[164; 9], [165; 9]];
     const THEIRS: [u8; 9] = [99; 9];
 
@@ -337,21 +335,30 @@ mod tests {
                 1 => self.limit.claim = None,
                 2..=4 => {
                     let lower = self.limit.claim.is_some() && dice.roll(4) > 0;
-                    let bytes = if lower {
-                        LOWER[usize::from(dice.roll(2) == 0)]
-                    } else {
-                        USERS
-                    };
+                    let of = if lower { LOWER } else { USERS };
+                    let bytes = of[usize::from(dice.roll(4) == 0)];
                     let idle_only = dice.roll(4) > 0;
-                    self.limit.wrote(bytes, lower, idle_only);
-                    self.queue.push_back((bytes, idle_only));
+                    self.numbers += 1;
+                    let number = self.numbers;
+                    self.limit.wrote(bytes, lower, idle_only.then_some(number));
+                    self.queue.push(Queued {
+                        number,
+                        bytes,
+                        idle_only,
+                    });
                 }
-                5..=7 => self.land(dice),
+                5..=7 => self.turn(dice),
                 8 | 9 if !self.outcomes.is_empty() => {
-                    let n = self.outcomes.len() as u64;
-                    let i = usize::try_from(dice.roll(n)).unwrap();
-                    let (bytes, delivered) = self.outcomes.swap_remove(i);
-                    self.limit.outcome(bytes, delivered);
+                    let i = usize::try_from(dice.roll(self.outcomes.len() as u64)).unwrap();
+                    let (id, delivered) = self.outcomes[i];
+                    let (told, kept) = [(true, false), (true, false), (true, true), (false, false)]
+                        [usize::try_from(dice.roll(4)).unwrap()];
+                    if !kept {
+                        self.outcomes.swap_remove(i);
+                    }
+                    if told {
+                        self.limit.outcome(id, delivered);
+                    }
                 }
                 // The DE1 is told something else, and says so.
                 10 => {
@@ -362,31 +369,43 @@ mod tests {
                 // A link lost, or a plain read.
                 11 if dice.roll(3) == 0 => {
                     self.queue.clear();
-                    self.outcomes.clear();
                     self.limit.new_link();
                 }
                 _ => self.limit.read_back(self.de1),
             }
         }
 
-        /// The first write in the queue reaches the DE1, or doesn't.
-        fn land(&mut self, dice: &mut Dice) {
-            let Some((bytes, idle_only)) = self.queue.pop_front() else {
+        /// A write takes its turn: mostly the first, now and then a later one.
+        fn turn(&mut self, dice: &mut Dice) {
+            if self.queue.is_empty() {
                 return;
-            };
-            let (landed, delivered) = [
-                (true, Some(true)),
-                (true, Some(true)),
-                (true, None),
-                (false, None),
-                (false, Some(false)),
-            ][usize::try_from(dice.roll(5)).unwrap()];
-            if landed {
-                self.de1 = bytes;
-                self.lower_there = LOWER.contains(&bytes);
             }
-            if idle_only {
-                self.outcomes.push((bytes, delivered));
+            let at = if dice.roll(4) == 0 {
+                usize::try_from(dice.roll(self.queue.len() as u64)).unwrap()
+            } else {
+                0
+            };
+            let w = self.queue.remove(at);
+            let (landed, delivered) = if w.number < self.delivered {
+                (false, None)
+            } else {
+                [
+                    (true, Some(true)),
+                    (true, Some(true)),
+                    (true, None),
+                    (false, None),
+                    (false, Some(false)),
+                ][usize::try_from(dice.roll(5)).unwrap()]
+            };
+            if landed {
+                self.de1 = w.bytes;
+                self.lower_there = LOWER.contains(&w.bytes);
+            }
+            if delivered == Some(true) {
+                self.delivered = w.number;
+            }
+            if w.idle_only {
+                self.outcomes.push((w.number, delivered));
             }
         }
     }
@@ -407,7 +426,10 @@ mod tests {
                 if let Some(bytes) = limit.held() {
                     held += 1;
                     assert_eq!(bytes, world.de1, "{at}");
-                    let coming = world.queue.iter().any(|(b, _)| *b != bytes);
+                    let coming = world
+                        .queue
+                        .iter()
+                        .any(|w| w.bytes != bytes && w.number > world.delivered);
                     assert!(!coming, "{at}");
                 }
                 if world.lower_there {

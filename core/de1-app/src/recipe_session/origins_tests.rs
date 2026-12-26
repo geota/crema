@@ -94,7 +94,7 @@ fn steam_times(core: &mut CremaCore, out: &CoreOutput, delivered: Option<bool>) 
         {
             times.push(data[2]);
             if let Some(delivered) = delivered {
-                let _ = core.shot_settings_write_result(data, delivered);
+                let _ = core.packet_result(data, delivered);
             }
         }
     }

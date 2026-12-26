@@ -19,7 +19,7 @@ const steam: Command = {
 };
 const water: Command = {
 	type: 'WriteCharacteristic',
-	content: { target: WriteTarget.De1RequestedState, data: [HOT_WATER], admission: 'water-1' }
+	content: { target: WriteTarget.De1RequestedState, data: [HOT_WATER], token: 'water-1' }
 };
 
 beforeEach(() => {

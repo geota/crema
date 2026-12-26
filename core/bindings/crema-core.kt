@@ -4737,14 +4737,19 @@ data class CommandWriteCharacteristicInner (
 	val target: WriteTarget,
 	/// The bytes to write.
 	val data: List<UByte>,
-	/// Set on a requested-state write the core only prepared (a wake, a
-	/// sleep, the water after a shot): this write, and no other of its
+	/// The core's name for this one write, where it matters which one it
+	/// was; the shell hands it back.
+	/// 
+	/// - On a requested-state write: the core only prepared it (a wake, a
+	/// sleep, the water after a shot). This write, and no other of its
 	/// output, goes out only if
 	/// [`CremaCore::accept_request`](crate::CremaCore::accept_request)
-	/// accepts this token just before it, and is never sent twice (only
+	/// accepts the token just before it, and is never sent twice (only
 	/// for a shell that turned on
 	/// [`CremaCore::set_transport_admission`](crate::CremaCore::set_transport_admission)).
-	val admission: String? = null
+	/// - On a [`WriteTarget::De1ShotSettingsWhenIdle`] write: its outcome
+	/// is reported with it.
+	val token: String? = null
 )
 
 /// Generated type representing the anonymous struct variant `WriteScale` of the `Command` Rust enum

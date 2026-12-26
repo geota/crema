@@ -284,7 +284,7 @@ class De1SubscriptionTest {
             )
             val idle = Event.MachineStateChanged(EventMachineStateChangedInner(MachineState.Idle, SubState.Ready))
             val packet = Command.WriteCharacteristic(
-                CommandWriteCharacteristicInner(WriteTarget.De1ShotSettingsWhenIdle, List(9) { 32.toUByte() }),
+                CommandWriteCharacteristicInner(WriteTarget.De1ShotSettingsWhenIdle, List(9) { 32.toUByte() }, "packet-1"),
             )
             runBlocking {
                 for ((state, delivered) in listOf<Pair<Byte, Boolean>>(6.toByte() to false, 2.toByte() to true)) {

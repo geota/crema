@@ -3,7 +3,7 @@
 //!
 //! A shell's writes queue before they reach the DE1. So the core only
 //! *prepares* such a request: the write carries a token
-//! ([`Command::WriteCharacteristic`]'s `admission`), and the shell asks
+//! ([`Command::WriteCharacteristic`]'s `token`), and the shell asks
 //! [`CremaCore::accept_request`] as the write leaves the queue. The core
 //! checks everything again there and answers yes at most once. A write that
 //! then fails, or may have, is not sent again by the shell.
@@ -67,7 +67,7 @@ impl CremaCore {
     }
 
     /// The shell's final admission, at transport entry, for the request whose
-    /// write named `token` ([`Command::WriteCharacteristic`]'s `admission`). `latest`: the
+    /// write named `token` ([`Command::WriteCharacteristic`]'s `token`). `latest`: the
     /// state byte the link last reported, which it can know before the core
     /// does. False: the write is dropped. A token another preparation
     /// replaced changes nothing.

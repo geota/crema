@@ -2643,7 +2643,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1MmrRequest,
             data: mmr::read_request(register.address(), 1).to_vec(),
-            admission: None,
+            token: None,
         });
         out
     }
@@ -2667,7 +2667,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1Calibration,
             data: Calibration::read_request(target).encode().to_vec(),
-            admission: None,
+            token: None,
         });
         out
     }
@@ -2688,7 +2688,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1Calibration,
             data: Calibration::read_factory_request(target).encode().to_vec(),
-            admission: None,
+            token: None,
         });
         out
     }
@@ -2732,7 +2732,7 @@ impl CremaCore {
             data: Calibration::write(target, reported, measured)
                 .encode()
                 .to_vec(),
-            admission: None,
+            token: None,
         });
         out
     }
@@ -2766,7 +2766,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1Calibration,
             data: Calibration::reset_to_factory(target).encode().to_vec(),
-            admission: None,
+            token: None,
         });
         out
     }
@@ -3219,7 +3219,7 @@ impl CremaCore {
             out.commands.push(Command::WriteCharacteristic {
                 target: WriteTarget::De1MmrWrite,
                 data: mmr::write_request(register.address(), &bytes[..len]).to_vec(),
-                admission: None,
+                token: None,
             });
         }
         Ok(out)
@@ -3452,7 +3452,7 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1WaterLevels,
             data: packet.to_vec(),
-            admission: None,
+            token: None,
         });
         out
     }
@@ -6874,13 +6874,13 @@ impl CremaCore {
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1ProfileHeader,
             data: header.to_vec(),
-            admission: None,
+            token: None,
         });
         for packet in assembled.frame_packets() {
             out.commands.push(Command::WriteCharacteristic {
                 target: WriteTarget::De1ProfileFrame,
                 data: packet.to_vec(),
-                admission: None,
+                token: None,
             });
         }
 
@@ -8306,7 +8306,7 @@ fn end_of_shot_weight_clear() -> Command {
             &END_OF_SHOT_WEIGHT_CLEARED.to_le_bytes(),
         )
         .to_vec(),
-        admission: None,
+        token: None,
     }
 }
 
@@ -8356,7 +8356,7 @@ fn mmr_write_command(register: MmrRegister, value: u32, byte_len: u8) -> CoreOut
     out.commands.push(Command::WriteCharacteristic {
         target: WriteTarget::De1MmrWrite,
         data: mmr::write_request(register.address(), &bytes[..len]).to_vec(),
-        admission: None,
+        token: None,
     });
     out
 }
@@ -12173,12 +12173,12 @@ mod tests {
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data: vec![requested_state(MachineState::Idle)],
-                    admission: None,
+                    token: None,
                 },
                 Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data: vec![requested_state(MachineState::Espresso)],
-                    admission: None,
+                    token: None,
                 },
             ]
         );
@@ -12201,7 +12201,7 @@ mod tests {
                 vec![Command::WriteCharacteristic {
                     target: WriteTarget::De1RequestedState,
                     data: vec![requested_state(state)],
-                    admission: None,
+                    token: None,
                 }],
                 "{state:?} is one state write, no GhcMode MMR"
             );
@@ -12240,7 +12240,7 @@ mod tests {
             vec![Command::WriteCharacteristic {
                 target: WriteTarget::De1RequestedState,
                 data: vec![requested_state(MachineState::Espresso)],
-                admission: None,
+                token: None,
             }]
         );
     }
