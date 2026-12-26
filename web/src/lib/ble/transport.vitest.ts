@@ -1435,6 +1435,31 @@ describe('BleDevice write and writeIf share one body (V3 #10)', () => {
 		t.ble.disconnect();
 	});
 
+	it("a stop's write that finishes after a drop and a reconnect isn't acknowledged on the new link", async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		const acknowledged = vi.fn();
+		const stop = () =>
+			t.ble
+				.writeUrgent('a000', 'a002', new Uint8Array([2]), () => true, acknowledged)
+				.catch((error: unknown) => error);
+		let answer!: () => void;
+		t.characteristic.writeValueWithResponse.mockImplementationOnce(() => new Promise<undefined>((r) => (answer = () => r(undefined))));
+		const old = stop();
+		await vi.advanceTimersByTimeAsync(0);
+		t.drop();
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(t.ble.connectionState).toBe('connected');
+		answer();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(await old).toBeInstanceOf(LinkEndedError);
+		expect(acknowledged).not.toHaveBeenCalled();
+		expect(await stop()).toBe(true);
+		expect(acknowledged).toHaveBeenCalledOnce();
+		t.ble.disconnect();
+	});
+
 	it('writeIf is bounded like write(): a hung write times out, settles false and drops the link', async () => {
 		const t = watchingSetup();
 		t.script.ok = true;
