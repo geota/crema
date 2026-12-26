@@ -61,6 +61,8 @@ struct Rig {
     packets: Vec<String>,
     /// When the Stop on its way is acknowledged.
     stop_acked: Option<u64>,
+    /// How often the user heard that cancelled water was stopped.
+    told: usize,
     /// How far ahead of the shot's end the stop was, as logged.
     ahead: Vec<i32>,
     /// When a HotWater was let out.
@@ -141,6 +143,7 @@ impl Rig {
             stop_acked: None,
             queue: Vec::new(),
             packets: Vec::new(),
+            told: 0,
             ahead: Vec::new(),
             let_out: Vec::new(),
             log: Vec::new(),
@@ -156,6 +159,11 @@ impl Rig {
             Event::ShotStopTimed { ahead_ms } => Some(*ahead_ms),
             _ => None,
         }));
+        self.told += out
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::CancelledWaterStopped { .. }))
+            .count();
         if out.commands.contains(&Command::Stop) && self.stop_acked.is_none() {
             self.stop_acked = self.shell.acks.map(|after| self.t + after);
         }
@@ -970,7 +978,7 @@ fn a_late_start_is_the_water_that_was_let_out_or_is_stopped() {
         ("Skip", Some(|rig| rig.act(RunActionKind::Skip))),
     ];
     for (i, (name, end)) in ends.into_iter().enumerate() {
-        for late in [500, 9_000] {
+        for late in [500, 9_000, 57_000, 62_000] {
             // By then, Start is a new request of the user's own.
             if name == "Start again" && late > 5_000 {
                 continue;
@@ -988,14 +996,19 @@ fn a_late_start_is_the_water_that_was_let_out_or_is_stopped() {
             rig.run(late);
             rig.log.clear();
             rig.state(HOT_WATER, 5);
-            if i < 3 {
+            // By then it is the user's own, from the group head.
+            if i < 3 || late > 60_000 {
                 assert!(!rig.log.contains(&"Stop".to_owned()), "{name} {late}");
-                assert_eq!(
-                    rig.core.hot_water_stop_target_g(),
-                    Some(109.0),
-                    "{name} {late}"
-                );
+                assert_eq!(rig.told, 0, "{name} {late}");
+                if late < 60_000 {
+                    assert_eq!(
+                        rig.core.hot_water_stop_target_g(),
+                        Some(109.0),
+                        "{name} {late}"
+                    );
+                }
             } else {
+                assert_eq!(rig.told, 1, "{name} {late}");
                 assert!(rig.log.contains(&"Stop".to_owned()), "{name} {late}");
             }
         }

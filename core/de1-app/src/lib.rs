@@ -8142,6 +8142,11 @@ impl CremaCore {
                 // The water after a shot, started after the user ended it.
                 if kind == de1_domain::WaterSessionKind::HotWater && self.follow_is_withdrawn() {
                     self.user_stop(now, out);
+                    out.events.push(Event::CancelledWaterStopped {
+                        message: "The DE1 started the hot water you had cancelled, so Crema \
+                                  stopped it. Start it again if you want it."
+                            .to_owned(),
+                    });
                 }
                 if kind == de1_domain::WaterSessionKind::Flush {
                     self.start_on_flush_started();

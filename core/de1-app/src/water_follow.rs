@@ -25,7 +25,8 @@
 //!   dropped one. A start of the user's own ends that wait after 5 s, and
 //!   any state but Idle ends it at once. Water that starts in that time
 //!   stops at the amounts it was let out for, or at once if the user ended it
-//!   meanwhile (a Stop, a scale button, End) or its step is over.
+//!   meanwhile (a Stop, a scale button, End) or its step is over. That holds
+//!   for [`FOLLOW_LATE`]; later water is an ordinary group-head start.
 //! - **Crema stopped the shot** only if the DE1 acknowledged Crema's Stop
 //!   before it first reported the end. Otherwise someone may have stopped it
 //!   at the machine and taken the cup.
@@ -41,8 +42,8 @@ use de1_domain::hot_water::HotWaterTarget;
 use de1_domain::scale_trust::WeightAuthority;
 use de1_domain::session::is_wind_down;
 use de1_domain::water_follow::{
-    CUP_PROOF_G, CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_WINDOW, MachineFacts, follow_class,
-    follow_offered,
+    CUP_PROOF_G, CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_LATE, FOLLOW_WINDOW, MachineFacts,
+    follow_class, follow_offered,
 };
 use de1_domain::{FlowClaim, MachineSession, RunAction, RunActionKind, StepKind};
 use de1_protocol::{MachineState, MmrRegister, StateInfo};
@@ -119,6 +120,8 @@ struct Asked {
     target: Option<HotWaterTarget>,
     /// Something ended it after it was let out: a late start is stopped.
     withdrawn: bool,
+    /// From here on, water that starts is no longer taken for it.
+    late: Duration,
 }
 
 /// The one physical shot, and what is known of it so far.
@@ -235,16 +238,28 @@ impl CremaCore {
         }
     }
 
+    /// What was let out, while water that starts is taken for it.
+    fn follow_asked(&self) -> Option<&Asked> {
+        self.water_follow
+            .asked()
+            .filter(|asked| self.clock < asked.late)
+    }
+
+    /// Water that starts now is taken for the request.
+    pub(crate) fn follow_may_start(&self) -> bool {
+        self.follow_asked().is_some()
+    }
+
     /// Let out and withdrawn, or its step is over: the DE1 may not pour it.
     pub(crate) fn follow_is_withdrawn(&self) -> bool {
-        self.water_follow.asked().is_some_and(|asked| {
+        self.follow_asked().is_some_and(|asked| {
             asked.withdrawn || !self.water_pending_for(&asked.run_id, &asked.water_step)
         })
     }
 
     /// The amounts of the water that was let out, for the pour that starts.
     pub(crate) fn follow_asked_target(&self) -> Option<HotWaterTarget> {
-        self.water_follow.asked().and_then(|asked| asked.target)
+        self.follow_asked()?.target
     }
 
     /// Let out, and the DE1 may yet start it within its time: another start
@@ -576,6 +591,7 @@ impl CremaCore {
                 water_step: shot.water_step.clone(),
                 target: self.hot_water_target(),
                 withdrawn: false,
+                late: self.clock + FOLLOW_LATE,
             };
             Follow::Requested(self.clock + FOLLOW_ENTRY, asked)
         } else {

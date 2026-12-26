@@ -18,6 +18,11 @@ pub const FOLLOW_WINDOW: Duration = Duration::from_secs(1);
 /// How long a request that was let out may take to start water before the
 /// card says that it didn't.
 pub const FOLLOW_ENTRY: Duration = Duration::from_secs(5);
+/// How long after a request was let out the water that starts is still taken
+/// for it: stopped at its amounts, or at once if the user ended it. Later
+/// water is the user's own, from the group head. A guess: how long a DE1
+/// keeps a request is to be measured (`shot-water.md`, step A7).
+pub const FOLLOW_LATE: Duration = Duration::from_secs(60);
 
 /// The first build whose group head may take the app's water. An owner's
 /// decision (#864) that hardware still has to confirm.

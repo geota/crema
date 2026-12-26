@@ -490,7 +490,7 @@ impl CremaCore {
     ) -> Result<&'static str, ButtonRefusal> {
         // Before any refusal: a press is a Stop for the water to come (#864).
         // A second one, after that Stop, means what it always does.
-        if self.follow_on_its_way() && !self.follow_is_withdrawn() {
+        if self.follow_may_start() && !self.follow_is_withdrawn() {
             self.stop_by_button(out);
             return Ok("Hot water stopped");
         }
@@ -551,7 +551,7 @@ impl CremaCore {
         out: &mut CoreOutput,
     ) -> Result<&'static str, ButtonRefusal> {
         // Before any refusal, as above.
-        if self.follow_on_its_way() {
+        if self.follow_may_start() {
             self.stop_by_button(out);
             return Ok("Hot water stopped");
         }

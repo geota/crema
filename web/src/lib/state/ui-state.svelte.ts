@@ -1309,6 +1309,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				...snapshot,
 				eventLog: appendLog(snapshot.eventLog, `Stop not honoured: ${event.content.message}`)
 			};
+		case 'CancelledWaterStopped':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		case 'ShotStopTimed':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, shotStopTimedText(event.content.ahead_ms)) };
 		case 'StopRetried':

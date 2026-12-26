@@ -1030,6 +1030,12 @@ pub enum Event {
         /// Why.
         reason: crate::MachineRequestDrop,
     },
+    /// The DE1 started the hot water after a shot late, after the user had
+    /// ended it, and Crema stopped it (#864).
+    CancelledWaterStopped {
+        /// What to tell the user.
+        message: String,
+    },
     /// How far ahead of the DE1's first report of the shot's end it
     /// acknowledged Crema's own stop, in milliseconds; zero or less, it
     /// didn't come first (#864). Once a shot, for the log.

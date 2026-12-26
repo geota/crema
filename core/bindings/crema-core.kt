@@ -3829,6 +3829,13 @@ data class EventMachineRequestDroppedInner (
 	val reason: MachineRequestDrop
 )
 
+/// Generated type representing the anonymous struct variant `CancelledWaterStopped` of the `Event` Rust enum
+@Serializable
+data class EventCancelledWaterStoppedInner (
+	/// What to tell the user.
+	val message: String
+)
+
 /// Generated type representing the anonymous struct variant `ShotStopTimed` of the `Event` Rust enum
 @Serializable
 data class EventShotStopTimedInner (
@@ -4577,6 +4584,11 @@ sealed class Event {
 	@Serializable
 	@SerialName("MachineRequestDropped")
 	data class MachineRequestDropped(val content: EventMachineRequestDroppedInner): Event()
+	/// The DE1 started the hot water after a shot late, after the user had
+	/// ended it, and Crema stopped it (#864).
+	@Serializable
+	@SerialName("CancelledWaterStopped")
+	data class CancelledWaterStopped(val content: EventCancelledWaterStoppedInner): Event()
 	/// How far ahead of the DE1's first report of the shot's end it
 	/// acknowledged Crema's own stop, in milliseconds; zero or less, it
 	/// didn't come first (#864). Once a shot, for the log.

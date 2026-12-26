@@ -541,6 +541,12 @@ internal class MachineSessionController(
             appendLog("Stop not honoured: ${event.content.message}")
             notify(event.content.message)
         }
+        lane.on<Event.CancelledWaterStopped> { event ->
+            appendLog(event.content.message)
+            notify(event.content.message)
+            // One of them may have cancelled it.
+            tellRemotes(event.content.message)
+        }
         lane.on<Event.WakeExpired> { event ->
             appendLog(event.content.message)
             notify(event.content.message)
