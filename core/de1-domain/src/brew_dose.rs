@@ -109,6 +109,8 @@ pub struct BrewDoseView {
     pub label: String,
     /// Grams.
     pub g: f32,
+    /// The water it makes, grams.
+    pub water_g: f32,
     /// The badge.
     pub from: CupDoseFrom,
     /// It can still change: show the stepper. Else show [`Self::locked_line`].
@@ -215,6 +217,7 @@ pub fn brew_dose_view(
     Some(BrewDoseView {
         label: brew_dose_label(doc).to_owned(),
         g: brew.dose_g,
+        water_g: brew.water_g,
         from,
         open,
         min_g: BREW_DOSE_MIN_G,
