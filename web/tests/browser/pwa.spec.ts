@@ -38,7 +38,8 @@ const MIME: Record<string, string> = {
 type Site = { url: string; root: string; close: () => Promise<void> };
 
 /** Serve a copy of `build/`: files as they are, any other path the fallback page. */
-async function serveCopy(): Promise<Site> {
+/** A copy of the build on a server of its own; its service worker takes `workerMs` to answer. */
+async function serveCopy(workerMs = 0): Promise<Site> {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'crema-pwa-'));
 	fs.cpSync(build, root, { recursive: true });
 	let closed = false;
@@ -55,7 +56,10 @@ async function serveCopy(): Promise<Site> {
 			'cache-control': 'no-cache'
 		});
 		// Read now: a test may remove the file, or the site, before it is sent.
-		res.end(fs.readFileSync(file));
+		const body = fs.readFileSync(file);
+		const send = () => res.end(body);
+		if (workerMs && pathname === '/sw.js') setTimeout(send, workerMs);
+		else send();
 	});
 	await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 	const { port } = server.address() as AddressInfo;
@@ -177,7 +181,8 @@ test('Google Fonts are runtime-cached and served offline', async ({ context, pag
 					};
 				})
 			)
-			.toEqual({ stylesheets: [css], webfonts: [font] });
+			// The app's own stylesheet is there too: the first visit's reload put the worker in charge.
+			.toEqual({ stylesheets: expect.arrayContaining([css]), webfonts: [font] });
 
 		await context.unrouteAll();
 		await context.setOffline(true);
@@ -369,6 +374,38 @@ test('the service worker counts the open windows for the history flip (#310 M2)'
 	}
 });
 
+/**
+ * Whether each load of Crema said that recipes can't run, told by the page
+ * itself. Asking a page anything through Playwright counts as someone using it
+ * (`navigator.userActivation`), and then Crema doesn't reload by itself. A
+ * trace asks too: such a test is `@untouched`, in a project without one.
+ */
+async function watchLoads(page: Page): Promise<{ off: boolean; used: boolean }[]> {
+	const seen: { off: boolean; used: boolean }[] = [];
+	page.on('console', (m) => {
+		const [tag, load, what] = m.text().split(' ');
+		if (tag !== 'watch') return;
+		if (what === 'shown') seen[Number(load)] = { off: false, used: m.text().endsWith('used') };
+		else if (seen[Number(load)]) seen[Number(load)].off = true;
+	});
+	await page.addInitScript(() => {
+		const n = Number(sessionStorage.getItem('watch') ?? 0);
+		sessionStorage.setItem('watch', String(n + 1));
+		let shown = false;
+		const t = setInterval(() => {
+			if (!shown && document.querySelector('main.shell-content')) {
+				shown = true;
+				console.log(`watch ${n} shown ${navigator.userActivation.hasBeenActive ? 'used' : 'fresh'}`);
+			}
+			if (shown && document.querySelector('[data-testid="recipes-need-history"]')) {
+				console.log(`watch ${n} off`);
+				clearInterval(t);
+			}
+		}, 50);
+	});
+	return seen;
+}
+
 /** A page of the site that isn't Crema: it only touches the private files. */
 const outside = (site: Site) => `${site.url}/${fs.readdirSync(site.root).find((f) => f.endsWith('.png'))}`;
 
@@ -430,11 +467,72 @@ test('a history file that is held: Crema starts without recipes, and the history
 		await expect(page.getByTestId('recipes-need-history')).toHaveText('Recipes can’t run until your shot history opens.');
 		await expect(page.getByText('can’t be opened right now')).toBeVisible({ timeout: 40_000 });
 		await holder.evaluate(() => (window as unknown as { holder: Worker }).holder.terminate());
-		await expect(page.getByTestId('recipes-need-history')).toHaveText('Your shot history is open again. Reload Crema to run recipes.', { timeout: 60_000 });
-		await expect(page.getByText('can’t be opened right now')).toHaveCount(0);
-		await page.reload();
+		// Someone has used this page (this test did): the reload is theirs.
+		const ready = page.getByTestId('recipes-ready');
+		await expect(ready).toBeVisible({ timeout: 90_000 });
+		const loaded = page.waitForEvent('load', { timeout: 30_000 });
+		await ready.getByRole('button', { name: 'Reload' }).click();
+		await loaded;
 		await expectShell(page);
+		await expect(page.getByText('can’t be opened right now')).toHaveCount(0);
 		await expect(page.getByTestId('recipes-need-history'), 'recipes run again').toHaveCount(0);
+	} finally {
+		await site.close();
+	}
+});
+
+test('a first visit: Crema sets itself up, reloads once, and has recipes (#1343)', async ({ page }) => {
+	const site = await serveCopy();
+	try {
+		let loads = 0;
+		page.on('load', () => { loads++; });
+		await page.goto(`${site.url}/profiles`);
+		if (test.info().project.name === 'chromium') {
+			await expect(page.getByText('Setting up Crema…')).toBeVisible();
+			await expect(page.locator('main.shell-content'), 'the app doesn’t show yet').toHaveCount(0);
+		}
+		await expectShell(page);
+		if (test.info().project.name === 'chromium') {
+			await expect(page.locator('#recipes')).toBeVisible();
+			await expect(page.getByTestId('recipes-need-history'), 'recipes run').toHaveCount(0);
+			await expect.poll(() => page.evaluate(() => localStorage.getItem('crema.history.sqlite')), { timeout: 15_000 }).toContain('"done"');
+			expect(loads).toBe(2);
+		}
+		await page.waitForTimeout(4_000);
+		expect(loads, 'no loop').toBeLessThanOrEqual(2);
+	} finally {
+		await site.close();
+	}
+});
+
+test('a first visit on a slow connection: Crema starts without recipes, then reloads once for them (#1343) @untouched', async ({ page, browserName }) => {
+	test.skip(browserName !== 'chromium', 'recipes run in Chromium here');
+	test.setTimeout(90_000);
+	const site = await serveCopy(14_000);
+	try {
+		const seen = await watchLoads(page);
+		await page.goto(`${site.url}/profiles`);
+		await expect.poll(() => seen, { timeout: 60_000 }).toHaveLength(2);
+		expect(seen[0], 'it started without recipes, and nobody used it').toEqual({ off: true, used: false });
+		await expect(page.locator('#recipes')).toBeVisible({ timeout: 30_000 });
+		await expect(page.getByTestId('recipes-need-history')).toHaveCount(0);
+		await page.waitForTimeout(3_000);
+		expect(seen, 'once').toHaveLength(2);
+	} finally {
+		await site.close();
+	}
+});
+
+test('a first visit whose service worker can’t be stored: Crema starts without recipes (#1343)', async ({ page }) => {
+	const site = await serveCopy();
+	try {
+		fs.rmSync(path.join(site.root, 'sw.js'));
+		let loads = 0;
+		page.on('load', () => { loads++; });
+		await page.goto(`${site.url}/profiles`);
+		await expectShell(page);
+		await expect(page.getByTestId('recipes-need-history')).toBeVisible();
+		expect(loads).toBe(1);
 	} finally {
 		await site.close();
 	}

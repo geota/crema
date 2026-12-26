@@ -21,13 +21,15 @@
  * too, goes to the store the same way ({@link HistoryStore.openWith}).
  *
  * **The app is built once.** One that couldn't wait ({@link HistoryOpening.startWithout})
- * runs without recipes until the next start.
+ * runs without recipes until the next start, which {@link HistoryOpening.recipesReady}
+ * says is worth a reload (`state/recipes-return.svelte.ts`).
  */
 import { getBeanLibraryStoreForRecovery, runGrinderMigration } from '#lib/bean/store.svelte.js';
 import { toast } from '#lib/components/shared/toast.svelte.js';
 import { loadCore } from '#lib/core/index.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import { recipeCapturePending, recipeInbox, watchRecipeChanges } from '#lib/history-db/recipe-capture.js';
+import { NO_FLIP } from '#lib/history-db/stage.js';
 import { bootHistoryDb, searchHistoryAgain, stage2Of, type HistoryBoot } from '#lib/history-db/start.js';
 import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 import { HistoryBags, waitingDebits } from './history-bags.js';
@@ -64,6 +66,8 @@ export interface OpeningDeps {
 	/** Whether a recipe change waits to be written. */
 	changeWaits(): Promise<boolean>;
 	visible(): boolean;
+	/** Whether the service worker, which the move to history.db asks, runs: settles once it does. */
+	serviceWorker(): Promise<boolean>;
 }
 
 const defaultDeps: OpeningDeps = {
@@ -81,8 +85,16 @@ const defaultDeps: OpeningDeps = {
 	rows: (next) => getHistoryStore().openWith(next),
 	pageBags: (client) => new HistoryBags(client, getBeanLibraryStoreForRecovery(), async () => waitingDebits(await recipeInbox.entries())),
 	changeWaits: recipeCapturePending,
-	visible: () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+	visible: () => typeof document === 'undefined' || document.visibilityState !== 'hidden',
+	async serviceWorker() {
+		// `vite dev` has none, and does without (`start.ts`).
+		if (import.meta.env.DEV) return true;
+		return !!(await navigator.serviceWorker?.ready);
+	}
 };
+
+/** Why a start stayed on the older store, where the next one moves: the store, or the service worker, was only being made. */
+const MOVES_NEXT = new Set(['waiting:noServiceWorker', 'skipped:p3NotReady']);
 
 export class HistoryOpening {
 	readonly #d: OpeningDeps;
@@ -99,6 +111,9 @@ export class HistoryOpening {
 	/** The history's client, once which file it is was known. */
 	#client: HistoryDbClient | null = null;
 	#stopped = false;
+	/** On the older store: whether the next start moves it. */
+	#next: Promise<boolean> | null = null;
+	#nextMoves = $state(false);
 
 	constructor(deps: Partial<OpeningDeps> = {}) {
 		this.#d = { ...defaultDeps, ...deps };
@@ -106,6 +121,16 @@ export class HistoryOpening {
 
 	get phase(): OpeningPhase {
 		return this.#phase;
+	}
+
+	/** A start from here would have recipes, as far as this page can tell. */
+	get recipesReady(): boolean {
+		return this.#phase === 'open' || (this.#phase === 'notMoved' && this.#nextMoves);
+	}
+
+	/** Settles once this page has made all that the next start needs to move to history.db; false where that isn't what it lacks. */
+	nextStartMoves(): Promise<boolean> {
+		return this.#next ?? Promise.resolve(false);
 	}
 
 	/** Open it, or join the try that runs. Whether it is open. */
@@ -124,7 +149,14 @@ export class HistoryOpening {
 			const boot = await this.#d.boot(again);
 			if (boot?.choice.stage !== 2) {
 				this.#phase = !boot || boot.choice.reason.startsWith('noPrivateFiles') ? 'cantRun' : 'notMoved';
+				if (again && boot?.choice.reason === NO_FLIP) {
+					// There never was one. This page's store waits for a file, so it
+					// opens nothing: the next start is a first one.
+					this.#movesNext(Promise.resolve('ok'));
+					return false;
+				}
 				const rows = this.#d.rows(null);
+				if (boot && MOVES_NEXT.has(boot.choice.reason)) this.#movesNext(rows);
 				// The app doesn't wait for the older store.
 				if (again) await rows;
 				return false;
@@ -135,7 +167,7 @@ export class HistoryOpening {
 				await opened(client, again);
 			}
 			const health = await this.#d.rows(stage2Of(boot));
-			this.#phase = health === 'ok' ? 'open' : health === 'lost' ? 'lost' : client?.status.health === 'too_new' ? 'newer' : 'closed';
+			this.#stands(health, client);
 			return health === 'ok';
 		} catch (e) {
 			console.warn('[Crema] The history did not open:', e);
@@ -144,6 +176,25 @@ export class HistoryOpening {
 		} finally {
 			await this.#watchChange();
 		}
+	}
+
+	/** The next start moves on, once `rows` are in and the service worker runs. */
+	#movesNext(rows: Promise<HistoryHealth>): void {
+		this.#next ??= rows.then(async (health) => {
+			const moves = health === 'ok' && (await this.#d.serviceWorker());
+			this.#nextMoves = moves;
+			return moves;
+		}).catch(() => false);
+	}
+
+	#stands(health: HistoryHealth, client: Client | null): void {
+		this.#phase = health === 'ok' ? 'open' : health === 'lost' ? 'lost' : client?.status.health === 'too_new' ? 'newer' : 'closed';
+	}
+
+	/** The store is on the file the person's choice made, and stands so: tried again from here if it isn't open. */
+	recovered(health: HistoryHealth): void {
+		this.#stands(health, this.#client);
+		this.#schedule();
 	}
 
 	/** Steps 2 and 3, on the file that opened: rejects while anything still waits for it. */
@@ -255,6 +306,7 @@ export function historyOpening(): HistoryOpening {
 			store.prepare = (client) => historyOpening().prepare(client as HistoryDbClient);
 			store.reopen = () => historyOpening().try();
 			store.onClosed = () => historyOpening().closed();
+			store.onRecovered = (health) => historyOpening().recovered(health);
 		}
 	}
 	return opening;
@@ -267,11 +319,10 @@ export function setHistoryOpeningForTest(o: HistoryOpening | null): void {
 }
 
 /** Why a recipe can't run in this page: it started without them. Null where one can, or the build's switch is off. */
-export function recipesOffLine(o: Pick<HistoryOpening, 'phase'> = historyOpening()): string | null {
+export function recipesOffLine(o: Pick<HistoryOpening, 'phase' | 'recipesReady'> = historyOpening()): string | null {
 	if (appBoot.kind !== 'facade' || appBoot.held) return null;
+	if (o.recipesReady) return 'Recipes are ready. Reload Crema to use them.';
 	switch (o.phase) {
-		case 'open':
-			return 'Your shot history is open again. Reload Crema to run recipes.';
 		case 'notMoved':
 			return 'Recipes can’t run until your shot history is upgraded. Crema tries that when it starts.';
 		case 'cantRun':

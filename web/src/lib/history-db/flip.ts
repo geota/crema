@@ -257,8 +257,9 @@ export async function runFlip(d: FlipDeps, a: FlipArgs): Promise<FlipOutcome> {
 			const view = await d.source.view();
 			if (!view.done) return { outcome: 'skipped', reason: 'p3NotReady' };
 			idsAtStart = new Set(await d.source.ids());
-		} catch {
-			return { outcome: 'skipped', reason: 'p3Read' };
+		} catch (e) {
+			// Not made yet: this start's page makes it.
+			return { outcome: 'skipped', reason: (e as Error)?.name === 'HistoryDbLost' ? 'p3NotReady' : 'p3Read' };
 		}
 
 		const index = await open({

@@ -10,6 +10,7 @@
  * through {@link UnsavedGuard.release} first, so they are never asked twice.
  */
 
+import { onDestroy } from 'svelte';
 import { beforeNavigate, goto } from '$app/navigation';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import type { DiscardChangesText } from '#lib/core/crema-core.js';
@@ -28,6 +29,13 @@ export interface UnsavedGuard {
 	release(): void;
 }
 
+const guarded = new Set<() => boolean>();
+
+/** Whether an open editor holds changes that leaving would drop. */
+export function hasUnsavedEdits(): boolean {
+	return [...guarded].some((dirty) => dirty());
+}
+
 /**
  * Guard the editor being initialised (call from its `<script>`): `isDirty`
  * says whether there is anything to lose; `onDiscard` runs when the user
@@ -35,8 +43,11 @@ export interface UnsavedGuard {
  */
 export function guardUnsavedChanges(isDirty: () => boolean, onDiscard?: () => void): UnsavedGuard {
 	let released = false;
+	const dirty = () => !released && isDirty();
+	guarded.add(dirty);
+	onDestroy(() => guarded.delete(dirty));
 	beforeNavigate((nav) => {
-		if (released || !isDirty()) return;
+		if (!dirty()) return;
 		nav.cancel();
 		// The document unloads: cancelling it is what shows the browser's prompt.
 		if (nav.willUnload) return;

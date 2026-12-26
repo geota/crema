@@ -23,6 +23,7 @@
  * no private file system at all, and so no `history.db`.
  */
 import { DONE_RECORD_NAME, PUBLISHED_PREFIX } from './names.js';
+import { readInTime } from './read-in-time.js';
 import { doneRecordText, parseDoneRecord, readMarker, type Marker, type MarkerStorage } from './marker.js';
 
 /** Which history: its folder, then its file. */
@@ -183,7 +184,7 @@ export async function publishHistory(
 	}
 }
 
-/** The durable records in OPFS, for the page and the Worker; null where there is no OPFS. */
+/** The durable records in OPFS, for the page and the Worker; null where there is no OPFS. A read that hangs is one that failed ({@link readInTime}). */
 export function opfsRecords(): RecordReader | null {
 	if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
 	const open = async () => {
@@ -195,13 +196,13 @@ export function opfsRecords(): RecordReader | null {
 		}
 	};
 	return {
-		async names() {
+		names: () => readInTime(async () => {
 			const root = await open();
 			const names: string[] = [];
 			for await (const name of (root as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
 			return names;
-		},
-		async doneRecord() {
+		}),
+		doneRecord: () => readInTime(async () => {
 			const root = await open();
 			let handle: FileSystemFileHandle;
 			try {
@@ -211,6 +212,6 @@ export function opfsRecords(): RecordReader | null {
 				throw e;
 			}
 			return (await handle.getFile()).text();
-		}
+		})
 	};
 }

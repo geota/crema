@@ -40,6 +40,7 @@ function opening(over: Partial<OpeningDeps> = {}): HistoryOpening {
 		pageBags: () => bags as unknown as HistoryBags,
 		changeWaits: async () => false,
 		visible: () => visible,
+		serviceWorker: async () => true,
 		...over
 	});
 	return o;
@@ -201,15 +202,56 @@ describe('opening the history', () => {
 		expect(recipeChangesWaiting()).toBe(false);
 	});
 
+	it.each([
+		['the first start had no service worker', 'waiting:noServiceWorker', true],
+		['the older store was only being made', 'skipped:p3NotReady', true],
+		['the move failed before', 'failed:quota', false],
+		['another window is open', 'waiting:windows', false]
+	])('on the older store, says when the next start moves: %s', async (_, reason, moves) => {
+		let runs!: (on: boolean) => void;
+		let stored!: (health: 'ok') => void;
+		const o = opening({
+			boot: async () => ({ client: {}, choice: { stage: 1, reason } }) as unknown as HistoryBoot,
+			rows: () => new Promise((r) => { stored = r; }),
+			serviceWorker: () => new Promise((r) => { runs = r; })
+		});
+		expect(await o.try()).toBe(false);
+		expect(o.phase).toBe('notMoved');
+		expect(o.recipesReady).toBe(false);
+		if (moves) {
+			stored('ok');
+			await vi.advanceTimersByTimeAsync(0);
+			expect(o.recipesReady, 'not before the service worker runs').toBe(false);
+			runs(true);
+		}
+		expect(await o.nextStartMoves()).toBe(moves);
+		expect(o.recipesReady).toBe(moves);
+	});
+
+	it('a lost history the person recovered is open, or tried again until it is', async () => {
+		client.set('lost');
+		const o = opening();
+		await o.try();
+		expect(o.phase).toBe('lost');
+		o.recovered('unavailable');
+		expect(o.phase).toBe('closed');
+		client.set('ok');
+		await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
+		expect(o.recipesReady).toBe(true);
+		o.recovered('ok');
+		expect(o.phase).toBe('open');
+	});
+
 	it('says why recipes are off, only in a page that started without them', () => {
-		const at = (phase: HistoryOpening['phase']) => recipesOffLine({ phase });
+		const at = (phase: HistoryOpening['phase'], recipesReady = false) => recipesOffLine({ phase, recipesReady });
 		expect(at('closed')).toBeNull();
 		appBoot.kind = 'facade';
 		expect(at('closed')).toBe('Recipes can’t run until your shot history opens.');
 		expect(at('lost')).toBe('Recipes can’t run until your shot history opens.');
 		expect(at('notMoved')).toContain('is upgraded');
 		expect(at('cantRun')).toContain('this browser');
-		expect(at('open')).toContain('Reload Crema');
+		expect(at('open', true)).toContain('Reload Crema');
+		expect(at('notMoved', true)).toContain('Reload Crema');
 		appBoot.held = true;
 		expect(at('closed')).toBeNull();
 	});

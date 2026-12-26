@@ -2,7 +2,9 @@
  * A recipe shot whose charge was worked out, but not written, when its page
  * died (#1343): the next page starts without the history, and the history
  * opens late. The shot lands with what it takes, or, its bag deleted
- * meanwhile, takes from none; nothing gets stuck. On the real core and store.
+ * meanwhile, takes from none; nothing gets stuck. With the history lost and
+ * recovered in between, it lands as an ordinary shot, and recipes may return.
+ * On the real core and store.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -44,9 +46,10 @@ const openerStore = async () => {
 };
 
 test.each([
-	['the bag is still there', false],
-	['the bag was deleted meanwhile', true]
-])('a recipe shot left by a killed page lands when the history opens late: %s', { timeout: 60_000 }, async (_, gone) => {
+	['the bag is still there', false, false],
+	['the bag was deleted meanwhile', true, false],
+	['the history was lost, and recovered', false, true]
+])('a recipe shot left by a killed page lands when the history opens late: %s', { timeout: 60_000 }, async (_, gone, lost) => {
 	await freshPage();
 	journalFile();
 	const disk = memoryDisk();
@@ -55,7 +58,7 @@ test.each([
 	await drive(disk.plant(file));
 	const expectFile = { role: 'authority' as const, file, generation: 0 };
 	const target = { pool: 'db' as const, generation: 0, file, role: 'authority' as const, create: false, journal: 'truncate' as const };
-	const tab = openTab(env, { stage: 2, expect: expectFile, target });
+	let tab = openTab(env, { stage: 2, expect: expectFile, target });
 	await drive(tab.client.read('writeSeq'));
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx(tab.ctx) });
 	freshStorage();
@@ -115,6 +118,16 @@ test.each([
 		expect(kind).toBe('shot');
 		expect(JSON.stringify(frozen!.progress), 'from its bag').toContain('bean:shot');
 
+		if (lost) {
+			await drive(tab.client.stop());
+			tab.close();
+			const recovered = { file: freshFile(), generation: 0, role: 'authority' as const };
+			await drive(disk.plant(recovered.file));
+			tab = openTab(env, { stage: 2, expect: recovered, target: { ...target, file: recovered.file } });
+			await drive(tab.client.read('writeSeq'));
+			Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx(tab.ctx) });
+			bootHistoryDb.mockResolvedValue({ client: tab.client, choice: { stage: 2, target: { ...target, file: recovered.file }, expect: recovered } });
+		}
 		await freshPage();
 		await openerStore();
 		const { holdOrdinaryRecipeWriter } = await import('#lib/history-db/recipe-capture.js');
@@ -125,9 +138,11 @@ test.each([
 		if (gone) library.deleteBean('bean:shot');
 		expect(await drive(historyOpening().try())).toBe(true);
 		expect(historyOpening().phase).toBe('open');
+		expect(historyOpening().recipesReady).toBe(true);
 		expect((await import('#lib/history/store.svelte.js')).getHistoryStore().get(shotId), 'shown').toBeDefined();
 		expect(await drive(recipeInbox.entries())).toEqual([]);
 		const [row] = await drive(tab.client.read<{ rowJson: string }[]>('get', [shotId]));
+		expect('run' in (JSON.parse(row.rowJson) as object), 'its recipe run').toBe(!lost);
 		expect((JSON.parse(row.rowJson) as { bagDebit?: number | null }).bagDebit ?? 0).toBe(gone ? 0 : 18);
 		expect(library.getBean('bean:shot')?.remaining ?? null).toBe(gone ? null : 182);
 		expect(library.getBean('bean:other')?.remaining, 'no other bag pays').toBe(200);
