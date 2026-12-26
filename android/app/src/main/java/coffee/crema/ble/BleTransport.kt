@@ -476,7 +476,8 @@ internal suspend fun <T> BleLink.whileUp(mayHaveArrived: Boolean = false, block:
     } catch (e: Exception) {
         // The caller's own cancellation stays one.
         if (!ended || (e is CancellationException && e !is LinkGone && !currentCoroutineContext().isActive)) throw e
-        val arrived = mayHaveArrived || (e as? LinkEndedException)?.mayHaveArrived == true
+        // A failure of its own (a timeout that then ended the link) isn't known to be unsent.
+        val arrived = mayHaveArrived || ((e as? LinkEndedException)?.mayHaveArrived ?: (e !is LinkGone))
         throw LinkEndedException("its connection ended", arrived)
     }
 }

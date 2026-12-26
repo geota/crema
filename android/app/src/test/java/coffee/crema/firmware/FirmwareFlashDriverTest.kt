@@ -175,6 +175,32 @@ class FirmwareFlashDriverTest {
         }
     }
 
+    /** A frame of one flash, handled only once the next has begun on the same link. */
+    @Test
+    fun `a late frame of one flash is no news of the next`() = runTest {
+        val verify = FlashStep(listOf(FlashAction.SubscribeFwMap, write(WriteTarget.De1FwMapRequest, 1)), status(FlashPhase.Verifying))
+        val core = ScriptedCore(mutableMapOf("start" to ArrayDeque(listOf(verify, verify))))
+        val io = FakeIo(failWrites = true)
+        val d = driver(core, io, mutableListOf(), mutableListOf())
+        d.start(ByteArray(32), ok)
+        advanceTimeBy(100); runCurrent()
+        assertTrue("failed" in core.calls)
+        val frame = byteArrayOf(0, 0, 0, 1, -1, -1, -3)
+        // The verdict on a verify whose write seemed to fail still counts.
+        io.frames!!(frame)
+        runCurrent()
+        assertEquals(1, core.calls.count { it == "fwMap" })
+
+        val old = io.frames!!
+        d.start(ByteArray(32), ok)
+        old(frame)
+        advanceTimeBy(100); runCurrent()
+        assertEquals(1, core.calls.count { it == "fwMap" })
+        io.frames!!(frame)
+        runCurrent()
+        assertEquals(2, core.calls.count { it == "fwMap" })
+    }
+
     @Test
     fun writesExactlyTheBytesTheCoreEmits() = runTest {
         // Relative to the module (android/app), like the web test's `../core`.

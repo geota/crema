@@ -1096,9 +1096,13 @@ class De1BleManager(
      * had to add a backoff latch for (#1093/#1176). No-op when disconnected;
      * a refused request is logged by the transport and changes nothing.
      */
-    suspend fun setConnectionPriority(high: Boolean) {
+    fun setConnectionPriority(high: Boolean) {
         val d = device ?: return
-        transport.requestConnectionPriority(d, high)
+        // Android may take seconds to answer, and holds the DE1 meanwhile: a stop
+        // cuts it short, like a write.
+        scope.launch(transport.currentLink(d)) {
+            UrgentWriteGate.preemptible(coroutineContext[Job], "DE1 connection priority") { transport.requestConnectionPriority(d, high) }
+        }
     }
 
     /**
