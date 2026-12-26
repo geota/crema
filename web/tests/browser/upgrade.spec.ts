@@ -274,7 +274,8 @@ async function launch(ctx: BrowserContext, site: Site, until: 'p3' | 'flipped', 
 			}
 			await page.waitForTimeout(killWhen ? 5 : 200);
 		}
-		await page.evaluate(async () => void (await navigator.serviceWorker.ready));
+		// Not for ever: with no worker the next launch puts it off too, and the error above says so.
+		await page.evaluate(() => Promise.race([navigator.serviceWorker.ready.then(() => {}), new Promise<void>((r) => setTimeout(r, 20_000))]));
 		await page.close();
 	}
 }
