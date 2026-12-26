@@ -74,6 +74,18 @@ export const RECIPE_FIXTURE = { v: 1, id: 'recipe:example', name: 'Example', cre
 ] };
 
 /**
+ * Whether Vitest is fetching a module for this test file. Only the fetch
+ * counts, not the module's own run, which may wait for the clock (`+layout.ts`
+ * does); `vi.dynamicImportSettled()` waits for both. The set is Vitest's own,
+ * so without it this throws rather than let `drive` go back to guessing.
+ */
+function modulesLoading(): boolean {
+	const worker = (globalThis as { __vitest_worker__?: { resolvingModules?: Set<string> } }).__vitest_worker__;
+	if (!worker?.resolvingModules) throw new Error('Vitest no longer says which modules it is fetching: fix modulesLoading()');
+	return worker.resolvingModules.size > 0;
+}
+
+/**
  * Settle `p` on the controlled clock: 0 ms steps first (the fake Worker and
  * channel hops are zero-delay timers), then 1 ms steps for the timed waits.
  * Fails rather than hangs when `ms` of test-clock time pass unsettled.
@@ -86,6 +98,10 @@ export const RECIPE_FIXTURE = { v: 1, id: 'recipe:example', name: 'Example', cre
  * steps per real millisecond: a wasm load slowed past ~100 ms on a busy CI
  * runner failed with `never settled` (#1084, #1089). A real wait is bounded
  * by the test's own timeout instead.
+ *
+ * A module still being fetched holds the clock too, whatever timers are
+ * pending: an open tab always has one, and `+layout.ts` spent the whole budget
+ * before it had loaded (#1471's CI).
  */
 export async function drive<T>(p: Promise<T>, ms = 30_000): Promise<T> {
 	let out: { v?: T; e?: unknown; done: boolean } = { done: false };
@@ -93,7 +109,7 @@ export async function drive<T>(p: Promise<T>, ms = 30_000): Promise<T> {
 	for (let i = 0; i < 50 && !out.done; i++) await vi.advanceTimersByTimeAsync(0);
 	let spent = 0;
 	while (!out.done) {
-		if (vi.getTimerCount() === 0) {
+		if (vi.getTimerCount() === 0 || modulesLoading()) {
 			// One real turn for the real work, the clock where it is.
 			await vi.advanceTimersByTimeAsync(0);
 			continue;
