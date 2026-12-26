@@ -17,9 +17,9 @@
  * ordinary writers between its leases. While it's off, every tab boots the facade
  * exactly as before, and no history line is shown.
  *
- * Crema always starts (#1343): the history has {@link HISTORY_WAIT_MS} to
- * open, recipe recovery included. Then the app is built once, without
- * recipes, and `history/opening.svelte.ts` goes on opening the history, which
+ * Crema always starts (#1343): the history has {@link HISTORY_WAIT_MS} in
+ * all, to be found, to open with recipe recovery, and to give the recipes
+ * their route. Then the app is built once, without recipes, and `history/opening.svelte.ts` goes on opening the history, which
  * joins that app; it never builds a second one. A waiting recipe change keeps
  * its own fence: the history's Worker writes nothing before it.
  */
@@ -66,12 +66,24 @@ export function bootedRecipeApp(): CremaApp | null {
 	return appBoot.kind === 'recipes' ? booted : null;
 }
 
-/** How long the app waits for the history before it starts without recipes. */
+/** How long a page waits for the history in all, before Crema starts without recipes. */
 export const HISTORY_WAIT_MS = 5_000;
+let waitLeft = HISTORY_WAIT_MS;
+
+/**
+ * `work`'s answer, or `late` once this page has waited {@link HISTORY_WAIT_MS}
+ * for the history, here and before: its search, its opening and the recipes'
+ * start share the one wait. Loading the core in between isn't part of it.
+ */
+export async function withinHistoryWait<T, L>(work: Promise<T>, late: L): Promise<T | L> {
+	const from = performance.now();
+	try { return await within(work, waitLeft, late); }
+	finally { waitLeft = Math.max(0, waitLeft - (performance.now() - from)); }
+}
 
 export interface BootDeps {
 	history: () => Promise<HistoryBootChoice | null>;
-	/** Open the history whole; whether it is, with the bags agreed. Absent: it is. */
+	/** Open the history whole; whether it is, with nothing left waiting for it. Absent: it is. */
 	open?: () => Promise<boolean>;
 	/** The app runs without recipes: the opener joins the history to it. */
 	without?: () => void;
@@ -85,8 +97,9 @@ export interface BootDeps {
 }
 
 async function defaultDeps(): Promise<BootDeps> {
-	const [{ bootHistoryDb }, app, bean, { historyOpening }] = await Promise.all([
-		import('#lib/history-db/start.js'), import('./app.svelte.js'), import('#lib/bean/store.svelte.js'), import('#lib/history/opening.svelte.js')
+	const [{ bootHistoryDb }, app, bean, { historyOpening }, { historyBags }] = await Promise.all([
+		import('#lib/history-db/start.js'), import('./app.svelte.js'), import('#lib/bean/store.svelte.js'),
+		import('#lib/history/opening.svelte.js'), import('#lib/history/history-bags.js')
 	]);
 	// The facade writes as an ordinary page: its admission was taken at load
 	// unless the layout predicted the recipe boot, and is taken late then.
@@ -108,7 +121,7 @@ async function defaultDeps(): Promise<BootDeps> {
 		const owns = await takeAppOwner();
 		releaseOrdinaryAdmission();
 		if (!owns) throw new OpenElsewhereError();
-		return app.createLocalRecipeApp(runtime);
+		return app.createLocalRecipeApp(runtime, historyBags());
 	};
 	return {
 		history: () => bootHistoryDb(),
@@ -136,7 +149,7 @@ async function within<T, L>(p: Promise<T>, ms: number, late: L): Promise<T | L> 
 export async function createBootedApp(runtime: AppRuntime | null, deps?: BootDeps, hasHistory = false): Promise<CremaApp> {
 	const d = deps ?? (await defaultDeps());
 	const enabled = d.enabled ?? RECIPE_BOOT_ENABLED;
-	const open = enabled && (!d.open || (await within(d.open(), HISTORY_WAIT_MS, false)));
+	const open = enabled && (!d.open || (await withinHistoryWait(d.open(), false)));
 	const history = enabled ? await within(d.history(), 0, undefined) : await d.history();
 	let kind = open ? chooseAppBoot(history ?? null, enabled) : 'facade';
 	let app: CremaApp | null = null;
@@ -165,4 +178,5 @@ export function resetAppBootForTest(): void {
 	appBoot.kind = null;
 	appBoot.held = false;
 	booted = null;
+	waitLeft = HISTORY_WAIT_MS;
 }

@@ -1518,8 +1518,7 @@
 	/>
 {/if}
 
-<!-- Opens once the rows load: its seeds read them (#310). -->
-{#if logBrewOpen && history.loaded}
+{#if logBrewOpen}
 	<LogBrewDialog
 		prefill={{ beanId: logBrewBeanId }}
 		onClose={() => logBrewOpen = false}

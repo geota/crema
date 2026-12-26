@@ -114,6 +114,8 @@ export interface HistoryBoot {
 }
 
 let booting: Promise<HistoryBoot | null> | null = null;
+/** {@link stopHistoryDb} ran: no new client from here. */
+let stopped = false;
 
 /**
  * W5's boot, once per tab: the stage this tab runs on, flipping first when it
@@ -157,9 +159,10 @@ function choose(allowFlip: boolean): Promise<StageChoice> {
  */
 export async function searchHistoryAgain(): Promise<HistoryBoot | null> {
 	const booted = await bootHistoryDb();
-	if (!booted?.choice.unavailable) return booted;
+	if (!booted?.choice.unavailable || stopped) return booted;
 	const choice = await choose(false);
-	if (choice.unavailable || choice.stage !== 2) return booted;
+	// Stopped meanwhile: a factory reset removes what this found.
+	if (stopped || choice.unavailable || choice.stage !== 2) return booted;
 	client = clientFor(choice);
 	client.start();
 	booting = Promise.resolve({ client, choice });
@@ -233,5 +236,6 @@ export function historyDb(): HistoryDbClient | null {
  * database again in this tab. Safe to call when it never started.
  */
 export async function stopHistoryDb(): Promise<void> {
+	stopped = true;
 	await client?.stop();
 }

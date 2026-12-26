@@ -5,7 +5,8 @@
  *
  * **One operation per page** ({@link HistoryOpening.try}): the start, the
  * timer, coming to the front and the Try again button all join the one that
- * runs. In this order:
+ * runs. Nothing else opens the file: the store waits for it, and shots wait in
+ * the store's journal, until the last step. In this order:
  * 1. The file is open: a known one by the same Worker again; one that couldn't
  *    be told is looked for again.
  * 2. Under the recipe lock, alone: the library and history.db agree on the
@@ -15,7 +16,9 @@
  * 4. The rows load.
  *
  * A step that fails leaves the rest for the next try; the shots stay in their
- * entries. {@link HistoryOpening.recovered}: nothing is left of 2 and 3.
+ * entries. So an open history is a recovered one: past shots show, and recipes
+ * may start, only once nothing is left of 2 and 3. Every result, a lost file
+ * too, goes to the store the same way ({@link HistoryStore.openWith}).
  *
  * **The app is built once.** One that couldn't wait ({@link HistoryOpening.startWithout})
  * runs without recipes until the next start.
@@ -29,11 +32,11 @@ import { bootHistoryDb, searchHistoryAgain, stage2Of, type HistoryBoot } from '#
 import { appBoot, RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 import { HistoryBags, waitingDebits } from './history-bags.js';
 import { RecipeCaptureCoordinator } from './recipe-capture.js';
-import { getHistoryStore, type Stage2 } from './store.svelte.js';
+import { getHistoryStore, type HistoryHealth, type HistoryStore, type Stage2 } from './store.svelte.js';
 
 /**
  * - `opening`: the first try runs.
- * - `open`: the rows are in and the bags agree.
+ * - `open`: nothing waits for it, the bags agree and the rows are in.
  * - `closed`: it can't be used now; tried again by itself.
  * - `lost`: missing or damaged; waits for the person's choice.
  * - `newer`: written by a newer Crema.
@@ -53,10 +56,10 @@ export interface OpeningDeps {
 	/** The stage this page boots on; `again` looks for the file once more where that wasn't known. */
 	boot(again: boolean): Promise<HistoryBoot | null>;
 	/** Step 2. */
-	agree(client: HistoryDbClient, bags: HistoryBags | null): Promise<void>;
-	/** Step 4. */
-	rows(next: Stage2 | null): Promise<boolean>;
-	/** The page's own agreement on the bags, where the app started without the history. */
+	agree(client: HistoryDbClient, bags: HistoryBags): Promise<void>;
+	/** The store opens on `next`: {@link HistoryOpening.prepare}, then step 4. How it stands then. */
+	rows(next: Stage2 | null): Promise<HistoryHealth>;
+	/** The page's one agreement on the bags. */
 	pageBags(client: HistoryDbClient): HistoryBags;
 	/** Whether a recipe change waits to be written. */
 	changeWaits(): Promise<boolean>;
@@ -75,7 +78,7 @@ const defaultDeps: OpeningDeps = {
 		try { await recipe.deliverBacklog(() => { runGrinderMigration(library); }); }
 		finally { await recipe.close(); }
 	},
-	rows: (next) => getHistoryStore().openAgain(next),
+	rows: (next) => getHistoryStore().openWith(next),
 	pageBags: (client) => new HistoryBags(client, getBeanLibraryStoreForRecovery(), async () => waitingDebits(await recipeInbox.entries())),
 	changeWaits: recipeCapturePending,
 	visible: () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
@@ -84,12 +87,11 @@ const defaultDeps: OpeningDeps = {
 export class HistoryOpening {
 	readonly #d: OpeningDeps;
 	#phase = $state<OpeningPhase>('opening');
-	#recovered = $state(false);
 	#running: Promise<boolean> | null = null;
 	#timer: ReturnType<typeof setTimeout> | null = null;
 	#failures = 0;
 	#tried = false;
-	/** The app runs without recipes: the bags are kept in step by this page. */
+	/** The app runs without recipes. */
 	#without = false;
 	/** The recipe app runs: its own coordinator does step 2, and holds the lock. */
 	#recipes = false;
@@ -106,12 +108,7 @@ export class HistoryOpening {
 		return this.#phase;
 	}
 
-	/** The history is open and nothing waits for it: no recipe change, no shot. */
-	get recovered(): boolean {
-		return this.#recovered;
-	}
-
-	/** Open it, or join the try that runs. Whether it is open, with the bags agreed. */
+	/** Open it, or join the try that runs. Whether it is open. */
 	try(): Promise<boolean> {
 		return (this.#running ??= this.#once().finally(() => {
 			this.#running = null;
@@ -127,34 +124,40 @@ export class HistoryOpening {
 			const boot = await this.#d.boot(again);
 			if (boot?.choice.stage !== 2) {
 				this.#phase = !boot || boot.choice.reason.startsWith('noPrivateFiles') ? 'cantRun' : 'notMoved';
-				if (again) await this.#d.rows(null);
+				const rows = this.#d.rows(null);
+				// The app doesn't wait for the older store.
+				if (again) await rows;
 				return false;
 			}
 			const { client } = boot;
-			if (!client) throw new Error(boot.choice.unavailable);
-			this.#client = client;
-			const health = await opened(client, again);
-			if (health !== 'ok') {
-				this.#phase = health === 'lost' ? 'lost' : health === 'too_new' ? 'newer' : 'closed';
-				return false;
+			if (client) {
+				this.#client = client;
+				await opened(client, again);
 			}
-			if (this.#without) this.#bags ??= this.#d.pageBags(client);
-			const bags = this.#bags;
-			if (!this.#recipes) await this.#d.agree(client, bags);
-			const drained = await client.drain();
-			if (!(await this.#d.rows(stage2Of(boot)))) throw new Error('The rows did not load');
-			// The app started without the history meanwhile.
-			if (this.#bags !== bags) await this.#bags?.reconcile();
-			this.#phase = 'open';
-			// One the store refuses for good stays in its entry: nothing to wait for.
-			this.#recovered = drained !== null && drained.waiting.length === 0;
-			return true;
+			const health = await this.#d.rows(stage2Of(boot));
+			this.#phase = health === 'ok' ? 'open' : health === 'lost' ? 'lost' : client?.status.health === 'too_new' ? 'newer' : 'closed';
+			return health === 'ok';
 		} catch (e) {
 			console.warn('[Crema] The history did not open:', e);
 			this.#phase = 'closed';
 			return false;
 		} finally {
 			await this.#watchChange();
+		}
+	}
+
+	/** Steps 2 and 3, on the file that opened: rejects while anything still waits for it. */
+	async prepare(client: HistoryDbClient): Promise<void> {
+		try {
+			this.#client = client;
+			this.#bags ??= this.#d.pageBags(client);
+			if (!this.#recipes) await this.#d.agree(client, this.#bags);
+			const drained = await client.drain();
+			// One the store refuses for good stays in its entry: nothing to wait for.
+			if (!drained || drained.waiting.length > 0) throw new Error('Shots still wait to go into the history');
+		} catch (e) {
+			console.warn('[Crema] The history opened, but what waits for it did not go in:', e);
+			throw e;
 		}
 	}
 
@@ -173,10 +176,7 @@ export class HistoryOpening {
 	startWithout(): void {
 		this.#without = true;
 		this.#recipes = false;
-		if (this.#client && !this.#bags) {
-			this.#bags = this.#d.pageBags(this.#client);
-			if (this.#phase === 'open') this.#bags.reconcile().catch(() => { /* The next write asks again. */ });
-		}
+		if (this.#client) this.#bags ??= this.#d.pageBags(this.#client);
 		void this.#watchChange();
 	}
 
@@ -189,15 +189,13 @@ export class HistoryOpening {
 	closed(): void {
 		if (this.#running || this.#phase !== 'open') return;
 		this.#phase = 'closed';
-		this.#recovered = false;
 		this.#schedule();
 	}
 
 	#schedule(): void {
 		this.#stopTimer();
-		const done = this.#phase === 'open' ? this.#recovered : this.#phase !== 'closed';
 		if (this.#stopped) return;
-		if (done) {
+		if (this.#phase !== 'closed') {
 			this.#failures = 0;
 			return;
 		}
@@ -216,7 +214,7 @@ export class HistoryOpening {
 
 	/** The page is in front again. */
 	resume(): void {
-		if (this.#phase === 'closed' || (this.#phase === 'open' && !this.#recovered)) void this.try();
+		if (this.#phase === 'closed') void this.try();
 	}
 
 	stop(): void {
@@ -225,27 +223,22 @@ export class HistoryOpening {
 	}
 }
 
-/** The Worker's answer on its file: asked again when `again`. No answer in time is `unavailable`. */
-function opened(client: Client, again: boolean): Promise<'ok' | 'lost' | 'too_new' | 'unavailable'> {
-	const now = () => {
-		const { health } = client.status;
-		return health === 'ok' || health === 'lost' || health === 'too_new' ? health : null;
-	};
-	if (again && client.status.health !== 'ok') client.acquire();
-	const at = again && client.status.health !== 'ok' ? null : now();
-	if (at) return Promise.resolve(at);
+/** Settles once the Worker has answered on its file, asked again when `again`, or hasn't in time. */
+function opened(client: Client, again: boolean): Promise<void> {
+	const known = () => ['ok', 'lost', 'too_new'].includes(client.status.health);
+	const ask = again && client.status.health !== 'ok';
+	if (ask) client.acquire();
+	else if (known()) return Promise.resolve();
 	return new Promise((resolve) => {
-		const end = (health: 'ok' | 'lost' | 'too_new' | 'unavailable') => {
+		const end = () => {
 			clearTimeout(timer);
 			off();
-			resolve(health);
+			resolve();
 		};
-		const timer = setTimeout(() => end(now() ?? 'unavailable'), OPEN_TRY_MS);
+		const timer = setTimeout(end, OPEN_TRY_MS);
 		const off = client.onStatus(() => {
-			const health = now();
-			if (health) end(health);
-			// The Worker tried, and says no.
-			else if (client.status.health === 'unavailable' && client.status.reason.startsWith('owner:')) end('unavailable');
+			// `owner:`: the Worker tried, and says no.
+			if (known() || (client.status.health === 'unavailable' && client.status.reason.startsWith('owner:'))) end();
 		});
 	});
 }
@@ -258,7 +251,8 @@ export function historyOpening(): HistoryOpening {
 		opening = new HistoryOpening();
 		// With the switch off the store opens by itself, as before.
 		if (RECIPE_BOOT_ENABLED) {
-			const store = getHistoryStore();
+			const store: HistoryStore = getHistoryStore();
+			store.prepare = (client) => historyOpening().prepare(client as HistoryDbClient);
 			store.reopen = () => historyOpening().try();
 			store.onClosed = () => historyOpening().closed();
 		}
@@ -273,13 +267,11 @@ export function setHistoryOpeningForTest(o: HistoryOpening | null): void {
 }
 
 /** Why a recipe can't run in this page: it started without them. Null where one can, or the build's switch is off. */
-export function recipesOffLine(o: Pick<HistoryOpening, 'phase' | 'recovered'> = historyOpening()): string | null {
+export function recipesOffLine(o: Pick<HistoryOpening, 'phase'> = historyOpening()): string | null {
 	if (appBoot.kind !== 'facade' || appBoot.held) return null;
 	switch (o.phase) {
 		case 'open':
-			return o.recovered
-				? 'Your shot history is open again. Reload Crema to run recipes.'
-				: 'Recipes can’t run until your last shots are in your history. Crema keeps trying.';
+			return 'Your shot history is open again. Reload Crema to run recipes.';
 		case 'notMoved':
 			return 'Recipes can’t run until your shot history is upgraded. Crema tries that when it starts.';
 		case 'cantRun':

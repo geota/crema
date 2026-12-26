@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CremaApp } from './app.svelte.js';
 import { RecipesNotOpen } from './boot-admission.js';
-import { appBoot, chooseAppBoot, createBootedApp, HISTORY_WAIT_MS, resetAppBootForTest, type BootDeps, type HistoryBootChoice } from './app-boot.svelte.js';
+import { appBoot, chooseAppBoot, createBootedApp, HISTORY_WAIT_MS, resetAppBootForTest, withinHistoryWait, type BootDeps, type HistoryBootChoice } from './app-boot.svelte.js';
 
 const RECIPES = { name: 'recipes' } as unknown as CremaApp;
 const FACADE = { name: 'facade' } as unknown as CremaApp;
@@ -82,6 +82,21 @@ describe('the boot selector', () => {
 			await vi.advanceTimersByTimeAsync(60_000);
 			expect(d.recipes, 'opened late: no second app').not.toHaveBeenCalled();
 			expect(d.facade).toHaveBeenCalledExactlyOnceWith(null, true);
+		} finally { vi.useRealTimers(); }
+	});
+
+	it('waits once in all: what the search took is gone from the opening', async () => {
+		vi.useFakeTimers();
+		try {
+			const search = withinHistoryWait(new Promise<string>((r) => setTimeout(() => r('found'), HISTORY_WAIT_MS - 1_000)), 'late');
+			await vi.advanceTimersByTimeAsync(HISTORY_WAIT_MS - 1_000);
+			expect(await search).toBe('found');
+			const d = { ...deps(stage2), open: () => new Promise<boolean>(() => {}) };
+			const boot = createBootedApp(null, d);
+			await vi.advanceTimersByTimeAsync(999);
+			expect(d.facade).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(await boot).toBe(FACADE);
 		} finally { vi.useRealTimers(); }
 	});
 

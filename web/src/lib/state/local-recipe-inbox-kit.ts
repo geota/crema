@@ -90,6 +90,8 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 		live = false;
 		await drive(first.app.recipeStopped);
 		save.mockRestore();
+		// Production's switch: the opener opens the store.
+		if (next === 'an ordinary page') vi.stubEnv('VITE_RECIPE_BOOT', '1');
 		vi.resetModules();
 		let library = first.library;
 		if (next === 'the recipe page') {
@@ -98,13 +100,17 @@ export async function blockedInboxAfterKill(bootHistoryDb: Mock, next: 'the reci
 			library = first.library;
 		} else {
 			(await import('#lib/wasm/de1_wasm.js')).initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
+			(await import('#lib/history/store.svelte.js')).setHistoryStoreDefaultsForTest({
+				locks: null, channel: null, visibility: false, estimate: async () => undefined, archiveRoot: null,
+				opener: true, stage2: async () => null, waiting: { storage: localStorage, details: memoryDetails() }
+			});
 			const { historyOpening } = await import('#lib/history/opening.svelte.js');
 			const admission = await import('#lib/history-db/recipe-capture.js');
 			await drive(admission.holdOrdinaryRecipeWriter());
 			historyOpening().startWithout();
 			expect(await drive(admission.recipeCapturePending()), 'the page is there while they wait').toBe(true);
 			expect(await drive(historyOpening().try())).toBe(true);
-			expect(historyOpening().recovered).toBe(true);
+			expect(historyOpening().phase).toBe('open');
 			expect(await drive(admission.recipeCapturePending())).toBe(false);
 			library = (await import('#lib/bean/index.js')).getBeanStore();
 		}

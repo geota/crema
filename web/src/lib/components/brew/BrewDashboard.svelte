@@ -3579,8 +3579,8 @@
 	/>
 {/if}
 
-<!-- The finished guided brew's log form; it opens once History's rows load (#310). -->
-{#if logOpen && run.logPrefill && getHistoryStore().loaded}
+<!-- The finished guided brew's log form. -->
+{#if logOpen && run.logPrefill}
 	<LogBrewDialog
 		prefill={run.logPrefill}
 		onClose={() => (logOpen = false)}

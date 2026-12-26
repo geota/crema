@@ -26,15 +26,23 @@ let bags: { reconcile: ReturnType<typeof vi.fn> };
 const stage2 = () => ({ client: client as unknown as HistoryDbClient, choice: { stage: 2, reason: 'done' } }) as unknown as HistoryBoot;
 
 function opening(over: Partial<OpeningDeps> = {}): HistoryOpening {
-	return new HistoryOpening({
+	const o: HistoryOpening = new HistoryOpening({
 		boot: vi.fn(async () => stage2()),
 		agree: vi.fn(async () => { steps.push('change'); }),
-		rows: vi.fn(async () => { steps.push('rows'); return true; }),
+		// As the store: what waits first, then the rows.
+		rows: vi.fn(async (next) => {
+			const health = next?.client.status.health;
+			if (health !== 'ok') return health === 'lost' ? 'lost' as const : 'unavailable' as const;
+			try { await o.prepare(next!.client as HistoryDbClient); } catch { return 'unavailable' as const; }
+			steps.push('rows');
+			return 'ok' as const;
+		}),
 		pageBags: () => bags as unknown as HistoryBags,
 		changeWaits: async () => false,
 		visible: () => visible,
 		...over
 	});
+	return o;
 }
 
 beforeEach(() => {
@@ -57,7 +65,7 @@ describe('opening the history', () => {
 		const o = opening();
 		expect(await o.try()).toBe(true);
 		expect(steps).toEqual(['change', 'shots', 'rows']);
-		expect([o.phase, o.recovered]).toEqual(['open', true]);
+		expect(o.phase).toBe('open');
 		await vi.advanceTimersByTimeAsync(600_000);
 		expect(steps, 'not opened again').toHaveLength(3);
 	});
@@ -91,7 +99,7 @@ describe('opening the history', () => {
 		}
 		client.acquire.mockImplementation(() => setTimeout(() => client.set('ok'), 0));
 		await vi.advanceTimersByTimeAsync(RETRY_MS[2] + 10);
-		expect([o.phase, o.recovered]).toEqual(['open', true]);
+		expect(o.phase).toBe('open');
 	});
 
 	it('leaves the shots alone while the waiting change can’t be written, and counts as open only after both', async () => {
@@ -103,10 +111,11 @@ describe('opening the history', () => {
 		agree.mockImplementation(async () => { steps.push('change'); });
 		client.left = ['shot:example'];
 		await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
-		expect([o.phase, o.recovered], 'a shot is left').toEqual(['open', false]);
+		expect(o.phase, 'a shot is left').toBe('closed');
+		expect(steps).not.toContain('rows');
 		client.left = [];
 		await vi.advanceTimersByTimeAsync(RETRY_MS[1]);
-		expect(o.recovered).toBe(true);
+		expect(o.phase).toBe('open');
 	});
 
 	it.each([['lost', 'lost'], ['too_new', 'newer']] as const)('a history that is %s is not tried by itself', async (health, phase) => {
@@ -116,6 +125,16 @@ describe('opening the history', () => {
 		await vi.advanceTimersByTimeAsync(600_000);
 		expect(o.phase).toBe(phase);
 		expect(client.acquire).not.toHaveBeenCalled();
+	});
+
+	it.each([[null], [['shot:example']]])('isn’t open while shots still wait: a drain that answers %j', async (left) => {
+		client.set('ok');
+		if (left) client.left = left;
+		else client.drain.mockResolvedValue(null as never);
+		const o = opening();
+		expect(await o.try()).toBe(false);
+		expect(o.phase).toBe('closed');
+		expect(steps).not.toContain('rows');
 	});
 
 	it('looks for the file again where which one it is wasn’t known', async () => {
@@ -143,17 +162,19 @@ describe('opening the history', () => {
 		expect(client.acquire).toHaveBeenCalledOnce();
 	});
 
-	it('the app that started meanwhile keeps the bags in step', async () => {
+	it('the app that started meanwhile has the bags the opening agrees on', async () => {
 		let written!: () => void;
-		const o = opening({ agree: () => new Promise<void>((r) => { written = r; }) });
+		const pageBags = vi.fn(() => bags as unknown as HistoryBags);
+		const agree = vi.fn((_: HistoryDbClient, _bags: HistoryBags) => new Promise<void>((r) => { written = r; }));
+		const o = opening({ agree, pageBags });
 		client.set('ok');
 		const run = o.try();
 		await vi.advanceTimersByTimeAsync(0);
 		o.startWithout();
-		expect(bags.reconcile).not.toHaveBeenCalled();
 		written();
 		expect(await run).toBe(true);
-		expect(bags.reconcile).toHaveBeenCalledOnce();
+		expect(pageBags).toHaveBeenCalledOnce();
+		expect(agree.mock.calls[0][1]).toBe(bags);
 	});
 
 	it('leaves the waiting change to the recipe app where one runs: its lock is held for good', async () => {
@@ -166,7 +187,7 @@ describe('opening the history', () => {
 		expect(o.phase).toBe('closed');
 		await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
 		expect(steps).toEqual(['shots', 'rows']);
-		expect([o.phase, o.recovered]).toEqual(['open', true]);
+		expect(o.phase).toBe('open');
 	});
 
 	it('a waiting change is said while the page has no recipe app', async () => {
@@ -181,14 +202,14 @@ describe('opening the history', () => {
 	});
 
 	it('says why recipes are off, only in a page that started without them', () => {
-		const at = (phase: HistoryOpening['phase'], recovered = false) => recipesOffLine({ phase, recovered });
+		const at = (phase: HistoryOpening['phase']) => recipesOffLine({ phase });
 		expect(at('closed')).toBeNull();
 		appBoot.kind = 'facade';
 		expect(at('closed')).toBe('Recipes can’t run until your shot history opens.');
 		expect(at('lost')).toBe('Recipes can’t run until your shot history opens.');
 		expect(at('notMoved')).toContain('is upgraded');
 		expect(at('cantRun')).toContain('this browser');
-		expect(at('open', true)).toContain('Reload Crema');
+		expect(at('open')).toContain('Reload Crema');
 		appBoot.held = true;
 		expect(at('closed')).toBeNull();
 	});

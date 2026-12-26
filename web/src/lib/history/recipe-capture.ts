@@ -773,12 +773,27 @@ export class RecipeCaptureCoordinator {
 	 * route closed. */
 	async open(at: At, migrate: () => void): Promise<void> {
 		await this.deliverBacklog(migrate);
-		this.core.recipe_open_route_json(JSON.stringify({ ...await this.#route(), at }));
+		await this.#openRoute(await this.#route(), at);
+	}
+
+	/** {@link open} where the history's opener has just written what waited,
+	 * and migrated. `within`: the route's facts, or `late` once the page has
+	 * waited long enough; nothing has changed in the core then. */
+	async openRecovered(at: () => At, within: <T>(work: Promise<T>, late: null) => Promise<T | null>): Promise<void> {
+		const route = await within(this.#own().then(() => this.#route()), null);
+		if (!route) throw new Error('The history did not answer in time');
+		// The route is open: the recipe app starts, whatever the first round waits for.
+		await within(this.#openRoute(route, at()), null);
+	}
+
+	/** The core's route, and with it this page's admission: nothing here fails once the core has it. */
+	#openRoute(route: { authority: CaptureAuthority; checkpoint: CaptureCheckpoint | null }, at: At): Promise<void> {
+		this.core.recipe_open_route_json(JSON.stringify({ ...route, at }));
 		this.#reseed = false;
 		this.#admits = true;
 		this.#library ??= enterLibraryWriter();
 		watchRecipeChanges(this);
-		await this.#run(false);
+		return this.#run(false);
 	}
 
 	/** Write what a killed recipe page left, on any page's boot: no run is

@@ -155,10 +155,11 @@ import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdi
 import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
-import { appendPending, parseEntry, pendingDebit, pendingEntries, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
+import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pendingGone, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
 import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
+import { RECIPE_BOOT_ENABLED } from '#lib/state/app-boot.svelte.js';
 import {
 	markerSaysDone,
 	migrationDue,
@@ -315,6 +316,8 @@ export interface HistoryStoreOptions {
 	 * (M9), and every other writer waits for `ready`.
 	 */
 	stage2?: () => Promise<Stage2 | null>;
+	/** The app's opener opens this store ({@link HistoryStore.openWith}), and nothing else does: until then it waits (#1343). */
+	opener?: boolean;
 	/** Where new shots wait until the stage is known: stage 2's own places, by default the browser's. */
 	waiting?: Waiting;
 }
@@ -550,11 +553,17 @@ export class HistoryStore {
 	/** Settles once the boot has loaded the rows, or given up. */
 	private booted: Promise<void> = Promise.resolve();
 	/** Shots deleted here while they waited: the store may have taken one in
-	 * meanwhile, so each is deleted there once it opens (#1343). */
+	 * meanwhile, so each is deleted there once it opens (#1343). The journal
+	 * keeps them for the next page ({@link pendingGone}). */
 	private readonly deletedWaiting = new Set<string>();
 	/** Opens the history and all that goes with it, where the app has an
 	 * opener (`opening.svelte.ts`); else the store tries by itself. */
 	reopen: (() => Promise<boolean>) | null = null;
+	/** What must land in the open file before its rows show (#1343): the bags,
+	 * a waiting recipe change, the waiting shots. Rejects while any still waits. */
+	prepare: ((client: SqliteClient) => Promise<void>) | null = null;
+	/** The file replaced a lost one, and its rows haven't loaded yet. */
+	private fromLost = false;
 	/** Told that the store can't be used now. */
 	onClosed: (() => void) | null = null;
 	/** Settles once the rows have loaded, on either backend. */
@@ -697,8 +706,18 @@ export class HistoryStore {
 			return;
 		}
 		if (this.opts.stage2) this.waitIn(this.opts.waiting ?? { storage: localStorage, details: idbDetails(this.newDb(() => true), { bump: false }) });
-		const run = this.opts.stage2 ? this.bootStaged(this.opts.stage2) : this.boot();
-		this.booted = run.catch((e) => {
+		if (this.opts.opener) {
+			setTimeout(() => {
+				if (this.mode === 'booting') this.slowFlag = true;
+			}, SLOW_LOAD_MS);
+			return;
+		}
+		this.booted = this.guarded(this.opts.stage2 ? this.bootStaged(this.opts.stage2) : this.boot());
+	}
+
+	/** `run`; a failure leaves the store unavailable. */
+	private guarded(run: Promise<void>): Promise<void> {
+		return run.catch((e) => {
 			if (e instanceof TestKill) return;
 			this.block('unavailable', errorText(e));
 		});
@@ -759,12 +778,28 @@ export class HistoryStore {
 			if (!this.loadedFlag) this.slowFlag = true;
 		}, SLOW_LOAD_MS);
 		try {
-			if (!(await this.openSqlite(db))) return;
-			await this.loadFromDb();
-			this.recordHeldJournal(db);
+			await this.load(db);
 		} finally {
 			clearTimeout(slow);
 		}
+	}
+
+	/** The one way to `history.db`'s rows: the file opens, all that waits for it lands ({@link prepare}), they load. */
+	private async load(db: SqliteRows, waitMs?: number): Promise<boolean> {
+		if (!(await this.openSqlite(db, waitMs))) return false;
+		this.mode = 'booting';
+		this.healthState = 'loading';
+		const afterLoss = this.fromLost;
+		await this.loadFromDb({ afterLoss });
+		this.recordHeldJournal(db);
+		if (afterLoss && this.health === 'ok') {
+			this.fromLost = false;
+			await this.flushed();
+			this.lastFill = { restored: 0, notRestored: 0 };
+			await this.fillFromArchive();
+			this.lastRecoveryState = { ...this.lastFill };
+		}
+		return this.health === 'ok';
 	}
 
 	/**
@@ -790,10 +825,11 @@ export class HistoryStore {
 	/** P3 journal rows this tab held in memory at the stage-2 open (N2). */
 	private heldJournal: RowRecord[] = [];
 
-	/** Opens `history.db` and takes P3's journal in; false when blocked (lost, too new, unavailable). */
-	private async openSqlite(db: SqliteRows): Promise<boolean> {
+	/** Opens `history.db`, with what waits for it, and takes P3's journal in; false when blocked (lost, too new, unavailable). */
+	private async openSqlite(db: SqliteRows, waitMs?: number): Promise<boolean> {
 		try {
-			await db.open();
+			await db.open(waitMs);
+			await this.prepare?.(this.stage2!.client);
 		} catch (e) {
 			if (e instanceof HistoryDbLost) {
 				await this.readOldStore();
@@ -1355,10 +1391,8 @@ export class HistoryStore {
 			return;
 		}
 		const before = new Set(this.stored);
-		const loadedRows: StoredShot[] = [];
-		const gone = this.deletedMeanwhile();
+		let loadedRows: StoredShot[] = [];
 		for (const rec of records) {
-			if (gone.has(rec.id)) continue;
 			const { shot, summary } = shotOfRow(rec);
 			this.setSummary(shot.id, summary);
 			this.light(shot.id, summary);
@@ -1367,6 +1401,9 @@ export class HistoryStore {
 		this.lastSeq = await db.writeSeq().catch(() => 0);
 		// 8 and 9: what an old tab put in the old copy since.
 		const late = await this.lateRows(loadedRows).catch(() => null);
+		// After the last await too: one deleted during any of them stays out.
+		const gone = this.deletedMeanwhile();
+		loadedRows = loadedRows.filter((s) => !gone.has(s.id));
 		// Only now: until here an edit of a shot that waited goes on being journaled.
 		for (const s of loadedRows) this.stored.add(s.id);
 		// After the last await: rows made here during the load stay, and lead.
@@ -1437,7 +1474,7 @@ export class HistoryStore {
 		}
 		this.mode = 'idb';
 		this.markLoadedNow('ok');
-		this.deleteThere([...this.deletedMeanwhile()]);
+		this.deleteThere([...gone]);
 		this.scheduleArchiveCatchUp();
 		this.settleView();
 		this.scheduleFlush();
@@ -1451,22 +1488,26 @@ export class HistoryStore {
 		if (this.heard.size > 0) this.applyHeard();
 	}
 
-	/** The shots deleted while they waited, but for one an Undo brought back. */
+	/** The shots deleted while they waited, by this page or one before it. */
 	private deletedMeanwhile(): Set<string> {
-		const held = this.byId();
-		for (const id of [...this.deletedWaiting]) if (held.has(id)) this.deletedWaiting.delete(id);
-		return this.deletedWaiting;
+		return new Set([...this.deletedWaiting, ...(this.stage2 ? pendingGone(this.stage2.storage) : [])]);
 	}
 
-	/** Delete what the store took in after it was deleted here. One it never had is only noted. */
+	/**
+	 * Delete what the store took in after it was deleted here. One it never had
+	 * is only noted, so the coffee it owes goes first, in the drain.
+	 */
 	private deleteThere(ids: readonly string[]): void {
-		const db = this.db;
-		if (ids.length === 0 || !db || !this.sqlite) return this.deletedWaiting.clear();
+		const { db, stage2 } = this;
+		if (ids.length === 0 || !db || !stage2) return this.deletedWaiting.clear();
 		for (const id of ids) this.removing.add(id);
 		this.writeChain = this.writeChain.then(async () => {
 			try {
-				const seq = await db.delete(ids);
-				this.lastSeq = Math.max(this.lastSeq, seq);
+				await stage2.client.drain?.();
+				const kept = new Set(pendingGone(stage2.storage));
+				// One the journal still keeps goes with a later drain.
+				const now = ids.filter((id) => !kept.has(id) && this.deletedWaiting.has(id));
+				if (now.length > 0) this.lastSeq = Math.max(this.lastSeq, await db.delete(now));
 				this.forgetArchived(ids);
 				for (const id of ids) this.deletedWaiting.delete(id);
 			} catch (e) {
@@ -1931,24 +1972,39 @@ export class HistoryStore {
 
 	/** Onto `next`'s file and client. */
 	private follow(next: Stage2): SqliteRows {
+		const first = !this.stage2;
 		this.stage2 = next;
 		const db = new SqliteRows(next.client, next.details);
 		this.sqlite = db;
 		this.db = db as unknown as HistoryDb;
 		this.waitIn(next);
-		this.listenToClient(next);
+		if (first) this.listen();
+		else this.listenToClient(next);
 		historyBags()?.follow(next.client);
 		return db;
 	}
 
 	/**
-	 * Load the rows if they aren't, from `next` where which file is the history
-	 * wasn't known before (#1343). Whether they are in.
+	 * The opener's one way in, with every result it has (#1343): `next`, whose
+	 * Worker has answered or won't, or null for the store from before
+	 * `history.db`. How the store stands then.
 	 */
-	async openAgain(next: Stage2 | null): Promise<boolean> {
+	async openWith(next: Stage2 | null): Promise<HistoryHealth> {
+		if (!next) {
+			if (this.opts.opener && this.waiting && !this.stage2) {
+				this.waitInOldStore();
+				this.booted = this.guarded(this.boot());
+			}
+			await this.booted;
+			if (!this.loadedFlag) await this.retryOpen();
+			return this.healthState;
+		}
 		await this.booted;
-		if (next && this.stage2 && next.client !== this.stage2.client && this.healthState === 'unavailable') this.follow(next);
-		return this.loadedFlag || this.retryOpen();
+		// A lost one waits for the person's choice.
+		if (this.loadedFlag || this.recovering || this.healthState === 'lost') return this.healthState;
+		if (next.client !== this.stage2?.client) this.follow(next);
+		await this.load(this.sqlite!, 0);
+		return this.healthState;
 	}
 
 	/** This tab from a lost file onto `history-<n>.db`, which a recovery made (S9). */
@@ -1958,14 +2014,8 @@ export class HistoryStore {
 		this.mode = 'booting';
 		this.healthState = 'loading';
 		this.oldCopyInfo = null;
-		if (!(await this.openSqlite(db))) return false;
-		await this.loadFromDb({ afterLoss: true });
-		this.recordHeldJournal(db);
-		await this.flushed();
-		this.lastFill = { restored: 0, notRestored: 0 };
-		await this.fillFromArchive();
-		this.lastRecoveryState = { ...this.lastFill };
-		return this.health === 'ok';
+		this.fromLost = true;
+		return this.load(db);
 	}
 
 	private recovering = false;
@@ -2598,8 +2648,18 @@ export class HistoryStore {
 		this.clearUnsaved(ids);
 		// The debit first, in its row's own place in the journal: a page that dies
 		// in between loses neither.
-		for (const s of unpaid) this.addDebit({ shotId: s.id, beanId: s.bean?.beanId ?? null, doseG: s.metadata.dose ?? s.debitNow?.doseG ?? null });
+		const owed = new Map(unpaid.map((s) => [s.id, { shotId: s.id, beanId: s.bean?.beanId ?? null, doseG: s.metadata.dose ?? s.debitNow?.doseG ?? null }]));
 		const at = this.waiting;
+		// The deletion with it, where the store may have the row by now (#1343).
+		if (at && this.mode !== 'idb') for (const id of waited) {
+			try {
+				appendGone(at.storage, id, owed.get(id), this.now());
+				owed.delete(id);
+			} catch (e) {
+				this.lastError = errorText(e);
+			}
+		}
+		for (const debit of owed.values()) this.addDebit(debit);
 		this.journal.drop(at ? ids.filter((id) => !pendingDebit(at.storage, id)) : ids);
 		this.settleView();
 		const db = this.db;
@@ -3079,12 +3139,9 @@ export class HistoryStore {
 	async retryOpen(): Promise<boolean> {
 		if (this.healthState !== 'unavailable') return this.healthState === 'ok';
 		if (this.sqlite) {
-			if (!(await this.openSqlite(this.sqlite))) return false;
-			this.mode = 'booting';
-			this.healthState = 'loading';
-			await this.loadFromDb();
-			this.recordHeldJournal(this.sqlite);
-			return this.health === 'ok';
+			// With an opener, that asks the Worker; without one, this does.
+			if (!this.opts.opener) this.stage2?.client.acquire?.();
+			return this.load(this.sqlite);
 		}
 		const db = this.newDb(() => markerSaysDone());
 		try {
@@ -3465,6 +3522,8 @@ export class HistoryStore {
 	 * row goes instead.
 	 */
 	private insertMade(shot: StoredShot): void {
+		// An Undo: its row takes the deletion's place in the journal.
+		this.deletedWaiting.delete(shot.id);
 		this.capWith(shot, newestFirst([shot, ...this.shots]), shot.id);
 	}
 
@@ -4872,7 +4931,7 @@ export function getHistoryStore(): HistoryStore {
 	if (!store) {
 		clearLight();
 		// The app's store waits for this tab's stage (#310 W5); tests set their own.
-		store = new HistoryStore(stagedBootActive() ? { stage2: historyStage } : {});
+		store = new HistoryStore(stagedBootActive() ? { stage2: historyStage, opener: RECIPE_BOOT_ENABLED } : {});
 	}
 	return store;
 }

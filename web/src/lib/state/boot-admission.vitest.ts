@@ -18,6 +18,7 @@ import { RunActionKind } from '#lib/core/crema-core.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
 import { blankBean } from '#lib/bean/model.js';
+import { HISTORY_WAIT_MS } from './app-boot.svelte.js';
 import { APP_OWNER_LOCK, decideBootAdmission } from './boot-admission.js';
 import { countRecipeBusy, drive, explicitTicks, journalFile, plantJournal } from './local-recipe-kit.js';
 
@@ -74,6 +75,14 @@ describe('the boot admission decision', () => {
 	});
 	it('is the recipe boot when only a published name says so', async () => {
 		expect(await decideBootAdmission({ storage: storage(null), records: record(async () => null, ['.crema-history-at-0-1']), staged: true, enabled: true })).toBe('recipes');
+	});
+	it('is the recipe boot when the search takes too long: the history may be there', async () => {
+		const { resetAppBootForTest } = await import('./app-boot.svelte.js');
+		resetAppBootForTest();
+		const slow = decideBootAdmission({ storage: storage(null), records: record(() => new Promise(() => {})), staged: true, enabled: true });
+		await vi.advanceTimersByTimeAsync(HISTORY_WAIT_MS);
+		expect(await slow).toBe('recipes');
+		resetAppBootForTest();
 	});
 	/** #1059: the history boot finds stage 2 from the done-record when the
 	 * marker is missing, or scans for the file when the record doesn't
@@ -453,11 +462,38 @@ test('a tab keeps the app when recipes don’t open and when the app is torn dow
 		const { historyOpening } = await import('#lib/history/opening.svelte.js');
 		expect(historyOpening().phase).toBe('closed');
 		other();
-		await until(() => historyOpening().recovered, 20_000);
-		expect(historyOpening().recovered, 'opened late, by itself').toBe(true);
+		await until(() => historyOpening().phase === 'open', 20_000);
+		expect(historyOpening().phase, 'opened late, by itself').toBe('open');
 		expect(appBoot.kind, 'the same app').toBe('facade');
 		without.dispose();
 		expect(page.owns(), 'after a teardown').toBe(true);
+	} finally { await page.close(); }
+});
+
+/** #1343: the one wait covers the recipes' own start, which reads two things
+ * more. Late, the page has one app, without recipes, and nothing of theirs is held. */
+test('a recipe route that isn’t read in time leaves one app, without recipes, whose shots are saved', async () => {
+	const page = await stage2Page(DONE);
+	await preloadBoot();
+	try {
+		await page.layout();
+		const { createBootedApp, appBoot } = await import('./app-boot.svelte.js');
+		const { historyOpening } = await import('#lib/history/opening.svelte.js');
+		const once = page.tab.client.once.bind(page.tab.client);
+		const asked: OnceName[] = [];
+		vi.spyOn(page.tab.client, 'once').mockImplementation(((name: OnceName, arg?: unknown) => {
+			asked.push(name);
+			return name === 'recipeCaptureCheckpoint' ? new Promise(() => {}) : once(name, arg);
+		}) as typeof once);
+		const from = performance.now();
+		const app = await drive(createBootedApp(null, undefined, true));
+		try {
+			expect(performance.now() - from).toBeLessThan(HISTORY_WAIT_MS + 1_000);
+			expect(appBoot.kind).toBe('facade');
+			expect(asked.filter((name) => name === 'reconcileBags'), 'the recovery isn’t done twice').toHaveLength(1);
+			expect(historyOpening().phase).toBe('open');
+			expect(await drive(page.tab.client.capture(row('shot:ordinary', 3)))).toBe('written');
+		} finally { app.dispose(); }
 	} finally { await page.close(); }
 });
 

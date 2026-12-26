@@ -19,7 +19,7 @@ import { findHistory, opfsRecords, type RecordReader } from '#lib/history-db/aut
 import { holdOrdinaryRecipeWriter } from '#lib/history-db/recipe-capture.js';
 import { TAB_LOCK_PREFIX } from '#lib/history-db/names.js';
 import { stagedBootActive } from '#lib/history-db/start.js';
-import { RECIPE_BOOT_ENABLED } from './app-boot.svelte.js';
+import { RECIPE_BOOT_ENABLED, withinHistoryWait } from './app-boot.svelte.js';
 
 export type BootAdmission = 'recipes' | 'ordinary';
 
@@ -44,13 +44,14 @@ function defaultDeps(): BootAdmissionDeps {
  * the durable records, or scans for the file when one is cut short (`stage.ts`),
  * so either predicts the recipe boot too: this page then settles who owns
  * the recipe app before it recovers anything or takes ordinary admission
- * (#1059). Records that can't be read are stage 2 too, unavailable. Only a
+ * (#1059). Records that can't be read, or not in time ({@link withinHistoryWait}),
+ * are stage 2 too, unavailable. Only a
  * window with no private file system boots stage 1, so it predicts ordinary.
  */
 export async function decideBootAdmission(deps: BootAdmissionDeps = defaultDeps()): Promise<BootAdmission> {
 	if (!deps.enabled || !deps.staged || !deps.storage) return 'ordinary';
 	if (readMarker(deps.storage)?.state === 'done') return 'recipes';
-	const { kind } = await findHistory(deps.storage, deps.records);
+	const { kind } = await withinHistoryWait(findHistory(deps.storage, deps.records), { kind: 'late' as const });
 	return kind === 'none' || kind === 'noFiles' ? 'ordinary' : 'recipes';
 }
 

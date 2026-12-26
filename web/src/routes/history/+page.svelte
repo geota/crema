@@ -2447,8 +2447,7 @@
 	/>
 {/if}
 
-<!-- Opens once the rows load: its seeds read them (#310). -->
-{#if logBrewOpen && store.loaded}
+{#if logBrewOpen}
 	<LogBrewDialog
 		prefill={logBrewPrefill}
 		onClose={() => (logBrewOpen = false)}

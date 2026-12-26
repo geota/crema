@@ -24,6 +24,9 @@
  * - **A debit can stand in for a row** (X70): the coffee of a shot with no row
  *   (an aborted pull, one deleted before its row was written). It has the
  *   shot's key, so a row kept later takes its place, and pays for the shot.
+ * - **A deletion takes its row's place too** (`gone`, #1343), with the coffee
+ *   still owed: the store may have taken the row in just before. It goes once
+ *   the store has deleted the shot, or when an Undo writes the row again.
  * - An entry that isn't JSON stays, and each drain reports it (N5).
  */
 import { PENDING_KEY_PREFIX } from './names.js';
@@ -40,12 +43,12 @@ export interface JournalStorage {
 /** The row's key. */
 export const pendingKey = (id: string): string => PENDING_KEY_PREFIX + id;
 
-const idOf = (e: JournalEntry): string => (e.debit ? e.debit.shotId : String(JSON.parse(e.row!).id));
+export const idOf = (e: JournalEntry): string => e.gone?.id ?? e.debit?.shotId ?? String(JSON.parse(e.row!).id);
 
 /** Whether an entry's shot still has to take from its bag. */
-const takes = (e: JournalEntry): boolean => !!e.debit || JSON.parse(e.row!).debitNow != null;
+const takes = (e: JournalEntry): boolean => !!e.debit || (!!e.row && JSON.parse(e.row).debitNow != null);
 
-/** The text an entry is kept as: `{v: 1, row | debit, tab?, wseq?, rev?}`. */
+/** The text an entry is kept as: `{v: 1, row | debit | gone, tab?, wseq?, rev?}`; `gone` may have a debit too. */
 export function entryText(entry: JournalEntry): string {
 	return JSON.stringify({ v: 1, ...entry });
 }
@@ -58,6 +61,7 @@ export function parseEntry(text: string): JournalEntry | null {
 	try {
 		const v = JSON.parse(text);
 		const debit = v?.debit as BagDebit | undefined;
+		if (v?.v === 1 && typeof v.gone?.id === 'string') return { gone: v.gone, ...(debit ? { debit } : {}) };
 		if (v && typeof v === 'object' && v.v === 1 && (typeof v.row === 'string' || typeof debit?.shotId === 'string')) {
 			const e: JournalEntry = debit ? { debit } : { row: v.row };
 			if (typeof v.tab === 'string' && Number.isInteger(v.wseq) && v.wseq > 0) {
@@ -104,6 +108,18 @@ export function appendPending(
 	const text = entryText(entry);
 	storage.setItem(pendingKey(id), text);
 	return { id, key: pendingKey(id), text };
+}
+
+/** Note that shot `id` was deleted while it waited, with the coffee it still owes. Throws when storage refuses it. */
+export function appendGone(storage: JournalStorage, id: string, debit: BagDebit | undefined, at: number): void {
+	const kept = parseEntry(storage.getItem(pendingKey(id)) ?? '')?.debit;
+	const owed = debit ?? kept;
+	storage.setItem(pendingKey(id), entryText({ gone: { id, at }, ...(owed ? { debit: owed } : {}) }));
+}
+
+/** The shots deleted while they waited, whose deletion the store hasn't confirmed. */
+export function pendingGone(storage: JournalStorage): string[] {
+	return pendingEntries(storage).flatMap(({ value }) => parseEntry(value)?.gone?.id ?? []);
 }
 
 /** Every entry now: its key and the text it holds. */

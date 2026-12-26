@@ -973,12 +973,16 @@ export class HistoryDbClient {
 		this.#worker?.postMessage({ t: 'release', n: ++this.#releaseN } satisfies PageToWorker);
 	}
 
-	/** Queue for the database again (pageshow, visible). */
+	/** Queue for the database again, and open a file that wouldn't open once more. */
 	acquire(): void {
+		this.#queue(true);
+	}
+
+	#queue(retry: boolean): void {
 		if (this.#stopped) return;
 		this.#wantOwner = true;
 		this.#worker?.postMessage({ t: 'acquire' } satisfies PageToWorker);
-		this.#worker?.postMessage({ t: 'retry' } satisfies PageToWorker);
+		if (retry) this.#worker?.postMessage({ t: 'retry' } satisfies PageToWorker);
 	}
 
 	// ── The tab's locks and the page's events ──────────────────────────────
@@ -1033,7 +1037,9 @@ export class HistoryDbClient {
 			if (ev.visibility() === 'hidden') this.#armIdle();
 			else {
 				this.#clearIdle();
-				this.acquire();
+				// Opening a history that can't be used again is the store's to ask,
+				// once, with all that goes with it (`history/opening.svelte.ts`).
+				this.#queue(this.#o.stage === 1 || this.#status.health !== 'unavailable');
 			}
 		});
 	}

@@ -35,6 +35,13 @@ const freshPage = async () => {
 	(await import('#lib/wasm/de1_wasm.js')).initSync({ module: readFileSync(path.resolve('src/lib/wasm/de1_wasm_bg.wasm')) });
 	await Promise.all([import('./app.svelte.js'), import('#lib/history/opening.svelte.js')]);
 };
+/** This page's store: the app's, which only the opener opens. */
+const openerStore = async () => {
+	(await import('#lib/history/store.svelte.js')).setHistoryStoreDefaultsForTest({
+		locks: null, channel: null, visibility: false, estimate: async () => undefined, archiveRoot: null,
+		opener: true, stage2: async () => null, waiting: { storage: localStorage, details: memoryDetails() }
+	});
+};
 
 test.each([
 	['the bag is still there', false],
@@ -51,7 +58,8 @@ test.each([
 	const tab = openTab(env, { stage: 2, expect: expectFile, target });
 	await drive(tab.client.read('writeSeq'));
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: env.locks.forCtx(tab.ctx) });
-	freshStorage({ stage2: async () => ({ client: tab.client, details: memoryDetails(), storage: localStorage }) });
+	freshStorage();
+	await openerStore();
 	bootHistoryDb.mockResolvedValue({ client: tab.client, choice: { stage: 2, target, expect: expectFile } });
 
 	const profiles = (await import('#lib/profiles/index.js')).getProfileStore();
@@ -108,6 +116,7 @@ test.each([
 		expect(JSON.stringify(frozen!.progress), 'from its bag').toContain('bean:shot');
 
 		await freshPage();
+		await openerStore();
 		const { holdOrdinaryRecipeWriter } = await import('#lib/history-db/recipe-capture.js');
 		const { historyOpening } = await import('#lib/history/opening.svelte.js');
 		await drive(holdOrdinaryRecipeWriter());
@@ -115,7 +124,8 @@ test.each([
 		const library = (await import('#lib/bean/index.js')).getBeanStore();
 		if (gone) library.deleteBean('bean:shot');
 		expect(await drive(historyOpening().try())).toBe(true);
-		expect(historyOpening().recovered).toBe(true);
+		expect(historyOpening().phase).toBe('open');
+		expect((await import('#lib/history/store.svelte.js')).getHistoryStore().get(shotId), 'shown').toBeDefined();
 		expect(await drive(recipeInbox.entries())).toEqual([]);
 		const [row] = await drive(tab.client.read<{ rowJson: string }[]>('get', [shotId]));
 		expect((JSON.parse(row.rowJson) as { bagDebit?: number | null }).bagDebit ?? 0).toBe(gone ? 0 : 18);
