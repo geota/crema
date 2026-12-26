@@ -145,7 +145,7 @@ impl CremaCore {
 
     /// A wake or sleep was asked for: the water must not go ahead of it.
     pub(crate) fn drop_prepared_water(&mut self) {
-        self.cancel_water_follow();
+        self.cancel_water_follow(Some(de1_domain::water_follow::FollowWait::Missed));
         if self.prepared_water_until().is_some() {
             self.invalidate_prepared_state();
         }

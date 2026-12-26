@@ -592,6 +592,17 @@ pub const SETTINGS: &[SettingSpec] = &[
     .common("flowEstimateStop")
     .web(Real),
     row(
+        "WATER_AFTER_SHOT",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("waterAfterShot")
+    .web(Real),
+    row(
         "PRE_FLUSH",
         Session,
         ReadOnly,

@@ -987,6 +987,9 @@ pub enum Event {
         /// The flow that was requested.
         state: MachineState,
     },
+    /// The hot water after a shot (#864) shows differently now, in the run's
+    /// view, a ready recipe's or the setting's row: read them again.
+    WaterFollowChanged,
     /// Whether the app may start a flow changed: the DE1's `GhcInfo` read
     /// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
     /// The shells draw the press prompt in place of Start unless it is

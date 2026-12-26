@@ -2631,6 +2631,10 @@ data class CommonSettings (
 	/// Off = warn non-blockingly instead. `None` means "unset", read as
 	/// `false`.
 	val requireScale: Boolean? = null,
+	/// "Hot water after the shot" (#864): opt-in, a recipe's hot water right
+	/// after its shot starts by itself. `None` = never set, read as off. The
+	/// core decides which machines and builds may have it.
+	val waterAfterShot: Boolean? = null,
 	/// Steam eco mode. Web `steamEcoMode`.
 	val steamEco: Boolean,
 	/// DE1 firmware two-tap steam stop (MMR `SteamTwoTapStop`): first stop
@@ -4532,6 +4536,11 @@ sealed class Event {
 	@Serializable
 	@SerialName("GroupHeadNotPressed")
 	data class GroupHeadNotPressed(val content: EventGroupHeadNotPressedInner): Event()
+	/// The hot water after a shot (#864) shows differently now, in the run's
+	/// view, a ready recipe's or the setting's row: read them again.
+	@Serializable
+	@SerialName("WaterFollowChanged")
+	object WaterFollowChanged: Event()
 	/// Whether the app may start a flow changed: the DE1's `GhcInfo` read
 	/// landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
 	/// The shells draw the press prompt in place of Start unless it is
@@ -10608,6 +10617,42 @@ enum class HeadlessSource(val string: String) {
 	Widget("widget"),
 }
 
+/// Where the hot water after a shot is (#864).
+@Serializable
+enum class WaterFollowKind(val string: String) {
+	/// Before the start: a tap here makes the shot and its water. The button
+	/// says so.
+	@SerialName("ready")
+	Ready("ready"),
+	/// Before the start: this cup's water will wait for a tap.
+	@SerialName("willWait")
+	WillWait("willWait"),
+	/// The shot runs, and the water follows it.
+	@SerialName("follows")
+	Follows("follows"),
+	/// The water starts at `ends_at_ms`, or was asked for and hasn't started.
+	/// The big button is Stop.
+	@SerialName("countdown")
+	Countdown("countdown"),
+	/// It didn't start, and won't by itself.
+	@SerialName("waiting")
+	Waiting("waiting"),
+}
+
+/// The hot water after the shot, as the runner's card shows it (#864).
+@Serializable
+data class WaterFollowView (
+	val kind: WaterFollowKind,
+	/// The Water step it is about.
+	val stepId: String,
+	/// Why it waits, in bold: "The cup moved, so the water didn’t start."
+	val title: String? = null,
+	/// "Leave the cup where it is."
+	val body: String? = null,
+	/// Wall-clock ms the countdown ends at.
+	val endsAtMs: Long? = null
+)
+
 /// A run as both shells and the relay draw it (§3.2). The runner
 /// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
 /// from [`recipe_armed_view`]. The detach offer comes with the machine steps.
@@ -10656,7 +10701,11 @@ data class RecipeRunView (
 	/// A shot, steam, hot water or a flush runs on the DE1, or a shot is
 	/// still settling: Pause and Skip wait for it. A start only asked for
 	/// doesn't count. It says nothing about whether a pick is allowed.
-	val flowRunning: Boolean? = null
+	val flowRunning: Boolean? = null,
+	/// The hot water that follows the shot by itself (#864): that it will,
+	/// its countdown, or why it waits for a tap. `None` otherwise, and from
+	/// an older hub: the step then shows with Start.
+	val waterFollow: WaterFollowView? = null
 )
 
 /// The hub's last closed run.
@@ -13881,6 +13930,22 @@ data class WaterConstants (
 	val refillPointMinMm: Float,
 	/// [`REFILL_POINT_MAX_MM`].
 	val refillPointMaxMm: Float
+)
+
+/// The row of "Hot water after the shot" in Settings, on the DE1 connected
+/// now.
+@Serializable
+data class WaterFollowSetting (
+	/// False: there is no row. This build offers the water on no such DE1.
+	val shown: Boolean,
+	/// The switch can be tapped.
+	val enabled: Boolean,
+	/// Grey until a DE1 is connected and has said what it is.
+	val needsDe1: Boolean,
+	/// The line under the name.
+	val note: String,
+	/// "Not tested on a real DE1 yet": only a build that may try it shows it.
+	val untested: Boolean
 )
 
 /// [`webhook_target`]'s input: the user's webhook settings and the event.

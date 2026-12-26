@@ -660,6 +660,7 @@ impl CremaCore {
     pub(crate) fn link_lost_session(&mut self, out: &mut CoreOutput) {
         self.power_link_lost();
         self.water_follow.new_link();
+        self.tell_water_follow(out);
         self.link.generation = self.link.generation.wrapping_add(1);
         self.link.settled = false;
         self.link.state_seen = false;

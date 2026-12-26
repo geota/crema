@@ -225,7 +225,7 @@ impl CremaCore {
         group_evidence: Option<&de1_history::capture::RecipeCaptureGroupEvidence>,
     ) -> Result<RecipeHandChange, RecipeActionError> {
         // Any of them, also one refused below, ends a water to come (#864).
-        self.cancel_water_follow();
+        self.cancel_water_follow(None);
         // Only this device's own tap counts as now when the clock moved on
         // while it waited for the store. A remote's was made on what the
         // remote showed, so a late one is refused.

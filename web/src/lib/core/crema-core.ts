@@ -2751,6 +2751,12 @@ export interface CommonSettings {
 	 * `false`.
 	 */
 	requireScale?: boolean;
+	/**
+	 * "Hot water after the shot" (#864): opt-in, a recipe's hot water right
+	 * after its shot starts by itself. `None` = never set, read as off. The
+	 * core decides which machines and builds may have it.
+	 */
+	waterAfterShot?: boolean;
 	/** Steam eco mode. Web `steamEcoMode`. */
 	steamEco: boolean;
 	/**
@@ -4263,6 +4269,11 @@ export type Event =
 	/** The flow that was requested. */
 	state: MachineState;
 }}
+	/**
+	 * The hot water after a shot (#864) shows differently now, in the run's
+	 * view, a ready recipe's or the setting's row: read them again.
+	 */
+	| { type: "WaterFollowChanged", content?: undefined }
 	/**
 	 * Whether the app may start a flow changed: the DE1's `GhcInfo` read
 	 * landed, or a reset forgot it ([`StartPolicy::Unknown`](de1_domain::StartPolicy::Unknown)).
@@ -10188,6 +10199,39 @@ export enum HeadlessSource {
 	Widget = "widget",
 }
 
+/** Where the hot water after a shot is (#864). */
+export enum WaterFollowKind {
+	/**
+	 * Before the start: a tap here makes the shot and its water. The button
+	 * says so.
+	 */
+	Ready = "ready",
+	/** Before the start: this cup's water will wait for a tap. */
+	WillWait = "willWait",
+	/** The shot runs, and the water follows it. */
+	Follows = "follows",
+	/**
+	 * The water starts at `ends_at_ms`, or was asked for and hasn't started.
+	 * The big button is Stop.
+	 */
+	Countdown = "countdown",
+	/** It didn't start, and won't by itself. */
+	Waiting = "waiting",
+}
+
+/** The hot water after the shot, as the runner's card shows it (#864). */
+export interface WaterFollowView {
+	kind: WaterFollowKind;
+	/** The Water step it is about. */
+	stepId: string;
+	/** Why it waits, in bold: "The cup moved, so the water didn’t start." */
+	title?: string;
+	/** "Leave the cup where it is." */
+	body?: string;
+	/** Wall-clock ms the countdown ends at. */
+	endsAtMs?: number;
+}
+
 /**
  * A run as both shells and the relay draw it (§3.2). The runner
  * (`recipe_run`) fills it; before a run it is the armed view of the recipe,
@@ -10254,6 +10298,12 @@ export interface RecipeRunView {
 	 * doesn't count. It says nothing about whether a pick is allowed.
 	 */
 	flowRunning?: boolean;
+	/**
+	 * The hot water that follows the shot by itself (#864): that it will,
+	 * its countdown, or why it waits for a tap. `None` otherwise, and from
+	 * an older hub: the step then shows with Start.
+	 */
+	waterFollow?: WaterFollowView;
 }
 
 /** The hub's last closed run. */
@@ -13568,6 +13618,23 @@ export interface WaterConstants {
 	refillPointMinMm: number;
 	/** [`REFILL_POINT_MAX_MM`]. */
 	refillPointMaxMm: number;
+}
+
+/**
+ * The row of "Hot water after the shot" in Settings, on the DE1 connected
+ * now.
+ */
+export interface WaterFollowSetting {
+	/** False: there is no row. This build offers the water on no such DE1. */
+	shown: boolean;
+	/** The switch can be tapped. */
+	enabled: boolean;
+	/** Grey until a DE1 is connected and has said what it is. */
+	needsDe1: boolean;
+	/** The line under the name. */
+	note: string;
+	/** "Not tested on a real DE1 yet": only a build that may try it shows it. */
+	untested: boolean;
 }
 
 /** [`webhook_target`]'s input: the user's webhook settings and the event. */

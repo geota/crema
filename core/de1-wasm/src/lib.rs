@@ -6205,6 +6205,19 @@ impl CremaBridge {
         self.state().core.set_flow_estimate_stop(enabled);
     }
 
+    /// "Hot water after the shot" (#864): a recipe's hot water right after its
+    /// shot starts by itself. Default off. The core decides which
+    /// machines and builds may have it.
+    pub fn set_water_follow(&self, on: bool) {
+        self.state().core.set_water_follow(on);
+    }
+
+    /// The setting's row for the DE1 connected now: a JSON
+    /// `WaterFollowSetting`. Read it again on `WaterFollowChanged`.
+    pub fn water_follow_setting_json(&self) -> Result<String, String> {
+        self.state().core.water_follow_setting_json()
+    }
+
     /// The learned SAW drip model as a JSON blob — the shell persists it
     /// in localStorage and re-seeds it at startup via
     /// [`load_saw_model_json`](Self::load_saw_model_json). Always the live

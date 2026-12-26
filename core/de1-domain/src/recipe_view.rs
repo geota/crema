@@ -1042,6 +1042,81 @@ pub struct RecipeRunView {
     /// doesn't count. It says nothing about whether a pick is allowed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flow_running: bool,
+    /// The hot water that follows the shot by itself (#864): that it will,
+    /// its countdown, or why it waits for a tap. `None` otherwise, and from
+    /// an older hub: the step then shows with Start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_follow: Option<WaterFollowView>,
+}
+
+/// The countdown's line: "109 g at 90 °C, 3 × the 36.4 g in the cup. Leave
+/// the cup where it is." `step`: the Water step. `shot_g`: the shot's weight.
+#[must_use]
+pub fn water_countdown_line(step: &StepView, shot_g: Option<f32>, u: &ViewUnits) -> String {
+    let leave = "Leave the cup where it is.";
+    let Some(StepDetail::Water {
+        mode,
+        value,
+        temp_c,
+        ..
+    }) = &step.detail
+    else {
+        return leave.to_owned();
+    };
+    let (g, of_shot) = match (mode, shot_g) {
+        (WaterMode::Grams, _) => (*value, String::new()),
+        (WaterMode::TimesShot, Some(shot)) => (
+            (value * shot).round(),
+            format!(
+                ", {} × the {} in the cup",
+                num(*value, 1),
+                weight(shot, &u.weight)
+            ),
+        ),
+        (WaterMode::TimesShot, None) => return leave.to_owned(),
+    };
+    let g = g.min(crate::hot_water::HOT_WATER_MAX_ML);
+    let at = temp_c.map_or_else(String::new, |c| format!(" at {}", temp(c, &u.temp)));
+    format!("{}{at}{of_shot}. {leave}", weight(g, &u.weight))
+}
+
+/// Where the hot water after a shot is (#864).
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaterFollowKind {
+    /// Before the start: a tap here makes the shot and its water. The button
+    /// says so.
+    Ready,
+    /// Before the start: this cup's water will wait for a tap.
+    WillWait,
+    /// The shot runs, and the water follows it.
+    Follows,
+    /// The water starts at `ends_at_ms`, or was asked for and hasn't started.
+    /// The big button is Stop.
+    Countdown,
+    /// It didn't start, and won't by itself.
+    Waiting,
+}
+
+/// The hot water after the shot, as the runner's card shows it (#864).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaterFollowView {
+    pub kind: WaterFollowKind,
+    /// The Water step it is about.
+    pub step_id: String,
+    /// Why it waits, in bold: "The cup moved, so the water didn’t start."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// "Leave the cup where it is."
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Wall-clock ms the countdown ends at.
+    #[typeshare(serialized_as = "Option<I64>")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends_at_ms: Option<u64>,
 }
 
 /// Where a headless arm came from (§3.8): the pick verdict's source. A
@@ -1097,6 +1172,7 @@ pub fn recipe_armed_view(
         start_note: None,
         armed_by: None,
         flow_running: false,
+        water_follow: None,
     }
 }
 

@@ -1221,6 +1221,12 @@ impl RecipeRun {
         &self.doc
     }
 
+    /// The units its texts are in.
+    #[must_use]
+    pub const fn units(&self) -> &ViewUnits {
+        &self.arm.units
+    }
+
     /// The values Save made the recipe's on Shot step `step_id`, which this
     /// cup runs on with.
     #[must_use]
@@ -3393,6 +3399,7 @@ impl RecipeRun {
             },
             armed_by: None,
             flow_running: false,
+            water_follow: None,
         }
     }
 

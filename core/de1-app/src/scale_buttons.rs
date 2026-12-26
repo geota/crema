@@ -489,7 +489,7 @@ impl CremaCore {
         out: &mut CoreOutput,
     ) -> Result<&'static str, ButtonRefusal> {
         // Before any refusal: a press is a Stop for the water to come (#864).
-        self.cancel_water_follow();
+        self.stop_water_follow();
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }
@@ -546,7 +546,7 @@ impl CremaCore {
         out: &mut CoreOutput,
     ) -> Result<&'static str, ButtonRefusal> {
         // Before any refusal, as above.
-        self.cancel_water_follow();
+        self.stop_water_follow();
         if self.firmware_locks_writes() {
             return Err(ButtonRefusal::FirmwareUpdate);
         }
