@@ -39,6 +39,8 @@ struct Shell {
     saves: bool,
     /// A queued write leaves the queue at once.
     sends: bool,
+    /// How long after Crema's Stop the DE1 acknowledges it, if it does.
+    acks: Option<u64>,
 }
 
 /// A core with a scale on an idle DE1, and the shell around it. Time only
@@ -55,6 +57,10 @@ struct Rig {
     queue: Vec<String>,
     /// Tokens of the packets not reported delivered.
     packets: Vec<String>,
+    /// When the Stop on its way is acknowledged.
+    stop_acked: Option<u64>,
+    /// How far ahead of the shot's end the stop was, as logged.
+    ahead: Vec<i32>,
     /// When a HotWater was let out.
     let_out: Vec<u64>,
     /// Every command, in order, as text.
@@ -127,9 +133,12 @@ impl Rig {
                 packets: true,
                 saves: true,
                 sends: true,
+                acks: Some(100),
             },
+            stop_acked: None,
             queue: Vec::new(),
             packets: Vec::new(),
+            ahead: Vec::new(),
             let_out: Vec::new(),
             log: Vec::new(),
         };
@@ -140,6 +149,13 @@ impl Rig {
     }
 
     fn take(&mut self, out: &CoreOutput) {
+        self.ahead.extend(out.events.iter().filter_map(|e| match e {
+            Event::ShotStopTimed { ahead_ms } => Some(*ahead_ms),
+            _ => None,
+        }));
+        if out.commands.contains(&Command::Stop) && self.stop_acked.is_none() {
+            self.stop_acked = self.shell.acks.map(|after| self.t + after);
+        }
         for c in &out.commands {
             self.log.push(match c {
                 Command::WriteCharacteristic { target, data, .. } => format!("{target:?} {data:?}"),
@@ -241,6 +257,10 @@ impl Rig {
     fn run(&mut self, for_ms: u64) {
         for _ in 0..for_ms / 100 {
             self.t += 100;
+            if let Some(at) = self.stop_acked.take_if(|at| *at <= self.t) {
+                let out = self.core.stop_written(ms(at));
+                self.take(&out);
+            }
             self.weigh();
             self.tick();
         }
@@ -636,6 +656,51 @@ fn without_coffee_on_a_zeroed_scale_there_is_no_cup() {
     assert_eq!(rig.pour(20_000), [StopReason::Volume]);
     rig.idle();
     assert_eq!(rig.waters(), 0, "a zero that moved");
+}
+
+/// Someone may stop the shot at the machine as Crema decides to, and take the
+/// cup. Only a Stop that the DE1 took before it first said that the shot ends
+/// shows that it was Crema's; the times decide, not which the core heard first.
+#[test]
+fn only_a_stop_the_de1_took_first_leads_on() {
+    // The DE1 winds down 200 ms after the decision.
+    for (acks, waters, ahead) in [
+        (Some(100), 1, Some(100)),
+        (Some(199), 1, Some(1)),
+        (Some(200), 0, Some(0)),
+        (Some(300), 0, Some(-100)),
+        (None, 0, None),
+    ] {
+        let mut rig = Rig::new();
+        rig.shell.acks = acks;
+        rig.shot();
+        assert_eq!(rig.waters(), waters, "{acks:?}");
+        assert_eq!(rig.ahead, ahead.into_iter().collect::<Vec<_>>(), "{acks:?}");
+    }
+    // Heard after the end, inside the window and after it.
+    for (heard, waters) in [(3_000, 1), (4_500, 1), (6_000, 0)] {
+        let mut rig = Rig::new();
+        rig.shell.acks = None;
+        assert_eq!(rig.pull(), [StopReason::Weight]);
+        let decided = rig.t;
+        // One from before the decision isn't this Stop's.
+        let _ = rig.core.stop_written(ms(decided));
+        rig.idle();
+        rig.run(heard);
+        for at in [decided + 150, decided + 900] {
+            let out = rig.core.stop_written(ms(at));
+            rig.take(&out);
+        }
+        assert_eq!(rig.waters(), waters, "heard {heard} ms after the end");
+        assert_eq!(rig.ahead, [50], "the first counts");
+    }
+    // A person's Stop, on top of Crema's.
+    let mut rig = Rig::new();
+    assert_eq!(rig.pull(), [StopReason::Weight]);
+    rig.request(MachineState::Idle);
+    rig.idle();
+    assert_eq!(rig.waters(), 0);
+    assert!(rig.ahead.is_empty());
 }
 
 /// A save or the packet's confirmation may come late, inside the window. It

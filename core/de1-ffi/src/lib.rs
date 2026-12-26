@@ -5606,6 +5606,17 @@ impl CremaBridge {
         self.emit(self.core().on_tick(now_ms))
     }
 
+    /// The DE1 acknowledged a `Command::Stop` write at `at_ms`, on the link it
+    /// has now. Only for one that was written: not cancelled, failed or timed
+    /// out. `at_ms` is taken where the platform reports the write, on the
+    /// clock of the notifications' stamps. See `CremaCore::stop_written`.
+    pub fn stop_written(&self, at_ms: u64) -> String {
+        self.emit(
+            self.core()
+                .stop_written(std::time::Duration::from_millis(at_ms)),
+        )
+    }
+
     /// Report how one scale write the shell sent went (`ok` = it landed).
     /// Returns a JSON-encoded [`CoreOutput`] that may carry
     /// `Event::ScaleLinkDead`. See `CremaCore::on_scale_write_result`.

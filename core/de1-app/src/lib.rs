@@ -5241,6 +5241,7 @@ impl CremaCore {
         if changed || first_on_link {
             self.power_on_report(power_prev, info.state, out);
         }
+        self.follow_shot_ending(info, now, out);
         self.follow_on_state(info.state, now, out);
     }
 

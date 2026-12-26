@@ -26,6 +26,9 @@
 //!   any state but Idle ends it at once. Water that starts in that time
 //!   stops at the amounts it was let out for, or at once if the user ended it
 //!   meanwhile (a Stop, a scale button, End) or its step is over.
+//! - **Crema stopped the shot** only if the DE1 acknowledged Crema's Stop
+//!   before it first reported the end. Otherwise someone may have stopped it
+//!   at the machine and taken the cup.
 //! - **A cup is there** only if the shot put coffee on the scale, over a zero
 //!   that stood all through it.
 //!
@@ -36,16 +39,17 @@ use std::time::Duration;
 
 use de1_domain::hot_water::HotWaterTarget;
 use de1_domain::scale_trust::WeightAuthority;
+use de1_domain::session::is_wind_down;
 use de1_domain::water_follow::{
     CUP_PROOF_G, CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_WINDOW, MachineFacts, follow_class,
     follow_offered,
 };
 use de1_domain::{FlowClaim, MachineSession, RunAction, RunActionKind, StepKind};
-use de1_protocol::{MachineState, MmrRegister};
+use de1_protocol::{MachineState, MmrRegister, StateInfo};
 
 use crate::shot_start::StartOrigin;
 use crate::water_limit::WaterLimitClaim;
-use crate::{CoreOutput, CremaCore, StopReason};
+use crate::{CoreOutput, CremaCore, Event, StopReason};
 
 /// The setting, what the DE1 said of itself, and the state machine.
 #[derive(Debug, Default)]
@@ -54,6 +58,38 @@ pub(crate) struct WaterFollow {
     may_try: bool,
     facts: MachineFacts,
     state: Follow,
+    stop: Option<StopProof>,
+}
+
+/// Whether Crema's own stop is what ended the shot. All on the clock of the
+/// DE1's reports, so the order in which the core hears of them doesn't matter.
+#[derive(Debug, Clone, Copy)]
+struct StopProof {
+    decided: Duration,
+    /// When the DE1 acknowledged the first write of it.
+    written: Option<Duration>,
+    /// When its first report of the shot's end came.
+    ended: Option<Duration>,
+}
+
+impl StopProof {
+    /// `None` while one of the two is missing. A tie proves nothing.
+    fn came_first(self) -> Option<bool> {
+        Some(self.written? < self.ended?)
+    }
+
+    /// Both are known: by how much the stop was ahead of the end.
+    fn told(self) -> Option<Event> {
+        let (written, ended) = (self.written?, self.ended?);
+        let millis = |d: Duration| i32::try_from(d.as_millis()).unwrap_or(i32::MAX);
+        Some(Event::ShotStopTimed {
+            ahead_ms: if written < ended {
+                millis(ended - written)
+            } else {
+                -millis(written - ended)
+            },
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -117,6 +153,7 @@ impl WaterFollow {
     pub(crate) fn new_link(&mut self) {
         self.facts = MachineFacts::default();
         self.state = Follow::Off;
+        self.stop = None;
     }
 
     /// The setting and the build's one fact outlive a DE1 reset.
@@ -189,6 +226,8 @@ impl CremaCore {
     /// still starts it.
     pub(crate) fn withdraw_water_follow(&mut self) {
         self.cancel_water_follow();
+        // A Stop of theirs may be written next: it is not Crema's own.
+        self.water_follow.stop = None;
         if let Follow::Requested(_, asked) | Follow::Unresolved(asked) =
             &mut self.water_follow.state
         {
@@ -235,6 +274,7 @@ impl CremaCore {
         // Read whether the setting is on or not: it is this start's.
         let origin = self.starter.take_asked();
         self.water_follow.state = Follow::Off;
+        self.water_follow.stop = None;
         let elsewhere = origin == Some(StartOrigin::Elsewhere);
         if elsewhere
             || self.shot_began_unseen
@@ -267,6 +307,13 @@ impl CremaCore {
     /// A stop of this session was decided. Only Crema's weight or volume
     /// stop leads on; the cup is watched from here.
     pub(crate) fn follow_stop_decided(&mut self, reason: StopReason, now: Duration) {
+        if self.last_state.map(|info| info.state) == Some(MachineState::Espresso) {
+            self.water_follow.stop = Some(StopProof {
+                decided: now,
+                written: None,
+                ended: None,
+            });
+        }
         let offset_g = self.pre_shot_zero_offset_g + self.saw_zero_offset_g;
         // What the scale reads is the coffee's: its zero stood all along.
         let zeroed = self.espresso_authority() == WeightAuthority::Trusted;
@@ -279,6 +326,46 @@ impl CremaCore {
         } else {
             self.cancel_water_follow();
         }
+    }
+
+    /// The DE1 acknowledged a write of [`Command::Stop`](crate::Command::Stop)
+    /// at `at`, on this link and on the clock of its notifications' stamps
+    /// (#864). Never for one that was cancelled, failed or timed out. The
+    /// first since Crema decided to stop the shot counts.
+    pub fn stop_written(&mut self, at: Duration) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        let Some(stop) = self.water_follow.stop.as_mut() else {
+            return out;
+        };
+        if stop.written.is_some() || at <= stop.decided {
+            return out;
+        }
+        stop.written = Some(at);
+        out.events.extend(stop.told());
+        self.drive_water_follow(&mut out);
+        self.emit_wake(&mut out);
+        self.gate_read_only(out)
+    }
+
+    /// The DE1's first report that the shot winds down, or is over.
+    pub(crate) fn follow_shot_ending(
+        &mut self,
+        info: StateInfo,
+        at: Duration,
+        out: &mut CoreOutput,
+    ) {
+        let over = info.state != MachineState::Espresso || is_wind_down(info.substate);
+        if let Some(stop) = self.water_follow.stop.as_mut()
+            && over
+            && stop.ended.is_none()
+        {
+            stop.ended = Some(at);
+            out.events.extend(stop.told());
+        }
+    }
+
+    fn follow_stop_came_first(&self) -> Option<bool> {
+        self.water_follow.stop?.came_first()
     }
 
     /// The cup scale read `g`, before any filter.
@@ -415,6 +502,7 @@ impl CremaCore {
                 let dropped = *prepared && !queued;
                 if dropped
                     || self.clock > until
+                    || self.follow_stop_came_first() == Some(false)
                     || !self.follow_allowed()
                     || !self.follow_cup_is_still()
                     || !self.follow_run_leads_on()
@@ -461,6 +549,7 @@ impl CremaCore {
             .as_ref()
             .is_some_and(|id| !self.recipe_shot_waits(id));
         self.clock >= *since + FOLLOW_DELAY
+            && self.follow_stop_came_first() == Some(true)
             && self.follow_allowed()
             && self.link.state_seen
             && self.follow_run_leads_on()

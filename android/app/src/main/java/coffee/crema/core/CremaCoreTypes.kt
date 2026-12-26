@@ -3829,6 +3829,13 @@ data class EventMachineRequestDroppedInner (
 	val reason: MachineRequestDrop
 )
 
+/// Generated type representing the anonymous struct variant `ShotStopTimed` of the `Event` Rust enum
+@Serializable
+data class EventShotStopTimedInner (
+	/// The stop's lead over the report.
+	val ahead_ms: Int
+)
+
 /// Generated type representing the anonymous struct variant `MachineRequestRefused` of the `Event` Rust enum
 @Serializable
 data class EventMachineRequestRefusedInner (
@@ -4570,6 +4577,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("MachineRequestDropped")
 	data class MachineRequestDropped(val content: EventMachineRequestDroppedInner): Event()
+	/// How far ahead of the DE1's first report of the shot's end it
+	/// acknowledged Crema's own stop, in milliseconds; zero or less, it
+	/// didn't come first (#864). Once a shot, for the log.
+	@Serializable
+	@SerialName("ShotStopTimed")
+	data class ShotStopTimed(val content: EventShotStopTimedInner): Event()
 	/// A machine state request was refused before anything was written: a
 	/// maintenance cycle needs the machine in Idle or Sleep.
 	@Serializable

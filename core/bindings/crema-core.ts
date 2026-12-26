@@ -4319,6 +4319,15 @@ export type Event =
 	reason: MachineRequestDrop;
 }}
 	/**
+	 * How far ahead of the DE1's first report of the shot's end it
+	 * acknowledged Crema's own stop, in milliseconds; zero or less, it
+	 * didn't come first (#864). Once a shot, for the log.
+	 */
+	| { type: "ShotStopTimed", content: {
+	/** The stop's lead over the report. */
+	ahead_ms: number;
+}}
+	/**
 	 * A machine state request was refused before anything was written: a
 	 * maintenance cycle needs the machine in Idle or Sleep.
 	 */
