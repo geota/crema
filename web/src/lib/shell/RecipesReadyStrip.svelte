@@ -1,8 +1,8 @@
 <script lang="ts">
 	/**
 	 * `RecipesReadyStrip` — Crema started without recipes, and a reload brings
-	 * them back (#1343). It shows while the reload can't happen by itself: a
-	 * DE1 or scale is connected, or something is open
+	 * them back (#1343). It shows where the reload doesn't happen by itself:
+	 * someone has used the page, or a device is connected
 	 * (`state/recipes-return.svelte.ts`).
 	 */
 	import Icon from '#lib/icons/Icon.svelte';

@@ -53,7 +53,9 @@ async function serveCopy(workerMs = 0): Promise<Site> {
 			'content-type': MIME[path.extname(file)] ?? 'application/octet-stream',
 			'cache-control': 'no-cache'
 		});
-		const send = () => fs.createReadStream(file).pipe(res);
+		// Open now: a test may remove the file, or the site, before it is sent.
+		const body = fs.readFileSync(file);
+		const send = () => res.end(body);
 		if (workerMs && pathname === '/sw.js') setTimeout(send, workerMs);
 		else send();
 	});
@@ -366,6 +368,37 @@ test('the service worker counts the open windows for the history flip (#310 M2)'
 	}
 });
 
+/**
+ * Whether each load of Crema said that recipes can't run, told by the page
+ * itself. Asking a page anything through Playwright counts as someone using it
+ * (`navigator.userActivation`), and then Crema doesn't reload by itself.
+ */
+async function watchLoads(page: Page): Promise<{ off: boolean; used: boolean }[]> {
+	const seen: { off: boolean; used: boolean }[] = [];
+	page.on('console', (m) => {
+		const [tag, load, what] = m.text().split(' ');
+		if (tag !== 'watch') return;
+		if (what === 'shown') seen[Number(load)] = { off: false, used: m.text().endsWith('used') };
+		else if (seen[Number(load)]) seen[Number(load)].off = true;
+	});
+	await page.addInitScript(() => {
+		const n = Number(sessionStorage.getItem('watch') ?? 0);
+		sessionStorage.setItem('watch', String(n + 1));
+		let shown = false;
+		const t = setInterval(() => {
+			if (!shown && document.querySelector('main.shell-content')) {
+				shown = true;
+				console.log(`watch ${n} shown ${navigator.userActivation.hasBeenActive ? 'used' : 'fresh'}`);
+			}
+			if (shown && document.querySelector('[data-testid="recipes-need-history"]')) {
+				console.log(`watch ${n} off`);
+				clearInterval(t);
+			}
+		}, 50);
+	});
+	return seen;
+}
+
 /** A page of the site that isn't Crema: it only touches the private files. */
 const outside = (site: Site) => `${site.url}/${fs.readdirSync(site.root).find((f) => f.endsWith('.png'))}`;
 
@@ -427,8 +460,11 @@ test('a history file that is held: Crema starts without recipes, and the history
 		await expect(page.getByTestId('recipes-need-history')).toHaveText('Recipes can’t run until your shot history opens.');
 		await expect(page.getByText('can’t be opened right now')).toBeVisible({ timeout: 40_000 });
 		await holder.evaluate(() => (window as unknown as { holder: Worker }).holder.terminate());
-		// No device is connected and nothing is open: Crema reloads by itself, once.
-		await page.waitForEvent('load', { timeout: 90_000 });
+		// Someone has used this page (this test did): the reload is theirs.
+		const ready = page.getByTestId('recipes-ready');
+		await expect(ready).toBeVisible({ timeout: 90_000 });
+		await ready.getByRole('button', { name: 'Reload' }).click();
+		await page.waitForEvent('load', { timeout: 30_000 });
 		await expectShell(page);
 		await expect(page.getByText('can’t be opened right now')).toHaveCount(0);
 		await expect(page.getByTestId('recipes-need-history'), 'recipes run again').toHaveCount(0);
@@ -466,17 +502,14 @@ test('a first visit on a slow connection: Crema starts without recipes, then rel
 	test.setTimeout(90_000);
 	const site = await serveCopy(14_000);
 	try {
-		let loads = 0;
-		page.on('load', () => { loads++; });
+		const seen = await watchLoads(page);
 		await page.goto(`${site.url}/profiles`);
-		await expectShell(page);
-		await expect(page.getByTestId('recipes-need-history')).toBeVisible();
-		expect(loads).toBe(1);
-		await page.waitForEvent('load', { timeout: 40_000 });
+		await expect.poll(() => seen, { timeout: 60_000 }).toHaveLength(2);
+		expect(seen[0], 'it started without recipes, and nobody used it').toEqual({ off: true, used: false });
 		await expect(page.locator('#recipes')).toBeVisible({ timeout: 30_000 });
 		await expect(page.getByTestId('recipes-need-history')).toHaveCount(0);
 		await page.waitForTimeout(3_000);
-		expect(loads).toBe(2);
+		expect(seen, 'once').toHaveLength(2);
 	} finally {
 		await site.close();
 	}

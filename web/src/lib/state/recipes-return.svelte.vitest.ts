@@ -7,9 +7,13 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 	stagedBootActive: () => staged.on
 }));
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { firstVisit, RECIPES_RELOAD_KEY, RecipesReturn, SETUP_WAIT_MS, setUp, somethingOpen, type ReturnHolds } from './recipes-return.svelte.js';
+import { rememberDevice } from '#lib/ble/launch-reconnect.js';
+import { getHistoryStore } from '#lib/history/store.svelte.js';
+import { CremaApp } from './app.svelte.js';
+import { getCremaUiState, INITIAL_SNAPSHOT } from './ui-state.svelte.js';
+import { firstVisit, RECIPES_RELOAD_KEY, RecipesReturn, SETUP_WAIT_MS, returnHolds, setUp, type ReturnHolds } from './recipes-return.svelte.js';
 
-const FREE: ReturnHolds = { busy: false, linked: false, open: false };
+const FREE: ReturnHolds = { busy: false, linked: false, used: false };
 let holds: ReturnHolds;
 let ready: boolean;
 const reload = vi.fn();
@@ -41,7 +45,7 @@ describe('recipes return with one reload', () => {
 		expect(r.offered).toBe(false);
 	});
 
-	it.each(['busy', 'linked', 'open'] as const)('waits while %s, says so, and goes by itself after', (what) => {
+	it.each(['busy', 'linked'] as const)('waits while %s, says so, and goes by itself after', (what) => {
 		const r = page();
 		holds = { ...FREE, [what]: true };
 		look(r);
@@ -54,10 +58,10 @@ describe('recipes return with one reload', () => {
 
 	it('the button reloads with a device connected, but not while something runs or is unsaved', () => {
 		const r = page();
-		holds = { busy: true, linked: true, open: false };
+		holds = { busy: true, linked: true, used: true };
 		expect(r.tap()).toBe(false);
 		expect(reload).not.toHaveBeenCalled();
-		holds = { busy: false, linked: true, open: true };
+		holds = { busy: false, linked: true, used: true };
 		expect(r.tap()).toBe(true);
 		expect(reload).toHaveBeenCalledOnce();
 	});
@@ -83,20 +87,80 @@ describe('recipes return with one reload', () => {
 		expect(r.offered).toBe(true);
 	});
 
-	it('something is open: a dialog, a field in use, a notice, an editor or Settings', () => {
-		const doc = document.implementation.createHTMLDocument();
-		expect(somethingOpen('/history', 0, doc)).toBe(false);
-		expect(somethingOpen('/history', 1, doc)).toBe(true);
-		for (const route of ['/settings', '/beans/[id]/edit', '/auth/visualizer/callback', null]) expect(somethingOpen(route, 0, doc)).toBe(true);
-		doc.body.innerHTML = '<div role="dialog" inert></div>';
-		expect(somethingOpen('/', 0, doc), 'a closed sheet').toBe(false);
-		doc.body.innerHTML = '<div role="dialog"></div>';
-		expect(somethingOpen('/', 0, doc)).toBe(true);
-		const field = document.body.appendChild(document.createElement('input'));
-		expect(somethingOpen('/', 0)).toBe(false);
-		field.focus();
-		expect(somethingOpen('/', 0)).toBe(true);
-		field.remove();
+	it('never reloads by itself once someone has used the page: only the button', () => {
+		const r = page();
+		holds = { ...FREE, used: true };
+		look(r);
+		look(r);
+		expect(reload).not.toHaveBeenCalled();
+		expect(r.offered).toBe(true);
+		expect(r.tap()).toBe(true);
+	});
+
+});
+
+describe('what holds the reload, from the app itself', () => {
+	const app = new CremaApp(new Proxy({}, { get: () => async () => ({ events: [], commands: [] }) }) as never, null);
+	const snapshot = getCremaUiState();
+	afterEach(() => {
+		snapshot.current = INITIAL_SNAPSHOT;
+		app.scalePairing = null;
+		vi.unstubAllGlobals();
+	});
+
+	it('nothing, in a page nobody touched with no device', () => {
+		vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { userActivation: { hasBeenActive: false } }));
+		expect(returnHolds(app, true)).toEqual(FREE);
+		expect(returnHolds(app, false).busy, 'a shot, steam or a flash').toBe(true);
+	});
+
+	it('each of the five devices, up or on its way', () => {
+		const s = INITIAL_SNAPSHOT;
+		const cases = [
+			(state: never) => ({ de1State: state }),
+			(state: never) => ({ scaleState: state }),
+			(state: never) => ({ doseScale: { ...s.doseScale, state } }),
+			(state: never) => ({ grinder: { ...s.grinder, state } }),
+			(state: never) => ({ thermometer: { ...s.thermometer, state } })
+		];
+		for (const [i, make] of cases.entries()) {
+			for (const state of ['connecting', 'ready', 'reconnecting']) {
+				snapshot.current = { ...s, ...make(state as never) };
+				expect(returnHolds(app, true).linked, `${i} ${state}`).toBe(true);
+			}
+			snapshot.current = { ...s, ...make('disconnected' as never) };
+			expect(returnHolds(app, true).linked, `${i} disconnected`).toBe(false);
+		}
+	});
+
+	it('a scale being paired, before its link says so', () => {
+		app.scalePairing = { role: 'dose-scale', stage: 'connecting' };
+		expect(returnHolds(app, true).linked).toBe(true);
+	});
+
+	it('a remembered device looked for at launch', async () => {
+		rememberDevice('grinder', { id: 'grinder:example', name: 'Example grinder' });
+		let found!: (d: BluetoothDevice[]) => void;
+		const bluetooth = { getDevices: () => new Promise<BluetoothDevice[]>((r) => { found = r; }) } as unknown as Bluetooth;
+		const run = app.reconnectLastOnLaunch(bluetooth);
+		await vi.waitFor(() => expect(returnHolds(app, true).linked).toBe(true));
+		found([]);
+		await run;
+		expect(returnHolds(app, true).linked).toBe(false);
+	});
+
+	it('a page someone used, and one that can’t say', () => {
+		vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { userActivation: { hasBeenActive: true } }));
+		expect(returnHolds(app, true).used).toBe(true);
+		vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { userActivation: undefined }));
+		expect(returnHolds(app, true).used).toBe(true);
+	});
+
+	it('a history write or a removal on its way', () => {
+		const writing = vi.spyOn(getHistoryStore(), 'writing', 'get').mockReturnValue(true);
+		expect(returnHolds(app, true).busy).toBe(true);
+		writing.mockRestore();
+		expect(returnHolds(app, true).busy).toBe(false);
 	});
 });
 

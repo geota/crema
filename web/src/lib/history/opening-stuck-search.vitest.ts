@@ -11,7 +11,7 @@ import { recipeCapturePending } from '#lib/history-db/recipe-capture.js';
 import { HistoryOpening, OPEN_TRY_MS, RETRY_MS } from './opening.svelte.js';
 import type { HistoryBags } from './history-bags.js';
 
-const workers: { postMessage: ReturnType<typeof vi.fn>; terminate: () => void }[] = [];
+const workers: { postMessage: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn>; onmessage?: (e: { data: unknown }) => void }[] = [];
 const root = () => ({
 	async *keys() { yield '.crema-history-at-0-0'; },
 	getFileHandle: async () => { throw new DOMException('none', 'NotFoundError'); }
@@ -25,7 +25,7 @@ beforeEach(() => {
 	vi.spyOn(console, 'info').mockImplementation(() => {});
 	localStorage.clear();
 	workers.length = 0;
-	vi.stubGlobal('Worker', class { postMessage = vi.fn(); terminate = () => {}; constructor() { workers.push(this); } });
+	vi.stubGlobal('Worker', class { postMessage = vi.fn(); terminate = vi.fn(); constructor() { workers.push(this); } });
 	vi.stubGlobal('BroadcastChannel', class { postMessage() {} close() {} });
 	Object.defineProperty(navigator, 'locks', { configurable: true, value: new FakeLocks().forCtx('page') });
 });
@@ -83,7 +83,7 @@ it('a page that shuts down during the search opens nothing once it answers', asy
 });
 
 it('a scan whose Worker never answers ends, and the history is unavailable, not copied again', async () => {
-	const { bootHistoryDb } = await import('#lib/history-db/start.js');
+	const { bootHistoryDb, searchHistoryAgain } = await import('#lib/history-db/start.js');
 	const { HISTORY_SCAN_MS } = await import('#lib/history-db/stage.js');
 	// A done-record cut short: some file is the history, but not which.
 	const torn = { async *keys() {}, getFileHandle: async () => ({ getFile: async () => ({ text: async () => '{"sta' }) }) };
@@ -93,4 +93,41 @@ it('a scan whose Worker never answers ends, and the history is unavailable, not 
 	const got = await Promise.race([boot, Promise.resolve('stuck')]);
 	expect(workers).toHaveLength(1);
 	expect(got).toMatchObject({ client: null, choice: { unavailable: 'scan:failed' } });
+	expect(workers[0].terminate).toHaveBeenCalledOnce();
+
+	// The next look starts its own Worker; the old one's answer comes after all.
+	const again = searchHistoryAgain();
+	await vi.advanceTimersByTimeAsync(1);
+	expect(workers).toHaveLength(2);
+	workers[0].onmessage?.({ data: { t: 'flipDone', n: 1, outcome: { outcome: 'found', generation: 0, poolGeneration: 0 } } });
+	await vi.advanceTimersByTimeAsync(1);
+	expect(localStorage.getItem('crema.history.sqlite')).toBeNull();
+	expect(await Promise.race([again, Promise.resolve('looking')])).toBe('looking');
+	await vi.advanceTimersByTimeAsync(HISTORY_SCAN_MS + 1);
+	expect(await again).toMatchObject({ client: null });
+	expect(workers, 'no client was started').toHaveLength(2);
+});
+
+it('a search stuck on a new person’s first start: the next one finds there is no history, and a reload goes the first-start way', async () => {
+	const { HistoryOpening } = await import('./opening.svelte.js');
+	const getDirectory = vi.fn(() => new Promise<unknown>(() => {}));
+	Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory } });
+	const rows = vi.fn(async () => 'unavailable' as const);
+	const o = new HistoryOpening({ rows, agree: async () => {}, pageBags: () => ({}) as HistoryBags, serviceWorker: async () => true });
+	const first = o.try();
+	await vi.advanceTimersByTimeAsync(4 * READ_MS);
+	expect(await first).toBe(false);
+	expect([o.phase, o.recipesReady]).toEqual(['closed', false]);
+	o.startWithout();
+	rows.mockClear();
+
+	getDirectory.mockImplementation(async () => ({
+		async *keys() {},
+		getFileHandle: async () => { throw new DOMException('none', 'NotFoundError'); }
+	}));
+	await vi.advanceTimersByTimeAsync(RETRY_MS[0]);
+	expect([o.phase, o.recipesReady]).toEqual(['notMoved', true]);
+	expect(rows, 'nothing is opened or made here').not.toHaveBeenCalled();
+	expect(workers).toHaveLength(0);
+	o.stop();
 });

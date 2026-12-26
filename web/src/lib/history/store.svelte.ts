@@ -581,7 +581,18 @@ export class HistoryStore {
 	/** Ids whose heavy parts are to write with the row. */
 	private dirtyDetails = new Set<string>();
 	/** Writes and deletes, in order. */
-	private writeChain: Promise<void> = Promise.resolve();
+	private get writeChain(): Promise<void> {
+		return this.lastWrite;
+	}
+	private set writeChain(next: Promise<void>) {
+		this.lastWrite = next;
+		this.writesOut++;
+		const landed = () => { this.writesOut--; };
+		next.then(landed, landed);
+	}
+	private lastWrite: Promise<void> = Promise.resolve();
+	/** How many of them are still to land. */
+	private writesOut = 0;
 	private flushQueued = false;
 	/** The store's write counter, as this tab last saw it. */
 	private lastSeq = 0;
@@ -940,6 +951,11 @@ export class HistoryStore {
 		// Made before the rows loaded: the row is in the journal, the curve maybe
 		// only in memory yet (S1). Blocked, those not kept whole are in `unsavedIds`.
 		return this.mode === 'booting' && this.notKept([...this.bootJournal]).length > 0;
+	}
+
+	/** Whether a reload now would cut off a write: one that isn't kept yet, a removal, or one on its way. */
+	get writing(): boolean {
+		return this.hasUnsaved || this.removing.size > 0 || this.writingDetails.size > 0 || this.writesOut > 0;
 	}
 
 	/** The marker can't be read: "lost" may mean a device that never moved. */
