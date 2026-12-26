@@ -34,7 +34,7 @@ class LostCommandTest {
         writeDe1 = { _, bytes, _, _, guard, _ -> guard?.invoke() != false && writeDe1(bytes.toList()) },
         writeScale = { writeScale(it.toList()) },
         profileWriteFailed = { """{"events":[],"commands":[]}""" },
-        currentLinks = { OutputLinks(de1 = link, scale = link) },
+        currentLinks = { testLinks(de1 = link, scale = link) },
         tellLost = { text, toRemotes -> told += text to toRemotes },
         dispatcher = StandardTestDispatcher(testScheduler),
     )
