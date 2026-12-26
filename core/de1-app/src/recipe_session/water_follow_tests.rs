@@ -882,6 +882,13 @@ fn the_scale_gets_what_a_hand_started_pour_sends() {
     by_hand.request(MachineState::HotWater);
     let (a, b) = (pour(&mut follows), pour(&mut by_hand));
     assert_eq!(a, b);
+    // The automatic request starts nothing, and the user starts the step.
+    let mut late = Rig::new();
+    late.shot();
+    late.run(12_000);
+    assert_eq!(late.let_out.len(), 1);
+    late.request(MachineState::HotWater);
+    assert_eq!(pour(&mut late), a);
     assert_eq!(a.0, [StopReason::Weight]);
     assert!(a.1.len() > 3);
 }
@@ -907,6 +914,17 @@ fn where_it_is_not_allowed_nothing_differs() {
     };
     let off = drink(|core| core.set_water_follow(false));
     assert_eq!(off, drink(|_| {}));
+    // On a machine that may have it, without auto-tare.
+    let no_tare = drink(|core| {
+        facts(core, 0, 1333, 1);
+        core.set_auto_tare(false);
+        core.set_water_follow(false);
+    });
+    let on = drink(|core| {
+        facts(core, 0, 1333, 1);
+        core.set_auto_tare(false);
+    });
+    assert_eq!(no_tare, on);
     assert!(off.iter().any(|l| l.contains("ShotSettings")));
 }
 
