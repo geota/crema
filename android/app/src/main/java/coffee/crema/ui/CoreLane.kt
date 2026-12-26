@@ -80,6 +80,8 @@ internal class CoreLane(
     private val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.NoFaults,
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     val dispatcher: CoroutineDispatcher = Dispatchers.Default.limitedParallelism(1),
+    /** Sees each output before it applies, on the lane. */
+    private val outputSeen: ((CoreOutput) -> Unit)? = null,
     /** A rowless native capture may be sealed by an output with no shot event. */
     private val afterOutputApplied: () -> Unit = {},
 ) {
@@ -231,6 +233,7 @@ internal class CoreLane(
      *  to that link, and its state reports say nothing of a later one. */
     fun applyOutput(output: CoreOutput, beforeDe1Write: (() -> Boolean)? = null, link: Int = de1Link, settle: PowerSettle? = null) {
         applying = true
+        outputSeen?.invoke(output)
         output.events.forEach { event ->
             if (event is Event.MachineStateChanged && link == de1Link) machineState = event.content.state
             handlers[event::class]?.forEach { it(event) }

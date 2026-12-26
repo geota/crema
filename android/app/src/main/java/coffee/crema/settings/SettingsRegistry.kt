@@ -123,6 +123,8 @@ enum class Setting(
     /** The hub stops the shot, so its value is the one that counts; the
      *  snapshot doesn't carry it, so a remote can't show it. */
     FLOW_ESTIMATE_STOP(B, RO, AP, "flowEstimateStop", UNKNOWN, null, false, listOf("$VM.setFlowEstimateStop(Boolean)")),
+    /** Hot water after the shot (#864): the device holding the DE1 sets it. */
+    WATER_AFTER_SHOT(B, RO, AP, "waterAfterShot", UNKNOWN, null, false, listOf("$VM.setWaterAfterShot(Boolean)")),
     PRE_FLUSH(B, RO, AP, "preFlush", SNAP, "preFlush", true, listOf("$VM.setPreFlush(Boolean)")),
     STEAM_PURGE(B, RO, AP, "steamPurge", SNAP, "steamPurge", true, listOf("$VM.setSteamPurge(Boolean)")),
     /** Steam time from milk weight (#848): the device holding the DE1 sets

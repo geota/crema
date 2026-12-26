@@ -431,7 +431,8 @@ fun SettingsScreen(
                                     onChange = { vm.setMaxShotDuration(it.toFloat()) },
                                 )
                             }
-                            CremaSettingsRow("Group flush before each shot", "Stabilise the group temperature with a short flush. Runs only on machines that take Crema's start.", last = true, gate = ui.gate(Setting.PRE_FLUSH)) { CremaSwitch(ui.preFlush, vm::setPreFlush) }
+                            CremaSettingsRow("Group flush before each shot", "Stabilise the group temperature with a short flush. Runs only on machines that take Crema's start.", last = ui.waterFollow.setting?.shown != true, gate = ui.gate(Setting.PRE_FLUSH)) { CremaSwitch(ui.preFlush, vm::setPreFlush) }
+                            coffee.crema.ui.components.WaterAfterShotRow(ui, vm, last = true)
                         }
                         // Steam dials + behaviour in one place (issue 43: the QC
                         // sheet was the only surface for temp / time / flow). The
@@ -1242,6 +1243,7 @@ fun SettingsScreen(
                                 }
                             }
                             CopyDiagnosticsRow(last = false)
+                            coffee.crema.ui.components.WaterTrialRows(ui, vm)
                             coffee.crema.ui.components.SendLogsToDecentRow(vm, last = true)
                         }
                         SetGroup("Reconnects") { ReconnectTimelineList() }

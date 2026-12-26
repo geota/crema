@@ -206,7 +206,7 @@ class MainUiStateGroupsTest {
         // The old fields' defaults.
         val defaults = mapOf(
             "autoTare" to DefaultPrefs.autoTare, "stopOnWeight" to DefaultPrefs.stopOnWeight, "volumeStopWithScale" to DefaultPrefs.volumeStopWithScale,
-            "flowEstimateStop" to DefaultPrefs.flowEstimateStop, "steamFromMilk" to DefaultPrefs.steamFromMilk, "steamLearnFromStops" to DefaultPrefs.steamLearnFromStops,
+            "flowEstimateStop" to DefaultPrefs.flowEstimateStop, "waterAfterShot" to DefaultPrefs.waterAfterShot, "steamFromMilk" to DefaultPrefs.steamFromMilk, "steamLearnFromStops" to DefaultPrefs.steamLearnFromStops,
             "requireScale" to DefaultPrefs.requireScale, "steamEco" to DefaultPrefs.steamEco, "steamTwoTap" to DefaultPrefs.steamTwoTap,
             "preFlush" to DefaultPrefs.preFlush, "steamPurge" to DefaultPrefs.steamPurge, "fanThresholdC" to DefaultPrefs.fanThresholdC,
             "defaultDoseG" to DefaultPrefs.defaultDoseG, "defaultRatio" to DefaultPrefs.defaultRatio, "defaultBrewTempC" to DefaultPrefs.defaultBrewTempC,
@@ -220,7 +220,7 @@ class MainUiStateGroupsTest {
         )
         val values = mapOf(
             "autoTare" to !DefaultPrefs.autoTare, "stopOnWeight" to !DefaultPrefs.stopOnWeight, "volumeStopWithScale" to !DefaultPrefs.volumeStopWithScale,
-            "flowEstimateStop" to !DefaultPrefs.flowEstimateStop, "steamFromMilk" to !DefaultPrefs.steamFromMilk, "steamLearnFromStops" to !DefaultPrefs.steamLearnFromStops,
+            "flowEstimateStop" to !DefaultPrefs.flowEstimateStop, "waterAfterShot" to !DefaultPrefs.waterAfterShot, "steamFromMilk" to !DefaultPrefs.steamFromMilk, "steamLearnFromStops" to !DefaultPrefs.steamLearnFromStops,
             "requireScale" to !DefaultPrefs.requireScale, "steamEco" to !DefaultPrefs.steamEco, "steamTwoTap" to !DefaultPrefs.steamTwoTap,
             "preFlush" to !DefaultPrefs.preFlush, "steamPurge" to !DefaultPrefs.steamPurge,
             "fanThresholdC" to DefaultPrefs.fanThresholdC + 1f, "defaultDoseG" to DefaultPrefs.defaultDoseG + 2f, "defaultRatio" to DefaultPrefs.defaultRatio + 3f,

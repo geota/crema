@@ -121,6 +121,10 @@ data class AppPrefs(
      *  weight the core estimates from the DE1's flow. Default OFF. Shared
      *  ([CommonSettings.flowEstimateStop], unset when off). */
     val flowEstimateStop: Boolean = false,
+    /** "Hot water after the shot" (#864), opt-in. Shared
+     *  ([CommonSettings.waterAfterShot], unset when off). The core decides
+     *  whether this DE1 and this build may have it. */
+    val waterAfterShot: Boolean = false,
     /** "Steam from milk weight" (#847): a milk weigh sets the steam time.
      *  Default ON. Shared ([CommonSettings.steamFromMilk], unset when on). */
     val steamFromMilk: Boolean = true,
@@ -453,6 +457,7 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     volumeStopWithScale = volumeStopWithScale,
     // Unset when off, like a setting never chosen.
     flowEstimateStop = flowEstimateStop.takeIf { it },
+    waterAfterShot = waterAfterShot.takeIf { it },
     steamFromMilk = steamFromMilk.takeIf { !it },
     steamLearnFromStops = steamLearnFromStops.takeIf { it },
     requireScale = requireScale,
@@ -518,6 +523,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     stopOnWeight = c.stopOnWeight,
     volumeStopWithScale = c.volumeStopWithScale!!,
     flowEstimateStop = c.flowEstimateStop == true,
+    waterAfterShot = c.waterAfterShot == true,
     steamFromMilk = c.steamFromMilk != false,
     steamLearnFromStops = c.steamLearnFromStops == true,
     requireScale = c.requireScale!!,

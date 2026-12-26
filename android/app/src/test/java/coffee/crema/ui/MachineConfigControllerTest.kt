@@ -63,6 +63,8 @@ class MachineConfigControllerTest {
     }
     private val scope = CoroutineScope(Job())
 
+    private var mayFollowWater = true
+
     private val controller = MachineConfigController(
         lane = CoreLane(
             scope = scope,
@@ -90,7 +92,17 @@ class MachineConfigControllerTest {
         refreshStopTargetProjection = { calls += "refreshStopTargetProjection" },
         pushStartSettings = { calls += "pushStartSettings" },
         configureIdleSleep = { calls += "configureIdleSleep($it)" },
+        mayFollowWater = { mayFollowWater },
     )
+
+    @Test
+    fun `no hot water follows a shot from a headless window, whatever the setting says`() {
+        val on = MainUiState().let { it.copy(machineSettings = it.machineSettings.copy(waterAfterShot = true)) }
+        assertEquals(true, controller.settingsForCore(on).waterAfterShot)
+        mayFollowWater = false
+        assertEquals(null, controller.settingsForCore(on).waterAfterShot)
+        assertEquals(on.commonSettings().copy(waterAfterShot = null), controller.settingsForCore(on), "nothing else changes")
+    }
 
     @AfterTest
     fun tearDown() = scope.coroutineContext[Job]!!.cancel()

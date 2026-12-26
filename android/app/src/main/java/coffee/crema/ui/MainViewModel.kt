@@ -184,6 +184,9 @@ class MainViewModel @JvmOverloads constructor(
         // transport entry, so a write queued behind another never outlives
         // its intent (B1-4 review 2).
         bridge.setTransportAdmission(true)
+        // One fixed fact of the build (#864): only a nightly may try the hot
+        // water after a shot on a DE1 that hasn't passed its test.
+        if (coffee.crema.BuildConfig.MAY_TRY_UNTESTED_WATER) bridge.setMayTryUntestedWater(true)
         // The schedule's occurrence latch kept from earlier runs: an
         // occurrence that fired never fires again (B1-4 review 3).
         runCatching { bridge.restoreScheduleLatch(coffee.crema.headless.WakeAlarms.latch(app)) }
@@ -211,16 +214,41 @@ class MainViewModel @JvmOverloads constructor(
      *  never drops anything in a shipped build ([coffee.crema.faults]). */
     internal val faults: coffee.crema.faults.FaultInjector = coffee.crema.faults.installedFaults { appendLog(it) }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val waterTrialFiles = Dispatchers.IO.limitedParallelism(1)
+
+    /** A nightly's log of the hot water after a shot (#864); null in any other build. */
+    internal val waterTrial: coffee.crema.diag.WaterTrialLog? =
+        if (!coffee.crema.BuildConfig.MAY_TRY_UNTESTED_WATER) null
+        else coffee.crema.diag.WaterTrialLog(
+            java.io.File(app.filesDir, coffee.crema.diag.WaterTrialLog.DIR),
+            about = { waterTrialAbout() },
+            follows = {
+                runCatching { json.decodeFromString(coffee.crema.core.RecipeRunView.serializer(), bridge.recipeRunViewJson()).waterFollow }.getOrNull()
+            },
+            inBackground = { write -> viewModelScope.launch(waterTrialFiles) { write() } },
+        )
+
+    /** The trial log's first lines: the build, the DE1 and the settings it ran with. */
+    private fun waterTrialAbout(): String = with(_ui.value) {
+        "Crema ${coffee.crema.BuildConfig.VERSION_NAME}\n" +
+            "DE1 firmware ${de1Firmware ?: "unknown"}, starts: $startPolicy\n" +
+            "Setting ${if (waterAfterShot) "on" else "off"}, delay ${waterFollow.trialDelayS?.let { "$it s" } ?: "as usual"}, " +
+            "auto-tare ${if (autoTare) "on" else "off"}"
+    }
+
     private val lane: CoreLane = CoreLane(
         scope = viewModelScope,
         json = json,
         log = { appendLog(it) },
         writeDe1 = { target, bytes, urgent, ackUploadId, beforeWrite, order ->
             de1WritesForTest?.invoke(target, bytes, urgent)
-            de1TransportForTest?.invoke(beforeWrite)
+            val written = de1TransportForTest?.invoke(beforeWrite)
                 ?: ble.writeCharacteristic(target, bytes, urgent = urgent, ackUploadId = ackUploadId, beforeWrite = beforeWrite, order = order)
+            waterTrial?.wrote(target.string, bytes, written)
+            written
         },
-        writeScale = { bytes -> scale.writeCommand(bytes) },
+        writeScale = { bytes -> scale.writeCommand(bytes).also { waterTrial?.wrote("Scale", bytes, it) } },
         writeGrinder = { bytes -> grinder.writeCommand(bytes) },
         mayWriteGrinderSettings = { _ui.value.mayWriteGrinderSettings() },
         grinderWriteWithheld = { bridge.grinderWriteWithheld() },
@@ -238,6 +266,7 @@ class MainViewModel @JvmOverloads constructor(
             bridge.acceptRequest(token, SystemClock.elapsedRealtime().toULong(), latestDe1State(), behind)
         },
         faults = faults,
+        outputSeen = waterTrial?.let { trial -> trial::saw },
         afterOutputApplied = {
             library.afterCoreOutputApplied()
             recipeRun.afterCoreOutput()
@@ -298,6 +327,7 @@ class MainViewModel @JvmOverloads constructor(
         adjustCup = { changes -> session.adjustCup(changes) },
         resetCup = { session.resetCup() },
         clearCupValue = { field -> session.setCupValue(field, null) },
+        mayFollowWater = { !headlessBeforeForeground },
     )
 
     /**
@@ -309,6 +339,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     private val session: MachineSessionController = MachineSessionController(
         lane = lane,
+        waterFollowChanged = { readWaterFollow() },
         app = app,
         scope = viewModelScope,
         uiState = { _ui.value },
@@ -3113,6 +3144,8 @@ class MainViewModel @JvmOverloads constructor(
         }
         // The stage-1 index (#310 A1) once the rows are in: its boot check, and
         // a full diff on a miss, a batch at a time. Nothing reads it yet.
+        // No water starts by itself from a window nobody has opened (#864).
+        afterFirstForeground { pushWaterFollow() }
         afterFirstForeground {
             viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 historyLoad.join()
@@ -5314,6 +5347,35 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** "Hot water after the shot" (#864), opt-in. Off, any water to come is off at once. */
+    fun setWaterAfterShot(on: Boolean) = editOwnSetting(Setting.WATER_AFTER_SHOT) {
+        _ui.update { it.copy(machineSettings = it.machineSettings.copy(waterAfterShot = on)) }
+        pushWaterFollow()
+        persistPrefs()
+    }
+
+    /** Hand the core the switch, and show what comes of it. */
+    private fun pushWaterFollow() {
+        runCatching { bridge.setWaterFollow(_ui.value.waterAfterShot) }
+            .onFailure { appendLog("Set hot water after the shot failed: ${it.message}") }
+        readWaterFollow()
+        recipeRun.refresh()
+    }
+
+    /** The core's `WaterFollowChanged`: its row in Settings, and a new look at the cards. */
+    private fun readWaterFollow() {
+        val setting = runCatching { json.decodeFromString(coffee.crema.core.WaterFollowSetting.serializer(), bridge.waterFollowSettingJson()) }
+            .onFailure { appendLog("Hot water after the shot unreadable: ${it.message}") }.getOrNull()
+        _ui.update { it.copy(waterFollow = it.waterFollow.copy(setting = setting, rev = it.waterFollow.rev + 1)) }
+    }
+
+    /** The nightly trial's delay between the shot and its water; null is the usual one. */
+    fun setWaterTrialDelay(seconds: Int?) {
+        if (waterTrial == null) return
+        bridge.setWaterTrialDelay(seconds?.toUInt())
+        _ui.update { it.copy(waterFollow = it.waterFollow.copy(trialDelayS = seconds)) }
+    }
+
     /** "Steam from milk weight" (#848): the core follows it ([steamMilk]). */
     fun setSteamFromMilk(on: Boolean) = editOwnSetting(Setting.STEAM_FROM_MILK) {
         _ui.update { it.copy(machineSettings = it.machineSettings.copy(steamFromMilk = on)) }
@@ -6462,6 +6524,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.persist.Eraser.RELAY -> none.also { proxy.eraseRelayData() }
             coffee.crema.persist.Eraser.SCREENSAVER -> saver.eraseLocked()
             coffee.crema.persist.Eraser.WIDGET -> coffee.crema.widget.WidgetStore.erase(getApplication())
+            coffee.crema.persist.Eraser.WATER_TRIAL -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { waterTrial?.erase() } }
             coffee.crema.persist.Eraser.BLE_CAPTURES -> none.also { kotlinx.coroutines.withContext(Dispatchers.IO) { bleRecorder.eraseCaptures() } }
             coffee.crema.persist.Eraser.CRASH_REPORTS -> kotlinx.coroutines.withContext(Dispatchers.IO) { coffee.crema.diag.CrashReporter.erase(getApplication()) }
         }
@@ -6862,6 +6925,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     stopOnWeight = stopOnWeight,
     volumeStopWithScale = volumeStopWithScale,
     flowEstimateStop = flowEstimateStop,
+    waterAfterShot = waterAfterShot,
     steamFromMilk = steamFromMilk,
     steamLearnFromStops = steamLearnFromStops,
     requireScale = requireScale,

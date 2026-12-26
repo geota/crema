@@ -75,6 +75,8 @@ private val MIRRORED_REGISTERS = setOf(MmrRegister.HeaterVoltage, MmrRegister.Ca
  */
 internal class MachineSessionController(
     private val lane: CoreLane,
+    /** `WaterFollowChanged` (#864). */
+    private val waterFollowChanged: () -> Unit = {},
     private val app: Context,
     private val scope: CoroutineScope,
     private val uiState: () -> MainUiState,
@@ -702,6 +704,8 @@ internal class MachineSessionController(
             updateUi { it.copy(startPolicy = event.content.policy) }
             appendLog("Start policy: ${event.content.policy}")
         }
+        // #864: the hot water after a shot shows differently.
+        lane.on<Event.WaterFollowChanged> { waterFollowChanged() }
         // #653: the app's steam / water / flush never began — Try again.
         // A recipe's Start offers none: its retry is the runner's Start.
         lane.on<Event.FlowNotEntered> { event ->
