@@ -23,6 +23,8 @@ const GROUND_KEY: &str = "recipe_capture_ground";
 /// The generation the capture authority was made in, once the row upgrade has
 /// carried it into a file of a later one ([`carry_authority`]).
 const CARRIED_KEY: &str = "recipe_capture_generation";
+/// A recovery made this file ([`mark_recovered`]).
+const RECOVERED_KEY: &str = "recovered";
 const DETACH_KEY_PREFIX: &str = "recipe_capture_detach:";
 
 use crate::capture::{
@@ -163,6 +165,17 @@ pub(super) fn invalidate_authority(tx: &Transaction<'_>) -> rusqlite::Result<()>
         (AUTHORITY_KEY, CHECKPOINT_KEY, GROUND_KEY, CARRIED_KEY),
     )?;
     Ok(())
+}
+
+/// This file replaces a lost one (S9), so an entry of the lost one keeps its
+/// shots here ([`keep_lost_in`]). Only a recovery says so: a file made after
+/// an erase has no mark, and an erase never brings a shot back (#1343).
+pub(super) fn mark_recovered(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, '1')",
+        [RECOVERED_KEY],
+    )
+    .map(drop)
 }
 
 /// The row upgrade's copy goes on as the same authority (#1333): it holds all
@@ -1692,17 +1705,14 @@ fn entry_order(
     Ok(None)
 }
 
-/// Use up a refused entry's number and keep its new shots as plain rows, in
-/// the same transaction. The checkpoint stays what the store last had: the
-/// refused change never happened here.
-fn set_aside_in(
+/// Write an entry's new shots as plain rows, with what they take.
+fn keep_plain_in(
     tx: &Transaction<'_>,
     st: &mut TxState,
     faults: &Faults,
     c: &RecipeCaptureCommit,
-    reason: String,
     takes: bool,
-) -> std::result::Result<RecipeEntryWrite, Fail> {
+) -> std::result::Result<RecipeCapturePlain, Fail> {
     let mut plain = plain_parts(tx, c)?;
     let rows: Vec<RowIn> = plain
         .parts
@@ -1732,6 +1742,50 @@ fn set_aside_in(
     if takes {
         take_plain(tx, st, c, &mut plain)?;
     }
+    Ok(plain)
+}
+
+/// An entry of a history that is gone. Where a recovery replaced a lost one
+/// ([`mark_recovered`]) its new shots are kept as plain rows, each charged
+/// once; the run and the checkpoint are not (#1343). Its number means nothing
+/// here, so no receipt says it came: sent again, its shots are there already.
+fn keep_lost_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    c: &RecipeCaptureCommit,
+) -> std::result::Result<RecipeEntryWrite, Fail> {
+    let recovered = tx
+        .query_row("SELECT 1 FROM meta WHERE key = ?1", [RECOVERED_KEY], |_| {
+            Ok(())
+        })
+        .optional()?
+        .is_some();
+    if !recovered {
+        return Ok(RecipeEntryWrite::Discarded);
+    }
+    let plain = keep_plain_in(tx, st, faults, c, true)?;
+    if plain.parts.is_empty() && plain.left_out.is_empty() {
+        return Ok(RecipeEntryWrite::Discarded);
+    }
+    Ok(RecipeEntryWrite::SetAside {
+        reason: "The history it belonged to was lost".into(),
+        plain,
+    })
+}
+
+/// Use up a refused entry's number and keep its new shots as plain rows, in
+/// the same transaction. The checkpoint stays what the store last had: the
+/// refused change never happened here.
+fn set_aside_in(
+    tx: &Transaction<'_>,
+    st: &mut TxState,
+    faults: &Faults,
+    c: &RecipeCaptureCommit,
+    reason: String,
+    takes: bool,
+) -> std::result::Result<RecipeEntryWrite, Fail> {
+    let plain = keep_plain_in(tx, st, faults, c, takes)?;
     let previous = read_receipt(tx)?;
     // Only the next number is used up: an entry from another lineage can't
     // be numbered here, so it keeps its shots and leaves the chain alone.
@@ -2037,6 +2091,9 @@ impl Store {
     /// [`RecipeEntryWrite::AlreadyWritten`], and [`Store::bags`] has the
     /// weights.
     ///
+    /// In a file a recovery made, an entry of the lost history keeps its shots
+    /// as a set-aside does (#1343).
+    ///
     /// # Errors
     /// As [`Self::write_recipe_entry`].
     pub fn take_recipe_entry(&mut self, c: &RecipeCaptureCommit) -> Result<RecipeEntryTaken> {
@@ -2049,6 +2106,7 @@ impl Store {
         let out = self.write("apply.commit", "apply.committed", |tx, st, faults| {
             st.bags.ready()?;
             let write = match entry_order(tx, c)? {
+                Some(RecipeEntryWrite::Discarded) => keep_lost_in(tx, st, faults, c)?,
                 Some(write) => write,
                 None => {
                     if let Some(bags) = plan_again(tx, c)? {
