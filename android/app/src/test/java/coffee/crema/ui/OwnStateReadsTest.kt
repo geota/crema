@@ -156,6 +156,12 @@ class OwnStateReadsTest {
             "leaveRemote" to setOf("adoptableChanges()"),
             "adoptHubSettings" to setOf("adopt()"),
         ),
+        "GuidedBrewController.kt" to mapOf(
+            // A built-in drink's shot (#1488) runs here, on this device's own
+            // bag and profile: a remote makes the hub's recipes, not these.
+            "recipes" to setOf("drinkProfiles()"),
+            "syncLibrary" to setOf("drinkProfiles()"),
+        ),
         "ScaleController.kt" to mapOf(
             // The scale echo fills this device's scale fields (the scale's own
             // values: no snapshot carries them).

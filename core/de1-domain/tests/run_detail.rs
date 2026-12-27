@@ -309,6 +309,11 @@ fn a_guided_brew_from_before_recipes_shows_its_marks() {
         ]
     );
     assert_eq!(with(json!([named("a"), named("b")])).make_again, None);
+    // A built-in drink is newer than the row: its name is no second match.
+    let drink = named("builtin:drink-latte");
+    let v = with(json!([named("a"), drink]));
+    assert_eq!(v.make_again.as_deref(), Some("a"));
+    assert_eq!(with(json!([drink])).make_again, None);
     let none = recipe_call(
         "run_detail_view",
         &json!({"row": {"id": "shot:2"}}).to_string(),
