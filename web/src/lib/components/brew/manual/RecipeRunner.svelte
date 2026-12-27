@@ -341,6 +341,8 @@
 							<li>
 								<b>{s.label}</b>
 								{#if s.primary}<span class="rr-ready-spec">{s.primary}</span>{/if}
+								<!-- A shot's profile, a temperature: what Start will use. -->
+								{#if s.secondary}<span class="rr-ready-spec">{s.secondary}</span>{/if}
 							</li>
 						{/each}
 					</ol>
