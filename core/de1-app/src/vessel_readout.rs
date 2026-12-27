@@ -197,6 +197,15 @@ fn contents_word(contents: &Contents) -> Option<&str> {
     }
 }
 
+/// What a container usually holds, as its picker names it: "coffee", "beans".
+fn usual_word(contents: &Contents) -> &str {
+    match contents {
+        Contents::Beverage => "coffee",
+        Contents::Dose => "beans",
+        other => other.wire(),
+    }
+}
+
 /// A ledger row's name: "Ice", "Espresso".
 fn contents_label(contents: &Contents) -> String {
     let word = match contents {
@@ -416,7 +425,7 @@ pub fn container_rows(
                 Some(on.to_owned()),
                 c.usual_contents
                     .as_ref()
-                    .map(|what| format!("usually {}", what.wire())),
+                    .map(|what| format!("usually {}", usual_word(what))),
                 c.capacity_g
                     .map(|g| format!("holds {}", short_unit(g, unit))),
             ];
@@ -806,6 +815,18 @@ mod tests {
         assert_eq!(rows[1].sub, "cup scale · usually milk · holds 350 g");
         assert_eq!(rows[1].weight, "226.0 g");
         assert_eq!(rows[2].sub, "any scale");
+    }
+
+    #[test]
+    fn the_list_says_coffee_and_beans() {
+        let sub = |wire: &str| {
+            let mut c = container("Example cup", 100.0, UsualScale::Cup);
+            c.usual_contents = Contents::from_wire(wire);
+            container_rows(&[c], None, WeightUnit::Grams).remove(0).sub
+        };
+        assert_eq!(sub("beverage"), "cup scale · usually coffee");
+        assert_eq!(sub("dose"), "cup scale · usually beans");
+        assert_eq!(sub("espresso"), "cup scale · usually espresso");
     }
 
     #[test]

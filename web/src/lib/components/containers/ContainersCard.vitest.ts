@@ -124,6 +124,31 @@ describe('the Containers list and sheet', () => {
 		expect(library.containers[0].emptyG).toBeCloseTo(310.2, 3);
 	});
 
+	it.each([
+		['Coffee', 'beverage', 'usually coffee'],
+		['Beans', 'dose', 'usually beans']
+	])('%s is stored as %s, and opens on its choice', (label, wire, says) => {
+		library.addContainer({ name: 'Example mug', emptyG: 310, shape: ContainerShape.Mug });
+		const p = render();
+		p.click('Edit Example mug');
+		const group = document.querySelector('[aria-label="Usually holds"]')!;
+		expect([...group.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Nothing set', 'Coffee', 'Beans', 'Milk', 'Water', 'Other…']);
+		p.click(label);
+		p.click('Save');
+		expect(library.containers).toMatchObject([{ usualContents: wire }]);
+		expect(p.text()).toContain(says);
+		p.click('Edit Example mug');
+		expect(document.querySelector('[aria-label="Usually holds"] [aria-pressed="true"]')?.textContent).toBe(label);
+	});
+
+	it('free text stays under Other as it is', () => {
+		library.addContainer({ name: 'Example mug', emptyG: 310, shape: ContainerShape.Mug, usualContents: 'espresso' });
+		const p = render();
+		p.click('Edit Example mug');
+		expect(document.querySelector('[aria-label="Usually holds"] [aria-pressed="true"]')?.textContent).toBe('Other…');
+		expect(document.querySelector<HTMLInputElement>('[aria-label="What it usually holds"]')?.value).toBe('espresso');
+	});
+
 	it('delete is in Edit, and leaves a tombstone', () => {
 		library.addContainer({ name: 'Example mug', emptyG: 310, shape: ContainerShape.Mug });
 		const p = render();

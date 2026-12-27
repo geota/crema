@@ -1,6 +1,10 @@
 package coffee.crema.ui.components
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -38,6 +43,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /** Containers' parts (#670, designs/containers/containers.html): the chip and line, the picker, the card and its sheet. */
 @RunWith(RobolectricTestRunner::class)
@@ -207,6 +213,45 @@ class ContainersTest {
         compose.onNodeWithText("Example glass", substring = true).assertExists()
         compose.onNodeWithText("Save").performClick()
         assertEquals(1, saved.closed)
+    }
+
+    @Test
+    fun `coffee and beans are stored as the core names them`() {
+        val saved = form(start = cup)
+        for ((label, wire) in listOf("Coffee" to "beverage", "Beans" to "dose", "Milk" to "milk", "Water" to "water", "Nothing set" to null)) {
+            compose.onNodeWithText(label).performScrollTo().performClick()
+            compose.onNodeWithText("Save").performClick()
+            assertEquals(wire, saved.drafts.last().usualContents)
+        }
+    }
+
+    @Test
+    fun `stored contents open on their own choice, and free text stays under Other`() {
+        var start by mutableStateOf(cup)
+        compose.setContent {
+            CremaTheme {
+                key(start) {
+                    ContainerForm(start, listOf(glass, cup), "g", null, null, steadyG = { null }, onSave = { null }, onDelete = {}, onClose = {})
+                }
+            }
+        }
+        for ((wire, label) in listOf("beverage" to "Coffee", "dose" to "Beans", "espresso" to "Other…", "beans" to "Other…")) {
+            start = cup.copy(usualContents = wire)
+            compose.waitForIdle()
+            compose.onNodeWithText(label).assertIsSelected()
+            compose.onAllNodesWithText(wire).assertCountEquals(if (label == "Other…") 1 else 0)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp")
+    fun `every choice is inside a narrow phone`() {
+        form(start = cup)
+        val width = compose.onRoot().fetchSemanticsNode().boundsInRoot.right
+        for (label in listOf("Nothing set", "Coffee", "Beans", "Milk", "Water", "Other…")) {
+            val bounds = compose.onNodeWithText(label).performScrollTo().fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.width > 0 && bounds.right <= width, "$label: $bounds in $width")
+        }
     }
 
     @Test

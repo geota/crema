@@ -443,7 +443,7 @@ private val CONTAINER_SHAPES = listOf(
 private val USUAL_SCALES = listOf(UsualScale.Dose to "Dose scale", UsualScale.Cup to "Cup scale", UsualScale.Any to "Either")
 
 private enum class Holds(val label: String, val wire: String? = null) {
-    NONE("Nothing set"), MILK("Milk", "milk"), WATER("Water", "water"), OTHER("Other…")
+    NONE("Nothing set"), COFFEE("Coffee", "beverage"), BEANS("Beans", "dose"), MILK("Milk", "milk"), WATER("Water", "water"), OTHER("Other…")
 }
 
 /** A typed weight in grams, or null when it isn't one. */
@@ -479,16 +479,9 @@ internal fun ContainerForm(
     // Null: the shape's own default.
     var usualScale by remember { mutableStateOf(start?.usualScale) }
     var holds by remember {
-        mutableStateOf(
-            when (start?.usualContents) {
-                null -> Holds.NONE
-                "milk" -> Holds.MILK
-                "water" -> Holds.WATER
-                else -> Holds.OTHER
-            },
-        )
+        mutableStateOf(Holds.entries.firstOrNull { it != Holds.OTHER && it.wire == start?.usualContents } ?: Holds.OTHER)
     }
-    var otherContents by remember { mutableStateOf(start?.usualContents.orEmpty()) }
+    var otherContents by remember { mutableStateOf(start?.usualContents.takeIf { holds == Holds.OTHER }.orEmpty()) }
     var capacityText by remember { mutableStateOf(typed(start?.capacityG)) }
     var refused by remember { mutableStateOf<String?>(null) }
 

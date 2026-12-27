@@ -2863,3 +2863,35 @@ fn the_zero_ends_with_its_shot_when_the_next_flow_cuts_the_settle() {
         }
     }
 }
+
+// ── A cup that usually holds coffee ─────────────────────────────────────────
+
+/// Auto-tare off, a glass whose usual contents is coffee, on the scale.
+fn coffee_glass() -> CremaCore {
+    let mut c = glass();
+    c.usual_contents = Some(Contents::Beverage);
+    let mut core = core_with(vec![c], false);
+    place(&mut core, 180.0, 0);
+    core
+}
+
+/// A shot of `grams` onto `base` raw from `at`: its events, and when it's over.
+fn shot_onto(core: &mut CremaCore, base: f32, grams: f32, at: u64) -> (CoreOutput, u64) {
+    core.on_notification(Source::De1State, &[2, 0], at);
+    core.on_notification(Source::De1State, &[4, 5], at + 50);
+    let end = pour_onto(core, base, grams, at + 100);
+    let mut out = finish_shot(core, base + grams, end + 100);
+    let after = hold(core, base + grams, end + 6_000, end + 8_000);
+    out.events.extend(after.events);
+    (out, end + 8_100)
+}
+
+/// Each shot is its own entry, though the cup's own measure is coffee too.
+#[test]
+fn two_shots_in_a_coffee_cup_are_two_entries() {
+    let mut core = coffee_glass();
+    let (_, at) = shot_onto(&mut core, 180.0, 34.0, 2_800);
+    let (out, _) = shot_onto(&mut core, 214.0, 30.0, at);
+    let m = last_measure(&out).expect("a measure");
+    assert_eq!(beverages(&m), [34.0, 30.0]);
+}
