@@ -18,7 +18,7 @@ use de1_domain::stop::{
     FLOW_PROOF_ML_S, FLOW_PROOF_SAMPLES, STOP_ALERT_AFTER, STOP_RETRY_CAP, StopCause, StopState,
     stop_retry_interval,
 };
-use de1_domain::{AutoStop, StopConfig, StopReason, StopTargets};
+use de1_domain::{AutoStop, HotWaterTarget, StopConfig, StopReason, StopTargets};
 use de1_protocol::{MachineState, StateInfo};
 
 use crate::machine_requests::Initiator;
@@ -129,15 +129,20 @@ impl CremaCore {
         });
     }
 
+    /// What a hot-water pour that begins now was asked for: the amounts the
+    /// water after a shot was let out for, else the target as it stands.
+    pub(crate) fn asked_water_target(&self) -> Option<HotWaterTarget> {
+        self.follow_asked_target()
+            .or_else(|| self.hot_water_target())
+    }
+
     /// Build a hot-water pour's [`AutoStop`] when its session opens, at
     /// `opened`: for an Unseen pour that's the attach. The weight target is
     /// the pour's only if the app saw it begin; the user's volume `V` stands
     /// in when the scale can't stop it. The water after a shot has the amounts
     /// it was let out for, however late it starts (#864).
     pub(crate) fn arm_hot_water_stop(&mut self, opened: Duration) {
-        let target = self
-            .follow_asked_target()
-            .or_else(|| self.hot_water_target());
+        let target = self.asked_water_target();
         let legs = StopLegs::HotWater {
             weight_g: target
                 .and_then(|t| t.stop_weight_g)
@@ -179,7 +184,7 @@ impl CremaCore {
     ///   estimate from, but only behind a backstop packet
     ///   ([`packet_is_backstop`](Self::packet_is_backstop)): if the packet
     ///   holds `V`, the DE1 owns the stop and an app leg would race it.
-    fn leg_targets(&self, legs: StopLegs) -> (StopTargets, Option<EstimatedLeg>) {
+    pub(crate) fn leg_targets(&self, legs: StopLegs) -> (StopTargets, Option<EstimatedLeg>) {
         match legs {
             StopLegs::Espresso => {
                 let resolved = self.resolved_legs();

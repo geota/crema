@@ -41,8 +41,8 @@ use de1_domain::{
     IssueTier, LiveBrewSummaryDraft, MachineSession, OpenRunProjection, OwnedShot, OwnerRelease,
     PickLock, PickLockReason, ProfileChoice, RecipeDoc, RecipeFacts, RecipeRun, RecipeRunView,
     ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow, RunPhase,
-    RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind, StoredShot, new_run_id,
-    validate_recipe,
+    RunReading, RunScaleState, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
+    StoredShot, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1635,17 +1635,33 @@ impl CremaCore {
         })
     }
 
+    /// Whether the run's last weight from `on` is one to show now: not one
+    /// from before its scale went quiet, or before it came back with another
+    /// zero.
+    fn run_scale_reads(&self, on: DeviceRole) -> bool {
+        match on {
+            DeviceRole::CupScale => self.scale_operational(),
+            DeviceRole::DoseScale => !matches!(
+                self.run_scale_state(),
+                Some(RunScaleState::Lost { .. } | RunScaleState::Rezeroed { .. })
+            ),
+            _ => false,
+        }
+    }
+
     /// The runner's view, without a shell-side clock or step state machine.
     #[must_use]
     pub fn recipe_run_view(&self) -> Option<RecipeRunView> {
         self.user_session.recipe_run.as_ref().map(|r| {
-            let view = RecipeRunView {
+            let now = self.recipe_now(self.clock);
+            let mut view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 flow_running: self.flow_lock().is_some(),
-                ..r.view_with_previews(self.recipe_now(self.clock), self.recipe_shot_previews())
+                ..r.view_with_previews(now, self.recipe_shot_previews())
             };
             if !self.recipe_close_waits() {
+                r.put_lead(&mut view, |on| self.run_scale_reads(on), now);
                 return RecipeRunView {
                     water_follow: self.water_follow_view(&view, r.doc(), r.units()),
                     ..view

@@ -63,6 +63,7 @@ impl CremaCore {
             last_run: last_run.map(Arc::unwrap_or_clone),
             pick_lock: self.pick_lock(),
             recipe_save: self.recipe_save_target(records),
+            water_pour: self.relayed_water_pour(),
         }
         .fitted(RECIPE_FIELDS_MAX_BYTES)
     }

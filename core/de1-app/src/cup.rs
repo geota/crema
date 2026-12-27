@@ -624,6 +624,16 @@ impl CremaCore {
     /// shells show; they compute no fallback of their own.
     pub fn resolved_cup(&self, defaults: &BrewDefaults) -> ResolvedCup {
         let profile = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
+        resolve_cup(&self.cup_inputs(profile, defaults))
+    }
+
+    /// What [`resolved_cup`](Self::resolved_cup) resolves for a shot on
+    /// `profile`.
+    pub(crate) fn cup_inputs(
+        &self,
+        profile: Option<CremaProfile>,
+        defaults: &BrewDefaults,
+    ) -> CupInputs {
         let maintenance = profile.as_ref().is_some_and(is_maintenance);
         let applies = !maintenance
             && self
@@ -638,7 +648,7 @@ impl CremaCore {
         let layer_seq = self
             .cup_layer(profile.as_ref().map(|p| p.id.as_str()))
             .dose_seq;
-        resolve_cup(&CupInputs {
+        CupInputs {
             changes,
             dose_typed_seq: self
                 .user_session
@@ -653,7 +663,7 @@ impl CremaCore {
                 .filter(|r| !maintenance && (changes.dose.is_some() || layer_seq < Some(r.seq))),
             profile: profile.map(|p| self.cup_base(&p)),
             defaults: *defaults,
-        })
+        }
     }
 
     /// The JSON face of [`resolved_cup`](Self::resolved_cup): a `BrewDefaults`

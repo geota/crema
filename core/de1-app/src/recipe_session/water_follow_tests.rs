@@ -1848,3 +1848,20 @@ fn an_untared_cup_is_compared_with_its_own_zero() {
         assert_eq!(rig.waters(), waters, "{moved_g} g");
     }
 }
+
+/// The water that starts late shows the amount it was let out for, whatever
+/// is asked for by then, and counts from its own tare.
+#[test]
+fn a_late_water_shows_what_it_was_let_out_for() {
+    let mut rig = Rig::new();
+    rig.shot();
+    rig.run(4_000);
+    assert_eq!(rig.let_out.len(), 1);
+    assert_eq!(rig.core.water_pour_view(), None, "asked for, not pouring");
+    // The scale goes: a new pour would be the DE1's to stop.
+    rig.core.disconnect_scale();
+    rig.run(9_000);
+    rig.state(HOT_WATER, 5);
+    let view = rig.core.water_pour_view().unwrap();
+    assert_eq!((view.target_g, view.added_g), (Some(109.0), None));
+}

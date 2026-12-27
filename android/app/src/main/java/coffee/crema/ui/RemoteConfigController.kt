@@ -167,6 +167,7 @@ internal class RemoteConfigController(
                 lastRun = recipes?.get("lastRun"),
                 pickLock = recipes?.get("pickLock"),
                 recipeSave = recipes?.get("recipeSave"),
+                waterPour = recipes?.get("waterPour"),
             ),
         )
     }.getOrDefault("")

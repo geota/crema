@@ -26,8 +26,8 @@ use crate::recipe::{
     step_kind_table,
 };
 use crate::recipe_rules::{
-    RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe, ResolvedStep, ResolvedTarget,
-    StepEnd, resolve_steps,
+    EndRule, MachineSession, RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe,
+    ResolvedStep, ResolvedTarget, StepEnd, resolve_steps,
 };
 use crate::recipe_validate::{
     IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
@@ -213,6 +213,74 @@ pub struct StepView {
     /// Its issues, in tier order (the editor's row).
     pub issues: Vec<RecipeIssue>,
     pub detail: Option<StepDetail>,
+    /// The current step's zero on its scale, grams: what it has measured is
+    /// the scale's reading less this. For an Add target that is the weight as
+    /// the step began, for a total 0. `None` for a step that watches no
+    /// weight, with no reading to trust, and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weighs_from_g: Option<f32>,
+    /// The current step's weight reached its target and its cue has fired:
+    /// "Stop pouring".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_met: bool,
+    /// What was recorded of a finished step, never its target. `None` when
+    /// nothing was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<StepResult>,
+}
+
+/// What a finished step recorded.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StepResult {
+    /// Grams: what a hand step reached (Add: from its start), or what a shot
+    /// weighed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weight_g: Option<f32>,
+    /// Seconds: how long a hand step took, or a machine step's flow ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<f32>,
+}
+
+/// What leads the runner's card: the one measure its big number shows. The
+/// words, units and layout are the shells'.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RunLead {
+    /// What to do. A step with a weight target and no reading to trust leads
+    /// with this too: the amount to add ([`StepView::target`]), never an old
+    /// reading. So does a machine step whose flow was lost.
+    Instruction,
+    /// The weight on the step's scale, from [`StepView::weighs_from_g`].
+    Weight,
+    /// The step's clock.
+    Time,
+    Shot,
+    Water,
+    Steam,
+}
+
+/// What leads a current step that ends as `end`. `lost`: its flow was lost
+/// with the DE1. `weighed`: its scale reads now. `target_met`: that weight
+/// reached its target.
+pub(crate) fn run_lead(end: &StepEnd, lost: bool, weighed: bool, target_met: bool) -> RunLead {
+    let pouring = end.stop_pouring.is_some() && weighed && !target_met;
+    match &end.rule {
+        _ if lost => RunLead::Instruction,
+        EndRule::MachineSession { session, .. } => match session {
+            MachineSession::Shot => RunLead::Shot,
+            MachineSession::Water => RunLead::Water,
+            MachineSession::Steam => RunLead::Steam,
+        },
+        EndRule::Weight { .. } if weighed => RunLead::Weight,
+        EndRule::Timer { .. } | EndRule::Tap if pouring => RunLead::Weight,
+        // The timer runs on after the weight, and with the scale lost.
+        EndRule::Timer { .. } => RunLead::Time,
+        EndRule::Tap if end.expected_s.is_some() => RunLead::Time,
+        EndRule::Weight { .. } | EndRule::Tap | EndRule::Skipped => RunLead::Instruction,
+    }
 }
 
 /// A link of the library chain: a step's glyph and its key numbers
@@ -434,6 +502,9 @@ fn step_view(
             .cloned()
             .collect(),
         detail: detail(step, r, shot_out_g, u),
+        weighs_from_g: None,
+        target_met: false,
+        result: None,
     }
 }
 
@@ -1043,6 +1114,16 @@ pub struct RecipeRunView {
     /// an older hub: the step then shows with Start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_follow: Option<WaterFollowView>,
+    /// What leads the runner's card, while the run runs or is paused. `None`
+    /// before and after, and from an older hub: the remote then goes by the
+    /// step's kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead: Option<RunLead>,
+    /// The current step won't end by itself from here, only on Next: a step
+    /// ended by a tap, one whose time or weight is up but holds for one, or a
+    /// weight with no scale to read it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_next: bool,
 }
 
 /// A longer wait than this isn't a countdown: a clock that differs from the
@@ -1183,6 +1264,8 @@ pub fn recipe_armed_view(
         armed_by: None,
         flow_running: false,
         water_follow: None,
+        lead: None,
+        waits_for_next: false,
     }
 }
 

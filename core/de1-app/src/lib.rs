@@ -108,6 +108,7 @@ mod vessel_tests;
 mod warmup;
 mod water_follow;
 mod water_limit;
+mod water_pour;
 #[cfg(test)]
 mod weight_chip_tests;
 #[cfg(test)]
@@ -988,6 +989,9 @@ pub struct CremaCore {
     /// The shot-start tare's wait timed out without a reading showing it
     /// land: weight is refused as `ScaleNotTared` until one does.
     tare_unlanded: bool,
+    /// The hot-water pour running, as [`CremaCore::water_pour_view`] shows
+    /// it. Read by the display alone.
+    water_pour: Option<water_pour::WaterPour>,
     /// Whether a too-slow refusal may lift when the pace recovers (#762,
     /// #793): the slow-then-recovered rule's view of this shot's slow
     /// readings ([`SlowRecovery`]).
@@ -1800,6 +1804,7 @@ impl CremaCore {
             timer_check: None,
             last_device_timer_ms: None,
             tare_unlanded: false,
+            water_pour: None,
             slow_recovery: SlowRecovery::default(),
             tare_ref_ml: 0.0,
             tare_last_g: None,
@@ -6145,6 +6150,9 @@ impl CremaCore {
     fn tare_landed(&mut self, now: Duration) {
         // A vessel on the scale carries what this tare zeroed (#669).
         self.cup_tare_landed_now = true;
+        if let Some(pour) = self.water_pour.as_mut() {
+            pour.tare_landed();
+        }
         // Weight refused while the tare went unseen comes back, its stop's
         // estimate started again: the readings it took through the refusal
         // (a bump on a return that wasn't the landing) aren't the cup, and
@@ -8201,6 +8209,7 @@ impl CremaCore {
                     }
                     // The pour's stop exists from its start (`DESIGN.md`
                     // §3.3), with its weight target and its V.
+                    self.water_pour = Some(water_pour::WaterPour::begin(self.asked_water_target()));
                     self.arm_hot_water_stop(now);
                     self.tare_unlanded = false;
                     if self.user_session.auto_tare
@@ -8208,6 +8217,9 @@ impl CremaCore {
                         && self.push_tare_command(out)
                     {
                         self.open_tare_gate(now);
+                        if let Some(pour) = self.water_pour.as_mut() {
+                            pour.tare_sent();
+                        }
                     }
                 }
                 out.events.push(Event::WaterSessionStarted { kind });
@@ -8225,6 +8237,7 @@ impl CremaCore {
             }
             WaterEvent::Completed(record) => {
                 self.take_auto_stop(false);
+                self.water_pour = None;
                 out.events.push(Event::WaterSessionCompleted {
                     kind: record.kind,
                     duration: duration_to_u32_ms(record.duration),

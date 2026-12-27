@@ -9839,6 +9839,17 @@ export type StepDetail =
 	vesselId?: string;
 }};
 
+/** What a finished step recorded. */
+export interface StepResult {
+	/**
+	 * Grams: what a hand step reached (Add: from its start), or what a shot
+	 * weighed.
+	 */
+	weightG?: number;
+	/** Seconds: how long a hand step took, or a machine step's flow ran. */
+	seconds?: number;
+}
+
 /** One step, as any shell draws it (§3.2, Ext F6). */
 export interface StepView {
 	id: string;
@@ -9880,6 +9891,23 @@ export interface StepView {
 	/** Its issues, in tier order (the editor's row). */
 	issues: RecipeIssue[];
 	detail?: StepDetail;
+	/**
+	 * The current step's zero on its scale, grams: what it has measured is
+	 * the scale's reading less this. For an Add target that is the weight as
+	 * the step began, for a total 0. `None` for a step that watches no
+	 * weight, with no reading to trust, and from an older hub.
+	 */
+	weighsFromG?: number;
+	/**
+	 * The current step's weight reached its target and its cue has fired:
+	 * "Stop pouring".
+	 */
+	targetMet?: boolean;
+	/**
+	 * What was recorded of a finished step, never its target. `None` when
+	 * nothing was.
+	 */
+	result?: StepResult;
 }
 
 /** The Usually with group (A18). */
@@ -10197,6 +10225,26 @@ export interface WaterFollowView {
 }
 
 /**
+ * What leads the runner's card: the one measure its big number shows. The
+ * words, units and layout are the shells'.
+ */
+export enum RunLead {
+	/**
+	 * What to do. A step with a weight target and no reading to trust leads
+	 * with this too: the amount to add ([`StepView::target`]), never an old
+	 * reading. So does a machine step whose flow was lost.
+	 */
+	Instruction = "instruction",
+	/** The weight on the step's scale, from [`StepView::weighs_from_g`]. */
+	Weight = "weight",
+	/** The step's clock. */
+	Time = "time",
+	Shot = "shot",
+	Water = "water",
+	Steam = "steam",
+}
+
+/**
  * A run as both shells and the relay draw it (§3.2). The runner
  * (`recipe_run`) fills it; before a run it is the armed view of the recipe,
  * from [`recipe_armed_view`]. The detach offer comes with the machine steps.
@@ -10263,6 +10311,18 @@ export interface RecipeRunView {
 	 * an older hub: the step then shows with Start.
 	 */
 	waterFollow?: WaterFollowView;
+	/**
+	 * What leads the runner's card, while the run runs or is paused. `None`
+	 * before and after, and from an older hub: the remote then goes by the
+	 * step's kind.
+	 */
+	lead?: RunLead;
+	/**
+	 * The current step won't end by itself from here, only on Next: a step
+	 * ended by a tap, one whose time or weight is up but holds for one, or a
+	 * weight with no scale to read it.
+	 */
+	waitsForNext?: boolean;
 }
 
 /** The hub's last closed run. */
@@ -10405,6 +10465,60 @@ export interface RecipeSaveTarget {
 	copy?: boolean;
 }
 
+/** What [`WaterPourView::added_g`] was read from. */
+export enum WaterPourSource {
+	/** The scale, zeroed for this water. */
+	Scale = "scale",
+	/**
+	 * The DE1's measured flow, or the last trusted reading plus the flow
+	 * since: shown as "about".
+	 */
+	Estimate = "estimate",
+}
+
+/**
+ * What stands in for the weight stop. It says nothing of where the DE1
+ * itself would stop, which Crema can't promise.
+ */
+export enum WaterPourStatus {
+	/**
+	 * Crema stops on its estimate, or at the measured volume: "Using
+	 * estimated water. The scale's weight can't be used."
+	 */
+	EstimatedStop = "estimatedStop",
+	/**
+	 * Crema has no stop of its own at the target: "Check the cup. Stop by
+	 * hand if needed."
+	 */
+	CheckCup = "checkCup",
+}
+
+/**
+ * The hot-water pour now running. There is none unless the DE1 reports hot
+ * water. It sits beside the recipe run, so plain hot water has it too.
+ * 
+ * [`source`](Self::source) and [`status`](Self::status) are separate facts:
+ * the amount can be an estimate while the weight stop works, and the reverse.
+ */
+export interface WaterPourView {
+	/** The grams asked for, fixed when the pour began. `None` in time mode. */
+	targetG?: number;
+	/**
+	 * The seconds asked for in time mode, fixed when the pour began. With
+	 * neither target the pour has no limit, or none is known.
+	 */
+	targetS?: number;
+	/**
+	 * Water added by this pour, grams: never what else is in the cup.
+	 * `None` before any is known, and for a pour first seen midway.
+	 */
+	addedG?: number;
+	/** Where [`Self::added_g`] comes from; `None` without one. */
+	source?: WaterPourSource;
+	/** The line under the amount, if any. */
+	status?: WaterPourStatus;
+}
+
 /**
  * The recipe fields of the hub's config snapshot. The hub embeds them as
  * they are, under these names.
@@ -10430,6 +10544,11 @@ export interface RecipeRelayFields {
 	 * Save is the profile's.
 	 */
 	recipeSave?: RecipeSaveTarget;
+	/**
+	 * The hot water pouring on the hub, a recipe's or not. Its amount moves
+	 * about once a second. `None` = none pours, or an older hub.
+	 */
+	waterPour?: WaterPourView;
 }
 
 /** What one row of "In the file" is, for its icon. */
@@ -10472,6 +10591,22 @@ export interface RecipeShareSheet {
 	formats: ShareFormat[];
 	/** The line under them. */
 	note?: string;
+}
+
+/**
+ * What a recipe's next Shot step would start with now, for the ready card's
+ * preview: its own profile, not the one picked on Brew.
+ */
+export interface RecipeShotPreview {
+	/** The Shot step. */
+	stepId: string;
+	/**
+	 * The profile its shot runs: the step's, with the step's values and
+	 * this cup's in it.
+	 */
+	profile: unknown;
+	/** The shot's values, each with its source. */
+	cup: ResolvedCup;
 }
 
 /** A template in the New recipe sheet: its slug, name, cup and chain. */

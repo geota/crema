@@ -36,7 +36,9 @@
 //!   is done included) and puts the layered body back as state alone: the
 //!   upload waits for a changed profile or a start.
 use super::*;
-use de1_domain::{CremaProfile, StoredBrewSelection};
+use de1_domain::{
+    BrewDefaults, CremaProfile, CupInputs, Level, RecipeShotPreview, StoredBrewSelection,
+};
 
 /// The owner record of the recipe step layer: the Shot step prepared on the
 /// DE1, and the profile id it runs.
@@ -67,6 +69,37 @@ pub(super) fn check_shot_profiles(
     Ok(())
 }
 
+/// Shot step `step_id` of `doc`'s layered body: its profile in `profiles`
+/// with the step's values applied.
+fn step_profile(
+    doc: &RecipeDoc,
+    profiles: &BTreeMap<String, CremaProfile>,
+    step_id: &str,
+) -> Option<CremaProfile> {
+    let StepKind::Shot(step) = &doc.steps.iter().find(|s| s.id == step_id)?.kind else {
+        return None;
+    };
+    let body = profiles.get(step_id)?;
+    Some(de1_domain::effective_crema_profile(
+        body,
+        &step.cup_changes(body),
+    ))
+}
+
+/// [`CremaCore::recipe_shot_preview`]'s request.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShotPreviewRequest {
+    /// The recipe on the ready card.
+    pub doc: Value,
+    /// The profile of each of its Shot steps by step id, as an arm takes
+    /// them. Not read while the recipe is armed.
+    #[serde(default)]
+    pub shot_profiles: BTreeMap<String, CremaProfile>,
+    /// The app's brew defaults, as [`CremaCore::resolved_cup`] takes them.
+    pub defaults: BrewDefaults,
+}
+
 impl CremaCore {
     /// The attributed run, while it is selected: armed, in progress, parked
     /// or on its Done card; not ended, and not waiting for its close.
@@ -82,14 +115,103 @@ impl CremaCore {
     /// values applied. `None` for a step with no frozen profile.
     pub(super) fn recipe_step_profile(&self, step_id: &str) -> Option<CremaProfile> {
         let run = self.user_session.recipe_run.as_ref()?;
-        let StepKind::Shot(step) = &run.doc().steps.iter().find(|s| s.id == step_id)?.kind else {
-            return None;
+        step_profile(run.doc(), &self.user_session.recipe_shot_profiles, step_id)
+    }
+
+    /// What the next Shot step of the recipe `request.doc` would start with
+    /// now, for the ready card's preview: armed or in progress, the run's own
+    /// frozen profile and this cup; only picked, what an arm would freeze
+    /// from `request.shot_profiles`. A pure read.
+    ///
+    /// `None` when no Shot step is left, or its profile isn't known: its
+    /// Start is refused too.
+    ///
+    /// # Errors
+    /// A recipe that needs a newer Crema, or profiles that aren't its steps'.
+    pub fn recipe_shot_preview(
+        &self,
+        request: ShotPreviewRequest,
+    ) -> Result<Option<RecipeShotPreview>, String> {
+        let doc = RecipeDoc::from_value(request.doc).map_err(|e| e.to_string())?;
+        let own = self.recipe_selected_run().filter(|run| {
+            run.doc().id == doc.id
+                && matches!(
+                    run.phase(),
+                    RunPhase::Armed | RunPhase::Running | RunPhase::Paused
+                )
+        });
+        if let Some(run) = own {
+            let profiles = &self.user_session.recipe_shot_profiles;
+            return Ok(self.shot_preview(run, profiles, &request.defaults));
+        }
+        check_shot_profiles(&doc, &request.shot_profiles)?;
+        let run = RecipeRun::arm(
+            doc,
+            RunArm::default(),
+            String::new(),
+            self.recipe_now(self.clock),
+        );
+        Ok(self.shot_preview(&run, &request.shot_profiles, &request.defaults))
+    }
+
+    /// [`Self::recipe_shot_preview`] over JSON: `{ doc, shotProfiles?,
+    /// defaults }` in, a [`RecipeShotPreview`] or `null` out.
+    ///
+    /// # Errors
+    /// As [`Self::recipe_shot_preview`], or malformed input.
+    pub fn recipe_shot_preview_json(&self, request: &str) -> Result<String, String> {
+        let request = serde_json::from_str(request).map_err(|e| e.to_string())?;
+        serde_json::to_string(&self.recipe_shot_preview(request)?).map_err(|e| e.to_string())
+    }
+
+    fn shot_preview(
+        &self,
+        run: &RecipeRun,
+        profiles: &BTreeMap<String, CremaProfile>,
+        defaults: &BrewDefaults,
+    ) -> Option<RecipeShotPreview> {
+        let step_id = run.pending_shot()?.step_id;
+        let body = step_profile(run.doc(), profiles, &step_id)?;
+        let session = &self.user_session;
+        let armed = session.recipe_run.as_ref().map(RecipeRun::run_id);
+        let prepared = armed == Some(run.run_id())
+            && session
+                .recipe_prepared
+                .as_ref()
+                .is_some_and(|p| p.step_id == step_id);
+        let mut inputs = if prepared {
+            self.cup_inputs(Some(body), defaults)
+        } else {
+            // Its prepare ends the one-offs (§2.14) and keeps the weigh.
+            let saved = run.saved_shot(&step_id).unwrap_or_default();
+            CupInputs {
+                changes: CupChanges::default(),
+                dose_typed_seq: None,
+                dose_reading: self
+                    .user_session
+                    .cup
+                    .dose_reading
+                    .filter(|r| saved.dose_seq < Some(r.seq)),
+                profile: Some(de1_domain::effective_crema_profile(&body, &saved.changes)),
+                defaults: *defaults,
+            }
         };
-        let body = self.user_session.recipe_shot_profiles.get(step_id)?;
-        Some(de1_domain::effective_crema_profile(
-            body,
-            &step.cup_changes(body),
-        ))
+        if self.brew_takes_cup_dose(run) {
+            // The cup's dose is the hand brew's: the shot won't run it.
+            inputs.changes.dose = None;
+            inputs.dose_typed_seq = None;
+            inputs.dose_reading = None;
+        }
+        let cup = de1_domain::resolve_cup(&inputs);
+        let changes = CupChanges {
+            dose: (cup.dose.from == Level::Cup).then_some(cup.dose.value),
+            ..inputs.changes
+        };
+        Some(RecipeShotPreview {
+            step_id,
+            profile: de1_domain::effective_crema_profile(&inputs.profile?, &changes),
+            cup,
+        })
     }
 
     /// What the prepared Shot step's shot runs to, grams: the desired

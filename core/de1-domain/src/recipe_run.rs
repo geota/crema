@@ -69,8 +69,8 @@ use crate::recipe_rules::{
 };
 use crate::recipe_view::{
     ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
-    RunScaleNoteKind, StepClock, StepStatus, ViewUnits, recipe_brew_dose_step, recipe_needs,
-    recipe_page, recipe_weighs_on, step_views,
+    RunScaleNoteKind, StepClock, StepResult, StepStatus, ViewUnits, recipe_brew_dose_step,
+    recipe_needs, recipe_page, recipe_weighs_on, run_lead, step_views,
 };
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
@@ -3314,6 +3314,78 @@ impl RecipeRun {
         self.view_local(&self.resolved_with(previews), self.local(now))
     }
 
+    /// Fill in `view`, this run's, with what the current step shows large and
+    /// how it goes on. `reads`: whether a scale's reading can be shown now;
+    /// the run keeps the last one, however old.
+    ///
+    /// Display alone, by the runner's own rules ([`Self::check_target`],
+    /// [`Self::timer_tick`]).
+    pub fn put_lead(
+        &self,
+        view: &mut RecipeRunView,
+        reads: impl Fn(DeviceRole) -> bool,
+        now: RunNow,
+    ) {
+        if !self.in_progress() {
+            return;
+        }
+        let i = self.current;
+        let end = self.end_of(i);
+        let lost = self.unconfirmed(i);
+        let on = self.watched(i).filter(|(_, on)| reads(*on));
+        let from = on.and_then(|(rule, on)| {
+            self.weight_on(on)?;
+            match rule.mode {
+                TargetMode::Total => Some(0.0),
+                TargetMode::Add => self.steps[i].baseline_g,
+            }
+        });
+        let time_up = self
+            .countdown_ms(i)
+            .is_some_and(|len| self.step_elapsed_ms(self.local(now).mono_ms) >= len);
+        // A Back to a step ended early keeps a weight under the target: the
+        // step won't end on it again, but it was never reached.
+        let met = self.target_met
+            && self
+                .watched(i)
+                .zip(self.steps[i].reached_g)
+                .is_some_and(|((rule, _), g)| g >= rule.g);
+        view.lead = Some(run_lead(end, lost, from.is_some(), met));
+        let Some(step) = view.steps.get_mut(i) else {
+            return;
+        };
+        step.weighs_from_g = from;
+        step.target_met = met;
+        view.waits_for_next = step.actions.next
+            && match end.rule {
+                EndRule::Tap => true,
+                EndRule::Timer { .. } => time_up && end.holds_for_tap,
+                // A weight already reached doesn't end the step again.
+                EndRule::Weight { .. } => self.target_met || from.is_none(),
+                EndRule::MachineSession { .. } | EndRule::Skipped => false,
+            };
+    }
+
+    /// What step `i` recorded, once it is done.
+    fn step_result(&self, i: usize) -> Option<StepResult> {
+        let run = &self.steps[i];
+        if run.status != StepStatus::Done {
+            return None;
+        }
+        let result = if self.is_hand(i) {
+            StepResult {
+                weight_g: run.reached_g,
+                seconds: took_s(run),
+            }
+        } else {
+            StepResult {
+                weight_g: run.weighed_g,
+                seconds: run.ran_s,
+            }
+        };
+        (result != StepResult::default()).then_some(result)
+    }
+
     fn view_local(&self, resolved: &ResolvedRecipe, now: RunNow) -> RecipeRunView {
         let live = self.in_progress();
         let mut doc = std::borrow::Cow::Borrowed(&self.doc);
@@ -3360,6 +3432,7 @@ impl RecipeRun {
                     || lost);
             v.actions.mark_done = lost && free;
             v.progress = current.then(|| self.progress(now.mono_ms)).flatten();
+            v.result = self.step_result(i);
             v.note = if run.status == StepStatus::Unconfirmed {
                 Some(format!(
                     "Lost the DE1 during the {}",
@@ -3416,6 +3489,8 @@ impl RecipeRun {
             armed_by: None,
             flow_running: false,
             water_follow: None,
+            lead: None,
+            waits_for_next: false,
         }
     }
 

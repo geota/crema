@@ -914,6 +914,8 @@ data class ConfigSnapshot(
     val pickLock: JsonElement? = null,
     /** The recipe the hub's Save writes to now (#1390). */
     val recipeSave: JsonElement? = null,
+    /** The hot water pouring on the hub, a `WaterPourView`; null when none pours, or from an older hub. */
+    val waterPour: JsonElement? = null,
     /** Whether the hub's DE1 starts from the app (#860): a remote's own
      *  read-only core never says, and the hub takes its machine starts only
      *  when it does. Null from an older hub, which takes none. */

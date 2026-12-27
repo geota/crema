@@ -407,3 +407,49 @@ fn the_status_names_the_run_its_step_and_how_the_last_one_closed() {
     arm(&mut core, hand_brew(), "run:hand", 40_000);
     assert_eq!(core.recipe_status().name, None);
 }
+
+/// A pour in a drink: the card leads with the weight while the scale reads,
+/// from the step's own zero. Only what happens is relayed, not each reading.
+#[test]
+fn a_pour_relays_its_lead_and_not_each_reading() {
+    let mut core = hub();
+    core.connect_scale("BOOKOO_SC", &[]);
+    let mut doc = library().remove(0);
+    doc["steps"][0] = json!({
+        "id": "s_add00001", "kind": "add", "advance": "manual",
+        "target": {"mode": "add", "g": 50, "on": "cupScale"}
+    });
+    let weigh = |core: &mut CremaCore, g: f32, at: u64| {
+        let packet = crate::scale_trust_tests::bookoo(g);
+        let _ = core.on_notification(Source::ScaleWeight, &packet, at);
+        // The shell hands the run each reading.
+        let reading = de1_domain::RunReading {
+            role: de1_domain::DeviceRole::CupScale,
+            weight_g: g,
+            flow_g_s: None,
+        };
+        let now = core.recipe_now(ms_to_duration(at));
+        let _ = core.change_recipe_run(|run| run.reading(&reading, now));
+    };
+    for at in 0..10 {
+        weigh(&mut core, 20.0, at * 100);
+    }
+    arm(&mut core, doc, "run:pour", 1_000);
+    for at in 10..20 {
+        weigh(&mut core, 20.0, at * 100);
+    }
+    act(&mut core, RunActionKind::Start, 2_000);
+    weigh(&mut core, 20.0, 2_100);
+    let first = run_of(&mut core);
+    assert_eq!(first.lead, Some(de1_domain::RunLead::Weight));
+    assert_eq!(first.steps[0].weighs_from_g, Some(20.0));
+    for at in 0..10_u8 {
+        weigh(&mut core, 20.0 + f32::from(at), 2_200 + u64::from(at) * 100);
+        assert_eq!(run_of(&mut core), first, "{at}");
+    }
+    let _ = core.on_tick(9_000);
+    let lost = run_of(&mut core);
+    assert_eq!(lost.lead, Some(de1_domain::RunLead::Instruction));
+    assert_eq!(lost.steps[0].weighs_from_g, None);
+    assert!(lost.waits_for_next);
+}
