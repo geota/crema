@@ -338,6 +338,24 @@ class RemoteRecipesTest {
         VmHarness.idleUntil("the buttons back") { VmHarness.ownState(vm).mirror?.recipeTapping == false }
     }
 
+    /** The hub's DE1 sleeps: its machine step's start is Wake, which wakes it as Coffee does; a hand step keeps End. */
+    @Test
+    fun `a machine step waiting on a sleeping hub's DE1 offers Wake`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot(hubRun("running", "s_steam001")))
+        show(phone = false, vm)
+        compose.onNodeWithTag("hub-run-main").assertExists()
+        edit(vm) { it.copy(bleState = coffee.crema.ble.De1BleManager.State.READY, machineStateName = coffee.crema.core.MachineState.Sleep) }
+        compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-wake").performClick()
+        VmHarness.idleUntil("the wake at the hub") { fixture.handled.any { it.first == "wake" } }
+        assertEquals(emptyList(), taps(), "the run gets no tap")
+        fixture.push(snapshot(hubRun("running", "s_wait0001")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-wake").assertDoesNotExist()
+        compose.onNodeWithTag("hub-run-main").assertExists()
+    }
+
     /** Armed, a recipe that begins with its shot only begins from here: the shot is the next tap, whoever may start it. */
     @Test
     fun `an armed recipe begins with a start that asks the machine for nothing`() {

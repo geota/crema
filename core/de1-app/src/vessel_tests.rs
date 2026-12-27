@@ -2863,3 +2863,168 @@ fn the_zero_ends_with_its_shot_when_the_next_flow_cuts_the_settle() {
         }
     }
 }
+
+// ── A cup that usually holds coffee ─────────────────────────────────────────
+
+/// A glass on the cup scale, and everything the core put out over a script of
+/// loads and shots. The scale zeroes when the core tares it.
+struct Bench {
+    core: CremaCore,
+    /// What the scale zeroed, grams of gross.
+    zero: f32,
+    at: u64,
+    /// Every output, in order: its events and its commands.
+    outs: Vec<CoreOutput>,
+    /// What refused the weight stop at each open.
+    blocked: Vec<Option<&'static str>>,
+}
+
+impl Bench {
+    fn new(usual: Option<Contents>, auto_tare: bool) -> Self {
+        let mut c = glass();
+        c.usual_contents = usual;
+        let mut b = Self {
+            core: core_with(vec![c], auto_tare),
+            zero: 0.0,
+            at: 0,
+            outs: Vec::new(),
+            blocked: Vec::new(),
+        };
+        b.hold(0.0, 1_200);
+        b.hold(180.0, 3_000);
+        b
+    }
+
+    fn state(&mut self, s: [u8; 2]) {
+        let o = self.core.on_notification(Source::De1State, &s, self.at);
+        self.outs.push(o);
+        self.at += 50;
+    }
+
+    fn read(&mut self, gross: f32) {
+        let g = bookoo(gross - self.zero);
+        let o = self.core.on_notification(Source::ScaleWeight, &g, self.at);
+        if o.commands
+            .iter()
+            .any(|c| matches!(c, Command::WriteScale { .. }))
+        {
+            self.zero = gross;
+        }
+        self.outs.push(o);
+        self.at += 100;
+    }
+
+    fn hold(&mut self, gross: f32, ms: u64) {
+        for _ in 0..ms / 100 {
+            self.read(gross);
+        }
+    }
+
+    /// Preheat, `coffee` grams onto `gross` at 2 g/s, and the settle.
+    fn shot(&mut self, gross: f32, coffee: f32) {
+        self.state([2, 0]);
+        self.state([4, 2]);
+        self.hold(gross, 1_500);
+        self.state([4, 5]);
+        self.blocked.push(self.core.weight_stop_blocked_by());
+        for i in 0..=(coffee / 0.2).ceil() as u16 {
+            let s = sample((self.at / 8) as u16);
+            let o = self
+                .core
+                .on_notification(Source::De1ShotSample, &s, self.at);
+            self.outs.push(o);
+            self.read(gross + (f32::from(i) * 0.2).min(coffee));
+        }
+        self.state([2, 0]);
+        self.hold(gross + coffee, 1_500);
+        self.at += 3_500;
+        let o = self.core.on_tick(self.at);
+        self.outs.push(o);
+        self.hold(gross + coffee, 2_000);
+    }
+
+    fn ledger(&self) -> Vec<(Contents, f32)> {
+        ledger_g(&self.outs.iter().rev().find_map(last_measure).unwrap())
+    }
+
+    fn stops(&self) -> Vec<StopReason> {
+        self.outs.iter().flat_map(stop_reasons).collect()
+    }
+}
+
+type Script = fn(&mut Bench);
+
+/// Usually coffee is a label. In every case the cup does exactly what one
+/// with nothing set does: the same measures and ledger, the same commands in
+/// the same order, and the same stops.
+#[test]
+fn a_coffee_cup_does_what_an_unset_one_does() {
+    let cases: [(&str, Script, &[f32]); 6] = [
+        ("one shot past its target", |b| b.shot(180.0, 40.0), &[40.0]),
+        (
+            "two shots",
+            |b| {
+                b.shot(180.0, 34.0);
+                b.shot(214.0, 30.0);
+            },
+            &[34.0, 30.0],
+        ),
+        (
+            "ice first",
+            |b| {
+                b.hold(280.0, 1_500);
+                b.shot(280.0, 34.0);
+                b.shot(314.0, 30.0);
+            },
+            &[34.0, 30.0],
+        ),
+        (
+            "pressed before the shot",
+            |b| {
+                b.hold(240.0, 1_500);
+                b.hold(180.0, 1_500);
+                b.shot(180.0, 34.0);
+                b.shot(214.0, 40.0);
+            },
+            &[34.0, 40.0],
+        ),
+        (
+            "coffee taken out between shots",
+            |b| {
+                b.shot(180.0, 34.0);
+                b.hold(204.0, 1_500);
+                b.shot(204.0, 20.0);
+                b.shot(224.0, 40.0);
+            },
+            &[34.0, 20.0, 40.0],
+        ),
+        (
+            "put back just before the open",
+            |b| {
+                b.hold(0.0, 2_000);
+                b.hold(180.0, 300);
+                b.shot(180.0, 34.0);
+                b.shot(214.0, 40.0);
+            },
+            &[34.0, 40.0],
+        ),
+    ];
+    for auto_tare in [true, false] {
+        for (name, script, shots) in &cases {
+            let run = |usual| {
+                let mut b = Bench::new(usual, auto_tare);
+                script(&mut b);
+                b
+            };
+            let (unset, coffee) = (run(None), run(Some(Contents::Beverage)));
+            let what = format!("{name}, auto-tare {auto_tare}");
+            assert_eq!(coffee.ledger(), unset.ledger(), "{what}");
+            assert_eq!(coffee.blocked, unset.blocked, "{what}");
+            assert_eq!(coffee.stops(), unset.stops(), "{what}");
+            // And everything else, in order.
+            assert_eq!(coffee.outs, unset.outs, "{what}");
+            let want: Vec<_> = shots.iter().map(|g| (Contents::Beverage, *g)).collect();
+            assert_eq!(coffee.ledger(), want, "{what}");
+        }
+    }
+}
