@@ -38,7 +38,21 @@
 		[ContainerShape.Other, 'Other']
 	] as const;
 	const shapeOptions = SHAPES.map(([value, label]) => ({ value, label }));
-	type Holds = 'none' | 'milk' | 'water' | 'other';
+	/** What it usually holds: each choice is its stored contents, but for 'none' and 'other'. */
+	const HOLDS = [
+		['none', 'Nothing set'],
+		['beverage', 'Coffee'],
+		['dose', 'Beans'],
+		['milk', 'Milk'],
+		['water', 'Water'],
+		['other', 'Other…']
+	] as const;
+	type Holds = (typeof HOLDS)[number][0];
+	const holdsOptions = HOLDS.map(([value, label]) => ({ value, label }));
+	function holdsOf(contents: string | undefined): Holds {
+		if (contents == null) return 'none';
+		return contents === 'beverage' || contents === 'dose' || contents === 'milk' || contents === 'water' ? contents : 'other';
+	}
 
 	// The fields start from the container as it was when the sheet opened.
 	const start = untrack(() => container);
@@ -49,10 +63,8 @@
 	let shape = $state<ContainerShape>(start?.shape ?? ContainerShape.Cup);
 	/** Null: the shape's own default. */
 	let usualScale = $state<UsualScale | null>(start?.usualScale ?? null);
-	let holds = $state<Holds>(
-		start?.usualContents == null ? 'none' : start.usualContents === 'milk' || start.usualContents === 'water' ? start.usualContents : 'other'
-	);
-	let otherContents = $state(start?.usualContents ?? '');
+	let holds = $state<Holds>(holdsOf(start?.usualContents));
+	let otherContents = $state(holdsOf(start?.usualContents) === 'other' ? (start?.usualContents ?? '') : '');
 	let capacityText = $state(typedG(start?.capacityG));
 	let refused = $state<string | null>(null);
 
@@ -187,12 +199,7 @@
 			<StSegment
 				label="Usually holds"
 				value={holds}
-				options={[
-					{ value: 'none', label: 'Nothing set' },
-					{ value: 'milk', label: 'Milk' },
-					{ value: 'water', label: 'Water' },
-					{ value: 'other', label: 'Other…' }
-				]}
+				options={holdsOptions}
 				onChange={(v) => (holds = v as Holds)}
 			/>
 			{#if holds === 'other'}
