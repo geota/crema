@@ -30,8 +30,8 @@ const MACHINE_STEP_ACTIONS: ReadonlySet<RunActionKind> = new Set([RunActionKind.
 /** Phases a machine step's Start is taken in: never a paused or parked run (§3.7). */
 const START_PHASES: ReadonlySet<RunPhase> = new Set([RunPhase.Armed, RunPhase.Running]);
 
-/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, Start steam, a flow's Stop or Purge, End. */
-export type RunFoot = 'arm' | 'start' | 'startMachine' | 'startSteam' | 'stop' | 'purge' | 'end';
+/** The runner's main button (Android's `RunFoot`): arm, Start, a machine step's Start, Start steam, Wake, a flow's Stop or Purge, End. */
+export type RunFoot = 'arm' | 'start' | 'startMachine' | 'startSteam' | 'wake' | 'stop' | 'purge' | 'end';
 
 /** What Brew's own Stop would do now: stop a flow, purge a puffing wand, nothing to a steam only the group head ends (`end`), or no flow. */
 export type FlowStop = 'stop' | 'purge' | 'end' | null;
@@ -56,12 +56,16 @@ const startsMachine = (step: StepView | undefined): boolean => step?.group === S
  * re-armed: the button starts what Brew shows. A flow Brew could
  * stop (`flow`) makes it that Stop, whatever the step, and with no run (a
  * shot begun at the group head): Brew's own is hidden wherever this shows.
+ * With no flow, `asleep` (the DE1 sleeps and the recipe needs it) makes any
+ * start Wake; a hand step's End stays.
  */
-export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): RunFoot {
+export function runFoot(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null, asleep = false): RunFoot {
 	// Between the shot and its water (#864) nothing flows, and the button is Stop.
 	if (flow === null && waterCountingDown(view)) return 'stop';
 	if (flow === 'end') return runLive(view) ? 'end' : restFoot(view, recipeId);
-	return flow ?? restFoot(view, recipeId);
+	if (flow) return flow;
+	const foot = restFoot(view, recipeId);
+	return asleep && foot !== 'end' ? 'wake' : foot;
 }
 
 /** The hot water after the shot is about to start by itself, or was asked for (#864). */
@@ -95,8 +99,8 @@ export interface FootPress {
 }
 
 /** The main button's identity for `view`: a change of any part is a new button. */
-export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null): FootPress {
-	return { foot: runFoot(view, recipeId, flow), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
+export function footPress(view: RecipeRunView | null | undefined, recipeId?: string | null, flow: FlowStop = null, asleep = false): FootPress {
+	return { foot: runFoot(view, recipeId, flow, asleep), runId: view?.runId ?? null, stepId: activeStep(view)?.id ?? null };
 }
 
 /** Recipe `id` as the core draws it, before a run is armed; null when it can't be read. */
@@ -118,6 +122,11 @@ export function previewSteps(id: string): StepView[] {
 /** The scale recipe `id` weighs on (#877): the brew scale unless it chose the dose scale. */
 export function recipeWeighsOn(id: string): DeviceRole {
 	return recipePreview(id)?.weighOn ?? DeviceRole.CupScale;
+}
+
+/** Whether recipe `id` has a step the DE1 makes: the core's `needs`. */
+export function recipeNeedsDe1(id: string): boolean {
+	return recipePreview(id)?.needs.includes(DeviceRole.De1) ?? false;
 }
 
 /**
@@ -258,6 +267,10 @@ export interface RecipeRunInputs {
 	flow?: () => FlowStop;
 	/** Brew's own Stop. */
 	stopFlow?: () => Promise<void>;
+	/** The DE1 is connected and asleep. */
+	asleep?: () => boolean;
+	/** The Coffee button's Wake: does nothing once the DE1 is awake. */
+	wake?: () => Promise<void>;
 	/** Whether the scale in a role is connected (see `recipe-scale.ts`). */
 	scaleConnected: (role: DeviceRole) => boolean;
 }
@@ -441,14 +454,25 @@ export class RecipeRun {
 		if (refused) toast.info(refused);
 	}
 
+	/**
+	 * The DE1 sleeps and the recipe needs it: the live run (its machine steps
+	 * are the ones with a start), else the recipe a start would begin.
+	 */
+	readonly #asleep = $derived.by(() => {
+		if (!this.#in.asleep?.()) return false;
+		if (this.live) return true;
+		const id = this.#recipeId ?? this.view?.recipeId;
+		return id != null && recipeNeedsDe1(id);
+	});
+
 	/** The main button now (Android's `RunFoot`). */
 	get foot(): RunFoot {
-		return runFoot(this.view, this.#recipeId, this.#in.flow?.());
+		return this.press.foot;
 	}
 
 	/** The main button's identity now. */
 	get press(): FootPress {
-		return footPress(this.view, this.#recipeId, this.#in.flow?.());
+		return footPress(this.view, this.#recipeId, this.#in.flow?.(), this.#asleep);
 	}
 
 	/**
@@ -465,6 +489,8 @@ export class RecipeRun {
 		}
 		// Not an action on the run: it goes on when the flow ends, as for any end.
 		if (press.foot === 'stop' || press.foot === 'purge') await this.#in.stopFlow?.();
+		// Only wakes the DE1: the recipe waits for its Start.
+		else if (press.foot === 'wake') await this.#in.wake?.();
 		else if (press.foot === 'start') await this.act(RunActionKind.Start);
 		else if (press.foot === 'startMachine' || press.foot === 'startSteam') await this.startMachine(press.stepId ?? undefined);
 		else await this.act(RunActionKind.End);

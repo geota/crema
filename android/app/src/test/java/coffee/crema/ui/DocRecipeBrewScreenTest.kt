@@ -21,6 +21,7 @@ import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.SteamStopBy
+import coffee.crema.core.WriteTarget
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
@@ -60,8 +61,8 @@ class DocRecipeBrewScreenTest {
 
     private val name = "Example shot"
 
-    /** A recipe-boot session with a recipe of two shots stored, or of two pours by hand, on a profile the library holds: its id. */
-    private fun session(byHand: Boolean = false): Pair<MainViewModel, String> {
+    /** A recipe-boot session with a recipe of two shots stored, or of two pours by hand, or of a pour and then a shot ([mixed]), on a profile the library holds: its id. */
+    private fun session(byHand: Boolean = false, mixed: Boolean = false): Pair<MainViewModel, String> {
         val vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
@@ -71,8 +72,12 @@ class DocRecipeBrewScreenTest {
             """{"id":"$id","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
         }
         val pour = { id: String, g: Int -> """{"id":"$id","kind":"pour","target":{"mode":"total","g":$g}}""" }
-        val steps = if (byHand) pour("s_pour0000", 50) + "," + pour("s_pour0001", 250) else shot("s_shot0000") + "," + shot("s_shot0001")
-        val brew = if (byHand) """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""" else ""
+        val steps = when {
+            mixed -> pour("s_pour0000", 250) + "," + shot("s_shot0001")
+            byHand -> pour("s_pour0000", 50) + "," + pour("s_pour0001", 250)
+            else -> shot("s_shot0000") + "," + shot("s_shot0001")
+        }
+        val brew = if (byHand || mixed) """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""" else ""
         val doc = """{"v":1,"id":"recipe:example-shot","name":"$name",$brew"steps":[$steps],"createdAt":1,"updatedAt":1}"""
         val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
         VmHarness.idle()
@@ -144,8 +149,8 @@ class DocRecipeBrewScreenTest {
     }
 
     /** [vm]'s Brew, with a DE1 without group head controls linked and the recipe picked, and [armed] on its first step. */
-    private fun onTheShot(phone: Boolean, byHand: Boolean = false, armed: Boolean = true): MainViewModel {
-        val (vm, id) = session(byHand)
+    private fun onTheShot(phone: Boolean, byHand: Boolean = false, armed: Boolean = true, mixed: Boolean = false): MainViewModel {
+        val (vm, id) = session(byHand, mixed)
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(
             NotificationSource.DE1_MMR_READ, ByteArray(20).also { it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C }, SystemClock.elapsedRealtime().toULong(),
         ))
@@ -256,6 +261,119 @@ class DocRecipeBrewScreenTest {
         VmHarness.idleUntil("the run ended") { !VmHarness.ownState(vm).recipeRun.live }
         compose.waitForIdle()
         stops(vm, then = "Start")
+    }
+
+    // ── Wake in place of a start that needs the sleeping DE1 ─────────────
+
+    /** The foot is Wake, and nothing else. */
+    private fun footWakes() {
+        compose.onNodeWithTag("recipe-wake").assertIsDisplayed().assertIsEnabled().assertTextContains("Wake")
+        compose.onNodeWithTag("recipe-main").assertDoesNotExist()
+        compose.onNodeWithTag("recipe-stop").assertDoesNotExist()
+    }
+
+    /** What is asked of the DE1's state from here on. The link is up, as the BLE manager reports it: a wake waits for one. */
+    private fun asked(vm: MainViewModel): List<Int> {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).idleSleep(idleSleepInputJson(linkInput(true)), SystemClock.elapsedRealtime().toULong()))
+        val asked = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        vm.de1WritesForTest = { target, bytes, _ -> if (target == WriteTarget.De1RequestedState) asked += bytes[0].toInt() }
+        return asked
+    }
+
+    private fun tapWake(vm: MainViewModel) {
+        compose.onNodeWithTag("recipe-wake").performClick()
+        VmHarness.drainCoreLane(vm)
+        // A wake waits out the guard after a profile upload.
+        VmHarness.advance(2_000)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        compose.waitForIdle()
+    }
+
+    private fun aMachineRecipeWakes(phone: Boolean, mixed: Boolean) {
+        val vm = onTheShot(phone, armed = false, mixed = mixed)
+        val asked = asked(vm)
+        foot("Start")
+        de1(vm, 0, 0)
+        footWakes()
+        tapWake(vm)
+        assertEquals(listOf(2), asked, "one wake")
+        assertNull(VmHarness.ownState(vm).recipeRun.view?.runId, "nothing armed")
+        assertFalse(vm.ui.value.shotStarting)
+        de1(vm, 2, 0)
+        compose.onNodeWithTag("recipe-wake").assertDoesNotExist()
+        foot("Start")
+        // Not connected: Start, as before.
+        de1(vm, 0, 0)
+        edit(vm) { it.copy(bleState = De1BleManager.State.DISCONNECTED) }
+        foot("Start")
+    }
+
+    @Test
+    fun `on the tablet a machine recipe shows Wake while the DE1 sleeps, and a tap only wakes it`() = aMachineRecipeWakes(phone = false, mixed = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a recipe with a machine step later on shows Wake while the DE1 sleeps`() = aMachineRecipeWakes(phone = true, mixed = true)
+
+    @Test
+    fun `an armed machine recipe shows Wake once the DE1 sleeps`() {
+        val vm = onTheShot(phone = false)
+        de1(vm, 0, 0)
+        footWakes()
+    }
+
+    @Test
+    fun `a recipe by hand keeps Start while the DE1 sleeps`() {
+        val vm = onTheShot(phone = false, byHand = true, armed = false)
+        de1(vm, 0, 0)
+        foot("Start")
+        compose.onNodeWithTag("recipe-wake").assertDoesNotExist()
+    }
+
+    @Test
+    fun `in a run a hand step keeps End while the DE1 sleeps, a machine step waiting to start shows Wake, and Stop wins`() {
+        val vm = onTheShot(phone = false, mixed = true)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
+        val asked = asked(vm)
+        de1(vm, 0, 0)
+        foot("End")
+        compose.onNodeWithTag("recipe-act-next").performClick()
+        VmHarness.idleUntil("the shot's step") { VmHarness.ownState(vm).recipeRun.view?.current == "s_shot0001" }
+        compose.waitForIdle()
+        footWakes()
+        edit(vm) { it.copy(shotStarting = true) }
+        foot("Stop")
+        compose.onNodeWithTag("recipe-wake").assertDoesNotExist()
+        edit(vm) { it.copy(shotStarting = false) }
+        val run = VmHarness.ownState(vm).recipeRun.view
+        tapWake(vm)
+        assertEquals(listOf(2), asked, "one wake")
+        val after = VmHarness.ownState(vm).recipeRun.view
+        assertEquals(run?.runId to "s_shot0001", after?.runId to after?.current, "the run waits on its step")
+        assertFalse(vm.ui.value.shotStarting)
+        de1(vm, 2, 0)
+        foot("Start")
+    }
+
+    /** Held on one while the DE1 goes to the other, then let go: neither lands. */
+    @Test
+    fun `a press begun on Wake never starts the recipe, nor one on Start wakes the DE1`() {
+        val vm = onTheShot(phone = false, armed = false)
+        val asked = asked(vm)
+        for ((tag, from, to) in listOf(Triple("recipe-wake", 0, 2), Triple("recipe-main", 2, 0))) {
+            de1(vm, from, 0)
+            val at = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center
+            compose.onRoot().performTouchInput { down(at) }
+            de1(vm, to, 0)
+            compose.onRoot().performTouchInput { up() }
+            VmHarness.drainCoreLane(vm)
+            VmHarness.advance(2_000)
+            compose.waitForIdle()
+            assertEquals(emptyList(), asked, tag)
+            assertNull(VmHarness.ownState(vm).recipeRun.view?.runId, tag)
+        }
     }
 
     /** The DE1 moved on between the button's drawing and the tap. */

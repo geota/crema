@@ -1393,6 +1393,10 @@ class MainViewModel @JvmOverloads constructor(
     fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
         guided.docEdits.preview(recipeId)?.weighOn ?: coffee.crema.core.DeviceRole.CupScale
 
+    /** Whether recipe [recipeId] has a step the DE1 makes: the core's `needs`. */
+    fun recipeNeedsDe1(recipeId: String): Boolean =
+        guided.docEdits.preview(recipeId)?.needs.orEmpty().contains(coffee.crema.core.DeviceRole.De1)
+
     fun recipeArm(recipeId: String) {
         viewModelScope.launch { recipeRun.arm(recipeId) }
     }

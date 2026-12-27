@@ -57,6 +57,7 @@ import coffee.crema.brew.methodIcon
 import coffee.crema.ble.De1BleManager
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ClockCounts
+import coffee.crema.core.CoffeeButton
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.HeadlessSource
 import coffee.crema.core.MachineState
@@ -161,7 +162,8 @@ import kotlinx.coroutines.delay
  *   stays under the step card until the run ends.
  * - A finished run's Done card in place of the runner (name, total time,
  *   steps, rating, notes), until the next run moves or it is closed.
- * - The foot: one big button, Start (one tap arms and starts) → End.
+ * - The foot: one big button, Start (one tap arms and starts) → End, and
+ *   Wake in place of a start that needs the DE1 while it sleeps.
  */
 
 /** The wall clock, ticking while the run moves or a card waits to fade; [stoppedAtMs] when it stands still. */
@@ -453,10 +455,10 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     val foot = runFoot(ui.showing(run).recipeRun, run.recipeId).let { if (run.phase == RunPhase.Armed) RunFoot.Start else it }
     // The hub takes a machine start only for a DE1 known to start from the
     // app, and only while the run is going: paused, it says Resume first.
-    val offered = (foot != RunFoot.StartMachine && foot != RunFoot.StartSteam) ||
+    val offered = !foot.startsStep ||
         ui.runStartPolicy() == StartPolicy.AppStart && run.phase == RunPhase.Running
     if (ui.hubTakesTaps() && foot != RunFoot.Arm && offered) {
-        return HubRunButton(vm, ui, run, foot, modifier)
+        return HubRunButton(vm, ui, run, if (ui.de1Asleep && foot.startsStep) RunFoot.Wake else foot, modifier)
     }
     Row(
         modifier.clip(RoundedCornerShape(999.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
@@ -491,6 +493,7 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
     Row(modifier, horizontalArrangement = Arrangement.Center) {
         key(foot, run.press) {
             if (foot == RunFoot.End) PillAction("stop", "End", tag = "hub-run-main") { if (!waiting) vm.hubRecipeAct(RunActionKind.End, run.press) }
+            else if (foot == RunFoot.Wake) WakeButton(vm, Modifier, tag = "hub-run-wake")
             else StartBrewButton(
                 icon = if (foot == RunFoot.StartSteam) "cloud" else "play",
                 enabled = !waiting,
@@ -1066,7 +1069,7 @@ private fun StoppedLine(run: RecipeRunUi) {
 }
 
 /** What the foot's big button does now. */
-internal enum class RunFoot { Arm, Start, StartMachine, StartSteam, Stop, Purge, End }
+internal enum class RunFoot { Arm, Start, StartMachine, StartSteam, Wake, Stop, Purge, End }
 
 /**
  * The big button (web's foot), one label, Start, until the run moves: Arm
@@ -1099,14 +1102,35 @@ internal fun MainUiState.brewStop(): RunFoot? = if (shotStarting || waterCountin
     else -> null
 }
 
-/** The foot now: Brew's Stop, else [runFoot]. Under a steam only the group head stops, nothing starts one. */
-internal fun MainUiState.recipeFoot(recipeId: String): RunFoot = brewStop() ?: runFoot(recipeRun, recipeId).let {
-    if (it == RunFoot.StartSteam && machineStateName == MachineState.Steam) RunFoot.End else it
+/** The DE1 is connected and asleep: a start that needs it is Wake, as on Brew's Coffee button (#1299). */
+private val MainUiState.de1Asleep: Boolean
+    get() = bleState == De1BleManager.State.READY && machineStateName == MachineState.Sleep
+
+/** A running recipe's step waits for its start on the DE1. */
+private val RunFoot.startsStep: Boolean get() = this == RunFoot.StartMachine || this == RunFoot.StartSteam
+
+/**
+ * The foot now: Brew's Stop, else [runFoot]. Under a steam only the group head
+ * stops, nothing starts one. While the DE1 sleeps, Wake in place of a start
+ * that needs it: any start of a recipe that [needsDe1], or a running recipe's
+ * machine step.
+ */
+internal fun MainUiState.recipeFoot(recipeId: String, needsDe1: Boolean): RunFoot = brewStop() ?: runFoot(recipeRun, recipeId).let {
+    when {
+        it == RunFoot.StartSteam && machineStateName == MachineState.Steam -> RunFoot.End
+        de1Asleep && (if (recipeRun.live) it.startsStep else needsDe1) -> RunFoot.Wake
+        else -> it
+    }
 }
 
 /** [brewStop] can be tapped: as on Brew, a shot's needs the DE1 ready, and the other flows' don't. */
 internal fun MainUiState.brewStopEnabled(): Boolean =
     bleState == De1BleManager.State.READY || !shotStarting && machineStateName != MachineState.Espresso
+
+/** Coffee's Wake (#1299) in a recipe's foot: the same tap, which does nothing once the DE1 is awake. */
+@Composable
+private fun WakeButton(vm: MainViewModel, modifier: Modifier, tag: String) =
+    StartBrewButton(icon = "sun", enabled = true, modifier = modifier, label = "Wake", tag = tag, onClick = { vm.coffeeTap(CoffeeButton.Wake) })
 
 /** The foot's controls in place of Coffee, never taller than it (56dp). */
 @Composable
@@ -1115,9 +1139,10 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
     val enabled = !run.busy && !run.stopped && run.booted && ui.recipesOffLine() == null
     // One tap makes the shot and its hot water (#864).
     val withWater = !run.live && rememberReadyView(vm, ui, recipe)?.waterFollow?.kind == WaterFollowKind.Ready
+    val needsDe1 = remember(recipe.id, ui.brewLibrary) { vm.recipeNeedsDe1(recipe.id) }
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
         // Each label is its own button: a press never lands on one it didn't begin on.
-        when (val foot = ui.recipeFoot(recipe.id)) {
+        when (val foot = ui.recipeFoot(recipe.id, needsDe1)) {
             // Brew's Stop, whatever the runner is busy with.
             RunFoot.Stop, RunFoot.Purge -> key(foot) {
                 StartBrewButton(
@@ -1134,6 +1159,8 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
             RunFoot.End -> key(foot, run.view?.press) {
                 PillAction("stop", "End", tag = "recipe-main") { if (enabled) vm.recipeAct(RunActionKind.End, pressed = run.view?.press) }
             }
+            // Only wakes the DE1: the recipe waits, whatever the runner is busy with.
+            RunFoot.Wake -> key(foot) { WakeButton(vm, if (fill) Modifier.weight(1f) else Modifier, tag = "recipe-wake") }
             // Its run and step too: the next cup's Start, or the next step's, is another button.
             else -> key(foot, run.view?.press) { StartBrewButton(
                 icon = if (foot == RunFoot.StartSteam) "cloud" else methodIcon(recipe.method),
