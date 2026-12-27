@@ -41,9 +41,9 @@ class WaterFollowUiTest {
     @Test
     fun `the big button is Stop in the countdown, and only then`() {
         assertEquals(RunFoot.Stop, ui(run("countdown")).brewStop())
-        assertEquals(RunFoot.Stop, ui(run("countdown")).recipeFoot("recipe:a"))
+        assertEquals(RunFoot.Stop, ui(run("countdown")).recipeFoot("recipe:a", needsDe1 = true))
         assertNull(ui(run("waiting")).brewStop())
-        assertEquals(RunFoot.StartMachine, ui(run("waiting")).recipeFoot("recipe:a"))
+        assertEquals(RunFoot.StartMachine, ui(run("waiting")).recipeFoot("recipe:a", needsDe1 = true))
         assertNull(ui(run("follows")).brewStop())
         assertNull(ui(run("countdown", phase = "ended")).brewStop())
     }

@@ -201,6 +201,21 @@ test('a flow makes the main button its Stop or Purge, another button than Start 
 	}
 });
 
+test('while the DE1 sleeps every start of a recipe that needs it is Wake, and Stop and End stay', async () => {
+	const { footPress, runFoot, samePress } = await import('./recipe-run.svelte');
+	const step = (id: string, group: StepGroup) => ({ id, group, status: StepStatus.Current }) as unknown as StepView;
+	const steps = [step('s_pour', StepGroup.Hand), step('s_shot', StepGroup.Machine)];
+	const view = (phase: RunPhase, current: string) =>
+		({ runId: 'run:1', recipeId: 'recipe:a', phase, steps, current, clock: { elapsedMs: 0, atMs: 0, running: false }, holds: {} }) as unknown as RecipeRunView;
+	const onShot = view(RunPhase.Running, 's_shot');
+	for (const v of [null, view(RunPhase.Armed, 's_pour'), view(RunPhase.Armed, 's_shot'), view(RunPhase.Parked, 's_pour'), onShot]) {
+		expect(runFoot(v, 'recipe:a', null, true)).toBe('wake');
+		expect(runFoot(v, 'recipe:a', 'stop', true)).toBe('stop');
+		expect(samePress(footPress(v, 'recipe:a', null, true), footPress(v, 'recipe:a'))).toBe(false);
+	}
+	expect(runFoot(view(RunPhase.Running, 's_pour'), 'recipe:a', null, true)).toBe('end');
+});
+
 test('armed, the main button follows the step the core points at, not steps[0] (#1057)', async () => {
 	const { runFoot } = await import('./recipe-run.svelte');
 	const step = (id: string, group: StepGroup) => ({ id, group, status: StepStatus.Pending }) as unknown as StepView;

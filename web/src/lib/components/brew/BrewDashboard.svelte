@@ -1644,7 +1644,9 @@
 		scaleConnected: (role) => (role === DeviceRole.DoseScale ? doseScale.state === 'ready' : scaleConnected),
 		recipeId: () => selection.runnerRecipe?.id ?? null,
 		flow: () => flowStop,
-		stopFlow: async () => (stoppable ? await stopShot() : cancelMode())
+		stopFlow: async () => (stoppable ? await stopShot() : cancelMode()),
+		asleep: () => modeReady && ui.machineStateName === MachineState.Sleep,
+		wake: () => tapCoffee(CoffeeButton.Wake)
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
@@ -1850,6 +1852,8 @@
 				return 'Purge';
 			case 'startSteam':
 				return 'Start steam';
+			case 'wake':
+				return 'Wake';
 			case 'arm':
 			case 'startMachine':
 				// A tap for both, before the cup starts (#864).
@@ -2900,11 +2904,11 @@
 	<!-- A new button whenever what it does changes (action, run, step): a press
 	     begun on End can never land on a Start (#1057). -->
 	{#key footKey}
-	<!-- Manual's Coffee: Start, then End or Stop. -->
+	<!-- Manual's Coffee: Start (Wake while the DE1 sleeps), then End or Stop. -->
 	<button
 		class="crema-bigbtn"
 		class:running={footEnds}
-		disabled={footStops ? stoppable && !modeReady : !recipeRun.enabled || recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe)}
+		disabled={footStops ? stoppable && !modeReady : recipeRun.foot !== 'wake' && (!recipeRun.enabled || recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe))}
 		onpointerdown={() => (footPressed = recipeRun.press)}
 		onpointercancel={() => (footPressed = null)}
 		onpointerleave={(e) => {
@@ -2914,6 +2918,7 @@
 		onclick={footClick}
 	>
 		{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
+		{:else if recipeRun.foot === 'wake'}<SunIcon weight="fill" aria-hidden="true" />
 		{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
 		{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
 		<span>{manualButton}</span>
