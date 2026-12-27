@@ -1063,8 +1063,13 @@ impl VesselSlot {
         } else if ctx.dose_follow {
             (Some(Contents::Dose), None)
         } else {
+            // Usually coffee is only a label: the cup measures as one with
+            // nothing set, so a shot in it opens a measure of its own.
             (
-                self.active.as_ref().and_then(|a| a.usual_contents.clone()),
+                self.active
+                    .as_ref()
+                    .and_then(|a| a.usual_contents.clone())
+                    .filter(|c| *c != Contents::Beverage),
                 None,
             )
         };
