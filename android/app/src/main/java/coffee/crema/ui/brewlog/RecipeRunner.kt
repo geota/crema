@@ -693,7 +693,8 @@ private fun RunReadyCard(vm: MainViewModel, ui: MainUiState, recipe: coffee.crem
             }
             if (steps.isNotEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                    steps.forEach { s -> RunStepRow(s, current = false) }
+                    // A shot's profile, a temperature: what Start will use (web's rows).
+                    steps.forEach { s -> RunStepRow(s, current = false, milk = s.secondary) }
                 }
             }
             ready?.waterFollow?.body?.let {

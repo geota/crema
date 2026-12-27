@@ -1729,7 +1729,7 @@
 				eyebrow: d.method ? `Recipe · ${methodLabel(d.method)}` : 'Recipe',
 				name: d.name,
 				meta: d.method ? '' : docRecipeLine(d),
-				builtin: false
+				builtin: d.builtin ?? false
 			};
 		}
 		return {
@@ -1745,7 +1745,7 @@
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		const rows: PickerItem[] = recipeStore.inLibraryOrder(list).map((r) => {
+		const rows: PickerItem[] = list.map((r) => {
 			const method = methodLabel(r.method);
 			const est = recipeEstimateLabel(r);
 			return {
@@ -1764,7 +1764,7 @@
 			const row = docPickerRow(d);
 			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
 		}
-		return rows;
+		return recipeStore.inLibraryOrder(rows);
 	});
 
 	// ── Recipe editor: Add recipe, Edit recipe, Duplicate to edit ──
@@ -1784,7 +1784,13 @@
 		const r = selection.recipe;
 		if (!r) {
 			const d = selection.runnerRecipe;
-			docEditing = d ? recipeStore.doc(d.id) : null;
+			const copy = d?.builtin ? recipeStore.duplicateDoc(d.id) : null;
+			if (d?.builtin && !copy) {
+				toast.error("Couldn't duplicate it");
+				return;
+			}
+			if (copy) pickSavedRecipe(copy);
+			docEditing = d ? recipeStore.doc(copy ?? d.id) : null;
 			return;
 		}
 		if (isBuiltinRecipe(r.id)) {
@@ -1874,8 +1880,8 @@
 		const r = selection.runnerRecipe;
 		if (!r) return;
 		if (!(await recipeRun.armAndStart(r.id))) return; // it has said why
-		// Its method's default follows what was made; a recipe with no dose line has none.
-		if (selection.recipe) recipeStore.touch(selection.recipe);
+		// Its method's default follows what was made (a recipe with no dose line has none), and so do the pickers' recent ones.
+		recipeStore.touchId(r.id);
 	}
 
 
@@ -2177,11 +2183,8 @@
 		const list: BrewRecipe[] = [...recipeStore.all, ...recipeStore.visibleBuiltins];
 		const sel = selection.recipe;
 		if (sel && !list.some((r) => r.id === sel.id)) list.push(sel);
-		return recipeStore
-			.inLibraryOrder(list)
-			.map((r, i) => ({ r, i }))
-			.sort((a, b) => Number(b.r.id === sel?.id) - Number(a.r.id === sel?.id) || a.i - b.i)
-			.map(({ r }) => {
+		const rows = list
+			.map((r): StripRecipeRow => {
 				const method = methodLabel(r.method);
 				const temp = r.tempC != null ? (prefs.tempUnit === 'C' ? `${Math.round(r.tempC)} °C` : formatTemp(r.tempC, prefs.tempUnit)) : null;
 				return {
@@ -2193,12 +2196,14 @@
 				};
 			})
 			.concat(
-				// On the recipe boot, the recipes only its runner brews (Android #1066), after the rest.
+				// On the recipe boot, the recipes only its runner brews (Android #1066).
 				selection.docRecipes.map((d) => {
 					const row = docPickerRow(d);
 					return { id: row.id, name: row.name, meta: row.line, method: row.method, icon: row.icon, search: row.search };
 				})
-			)
+			);
+		return recipeStore
+			.inLibraryOrder(rows)
 			.sort((a, b) => Number(b.id === selection.runnerRecipe?.id) - Number(a.id === selection.runnerRecipe?.id));
 	});
 	/** The core's phone picker (§5.2): pinned, then recent; collapsed with neither. */

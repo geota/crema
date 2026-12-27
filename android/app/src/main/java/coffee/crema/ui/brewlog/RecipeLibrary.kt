@@ -105,13 +105,13 @@ fun isOpenableSourceUrl(url: String?): Boolean {
  */
 @Composable
 fun RecipeNotesLine(
-    recipe: BrewRecipe,
+    notes: String?,
     modifier: Modifier = Modifier,
     maxLines: Int = Int.MAX_VALUE,
     label: String? = null,
     textAlign: androidx.compose.ui.text.style.TextAlign? = null,
 ) {
-    val notes = recipe.notes?.trim()?.takeIf { it.isNotEmpty() } ?: return
+    val shown = notes?.trim()?.takeIf { it.isNotEmpty() } ?: return
     val text = androidx.compose.ui.text.buildAnnotatedString {
         if (label != null) {
             pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
@@ -119,7 +119,7 @@ fun RecipeNotesLine(
             pop()
             append("  ")
         }
-        append(notes)
+        append(shown)
     }
     Text(
         text,
@@ -134,21 +134,21 @@ fun RecipeNotesLine(
 
 /**
  * The recipe's credit line — small secondary text, with a "Source" link that
- * opens [BrewRecipe.sourceUrl] externally (ACTION_VIEW). Attribution only:
+ * opens [sourceUrl] externally (ACTION_VIEW). Attribution only:
  * no logos, no endorsement wording. Renders nothing without a credit.
  */
 @Composable
-fun RecipeCreditLine(recipe: BrewRecipe, modifier: Modifier = Modifier, maxLines: Int = 2) {
-    val credit = recipe.credit?.trim()?.takeIf { it.isNotEmpty() } ?: return
+fun RecipeCreditLine(credit: String?, sourceUrl: String?, modifier: Modifier = Modifier, maxLines: Int = 2) {
+    val shown = credit?.trim()?.takeIf { it.isNotEmpty() } ?: return
     val context = LocalContext.current
-    val url = recipe.sourceUrl?.takeIf { isOpenableSourceUrl(it) }
+    val url = sourceUrl?.takeIf { isOpenableSourceUrl(it) }
     Row(
         modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            credit,
+            shown,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = maxLines,
@@ -251,14 +251,14 @@ fun BrewRecipeCard(
             if (isDefault) RecipeBadge("DEFAULT", primary = true)
         },
         name = recipe.name,
-        credit = { RecipeCreditLine(recipe) },
+        credit = { RecipeCreditLine(recipe.credit, recipe.sourceUrl) },
         brewLine = buildString {
             append("${recipe.doseG.roundToInt()} g · ${recipe.waterG.roundToInt()} g water")
             recipe.tempC?.let { append(" · ${it.roundToInt()} °C") }
             recipeEstimateLabel(recipe)?.let { append(" · ~$it") }
         },
         stepChain = recipeStepChain(recipe),
-        notes = { RecipeNotesLine(recipe, maxLines = 2) },
+        notes = { RecipeNotesLine(recipe.notes, maxLines = 2) },
         onBrew = onBrew,
         modifier = modifier,
         menu = { askDelete ->

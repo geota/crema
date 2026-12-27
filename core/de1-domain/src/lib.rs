@@ -671,8 +671,9 @@ pub use recipe_store::{
     recipe_store_load_json,
 };
 pub use recipe_templates::{
-    MilkOption, RecipeTemplateInfo, SteamStepOptions, TemplateCtx, recipe_from_template,
-    recipe_from_template_json, recipe_templates, recipe_templates_json, steam_step_options,
+    DrinkProfile, DrinkProfiles, MilkOption, RecipeTemplateInfo, SteamStepOptions, TemplateCtx,
+    builtin_drinks, builtin_drinks_json, recipe_from_template, recipe_from_template_json,
+    recipe_templates, recipe_templates_json, steam_step_options,
 };
 pub use recipe_update::{
     RecipeUpdateDiff, RecipeUpdateRow, apply_recipe_update, apply_recipe_update_json,

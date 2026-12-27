@@ -89,7 +89,8 @@ class BrewManualScreenTest {
         val recipesTop = compose.onNodeWithTag("pick-section-recipes").fetchSemanticsNode().positionInRoot.y
         val profilesTop = compose.onNodeWithTag("pick-section-profiles").fetchSemanticsNode().positionInRoot.y
         assertTrue(recipesTop < profilesTop, "Recipes above Profiles")
-        compose.onNodeWithText("Espresso").assertDoesNotExist()
+        // (The drink called Espresso is a row, with its steps.)
+        compose.onNode(androidx.compose.ui.test.hasTextExactly("Espresso")).assertDoesNotExist()
         compose.onNodeWithText("Manual").assertDoesNotExist()
         // The search filters both sections: a recipe's name leaves no profile.
         compose.onNode(hasSetTextAction()).performTextInput(recipe.name)
@@ -230,7 +231,7 @@ class BrewManualScreenTest {
         assertEquals(listOf(NavRestore.PROFILES_RECIPES), routes)
         compose.onNode(hasText(vm.ui.value.activeProfile()!!.name) and hasClickAction()).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("All profiles →").performClick()
+        compose.onNodeWithText("All profiles →").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(listOf(NavRestore.PROFILES_RECIPES, NavRestore.PROFILES_ONLY), routes)
     }

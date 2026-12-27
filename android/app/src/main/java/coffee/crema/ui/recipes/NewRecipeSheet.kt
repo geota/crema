@@ -4,8 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -63,7 +66,7 @@ fun NewRecipeSheet(vm: MainViewModel, owner: String, onClose: () -> Unit, onOpen
                     Group("By hand", "A hand brew with one pour, for this method")
                     Tiles(methods.map { it.label }) { i -> pick { vm.recipeDocEdits.openByHand(owner, methods[i].id) } }
                     Group("Drinks", "They open the editor with your profile in the Shot step")
-                    Tiles(drinks.map { it.name }) { i -> pick { vm.newRecipeFromTemplate(owner, drinks[i]) } }
+                    Tiles(drinks.map { it.name }, drinks.map { it.description }) { i -> pick { vm.newRecipeFromTemplate(owner, drinks[i]) } }
                     Group("Blank", null)
                     Tiles(listOf("Start from nothing")) { pick { vm.newRecipeDoc(owner) } }
                 }
@@ -78,21 +81,24 @@ private fun Group(title: String, note: String?) = Column(Modifier.padding(top = 
     note?.let { Note(it) }
 }
 
-/** The names in rows: two on a phone, four where they fit. */
+/** The names in rows, [notes] under them: two on a phone, four where they fit. */
 @Composable
-private fun Tiles(names: List<String>, onPick: (Int) -> Unit) {
+private fun Tiles(names: List<String>, notes: List<String> = emptyList(), onPick: (Int) -> Unit) {
     val columns = if (LocalConfiguration.current.screenWidthDp >= 600) 4 else 2
     names.indices.chunked(columns).forEach { row ->
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             row.forEach { i ->
                 Surface(
                     onClick = { onPick(i) },
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                    modifier = Modifier.weight(1f).fillMaxHeight().heightIn(min = 52.dp),
                 ) {
-                    Box(Modifier.padding(12.dp), contentAlignment = Alignment.CenterStart) { Text(names[i], style = MaterialTheme.typography.bodyMedium) }
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.Center) {
+                        Text(names[i], style = MaterialTheme.typography.bodyMedium)
+                        notes.getOrNull(i)?.let { Note(it) }
+                    }
                 }
             }
             repeat(columns - row.size) { Box(Modifier.weight(1f)) }

@@ -5598,6 +5598,23 @@ export interface DoseWeighed {
 	scale?: string;
 }
 
+/** A profile in the library, for a built-in drink's shot. */
+export interface DrinkProfile {
+	id: string;
+	name: string;
+}
+
+/**
+ * The profiles a built-in drink's shot can use now, each only while the
+ * library has it.
+ */
+export interface DrinkProfiles {
+	/** The one the active bag links: it goes first. */
+	bean?: DrinkProfile;
+	/** The one selected on Brew. */
+	brew?: DrinkProfile;
+}
+
 /** [`duplicate_roaster`]'s input over JSON. */
 export interface DuplicateRoasterInput {
 	source: Roaster;
@@ -10482,6 +10499,8 @@ export interface RecipeTemplateInfo {
 	icon?: string;
 	/** Its step kinds' wire names, in order. */
 	kinds: string[];
+	/** The drink in one plain line. */
+	description: string;
 	/** Checked with a barista. */
 	checked: boolean;
 }

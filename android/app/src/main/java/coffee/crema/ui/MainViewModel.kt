@@ -1315,6 +1315,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Edit recipe [id] in the recipe editor; a built-in opens as its editable copy. */
     fun editRecipeDoc(owner: String, id: String) {
+        if (guided.isBuiltinDrink(id)) return duplicateStoredRecipeDoc(owner, id)
         val target = if (guided.isBuiltinRecipe(id)) duplicateBrewRecipe(id)?.id ?: return else id
         if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
     }
@@ -1327,6 +1328,7 @@ class MainViewModel @JvmOverloads constructor(
     /** A built-in's editable copy (credited), opened in its place. */
     fun duplicateRecipeDoc(id: String) {
         val owner = guided.docEdits.state.value?.owner ?: coffee.crema.ui.recipes.RecipeDocOwner.PROFILES
+        if (guided.isBuiltinDrink(id)) return duplicateStoredRecipeDoc(owner, id)
         val copy = duplicateBrewRecipe(id) ?: return
         guided.docEdits.open(owner, copy.id)
     }
@@ -3535,7 +3537,7 @@ class MainViewModel @JvmOverloads constructor(
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
         // Recents follow the pick.
-        recipe?.let(guided::setDefaultBrewRecipe)
+        if (recipe != null) guided.setDefaultBrewRecipe(recipe) else guided.touchRecipe(id)
         persistPrefs()
     }
 

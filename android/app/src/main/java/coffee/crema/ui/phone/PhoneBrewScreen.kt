@@ -712,7 +712,7 @@ private fun SwapDropdown(
                         val profiles = visibleProfiles.filter { it.name.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true) }
                         val matchedRecipes: List<Any> = recipes.filter {
                             it.name.contains(q, ignoreCase = true) || coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
-                        } + docRecipes.filter { it.name.contains(q, ignoreCase = true) || it.pickerMeta.contains(q, ignoreCase = true) }
+                        } + docRecipes.filter { it.matches(q) }
                         val beanHits = coffee.crema.beans.searchBeans(ui.beans, ui.roasters, q)
                         val beans = liveBeans.filter { beanHits.matches(it.id) }.sortedByDescending { beanHits.score(it.id) }
                         val grinders = grinderRows.filter { it.grinder.name.contains(q, ignoreCase = true) }

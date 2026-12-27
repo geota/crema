@@ -658,12 +658,13 @@ fn a_save_leaves_a_big_brews_beans_as_they_were() {
     }
 }
 
-/// A built-in recipe can't be edited: Save does what it does without one.
+/// A built-in drink isn't written: Save asks for a name and stores this cup's
+/// values in the person's own copy, with the profile the drink ran (#1488).
 #[test]
-fn a_built_in_recipe_takes_no_save() {
+fn a_built_in_drinks_save_is_a_copy() {
     let mut core = synced(&profile("profile:daily"));
     let mut stored = doc(json!([shot(STEP, "profile:a", 45.0)]));
-    stored.id = "builtin:stumptown-chemex".into();
+    stored.id = "builtin:drink-espresso".into();
     core.recipe_attributed_arm_with_profiles(
         stored.clone(),
         RunArm::default(),
@@ -678,7 +679,12 @@ fn a_built_in_recipe_takes_no_save() {
     let _ = ack(&mut core, &out, 2_100);
     set(&mut core, CupField::Yield, 40.0);
     assert_eq!(stop_g(&core), 40.0);
-    assert_eq!(core.recipe_quick_save(&stored), None);
+    let plan = plan(&core, &stored);
+    assert!(plan.copy && plan.changed);
+    let copy = RecipeDoc::from_value(plan.doc).unwrap();
+    assert_eq!(yield_of(&copy, STEP), Some(YieldTarget::Grams(40.0)));
+    assert!(matches!(&copy.steps[0].kind, StepKind::Shot(s)
+        if matches!(&s.profile, de1_domain::ProfileChoice::Profile { id, .. } if id == "profile:a")));
 }
 
 /// A remote's Save button names the recipe while there is something to save.

@@ -110,8 +110,7 @@ fn shot_fields(changes: &CupChanges, profile: &CremaProfile) -> Vec<StepField> {
 /// What Save writes to `stored`, the recipe picked on Brew, as it is in the
 /// library now. `run` is its run, if one is armed; `brew` the dose typed for
 /// its hand brew. `None` when this cup has nothing for it: Save then does what
-/// it does with no recipe armed. A built-in takes only the typed dose, and as
-/// a copy.
+/// it does with no recipe armed. A built-in's is a copy.
 #[must_use]
 pub fn recipe_quick_save(
     stored: &RecipeDoc,
@@ -121,9 +120,6 @@ pub fn recipe_quick_save(
 ) -> Option<QuickSaveRecipe> {
     let copy = is_builtin_recipe(&stored.id);
     let brew = brew.filter(|b| b.from == CupDoseFrom::Typed && !b.saved && stored.brew.is_some());
-    if copy && brew.is_none() {
-        return None;
-    }
     let run = run.filter(|r| r.doc().id == stored.id);
     let step = |doc: &RecipeDoc, id: &str| {
         let found = doc.steps.iter().find(|s| s.id == id);

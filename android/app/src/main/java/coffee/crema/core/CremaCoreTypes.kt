@@ -5710,6 +5710,23 @@ data class DoseWeighed (
 	val scale: String? = null
 )
 
+/// A profile in the library, for a built-in drink's shot.
+@Serializable
+data class DrinkProfile (
+	val id: String,
+	val name: String
+)
+
+/// The profiles a built-in drink's shot can use now, each only while the
+/// library has it.
+@Serializable
+data class DrinkProfiles (
+	/// The one the active bag links: it goes first.
+	val bean: DrinkProfile? = null,
+	/// The one selected on Brew.
+	val brew: DrinkProfile? = null
+)
+
 /// [`duplicate_roaster`]'s input over JSON.
 @Serializable
 data class DuplicateRoasterInput (
@@ -10873,6 +10890,8 @@ data class RecipeTemplateInfo (
 	val icon: String? = null,
 	/// Its step kinds' wire names, in order.
 	val kinds: List<String>,
+	/// The drink in one plain line.
+	val description: String,
 	/// Checked with a barista.
 	val checked: Boolean
 )

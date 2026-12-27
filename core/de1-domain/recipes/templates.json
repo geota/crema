@@ -1,11 +1,12 @@
 {
-	"note": "The drink templates (recipes-unified §5.3). Starting points: each is checked with a barista before it ships (checked: false until then). A template isn't a recipe: recipe_from_template mints the id and step ids and pins the Shot's profile. Steps are in RecipeStep's stored shape, without id, and a Shot without profile.",
+	"note": "The drinks (recipes-unified §5.3), both as New recipe's templates and as the library's built-in drinks (recipe_templates.rs). Starting points: each is checked with a barista (checked: false until then), and one with no credit is our own estimate. The core gives the id and step ids, and the Shot its profile. Steps are in RecipeStep's stored shape, without id, and a Shot without profile.",
 	"templates": [
 		{
 			"slug": "espresso",
 			"checked": false,
 			"name": "Espresso",
 			"icon": "espresso",
+			"description": "Short and strong, straight from the machine",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null }
 			]
@@ -15,6 +16,7 @@
 			"checked": false,
 			"name": "Americano",
 			"icon": "americano",
+			"description": "A shot with hot water on top: long and mild",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "water", "amount": { "mode": "timesShot", "value": 3 }, "tempC": null, "vesselId": null }
@@ -25,6 +27,7 @@
 			"checked": false,
 			"name": "Long black",
 			"icon": "longblack",
+			"description": "A shot over hot water, so the crema stays on top",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "water", "amount": { "mode": "grams", "value": 100 }, "tempC": null, "vesselId": null },
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null }
@@ -35,10 +38,11 @@
 			"checked": false,
 			"name": "White Americano",
 			"icon": "whiteam",
+			"description": "A long coffee with a little steamed milk",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "water", "amount": { "mode": "grams", "value": 70 }, "tempC": null, "vesselId": null },
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 80, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 80, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "silky", "vesselId": null }
 			]
 		},
 		{
@@ -46,9 +50,10 @@
 			"checked": false,
 			"name": "Cortado",
 			"icon": "cortado",
+			"description": "A shot softened with a little silky milk",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 60, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 60, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "silky", "vesselId": null }
 			]
 		},
 		{
@@ -56,9 +61,10 @@
 			"checked": false,
 			"name": "Flat white",
 			"icon": "flatwhite",
+			"description": "Small, strong, silky milk",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 130, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 130, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "silky", "vesselId": null }
 			]
 		},
 		{
@@ -66,9 +72,10 @@
 			"checked": false,
 			"name": "Cappuccino",
 			"icon": "cappuccino",
+			"description": "A shot and milk under a thick layer of foam",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 150, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 150, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "foamy", "vesselId": null }
 			]
 		},
 		{
@@ -76,9 +83,10 @@
 			"checked": false,
 			"name": "Latte",
 			"icon": "latte",
+			"description": "Big and mild, with smooth milk",
 			"steps": [
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 200, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null }
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 200, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "smooth", "vesselId": null }
 			]
 		},
 		{
@@ -86,6 +94,7 @@
 			"checked": false,
 			"name": "Iced latte",
 			"icon": "iced",
+			"description": "A shot and cold milk over ice",
 			"steps": [
 				{ "group": "hand", "label": "Add ice", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 100, "on": "cupScale" }, "contents": "ice", "durationS": null, "advance": "auto", "vesselId": null },
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
@@ -97,6 +106,7 @@
 			"checked": false,
 			"name": "Tea",
 			"icon": "tea",
+			"description": "Leaves steeped for 3 minutes, then taken out",
 			"steps": [
 				{ "group": "hand", "label": "Add tea", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 3, "on": "doseScale" }, "contents": "tea", "durationS": null, "advance": "auto", "vesselId": null },
 				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "water", "amount": { "mode": "grams", "value": 250 }, "tempC": 85, "vesselId": null },
@@ -109,8 +119,9 @@
 			"checked": false,
 			"name": "Hot chocolate",
 			"icon": "hotchoc",
+			"description": "Steamed milk with cocoa, no coffee",
 			"steps": [
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 200, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": null, "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 200, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "smooth", "vesselId": null },
 				{ "group": "hand", "label": "Stir in 20 g cocoa", "prep": null, "requires": [], "kind": "instruction", "body": null, "target": { "mode": "add", "g": 20, "on": "cupScale" }, "contents": "cocoa", "durationS": null, "advance": "manual", "vesselId": null }
 			]
 		},
@@ -119,8 +130,73 @@
 			"checked": false,
 			"name": "Babyccino",
 			"icon": "babyccino",
+			"description": "A small cup of warm, foamy milk, no coffee",
 			"steps": [
-				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 80, "steamS": null, "steamTempC": null, "milk": null, "finishC": 50, "texture": null, "vesselId": null }
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 80, "steamS": null, "steamTempC": null, "milk": null, "finishC": 50, "texture": "foamy", "vesselId": null }
+			]
+		},
+		{
+			"slug": "affogato",
+			"checked": false,
+			"name": "Affogato",
+			"icon": "affogato",
+			"description": "A hot shot poured over ice cream",
+			"steps": [
+				{ "group": "hand", "label": "Add ice cream", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 60, "on": "cupScale" }, "contents": "ice cream", "durationS": null, "advance": "auto", "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null }
+			]
+		},
+		{
+			"slug": "mocha",
+			"checked": false,
+			"name": "Mocha",
+			"icon": "mocha",
+			"description": "Smooth milk and a shot with chocolate",
+			"credit": "Adapted from Olive magazine",
+			"sourceUrl": "https://www.olivemagazine.com/recipes/cocktails-and-drinks/mocha",
+			"steps": [
+				{ "group": "hand", "label": "Add chocolate", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 20, "on": "cupScale" }, "contents": "chocolate", "durationS": null, "advance": "auto", "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "hand", "label": "Stir until the chocolate melts", "prep": null, "requires": [], "kind": "stir", "body": null, "target": null, "contents": null, "durationS": null, "advance": "manual", "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 150, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "smooth", "vesselId": null }
+			]
+		},
+		{
+			"slug": "macchiato",
+			"checked": false,
+			"name": "Macchiato",
+			"icon": "macchiato",
+			"description": "A shot with a spoonful of milk foam",
+			"steps": [
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "steam", "milkG": 60, "steamS": null, "steamTempC": null, "milk": null, "finishC": null, "texture": "foamy", "vesselId": null },
+				{ "group": "hand", "label": "Spoon on the foam", "prep": null, "requires": [], "kind": "instruction", "body": null, "target": null, "contents": null, "durationS": null, "advance": "manual", "vesselId": null }
+			]
+		},
+		{
+			"slug": "iced-americano",
+			"checked": false,
+			"name": "Iced Americano",
+			"icon": "icedamericano",
+			"description": "A shot over ice and cold water",
+			"steps": [
+				{ "group": "hand", "label": "Add ice", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 120, "on": "cupScale" }, "contents": "ice", "durationS": null, "advance": "auto", "vesselId": null },
+				{ "group": "hand", "label": "Pour cold water", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 120, "on": "cupScale" }, "contents": "water", "durationS": null, "advance": "auto", "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null }
+			]
+		},
+		{
+			"slug": "espresso-tonic",
+			"checked": false,
+			"name": "Espresso tonic",
+			"icon": "tonic",
+			"description": "A shot over ice and tonic water",
+			"credit": "Complete Home Barista",
+			"sourceUrl": "https://completehomebarista.com/recipes/espresso-tonic/",
+			"steps": [
+				{ "group": "hand", "label": "Add ice", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 100, "on": "cupScale" }, "contents": "ice", "durationS": null, "advance": "auto", "vesselId": null },
+				{ "group": "hand", "label": "Pour tonic", "prep": null, "requires": [], "kind": "add", "body": null, "target": { "mode": "add", "g": 120, "on": "cupScale" }, "contents": "tonic", "durationS": null, "advance": "auto", "vesselId": null },
+				{ "group": "machine", "label": null, "prep": null, "requires": [], "kind": "shot", "doseG": null, "yieldTarget": null, "tempOffsetC": null, "preinfS": null }
 			]
 		}
 	]

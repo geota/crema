@@ -64,6 +64,7 @@ pub const RECIPE_CALL_FNS: &[&str] = &[
     "recipe_armed_view",
     "validate_recipe",
     "builtin_recipes",
+    "builtin_drinks",
     "recipe_templates",
     "steam_step_options",
     "recipe_from_template",
@@ -113,6 +114,7 @@ pub fn recipe_call(fn_name: &str, input_json: &str) -> Result<String, String> {
         // No input: the core's own files.
         "recipe_icon_choices" => no_input(input_json, recipe_icon_choices_json),
         "builtin_recipes" => no_input(input_json, crate::builtin_recipes_json),
+        "builtin_drinks" => crate::builtin_drinks_json(input_json),
         "recipe_templates" => no_input(input_json, recipe_templates_json),
         "steam_step_options" => no_input(input_json, steam_step_options_json),
         "recipe_from_template" => recipe_from_template_json(input_json),
