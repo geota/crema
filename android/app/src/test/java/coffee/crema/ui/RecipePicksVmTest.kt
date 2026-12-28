@@ -552,6 +552,7 @@ class RecipePicksVmTest {
         VmHarness.onMain("the save") { vm.quickSave("Example copy", toProfile = false) }
         VmHarness.settleCup(vm)
         VmHarness.idle()
+        VmHarness.idleUntil("the copy stored") { state(vm).brewLibrary.ownDocRecipes.any { it.name == "Example copy" } }
         val copy = state(vm).brewLibrary.ownDocRecipes.single { it.name == "Example copy" }
         assertTrue("41" in assertNotNull(vm.recipeDocJson(copy.id)))
         assertEquals(Triple(drink, runId, RunPhase.Running), Triple(state(vm).activeRecipeId, run(vm)?.runId, run(vm)?.phase))
