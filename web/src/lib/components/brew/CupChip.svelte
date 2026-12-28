@@ -14,6 +14,7 @@
 		view,
 		saveLabel = 'Save',
 		saveEnabled = true,
+		place,
 		onReset,
 		onResetBrew,
 		onResetMilk,
@@ -27,6 +28,8 @@
 		saveLabel?: string;
 		/** Save has something to write. */
 		saveEnabled?: boolean;
+		/** It has a place of fixed height, at the start or the end of a row: cut short to fit, its list opening from that side. */
+		place?: 'start' | 'end';
 		/** ↺ on one value. */
 		onReset: (item: CupItem) => void;
 		/** ↺ on the hand brew's typed dose (#1215). */
@@ -46,7 +49,7 @@
 </script>
 
 {#if view?.chip}
-	<div class="cup-chip-wrap">
+	<div class={['cup-chip-wrap', { 'is-slotted': place, 'is-end': place === 'end' }]}>
 		<button
 			type="button"
 			class="cup-chip"
@@ -139,12 +142,22 @@
 	.cup-chip {
 		border: 1px solid rgba(var(--copper-rgb), 0.45);
 		background: rgba(var(--copper-rgb), 0.1);
-		color: var(--copper-400);
+		color: var(--fg-accent);
 		border-radius: 999px;
 		padding: 4px 12px;
 		font-size: 13px;
 		font-style: italic;
 		cursor: pointer;
+	}
+	.is-slotted {
+		display: flex;
+		min-width: 0;
+	}
+	.is-slotted .cup-chip {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.cup-list {
 		position: absolute;
@@ -161,6 +174,10 @@
 		flex-direction: column;
 		gap: 6px;
 	}
+	.is-end .cup-list {
+		right: 0;
+		left: auto;
+	}
 	.cup-row {
 		display: flex;
 		align-items: center;
@@ -173,7 +190,7 @@
 	}
 	.cup-value {
 		font-style: italic;
-		color: var(--copper-400);
+		color: var(--fg-accent);
 	}
 	.cup-note {
 		font-size: 11px;

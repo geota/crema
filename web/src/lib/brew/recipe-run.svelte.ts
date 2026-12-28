@@ -183,6 +183,7 @@ export function docPickerRow(d: DocRecipe): { id: string; name: string; line: st
 export interface FinishedRun {
 	card: DoneCard;
 	recipeName: string | null;
+	recipeId?: string;
 	/** The run's steps as it last showed them; none when this page never saw it move. */
 	steps?: StepView[];
 }
@@ -199,7 +200,7 @@ export function finishedAfter(shown: FinishedRun | null, view: RecipeRunView | n
 	if (!card) return shown;
 	if (card.runId === closed) return null;
 	if (shown?.card.runId === card.runId) return { ...shown, card };
-	return { card, recipeName: view?.recipeName ?? null, ...(last?.runId === card.runId ? { steps: last.steps } : {}) };
+	return { card, recipeName: view?.recipeName ?? null, recipeId: view?.recipeId, ...(last?.runId === card.runId ? { steps: last.steps } : {}) };
 }
 
 /** The same button: same action, recipe, run and step, or a Stop of the same flow. */
@@ -338,6 +339,16 @@ export class RecipeRun {
 			untrack(() => (this.#finished = finishedAfter(this.#finished, v, this.#closed, this.#last)));
 			if (v && runLive(v)) this.#last = { runId: v.runId, steps: v.steps };
 		});
+		// Another pick is another cup: the last one's card goes with its recipe (#1494).
+		let picked = untrack(() => this.#recipeId);
+		$effect(() => {
+			const id = this.#recipeId;
+			if (id === picked) return;
+			picked = id;
+			untrack(() => {
+				if (this.#finished && this.#finished.recipeId !== id) this.closeFinished();
+			});
+		});
 		// The step card flashes on the app's step cues, but not on one from
 		// before this page opened.
 		let cue = untrack(() => this.#in.app()?.stepCue ?? null);
@@ -410,6 +421,11 @@ export class RecipeRun {
 	closeFinished(): void {
 		this.#closed = this.#finished?.card.runId ?? this.#closed;
 		this.#finished = null;
+	}
+
+	/** A copy `id` of recipe `from` was saved and picked: the card of the cup it came from stays. */
+	savedAs(from: string, id: string): void {
+		if (this.#finished?.recipeId === from) this.#finished = { ...this.#finished, recipeId: id };
 	}
 
 	/** Brew's selected recipe. */

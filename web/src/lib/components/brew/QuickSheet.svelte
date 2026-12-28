@@ -210,7 +210,7 @@
 	class="qsheet is-v2 is-onerow"
 	class:is-open={open}
 	role="dialog"
-	aria-modal="true"
+	aria-modal={open}
 	aria-labelledby={titleId}
 	tabindex="-1"
 	inert={!open}

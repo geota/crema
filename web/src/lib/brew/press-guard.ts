@@ -10,10 +10,12 @@
  * of a double tap on Next is a real tap on the next step's Start: only its
  * time gives it away. A small button that ends the drink ignores a double tap
  * the same way, as it can take the place of the one just tapped (Pause, then
- * End). Stop never waits.
+ * End). A sheet that closes over the page counts as both ({@link
+ * PressGuard.uncovered}). Stop never waits.
  *
  * One guard for the page, not one per button: swapping the button, or the
- * recipe's for Coffee, can't reset it.
+ * recipe's for Coffee, can't reset it. A card with its own, for its own
+ * buttons' places, still asks the page's whether a sheet just closed.
  */
 
 /** How long after it appears a start takes no press, ms: as the mode chips' own hold (`MODE_START_HOLD_MS`). */
@@ -59,10 +61,15 @@ export class PressGuard {
 	/** When the small buttons last changed places, or a press last did something. */
 	#shiftedAt = -Infinity;
 	#row: string | null = null;
+	/** When a sheet over the page last closed. */
+	#uncoveredAt = -Infinity;
 	readonly #now: () => number;
+	readonly #page: PressGuard | null;
 
-	constructor(now: () => number = () => performance.now()) {
+	/** `page`: the page's guard, for a button with a guard of its own. What is too early there is here. */
+	constructor(now: () => number = () => performance.now(), page: PressGuard | null = null) {
 		this.#now = now;
+		this.#page = page;
 	}
 
 	/** The big button shows `control` now. Call it on every change, before the page draws it. */
@@ -79,6 +86,22 @@ export class PressGuard {
 	places(row: string): void {
 		if (this.#row !== null && row !== this.#row) this.#shiftedAt = this.#now();
 		this.#row = row;
+	}
+
+	/**
+	 * A sheet over the page closed: the buttons under it are back, and the tap
+	 * that closed it, or its double tap's second, isn't theirs. A start takes a
+	 * new press as if it had just appeared.
+	 */
+	uncovered(): void {
+		const now = this.#now();
+		this.#uncoveredAt = this.#appearedAt = this.#handActedAt = this.#shiftedAt = now;
+		this.#startsFrom = now + START_HOLD_MS;
+	}
+
+	/** Whether a press from `at` is too early for a start beside the big button (Hot water, Steam, Flush): it closed a sheet, or was that tap's second. */
+	early(at: number): boolean {
+		return at < this.#uncoveredAt + START_HOLD_MS;
 	}
 
 	/** A pointer goes down on a button that shows `control`. */
@@ -160,6 +183,7 @@ export class PressGuard {
 	take(e: ClickLike, shown: Control): boolean {
 		const press = this.#own(e) ?? (e.detail === 0 ? { control: shown, at: this.#now() } : null);
 		if (!press || press.control.id !== shown.id) return false;
+		if (shown.starts && this.#page?.early(press.at)) return false;
 		// A finger down since before the start appeared holds it back until it lifts.
 		if (shown.starts && (press.at < this.#startsFrom || this.#fingers().some((p) => p.at <= this.#appearedAt))) return false;
 		if (shown.ends && press.at - this.#shiftedAt < DOUBLE_TAP_MS) return false;

@@ -3924,6 +3924,24 @@ export class CremaApp {
 		return out.refused ?? null;
 	}
 
+	/**
+	 * Change the one shot of the recipe on Brew for this cup (#1494), named by
+	 * its recipe and step: one value (null goes back), or keep or scale its
+	 * yield. The core's refusal changed nothing and is returned as its message.
+	 */
+	async setRecipeShot(set: Parameters<CremaCore['setRecipeShot']>[0]): Promise<string | null> {
+		const out = await this.core.setRecipeShot(set, performance.now(), Date.now());
+		this.applyCoreOutput(out);
+		await this.refreshCup();
+		await this.refreshStopTargets();
+		return out.refused ?? null;
+	}
+
+	/** An editor of the recipe's dose, yield or milk opened: hot water about to start by itself waits for a Start (#1494). */
+	async recipeEditorOpened(): Promise<void> {
+		this.applyCoreOutput(await this.core.recipeEditorOpened(performance.now()));
+	}
+
 	/** The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the number. */
 	async setCupYieldMode(mode: YieldMode): Promise<void> {
 		this.#cupTaken(await this.core.setCupYieldMode(mode, this.brewDefaults(), performance.now(), Date.now()));

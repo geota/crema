@@ -3,7 +3,7 @@
  * beside the shot, under the lead card and on the Done card. A step to come
  * shows what it asks for; a finished one what was recorded, never its target.
  */
-import { RunLead, StepKindName, StepStatus, TargetMode, WaterFollowKind, WaterMode, type RecipeRunView, type StepResult, type StepView } from '#lib/core/crema-core.js';
+import { RunLead, StepKindName, StepStatus, TargetMode, WaterFollowKind, WaterMode, type RecipeRunView, type RecipeShotView, type StepResult, type StepView } from '#lib/core/crema-core.js';
 import type { FinishedRun } from '#lib/brew/recipe-run.svelte.js';
 import { mss, readingText, stepTitle, targetText } from '#lib/brew/lead-card.js';
 import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
@@ -23,6 +23,10 @@ export interface StepRow {
 	done: boolean;
 	/** "Next" on a step that waits for its start, "Skipped", "Follows"; null for the usual. */
 	status: string | null;
+	/** Its amount is this cup's own, not the recipe's: drawn as changed. */
+	changed?: boolean;
+	/** The whole row opens the editor of its amount; `label` names it for a screen reader. */
+	edit?: { label: string; open: () => void };
 }
 
 const OUTCOME: Partial<Record<StepStatus, string>> = {
@@ -33,21 +37,21 @@ const OUTCOME: Partial<Record<StepStatus, string>> = {
 };
 
 /** The steps to list: a run's, or a recipe's own with none current. */
-export type StepList = Pick<RecipeRunView, 'steps' | 'current' | 'waterFollow'> & Partial<Pick<RecipeRunView, 'lead' | 'flowRunning' | 'starting'>>;
+export type StepList = Pick<RecipeRunView, 'steps' | 'current' | 'waterFollow'> & Partial<Pick<RecipeRunView, 'lead' | 'flowRunning' | 'starting' | 'shot'>>;
 
 const isDone = (s: StepView): boolean => s.status === StepStatus.Done || s.status === StepStatus.Redone;
 const joined = (...parts: (string | null | undefined | false)[]): string => parts.filter(Boolean).join(' · ');
 
-/** What a step asks for: its amount, and the line under its name. */
-function asked(s: StepView): Pick<StepRow, 'amount' | 'note'> {
+/** What a step asks for: its amount, and the line under its name. `shot`: the recipe's one shot in this cup. */
+function asked(s: StepView, shot?: RecipeShotView): Pick<StepRow, 'amount' | 'note' | 'changed'> {
 	const { weightUnit: weight, tempUnit: temp } = getSettingsStore().current;
 	const d = s.detail;
-	if (d?.type === 'shot') return { amount: s.primary?.split('→').at(-1)?.trim() ?? '', note: s.secondary ?? '' };
+	if (d?.type === 'shot') return { amount: s.primary?.split('→').at(-1)?.trim() ?? '', note: s.secondary ?? '', changed: shot?.stepId === s.id && shot.yieldChanged };
 	if (d?.type === 'water') {
 		const { mode, value, tempC } = d.content;
 		const times = mode === WaterMode.TimesShot ? `${Number(value.toFixed(1))} × the shot` : null;
 		const amount = s.waterG != null ? targetText(Math.round(s.waterG), weight) : times ? '' : (s.primary ?? '');
-		return { amount, note: joined(times, tempC != null && tempText(tempC, temp)) };
+		return { amount, note: joined(times, tempC != null && tempText(tempC, temp)), changed: times !== null && shot?.yieldChanged === true };
 	}
 	if (d?.type === 'steam') {
 		const { milkG, steamS, milk, finishC, vesselId, texture } = d.content;
@@ -59,7 +63,8 @@ function asked(s: StepView): Pick<StepRow, 'amount' | 'note'> {
 		return {
 			amount: forMilk ? milkText(cup?.milkG ?? cup?.setMilkG ?? milkG, weight) : seconds != null ? secondsText(seconds) : '',
 			// A plain milk goes without saying.
-			note: joined(finishC != null && `to about ${tempText(finishC, temp)}`, milk != null && milkName(milk), jugName(vesselId), texture)
+			note: joined(finishC != null && `to about ${tempText(finishC, temp)}`, milk != null && milkName(milk), jugName(vesselId), texture),
+			changed: cup?.setMilkG != null || cup?.setS != null
 		};
 	}
 	const timeS = d?.type === 'hand' ? d.content.durationS : undefined;
@@ -90,7 +95,7 @@ export function stepRows(view: StepList | null | undefined): StepRow[] {
 		const waits = s.id === view?.current && !view.flowRunning && view.starting == null && (view.lead === RunLead.Water || view.lead === RunLead.Shot) && s.status === StepStatus.Current;
 		const status = OUTCOME[s.status] ?? (s.id === follows ? 'Follows' : waits ? 'Next' : null);
 		const over = done || s.status === StepStatus.Skipped || s.status === StepStatus.NotRun;
-		return { kind: s.kind, label: stepTitle(s, true), done, status, ...(over ? recorded(s, done ? s.result : undefined) : asked(s)) };
+		return { kind: s.kind, label: stepTitle(s, true), done, status, ...(over ? recorded(s, done ? s.result : undefined) : asked(s, view?.shot)) };
 	});
 }
 

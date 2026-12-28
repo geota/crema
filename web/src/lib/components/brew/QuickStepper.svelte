@@ -18,6 +18,7 @@
 	let {
 		label,
 		name,
+		editLabel,
 		value,
 		unit = '',
 		min = 0,
@@ -45,6 +46,8 @@
 		 * form row label): names the ± buttons and the value control.
 		 */
 		name?: string;
+		/** The value control's whole accessible name, where the core has one ("Change shot dose, 18 grams"). */
+		editLabel?: string;
 		/**
 		 * Current value (canonical units when `dimension` is set); `null` =
 		 * not set (Brew's grind): the value box shows {@link blankText}, and
@@ -186,7 +189,7 @@
 				<button
 					type="button"
 					class="qcs-num qcs-num-btn"
-					aria-label={value === null && shown === ''
+					aria-label={editLabel ? editLabel : value === null && shown === ''
 						? `${a11yName}: not set, edit`
 						: `${a11yName}: ${shown}${stepper.unit && value !== null ? ` ${stepper.unit}` : ''}, edit`}
 					onclick={stepper.beginEdit}
