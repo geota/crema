@@ -147,9 +147,12 @@
 		text-transform: uppercase;
 		color: var(--fg-3);
 	}
+	/* In large text the glyph goes above the value. */
 	.pmstat-v {
 		display: inline-flex;
+		flex-wrap: wrap;
 		align-items: center;
+		justify-content: center;
 		gap: 5px;
 		min-width: 0;
 		font-family: var(--font-mono);

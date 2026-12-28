@@ -609,15 +609,15 @@ summary:focus-visible,
   box-shadow: 0 8px 24px rgba(var(--copper-rgb), 0.30);
 }
 .crema-bigbtn.running { background: var(--danger); box-shadow: 0 8px 24px rgba(var(--danger-rgb), 0.30); }
-.crema-bigbtn:hover:not(:disabled) { transform: translateY(-1px); }
-.crema-bigbtn:active:not(:disabled) { transform: scale(0.985); }
+.crema-bigbtn:hover:not(:disabled, [aria-disabled='true']) { transform: translateY(-1px); }
+.crema-bigbtn:active:not(:disabled, [aria-disabled='true']) { transform: scale(0.985); }
 /* Disabled state — the DE1 isn't ready (no machine connected, mid-
    transition, …). Keep the copper hue so the button still reads as
    "the shot control" and just dim the whole thing — mirrors how the
    service-mode chips signal `.is-disabled` with a 50 % opacity drop
    rather than swapping to neutral grey. The copper glow goes too so
    the button reads as resting, not active. */
-.crema-bigbtn:disabled {
+.crema-bigbtn:is(:disabled, [aria-disabled='true']) {
   opacity: 0.5;
   box-shadow: none;
   cursor: not-allowed;
@@ -832,7 +832,7 @@ summary:focus-visible,
   }
   .pbrew-foot .crema-bigbtn > :is(i, svg) { font-size: 22px; }
   .pbrew-foot .crema-bigbtn.running { background: #d26456; color: #2a0b07; }
-  .pbrew-foot .crema-bigbtn:disabled { opacity: 0.4; }
+  .pbrew-foot .crema-bigbtn:is(:disabled, [aria-disabled='true']) { opacity: 0.4; }
 
   /* The top bar carries the screen's title: pages drop their eyebrow, and the
      `<h1>` stays for assistive tech and heading navigation only. */

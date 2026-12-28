@@ -5,7 +5,7 @@
 	 * loaded profile's plan curve, and the four shot parameters.
 	 */
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
-	import type { BrewReadiness } from '#lib/brew/phone-brew.js';
+	import { readinessLabel, type BrewReadiness } from '#lib/brew/phone-brew.js';
 	import { isHeating, ttrBar, ttrWarmed } from '#lib/brew/time-to-ready.js';
 	import { ttrTicker } from '#lib/brew/ttr-ticker.svelte.js';
 	import type { TimeToReadyView } from '#lib/core/crema-core.js';
@@ -31,7 +31,8 @@
 		estTime,
 		ttr = null,
 		ttrFromWallMs = null,
-		tempUnit = 'C'
+		tempUnit = 'C',
+		amount = null
 	}: {
 		readiness: BrewReadiness;
 		/**
@@ -61,14 +62,16 @@
 		preinfSeconds: number;
 		pressure: Measure | null;
 		estTime: number | null;
+		/** A recipe with no shot: the water or milk it starts with, in place of the shot. "250 g", "water at 95 °C". */
+		amount?: { value: string; unit: string; of: string } | null;
 	} = $props();
 
-	const BADGE: Record<BrewReadiness, { text: string; tone: string }> = {
-		'not-connected': { text: 'Not connected', tone: 'var(--fg-3)' },
-		syncing: { text: 'Syncing with the DE1…', tone: 'var(--fg-3)' },
-		asleep: { text: 'Asleep', tone: 'var(--fg-3)' },
-		heating: { text: 'Heating…', tone: 'var(--warning)' },
-		ready: { text: 'Ready to brew', tone: 'var(--success)' }
+	const TONE: Record<BrewReadiness, string> = {
+		'not-connected': 'var(--fg-3)',
+		syncing: 'var(--fg-3)',
+		asleep: 'var(--fg-3)',
+		heating: 'var(--warning)',
+		ready: 'var(--success)'
 	};
 	const ticker = ttrTicker(
 		() => ttr,
@@ -77,13 +80,13 @@
 	const copy = $derived(ticker.current?.copy);
 	const heatingCopy = $derived(readiness === 'heating' && isHeating(ttr) ? copy : undefined);
 	const badge = $derived(
-		heatingCopy?.phone ? { text: heatingCopy.phone, tone: BADGE.heating.tone } : BADGE[readiness]
+		heatingCopy?.phone ? { text: heatingCopy.phone, tone: TONE.heating } : { text: readinessLabel(readiness), tone: TONE[readiness] }
 	);
 	const warmed = $derived(ttr && copy ? ttrWarmed(ttr, copy, tempUnit) : '');
 	const bar = $derived(readiness === 'heating' ? ttrBar(ttr) : null);
 </script>
 
-<section class="pcard pready" aria-label="Next shot">
+<section class="pcard pready" aria-label={amount ? 'Next drink' : 'Next shot'}>
 	<div class="pready-top">
 		<span class="pready-badge" style:color={badge.tone}><span></span>{#if heatingCopy?.hasEta}<b role="timer" aria-label={heatingCopy.foot}>{badge.text}</b>{:else}{badge.text}{/if}</span>
 		<span class="pready-group">{group}</span>
@@ -96,6 +99,12 @@
 	{#if warmed}
 		<p class="pready-warmed">{warmed}</p>
 	{/if}
+	{#if amount}
+		<div class="pready-target is-amount">
+			<span class="pready-num">{amount.value}<em>{amount.unit}</em></span>
+			<span class="pready-of">{amount.of}</span>
+		</div>
+	{:else}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
 		<ArrowRightIcon aria-hidden="true" />
@@ -126,6 +135,7 @@
 			unit={estTime != null ? 's' : ''}
 		/>
 	</div>
+	{/if}
 </section>
 
 <style>
@@ -188,6 +198,7 @@
 	}
 	.pready-target {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: flex-end;
 		gap: 12px;
 		color: var(--fg-3);
@@ -206,6 +217,14 @@
 		line-height: 1;
 		white-space: nowrap;
 		color: var(--fg-1);
+	}
+	.is-amount {
+		align-items: baseline;
+		gap: 8px;
+	}
+	.pready-of {
+		font-family: var(--font-sans);
+		font-size: 14px;
 	}
 	.pready-tag {
 		margin-right: 4px;
@@ -261,7 +280,7 @@
 	}
 	.pready-params {
 		display: grid;
-		grid-template-columns: repeat(4, minmax(0, 1fr));
+		grid-template-columns: repeat(4, minmax(min-content, 1fr));
 		gap: 6px;
 	}
 </style>

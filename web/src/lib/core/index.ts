@@ -447,6 +447,14 @@ export interface CremaCore {
 	 */
 	recipeReadyView?(requestJson: string): string;
 	/**
+	 * What the next Shot step of a recipe would start with now, for the ready
+	 * card: `{ doc, shotProfiles?, defaults }` JSON in, a `RecipeShotPreview`
+	 * JSON or `null` out. Synchronous: it only reads.
+	 */
+	recipeShotPreview?(requestJson: string): string;
+	/** The hot water running now, how much of it is in and of how much: a `WaterPourView` JSON or `null`. Synchronous: it only reads. */
+	waterPourView?(): string;
+	/**
 	 * Discard all session state — e.g. on disconnect. The output carries a
 	 * scale-timer stop when the DE1 went away mid-shot (Decenza 29878266);
 	 * route it like any other `CoreOutput`.
@@ -1627,6 +1635,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		recipeReadyView(requestJson) {
 			return bridge.recipe_ready_view_json(requestJson);
+		},
+		recipeShotPreview(requestJson) {
+			return bridge.recipe_shot_preview_json(requestJson);
+		},
+		waterPourView() {
+			return bridge.water_pour_view_json();
 		},
 		async reset() {
 			return parseOutput(bridge.reset());

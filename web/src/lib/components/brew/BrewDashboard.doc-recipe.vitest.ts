@@ -74,8 +74,10 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 	const head = target.querySelector('.bh-block-profile')!;
 	expect(squash(head)).toContain('Example Americano');
 	expect(squash(head)).not.toMatch(/\bSteps\b/);
-	// The runner's ready card, and Start.
-	expect(squash(target.querySelector('.rr-idle'))).toContain('Example Americano');
+	// The profile page's ready card with the recipe's steps, and Start.
+	const ready = target.querySelector('[data-testid="recipe-run-ready"]')!;
+	expect(squash(ready)).toBe('Not connected 00:00.0');
+	expect([...target.querySelectorAll('[data-testid="recipe-runner"] .ms-step')].map(squash)).toEqual([expect.stringMatching(/^Shot .*36 g$/)]);
 	const start = [...target.querySelectorAll('button')].find((b) => squash(b) === 'Start') as HTMLButtonElement;
 	expect(start.disabled).toBe(false);
 
@@ -102,10 +104,11 @@ it('a built-in drink names its profile before Start, follows Brew’s, and is ed
 	profiles.activeId = first.id;
 	getBrewSelectionStore().pickRecipe('builtin:drink-flat-white');
 	const target = await open();
-	expect(target.querySelector('.rr-ready-steps')?.textContent).toContain(first.name);
+	const shot = () => [...target.querySelectorAll('[data-testid="recipe-runner"] .ms-step')].find((row) => row.textContent?.includes('Shot'))?.textContent;
+	expect(shot()).toContain(first.name);
 	profiles.activeId = second.id;
 	flushSync();
-	expect(target.querySelector('.rr-ready-steps')?.textContent).toContain(second.name);
+	expect(shot()).toContain(second.name);
 
 	const own = () => getRecipeStore().docOnlyRows.filter((r) => r.name === 'Flat white (copy)');
 	expect(own()).toEqual([]);

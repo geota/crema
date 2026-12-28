@@ -221,6 +221,15 @@ export function runRow(runId: string): Query<ShotRow | null> {
 	};
 }
 
+/** The row of the shot that step `stepId` of run `runId` pulled, among the newest rows, or null: "Don't count that shot". */
+export function runStepRow(runId: string, stepId: string): Query<ShotRow | null> {
+	const pick = (rows: readonly ShotRow[]): ShotRow | null => rows.find((r) => r.run?.runId === runId && r.run.stepId === stepId && !r.runOnly) ?? null;
+	return { ...runRow(runId), key: `runStepRow:${runId}:${stepId}`, p3: (rows) => pick(rows.live.slice(0, RUN_ROW_WINDOW)), async index(read) {
+		const page = await read<PageOut>('page', { query: listQuery(), anchor: 'start', limit: RUN_ROW_WINDOW });
+		return pick(page.rows.map((r) => decodeRow(r.rowJson)));
+	} };
+}
+
 /** The newest live row, or null: the dashboard's just-finished shot. */
 export function newestRow(): Query<ShotRow | null> {
 	return {
