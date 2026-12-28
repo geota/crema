@@ -224,7 +224,7 @@ class HubRecipePickTest {
         val vm = hub()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
         val got = CopyOnWriteArrayList<RecipeRelayFields?>()
-        val cups = CopyOnWriteArrayList<Float?>()
+        val snapshots = CopyOnWriteArrayList<ConfigSnapshot>()
         try {
             val (client, server) = CodecFrameLink.pair(scope)
             val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
@@ -234,7 +234,7 @@ class HubRecipePickTest {
                     if (f is Frame.Config) {
                         val cfg = coreJson.decodeFromString(ConfigSnapshot.serializer(), f.json)
                         got += readHubRecipes(cfg)
-                        cups += cfg.hotWaterTarget?.basisG
+                        snapshots += cfg
                     }
                 }
             }
@@ -243,10 +243,15 @@ class HubRecipePickTest {
             assertEquals(CommandOutcome.Accepted, pick(vm, id))
             VmHarness.idleUntil("the armed run") { VmHarness.advance(50); got.last()?.recipeRun?.phase == RunPhase.Armed }
             act(vm, RunActionKind.Start)
+            // Another change's push, before the run's own: it has the run in it.
+            VmHarness.onMain("a push") { VmHarness.proxyController(vm).pushConfig() }
             VmHarness.idleUntil("the run and its lock") { VmHarness.advance(50); got.last()?.let { it.recipeRun?.phase == RunPhase.Running && it.pickLock != null } == true }
-            // The pick's own last change: the hot water follows the recipe's
-            // 36 g cup, which the core takes up a moment after the pick.
-            VmHarness.idleUntil("the recipe's cup") { VmHarness.advance(50); cups.lastOrNull() == 36f }
+            // The pick's own last changes: the recipe's 36 g cup, which the core
+            // takes up a moment after the pick, and the hot water that follows it.
+            VmHarness.idleUntil("the recipe's cup") {
+                VmHarness.advance(50)
+                snapshots.last().let { it.cup?.resolved?.yieldG?.value == 36f && it.hotWaterTarget?.basisG == 36f }
+            }
             val settled = got.size
             repeat(40) { VmHarness.advance(250) }
             assertEquals(settled, got.size, "a running step alone sends nothing")
