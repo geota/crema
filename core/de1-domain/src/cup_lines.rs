@@ -205,6 +205,9 @@ pub struct CupViewInput {
     /// The hand brew on Brew (#1215); `None` = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew: Option<CupBrewInput>,
+    /// The recipe's Steam steps set for this cup (#1494).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milk: Vec<CupMilkItem>,
     /// Now, Unix ms.
     #[typeshare(serialized_as = "U64")]
     pub now_ms: u64,
@@ -240,6 +243,20 @@ pub struct CupBrewItem {
     /// "Dose", or "Pour-over dose".
     pub label: String,
     /// "20 g".
+    pub value: String,
+}
+
+/// A recipe's Steam step set for this cup, in the chip's list; ↺ sets the step
+/// back (`recipe_set_steam_step` with none).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupMilkItem {
+    /// The Steam step.
+    pub step_id: String,
+    /// "Milk", or "Steam" for one by time.
+    pub label: String,
+    /// "150 g", "25 s".
     pub value: String,
 }
 
@@ -291,6 +308,9 @@ pub struct CupView {
     /// The hand brew's typed dose, listed first; ↺ ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew_item: Option<CupBrewItem>,
+    /// The recipe's Steam steps set for this cup, listed last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milk_items: Vec<CupMilkItem>,
     /// The unsaved grind, for the list ("Reset leaves it"); `None` = saved.
     pub grind_item: Option<String>,
     /// The ready card's lines.
@@ -378,10 +398,16 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             value: format!("{} s", num(p, 0)),
         });
     }
-    let chip = (brew_item.is_some() || !items.is_empty()).then(|| {
+    let milk_items = input.milk.clone();
+    let any = brew_item.is_some() || !items.is_empty() || !milk_items.is_empty();
+    let chip = any.then(|| {
         let brewed = brew_item.iter().map(|i| i.value.clone());
         let values: Vec<String> = brewed
             .chain(items.iter().map(|i| i.value.clone()))
+            .chain(milk_items.iter().map(|m| match m.label.as_str() {
+                "Milk" => format!("{} milk", m.value),
+                _ => format!("{} steam", m.value),
+            }))
             .collect();
         let at = [
             input.changed_at_ms.filter(|_| !items.is_empty()),
@@ -418,11 +444,17 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             brew_temp: e.changes.brew_temp.map(|_| cup.brew_temp.value),
             preinf: e.changes.preinf.map(|_| cup.preinf.value),
         };
-        if let Some(d) = back.dose {
-            values.push(format!("{} dose", weight(d, wu)));
-        }
-        if let Some(y) = back.yield_g {
-            values.push(weight(y, wu));
+        if e.recipe_shot.is_some() && (back.dose.is_some() || back.yield_g.is_some()) {
+            // A recipe's shot reads as its row does.
+            let (d, y) = (weight(cup.dose.value, wu), weight(cup.yield_g.value, wu));
+            values.push(format!("{d} \u{2192} {y}"));
+        } else {
+            if let Some(d) = back.dose {
+                values.push(format!("{} dose", weight(d, wu)));
+            }
+            if let Some(y) = back.yield_g {
+                values.push(weight(y, wu));
+            }
         }
         if let Some(t) = back.brew_temp {
             values.push(temp(t, tu));
@@ -464,6 +496,7 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         chip,
         items,
         brew_item,
+        milk_items,
         grind_item,
         lines,
     }

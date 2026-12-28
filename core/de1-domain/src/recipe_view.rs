@@ -25,6 +25,7 @@ use crate::recipe::{
     StepKind, StepKindInfo, StepKindName, Texture, WaterAmountKind, step_kind_info,
     step_kind_table,
 };
+use crate::recipe_shot_cup::RecipeShotView;
 use crate::recipe_rules::{
     EndRule, MachineSession, RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe,
     ResolvedStep, ResolvedTarget, StepEnd, resolve_steps,
@@ -400,7 +401,7 @@ fn values(step: &RecipeStep, r: &ResolvedStep, u: &ViewUnits) -> (Option<String>
                 }
             };
             let primary = match (
-                s.dose_g,
+                r.shot_dose_g.or(s.dose_g),
                 r.shot_out_g,
                 s.yield_target.as_ref().map(|y| y.target),
             ) {
@@ -1139,6 +1140,11 @@ pub struct RecipeRunView {
     /// older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting: Option<MachineSession>,
+    /// The one shot of the recipe for this cup, and what can be done to it
+    /// (#1494). `None` for a recipe with none or several, one whose profile
+    /// isn't known here, and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<RecipeShotView>,
     /// The hot water that follows the shot by itself (#864): that it will,
     /// its countdown, or why it waits for a tap. `None` otherwise, and from
     /// an older hub: the step then shows with Start.
@@ -1296,6 +1302,7 @@ pub fn recipe_armed_view(
         armed_by: None,
         flow_running: false,
         starting: None,
+        shot: None,
         water_follow: None,
         lead: None,
         waits_for_next: false,

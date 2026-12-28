@@ -249,6 +249,10 @@ pub struct ResolveCup {
     /// none here resolves from those.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub shot_targets: BTreeMap<String, f32>,
+    /// The dose each Shot step runs for this cup, by step id: kept from its
+    /// shot, as its target is. A step with none here has its own.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shot_doses: BTreeMap<String, f32>,
 }
 
 impl ResolveCup {
@@ -329,6 +333,10 @@ pub struct ResolvedStep {
     /// its dose (or this cup's); `None` = the profile's. Its measured yield
     /// instead feeds subsequent × shot Water steps.
     pub shot_out_g: Option<f32>,
+    /// A Shot step's dose for this cup, grams ([`ResolveCup::shot_doses`]);
+    /// `None` = the step's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot_dose_g: Option<f32>,
     pub duration_s: Option<u32>,
     /// How it ends, with this cup's target.
     pub end: StepEnd,
@@ -499,13 +507,15 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
         let mut target = None;
         let mut water_g = None;
         let mut shot_out_g = None;
+        let mut shot_dose_g = None;
         let mut duration_s = None;
         match &step.kind {
             StepKind::Shot(s) => {
                 // A hand brew's dose is the brew's alone: a shot beside it
                 // runs its own, or its profile's.
                 let cup_dose = finite_pos(cup.dose_g).filter(|_| doc.brew.is_none());
-                let dose = finite_pos(s.dose_g).or(cup_dose);
+                shot_dose_g = finite_pos(cup.shot_doses.get(&step.id).copied());
+                let dose = shot_dose_g.or(finite_pos(s.dose_g)).or(cup_dose);
                 shot_out_g = match (
                     cup.shot_targets.get(&step.id),
                     s.yield_target.as_ref().map(|y| y.target),
@@ -562,6 +572,7 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
             target,
             water_g,
             shot_out_g,
+            shot_dose_g,
             duration_s,
             end: end_with(step, rule),
         });
