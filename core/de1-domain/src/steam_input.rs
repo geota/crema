@@ -274,6 +274,79 @@ impl SteamInput {
     }
 }
 
+/// Why no steam time is set from the milk on the scale.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SteamNotSet {
+    /// The steam heater is off.
+    SteamOff,
+    /// Under [`MILK_MIN_G`](crate::MILK_MIN_G).
+    TooLittle,
+    /// More milk than the jug holds.
+    OverCapacity,
+    /// No calibration on this DE1.
+    NotCalibrated,
+    /// The steam flow set is outside the calibrated ones (or not known).
+    FlowNotCalibrated,
+}
+
+/// A recipe's Steam step's time, and why its milk sets none.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamStepTime {
+    /// What it steams for, whole seconds; `None` when that is the machine's
+    /// and Crema has no steam time yet.
+    pub seconds: Option<f32>,
+    pub source: SteamTimeSource,
+    /// Why the milk of a step by milk sets no time. `None` too while no DE1
+    /// has said which one it is.
+    pub not_set: Option<SteamNotSet>,
+    /// What the milk needs, whole seconds, when that is over the 120 s set.
+    pub needed_s: Option<f32>,
+    /// The finish the milk is timed for, °C: the step's, else its milk's.
+    pub finish_c: f32,
+    /// In a recipe's editor: the connected milk probe would stop this step at
+    /// `finish_c`, with the DE1's timer behind it at these whole seconds. A
+    /// pending step's is the probe view's `timerS`.
+    #[serde(default)]
+    pub backstop_s: Option<f32>,
+}
+
+/// The run's pending Steam step, for its card: the first one still to do,
+/// even before the shot. For a recipe that is only picked, on its ready view,
+/// the one its Start would give.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamStepView {
+    pub step_id: String,
+    /// The milk weighed for it, grams. It stays when the jug is lifted.
+    pub milk_g: Option<f32>,
+    /// The jug it was weighed in.
+    pub container_id: Option<String>,
+    /// The grams the person set for this cup, in the step's place. They stay
+    /// the target once milk is weighed.
+    #[serde(default)]
+    pub set_milk_g: Option<f32>,
+    /// The seconds the person set for this cup, while they are the time.
+    #[serde(default)]
+    pub set_s: Option<f32>,
+    pub time: SteamStepTime,
+    /// The DE1 holds that time.
+    pub on_de1: bool,
+}
+
+impl SteamStepView {
+    /// What the person set for this cup.
+    #[must_use]
+    pub fn set_to(&self) -> Option<SteamSetTo> {
+        let seconds = self.set_s.map(SteamSetTo::SteamS);
+        seconds.or(self.set_milk_g.map(SteamSetTo::MilkG))
+    }
+}
+
 /// What a step's steam ran to, taken as it began: nothing set, weighed or
 /// edited later changes it.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]

@@ -950,6 +950,199 @@ fn a_jug_from_before_the_recipe_is_older() {
     assert_eq!(wanted(&core).0, 25.0);
 }
 
+// ── Before Start (#1494) ────────────────────────────────────────────────
+
+/// `steps` picked, and not armed.
+fn picked(core: &mut CremaCore, steps: &Value) -> RecipeDoc {
+    let doc = recipe(steps);
+    let json = serde_json::to_string(&doc).unwrap();
+    let now = crate::duration_to_ms(core.clock);
+    let _ = core
+        .set_picked_recipe_json(Some(&json), Some("{}"), now)
+        .unwrap();
+    doc
+}
+
+fn set_ready(core: &mut CremaCore, to: SteamSetTo) {
+    let now = at(core);
+    let _ = core
+        .recipe_set_steam_step("", STEP, Some(to), now)
+        .expect("set");
+}
+
+fn ready_step(core: &CremaCore, doc: &RecipeDoc) -> Option<SteamStepView> {
+    let request = json!({ "doc": doc }).to_string();
+    let view: Value =
+        serde_json::from_str(&core.recipe_ready_view_json(&request).unwrap()).unwrap();
+    serde_json::from_value(view["steam"].clone()).unwrap()
+}
+
+/// The ready view's Steam step is the one Start gives, whatever was set or
+/// weighed, in either order. Seconds that equal the recipe's own fallback
+/// (25 s) are set all the same, over the calibration's 29 s.
+/// Milk that stood there when a value was set is older than it, and milk
+/// weighed since is newer, as on an armed run.
+#[test]
+fn the_ready_views_steam_step_is_the_armed_one() {
+    let milk = |core: &mut CremaCore| {
+        let _ = weigh(core, 200.0, 1_000);
+    };
+    let seconds = |core: &mut CremaCore| set_ready(core, SteamSetTo::SteamS(25.0));
+    let grams = |core: &mut CremaCore| set_ready(core, SteamSetTo::MilkG(150.0));
+    let off = |core: &mut CremaCore| {
+        let _ = core.set_steam_from_milk(false);
+    };
+    let later = |core: &CremaCore| crate::duration_to_ms(core.clock) + 100;
+    let refill = |core: &mut CremaCore| {
+        let t = later(core);
+        let _ = hold(core, JUG_G + 230.3, t, t + 2_000);
+    };
+    let lift = |core: &mut CremaCore| {
+        let t = later(core);
+        let _ = hold(core, 0.0, t, t + 3_000);
+    };
+    let again = |core: &mut CremaCore| {
+        let t = later(core);
+        let _ = weigh(core, 200.0, t);
+    };
+    let reset = |core: &mut CremaCore| {
+        let now = at(core);
+        core.recipe_set_steam_step("", STEP, None, now)
+            .expect("reset");
+    };
+    type Does<'a> = &'a dyn Fn(&mut CremaCore);
+    // Named, what is done, the seconds and grams shown as set, and the time
+    // of a step by milk.
+    type Case<'a> = (&'a str, &'a [Does<'a>], Option<f32>, Option<f32>, f32);
+    let cases: [Case; 14] = [
+        ("as stored", &[], None, None, 29.0),
+        ("seconds", &[&seconds], Some(25.0), None, 25.0),
+        ("grams", &[&grams], None, Some(150.0), 34.0),
+        (
+            "grams, then seconds",
+            &[&grams, &seconds],
+            Some(25.0),
+            None,
+            25.0,
+        ),
+        ("milk", &[&milk], None, None, 45.0),
+        (
+            "milk, then seconds",
+            &[&milk, &seconds],
+            Some(25.0),
+            None,
+            25.0,
+        ),
+        (
+            "milk, then grams",
+            &[&milk, &grams],
+            None,
+            Some(150.0),
+            34.0,
+        ),
+        (
+            "seconds, then a weigh",
+            &[&seconds, &milk],
+            None,
+            None,
+            45.0,
+        ),
+        (
+            "milk, seconds, refill",
+            &[&milk, &seconds, &refill],
+            None,
+            None,
+            52.0,
+        ),
+        (
+            "milk, grams, refill",
+            &[&milk, &grams, &refill],
+            None,
+            Some(150.0),
+            52.0,
+        ),
+        (
+            "milk, seconds, lift",
+            &[&milk, &seconds, &lift],
+            Some(25.0),
+            None,
+            25.0,
+        ),
+        (
+            "milk, seconds, back",
+            &[&milk, &seconds, &lift, &again],
+            None,
+            None,
+            45.0,
+        ),
+        (
+            "milk, seconds, reset",
+            &[&milk, &seconds, &reset],
+            None,
+            None,
+            45.0,
+        ),
+        ("no steam from milk", &[&milk, &off], None, None, 29.0),
+    ];
+    for (case, does, set_s, set_milk_g, by_milk_s) in cases {
+        for (steps, timed) in [
+            (json!([by_milk(), pour()]), false),
+            (json!([pour(), for_a_time(STEP, 25.0)]), true),
+        ] {
+            if timed && case.contains("grams") {
+                continue;
+            }
+            // A weigh gives a step for a time none, so it ends no seconds.
+            let set_s = if timed && case.contains("seconds") && !case.contains("reset") {
+                Some(25.0)
+            } else {
+                set_s
+            };
+            let mut core = ready();
+            let doc = picked(&mut core, &steps);
+            for step in does {
+                step(&mut core);
+            }
+            let shown = ready_step(&core, &doc).expect("a Steam step");
+            assert_eq!(
+                (shown.set_s, shown.set_milk_g),
+                (set_s, set_milk_g),
+                "{case}"
+            );
+            assert!(!shown.on_de1, "{case}");
+            let time_s = if timed { 25.0 } else { by_milk_s };
+            assert_eq!(shown.time.seconds, Some(time_s), "{case}, timed: {timed}");
+            assert!(
+                core.take_recipe_session_change().is_none(),
+                "{case}: nothing to save before Start"
+            );
+            let on_scale = core.milk_on_scales().map(|w| w.milk_g);
+            arm(&mut core, "recipe:example", &steps);
+            hold_on(&mut core, on_scale);
+            assert_eq!(wanted(&core).0, time_s, "{case}: what the DE1 gets");
+            let armed = SteamStepView {
+                on_de1: false,
+                ..step_view(&core)
+            };
+            assert_eq!(shown, armed, "{case}, timed: {timed}");
+        }
+    }
+}
+
+/// The next readings, the scale as it is.
+fn hold_on(core: &mut CremaCore, milk_g: Option<f32>) {
+    let t = crate::duration_to_ms(core.clock) + 100;
+    let g = milk_g.map_or(0.0, |g| JUG_G + g);
+    let _ = hold(core, g, t, t + 1_000);
+}
+
+#[test]
+fn a_ready_view_with_no_steam_step_has_none() {
+    let mut core = ready();
+    let doc = picked(&mut core, &json!([pour()]));
+    assert_eq!(ready_step(&core, &doc), None);
+}
+
 /// The second drink's seconds, set while the scale is away: the first one's
 /// jug, there when the scale is back, is older too.
 #[test]

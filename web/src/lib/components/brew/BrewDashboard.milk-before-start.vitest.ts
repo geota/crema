@@ -112,6 +112,28 @@ test('milk set before Start waits on the ready card, and Start uses it', async (
 		await click('150 g');
 		await shut();
 
+		// Seconds that equal the recipe's own, which the milk's time stands in for, are set all the same.
+		const { steps: [shot, milk] } = FLAT_WHITE;
+		getRecipeStore().putDoc({ ...FLAT_WHITE, steps: [shot, { ...milk, milkG: 200, steamS: 25 }] });
+		await app.setSteamStep('', 's_steam001', null);
+		await settle();
+		await open();
+		await click('time');
+		expect(words(q('.qcs-num', sheet()!))).not.toBe('25');
+		expect(resets()).toBe(false);
+		await app.setSteamStep('', 's_steam001', { steamS: 25 });
+		await settle();
+		expect(words(q('.qcs-num', sheet()!))).toBe('25');
+		expect(words(sheet())).toContain('25 s for this cup · Example flat white’s 200 g milk');
+		expect(resets()).toBe(true);
+		await click('Reset');
+		await shut();
+		getRecipeStore().putDoc(FLAT_WHITE);
+		await settle();
+		await open();
+		await click('150 g');
+		await shut();
+
 		// Another pick clears it, and its Undo brings it back.
 		getRecipeStore().putDoc({ ...FLAT_WHITE, id: 'recipe:other', name: 'Another example' });
 		expect(pickBrewRecipe('recipe:other')).toBe(true);

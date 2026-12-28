@@ -390,6 +390,7 @@ impl CremaCore {
         let mut view = recipe_armed_view(&shown, &cup, &r.units, None);
         view.shot = self.recipe_shot_card(&doc, &de1_domain::resolve_steps(&doc, &cup), &r.units);
         name_bean_profiles(&mut view.steps, &profile_names(&r.shot_profiles));
+        view.steam = self.ready_steam_view(&doc);
         view.water_follow = self.water_follow_view(&view, &doc, &r.units);
         serde_json::to_string(&view).map_err(|e| e.to_string())
     }

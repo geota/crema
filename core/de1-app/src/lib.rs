@@ -119,6 +119,7 @@ mod yield_mode_tests;
 pub use calibration_guard::CalibrationRefusal;
 pub use de1_device::{DeviceKind, DeviceMatch, ScanFilters};
 pub use de1_domain::{FirmwareBuildReport, FirmwareBuildStatus};
+pub use de1_domain::{SteamNotSet, SteamStepTime, SteamStepView};
 pub use de1_uuids::{
     De1SeedRead, De1Subscription, De1Uuids, connect_identity_registers,
     connect_identity_registers_json, de1_model_subscriptions, de1_model_subscriptions_json,
@@ -169,9 +170,7 @@ pub use shot_start::{
     FLOW_ENTRY_TIMEOUT, GROUP_HEAD_PRESS_WAIT, StartCheck, StartEnd, StartNoticeLine, StartPhase,
     StartRefusal, StartShotResult,
 };
-pub use steam_milk::{
-    SteamMilkNote, SteamMilkStatus, SteamMilkView, SteamNotSet, SteamStepTime, SteamStepView,
-};
+pub use steam_milk::{SteamMilkNote, SteamMilkStatus, SteamMilkView};
 pub use steam_settings::{SteamCalibrationFlow, SteamCalibrationSummary};
 pub use steam_timers::{SteamCalibrating, SteamRunView, SteamTopUp};
 pub use stop_control::AutoStopView;

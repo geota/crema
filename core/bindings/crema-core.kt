@@ -5241,6 +5241,87 @@ data class ResolvedCup (
 	val lastWeighedG: Float? = null
 )
 
+/// What gave a recipe's Steam step its time (#856).
+@Serializable
+enum class SteamTimeSource(val string: String) {
+	/// The calibration, for the milk weighed for the step.
+	@SerialName("weighed")
+	Weighed("weighed"),
+	/// The calibration, for the grams the step names, or the ones the person
+	/// set for this cup.
+	@SerialName("planned")
+	Planned("planned"),
+	/// The seconds the person set for this cup.
+	@SerialName("typed")
+	Typed("typed"),
+	/// The step's own seconds.
+	@SerialName("step")
+	Step("step"),
+	/// The machine's steam time: the step names none, or the user typed one.
+	@SerialName("machine")
+	Machine("machine"),
+}
+
+/// Why no steam time is set from the milk on the scale.
+@Serializable
+enum class SteamNotSet(val string: String) {
+	/// The steam heater is off.
+	@SerialName("steamOff")
+	SteamOff("steamOff"),
+	/// Under [`MILK_MIN_G`](crate::MILK_MIN_G).
+	@SerialName("tooLittle")
+	TooLittle("tooLittle"),
+	/// More milk than the jug holds.
+	@SerialName("overCapacity")
+	OverCapacity("overCapacity"),
+	/// No calibration on this DE1.
+	@SerialName("notCalibrated")
+	NotCalibrated("notCalibrated"),
+	/// The steam flow set is outside the calibrated ones (or not known).
+	@SerialName("flowNotCalibrated")
+	FlowNotCalibrated("flowNotCalibrated"),
+}
+
+/// A recipe's Steam step's time, and why its milk sets none.
+@Serializable
+data class SteamStepTime (
+	/// What it steams for, whole seconds; `None` when that is the machine's
+	/// and Crema has no steam time yet.
+	val seconds: Float? = null,
+	val source: SteamTimeSource,
+	/// Why the milk of a step by milk sets no time. `None` too while no DE1
+	/// has said which one it is.
+	val notSet: SteamNotSet? = null,
+	/// What the milk needs, whole seconds, when that is over the 120 s set.
+	val neededS: Float? = null,
+	/// The finish the milk is timed for, °C: the step's, else its milk's.
+	val finishC: Float,
+	/// In a recipe's editor: the connected milk probe would stop this step at
+	/// `finish_c`, with the DE1's timer behind it at these whole seconds. A
+	/// pending step's is the probe view's `timerS`.
+	val backstopS: Float? = null
+)
+
+/// The run's pending Steam step, for its card: the first one still to do,
+/// even before the shot. For a recipe that is only picked, on its ready view,
+/// the one its Start would give.
+@Serializable
+data class SteamStepView (
+	val stepId: String,
+	/// The milk weighed for it, grams. It stays when the jug is lifted.
+	val milkG: Float? = null,
+	/// The jug it was weighed in.
+	val containerId: String? = null,
+	/// The grams the person set for this cup, in the step's place. They stay
+	/// the target once milk is weighed.
+	val setMilkG: Float? = null,
+	/// The seconds the person set for this cup, while they are the time.
+	val setS: Float? = null,
+	val time: SteamStepTime,
+	/// The DE1 holds that time.
+	val onDe1: Boolean
+)
+
 /// What [`cup_view`] reads.
 @Serializable
 data class CupViewInput (
@@ -5259,6 +5340,9 @@ data class CupViewInput (
 	val brew: CupBrewInput? = null,
 	/// The recipe's Steam steps set for this cup (#1494).
 	val milk: List<CupMilkItem>? = null,
+	/// On a remote, the hub's pending Steam step (`SteamMilkView.step`): what
+	/// is set on it joins `milk`.
+	val hubSteam: SteamStepView? = null,
 	/// Now, Unix ms.
 	val nowMs: Long,
 	/// The device's offset from UTC, minutes (for "Set yesterday").
@@ -10885,6 +10969,10 @@ data class RecipeRunView (
 	/// (#1494). `None` for a recipe with none or several, one whose profile
 	/// isn't known here, and from an older hub.
 	val shot: RecipeShotView? = null,
+	/// The recipe's first Steam step in this cup, on a ready view alone: as
+	/// Start would give it, with what waits for that (#1494). A run's is
+	/// `SteamMilkView.step`.
+	val steam: SteamStepView? = null,
 	/// The hot water that follows the shot by itself (#864): that it will,
 	/// its countdown, or why it waits for a tap. `None` otherwise, and from
 	/// an older hub: the step then shows with Start.
@@ -13558,26 +13646,6 @@ data class SteamHotWaterTargets (
 	val hotWater: HotWaterDose
 )
 
-/// Why no steam time is set from the milk on the scale.
-@Serializable
-enum class SteamNotSet(val string: String) {
-	/// The steam heater is off.
-	@SerialName("steamOff")
-	SteamOff("steamOff"),
-	/// Under [`MILK_MIN_G`](de1_domain::MILK_MIN_G).
-	@SerialName("tooLittle")
-	TooLittle("tooLittle"),
-	/// More milk than the jug holds.
-	@SerialName("overCapacity")
-	OverCapacity("overCapacity"),
-	/// No calibration on this DE1.
-	@SerialName("notCalibrated")
-	NotCalibrated("notCalibrated"),
-	/// The steam flow set is outside the calibrated ones (or not known).
-	@SerialName("flowNotCalibrated")
-	FlowNotCalibrated("flowNotCalibrated"),
-}
-
 /// What became of the last milk weigh: Brew's "Steam set · 34 s", or "Steam
 /// time not set" and why (X52). It stays when the jug is lifted and goes when
 /// a steam or a shot starts, or a time is typed.
@@ -13692,66 +13760,6 @@ enum class SteamCalibrating(val string: String) {
 	@SerialName("set")
 	Set("set"),
 }
-
-/// What gave a recipe's Steam step its time (#856).
-@Serializable
-enum class SteamTimeSource(val string: String) {
-	/// The calibration, for the milk weighed for the step.
-	@SerialName("weighed")
-	Weighed("weighed"),
-	/// The calibration, for the grams the step names, or the ones the person
-	/// set for this cup.
-	@SerialName("planned")
-	Planned("planned"),
-	/// The seconds the person set for this cup.
-	@SerialName("typed")
-	Typed("typed"),
-	/// The step's own seconds.
-	@SerialName("step")
-	Step("step"),
-	/// The machine's steam time: the step names none, or the user typed one.
-	@SerialName("machine")
-	Machine("machine"),
-}
-
-/// A recipe's Steam step's time, and why its milk sets none.
-@Serializable
-data class SteamStepTime (
-	/// What it steams for, whole seconds; `None` when that is the machine's
-	/// and Crema has no steam time yet.
-	val seconds: Float? = null,
-	val source: SteamTimeSource,
-	/// Why the milk of a step by milk sets no time. `None` too while no DE1
-	/// has said which one it is.
-	val notSet: SteamNotSet? = null,
-	/// What the milk needs, whole seconds, when that is over the 120 s set.
-	val neededS: Float? = null,
-	/// The finish the milk is timed for, °C: the step's, else its milk's.
-	val finishC: Float,
-	/// In a recipe's editor: the connected milk probe would stop this step at
-	/// `finish_c`, with the DE1's timer behind it at these whole seconds. A
-	/// pending step's is [`MilkProbeView::timer_s`](crate::MilkProbeView).
-	val backstopS: Float? = null
-)
-
-/// The run's pending Steam step, for its card: the first one still to do,
-/// even before the shot.
-@Serializable
-data class SteamStepView (
-	val stepId: String,
-	/// The milk weighed for it, grams. It stays when the jug is lifted.
-	val milkG: Float? = null,
-	/// The jug it was weighed in.
-	val containerId: String? = null,
-	/// The grams the person set for this cup, in the step's place. They stay
-	/// the target once milk is weighed.
-	val setMilkG: Float? = null,
-	/// The seconds the person set for this cup, while they are the time.
-	val setS: Float? = null,
-	val time: SteamStepTime,
-	/// The DE1 holds that time.
-	val onDe1: Boolean
-)
 
 /// The Steam card's "from milk weight" state ([`Event::SteamFromMilk`]).
 @Serializable

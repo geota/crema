@@ -87,6 +87,9 @@ that issue and in #965, #1015 and #1017.
   after the shot but not the shot (#1343).
 - **Web, the core restarting while Undo of an aborted recipe shot is on offer:**
   the Undo fails (#1361).
+- **Seconds set for one cup on a Steam step that goes by milk** can't be saved to
+  the recipe. When Save makes a copy of a built-in recipe, they are dropped
+  without a word (#1494).
 
 ## Containers and tares
 
