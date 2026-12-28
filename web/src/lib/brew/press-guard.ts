@@ -14,7 +14,8 @@
  * PressGuard.uncovered}). Stop never waits.
  *
  * One guard for the page, not one per button: swapping the button, or the
- * recipe's for Coffee, can't reset it.
+ * recipe's for Coffee, can't reset it. A card with its own, for its own
+ * buttons' places, still asks the page's whether a sheet just closed.
  */
 
 /** How long after it appears a start takes no press, ms: as the mode chips' own hold (`MODE_START_HOLD_MS`). */
@@ -63,9 +64,12 @@ export class PressGuard {
 	/** When a sheet over the page last closed. */
 	#uncoveredAt = -Infinity;
 	readonly #now: () => number;
+	readonly #page: PressGuard | null;
 
-	constructor(now: () => number = () => performance.now()) {
+	/** `page`: the page's guard, for a button with a guard of its own. What is too early there is here. */
+	constructor(now: () => number = () => performance.now(), page: PressGuard | null = null) {
 		this.#now = now;
+		this.#page = page;
 	}
 
 	/** The big button shows `control` now. Call it on every change, before the page draws it. */
@@ -179,6 +183,7 @@ export class PressGuard {
 	take(e: ClickLike, shown: Control): boolean {
 		const press = this.#own(e) ?? (e.detail === 0 ? { control: shown, at: this.#now() } : null);
 		if (!press || press.control.id !== shown.id) return false;
+		if (shown.starts && this.#page?.early(press.at)) return false;
 		// A finger down since before the start appeared holds it back until it lifts.
 		if (shown.starts && (press.at < this.#startsFrom || this.#fingers().some((p) => p.at <= this.#appearedAt))) return false;
 		if (shown.ends && press.at - this.#shiftedAt < DOUBLE_TAP_MS) return false;

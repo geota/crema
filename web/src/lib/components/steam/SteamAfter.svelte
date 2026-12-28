@@ -5,6 +5,7 @@
 	 * wand, and Top up 5 s. Once the DE1 holds the 5 s, Start steam is here: the
 	 * foot is the recipe's.
 	 */
+	import { untrack } from 'svelte';
 	import { SteamTopUp, type SteamStopRecord } from '#lib/core/crema-core.js';
 	import { PressGuard } from '#lib/brew/press-guard.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
@@ -17,6 +18,7 @@
 		lastStop,
 		onTopUp,
 		onStart,
+		pageGuard,
 		plain = false
 	}: {
 		topUp: SteamTopUp;
@@ -24,12 +26,14 @@
 		lastStop: SteamStopRecord | null;
 		onTopUp: () => void;
 		onStart: () => void;
+		/** Brew's press guard: the tap that closes a sheet over Start steam isn't its own. */
+		pageGuard: PressGuard;
 		/** Only the wand and the button: the card around it says what was steamed. */
 		plain?: boolean;
 	} = $props();
 
 	/** Start steam takes Top up's place: a second tap on that one starts nothing. */
-	const guard = new PressGuard();
+	const guard = new PressGuard(undefined, untrack(() => pageGuard));
 	const start = { id: 'topUp|start', starts: true, hand: false };
 	$effect.pre(() => guard.shows(topUp === SteamTopUp.Set ? start : { id: 'topUp', starts: false }));
 

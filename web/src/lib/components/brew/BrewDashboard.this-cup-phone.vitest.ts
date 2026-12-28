@@ -62,6 +62,16 @@ test('on a phone, a built-in made with another dose saves as a copy with a name'
 		await drive(app.localRecipeHandAction({ runId: app.localRecipeView!.runId!, action: RunActionKind.End }));
 		await settle();
 
+		// A hand brew with a shot has both dose rows: the chip is on the shot's, once.
+		const v60 = store.doc(V60) as unknown as typeof FLAT_WHITE;
+		store.putDoc({ ...v60, id: 'recipe:mixed', name: 'Example pour and shot', steps: [...v60.steps, FLAT_WHITE.steps[0]] });
+		await pick('recipe:mixed');
+		q('[data-testid="brew-dose"] [aria-label^="Increase"]')!.click();
+		await settle();
+		expect(app.cupView?.chip).toBeTruthy();
+		expect(q('[data-testid="shot-dose"]')).not.toBeNull();
+		expect([...host.querySelectorAll('.cup-chip')].map((c) => c.closest('[data-testid]')?.getAttribute('data-testid'))).toEqual(['shot-dose']);
+
 		getProfileStore().setActive('profile:example');
 		await pick(ESPRESSO);
 		// It pulls the profile on Brew.

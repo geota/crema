@@ -225,6 +225,7 @@
 		eyebrow={recipe ? recipe.eyebrow : 'Profile'}
 		title={recipe ? recipe.name : profileName}
 		meta={recipe ? recipe.meta : profileMeta}
+		metaLine={recipe != null}
 		spec={recipe ? '' : profileSpec}
 		tags={recipe ? '' : profileTags}
 		tapLabel={recipe ? `${recipe.eyebrow}: ${recipe.name}. Choose profile or recipe` : undefined}

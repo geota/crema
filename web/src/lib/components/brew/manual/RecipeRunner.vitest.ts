@@ -6,7 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { CupDoseFrom, ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunLead, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, WaterFollowKind, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
-import { DOUBLE_TAP_MS } from '#lib/brew/press-guard.js';
+import { DOUBLE_TAP_MS, PressGuard } from '#lib/brew/press-guard.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -565,7 +565,8 @@ describe('RecipeRunner', () => {
 				const run = make();
 				seen({ topUp: SteamTopUp.Offered });
 				const steam = bundle();
-				const t = render(run, { steam });
+				const guard = new PressGuard();
+				const t = render(run, { steam, guard });
 				expect(text(t)).toContain('Wipe the wand. The DE1 purged it.');
 				expect(every(t)).toContain('Top up 5 s');
 				seen({ topUp: SteamTopUp.Set });
@@ -577,6 +578,15 @@ describe('RecipeRunner', () => {
 				expect(steam.onStart).not.toHaveBeenCalled();
 				const later = performance.now() + 1_000;
 				const now = vi.spyOn(performance, 'now').mockReturnValue(later);
+				// A sheet over it closed: its tap's second does nothing, nor a press begun then and held past the second.
+				guard.uncovered();
+				start();
+				const button = [...t.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.trim() === 'Start steam')!;
+				const held = finger();
+				held.down(button);
+				now.mockReturnValue(later + 1_500);
+				held.up(button);
+				expect(steam.onStart).not.toHaveBeenCalled();
 				start();
 				now.mockRestore();
 				expect(steam.onStart).toHaveBeenCalledOnce();

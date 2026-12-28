@@ -362,7 +362,8 @@
 	{#if v?.brewDose?.open}
 		{@const id = v.recipeId}
 		{@const own = v.brewDose}
-		<BrewDose dose={brewDoseEdit(own)} chip={doseChip} guard={g} onOpen={onEditor} onSet={(grams) => onBrewDose?.(id, grams)} onKeep={(keep) => onBrewDose?.(id, own.g, keep)} />
+		<!-- One chip: with a shot's row on the page too, it is there. -->
+		<BrewDose dose={brewDoseEdit(own)} chip={v.shot?.open ? undefined : doseChip} guard={g} onOpen={onEditor} onSet={(grams) => onBrewDose?.(id, grams)} onKeep={(keep) => onBrewDose?.(id, own.g, keep)} />
 	{/if}
 {/snippet}
 
@@ -408,7 +409,7 @@
 			<!-- A wide page has it among its readings. -->
 			{#if soFar && phone}<p class="sm-sub rr-sofar" data-testid="recipe-so-far">This drink so far: <span>{soFar}</span></p>{/if}
 			{#if run.live && steam?.rest && steamMilk.view?.topUp}
-				<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
+				<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} pageGuard={g} /></div>
 			{/if}
 			{#if run.live}{@render brewDose(view)}{@render shotDose(view)}{/if}
 		</LeadCard>
@@ -555,7 +556,7 @@
 			</div>
 			{#if wand}
 				{#if wand.probed}<p class="sm-sub">{wand.probed.title}{#if wand.probed.sub}. {wand.probed.sub}{/if}</p>{/if}
-				{#if steam}<SteamAfter plain topUp={wand.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} />{/if}
+				{#if steam}<SteamAfter plain topUp={wand.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} pageGuard={g} />{/if}
 			{/if}
 			{#if backTo}
 				{@const line = backTo}
