@@ -256,6 +256,16 @@ class FirmwareUpdateControllerTest {
         assertEquals(FlowStep.Source, unpinned.ui.value.step)
         assertContains(unpinned.ui.value.sourceProblem ?: "", "build 1360")
 
+        val bengle = controller(
+            fetcher = { _, _, _ -> ByteArray(16) },
+            check = FirmwareImageCheck(ok = false, byteLength = 16u, sha256 = "b", error = FirmwareImageError.BengleImage),
+        )
+        bengle.open(); runCurrent()
+        bengle.download(); runCurrent()
+        assertEquals(FlowStep.Source, bengle.ui.value.step)
+        assertContains(bengle.ui.value.sourceProblem ?: "", "Bengle")
+        assertNull(bengle.ui.value.verified)
+
         val huge = controller(fetcher = { _, _, _ -> ByteArray(64) })
         huge.open(); runCurrent()
         huge.download(); runCurrent()
