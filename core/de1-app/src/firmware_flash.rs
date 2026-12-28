@@ -2895,6 +2895,51 @@ mod core_tests {
         assert_eq!(b, vec![FlashBlocker::NotReady]);
     }
 
+    /// Picking a recipe arms it, and a run that is over stays until the next:
+    /// neither is one to finish first.
+    #[test]
+    fn only_a_recipe_that_runs_blocks_a_flash() {
+        use de1_domain::{RunActionKind, RunPhase};
+        let phase = |core: &CremaCore| core.user_session.recipe_run.as_ref().unwrap().phase();
+        let mut core = ready_core();
+        core.arm_hand_brew(
+            r#"{
+                "id": "recipe:test", "name": "Test Pour", "method": "pourover",
+                "doseG": 15, "waterG": 250,
+                "steps": [{"kind": "pour", "targetWaterG": 250, "advance": "auto"}],
+                "favourite": false, "createdAt": 0, "updatedAt": 0
+            }"#,
+        );
+        assert_eq!(phase(&core), RunPhase::Armed);
+        assert_eq!(core.firmware_flash_blockers(OK), vec![], "only picked");
+        for (tap, at) in [(RunActionKind::Start, 1_000), (RunActionKind::Pause, 2_000)] {
+            core.tap_hand_brew(tap, at);
+            assert_eq!(
+                core.firmware_flash_blockers(OK),
+                vec![FlashBlocker::GuidedBrewActive],
+                "{tap:?}"
+            );
+        }
+        core.tap_hand_brew(RunActionKind::End, 3_000);
+        assert!(!matches!(
+            phase(&core),
+            RunPhase::Running | RunPhase::Paused
+        ));
+        assert_eq!(core.firmware_flash_blockers(OK), vec![], "over");
+
+        // Armed again, then left for another pick.
+        core.arm_hand_brew(
+            r#"{
+                "id": "recipe:test", "name": "Test Pour", "method": "pourover",
+                "doseG": 15, "waterG": 250,
+                "steps": [{"kind": "pour", "targetWaterG": 250, "advance": "auto"}],
+                "favourite": false, "createdAt": 0, "updatedAt": 0
+            }"#,
+        );
+        assert!(core.recipe_disarm(&mut crate::CoreOutput::default()));
+        assert_eq!(core.firmware_flash_blockers(OK), vec![], "left");
+    }
+
     #[test]
     fn busy_refilling_erroring_and_mirrored_machines_are_blocked() {
         let cases: [(&[u8], FlashBlocker); 7] = [
