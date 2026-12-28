@@ -81,6 +81,10 @@ data class RecipeRunUi(
     val save: coffee.crema.core.RecipeSaveTarget? = null,
     /** This cup's dose for the hand brew on Brew, picked or armed (#1215), read with `resolvedCup`. */
     val dose: BrewDose? = null,
+    /** This cup's shot of the recipe on Brew (#1494), read with [dose]; an armed or live run's own [view] has its. [cupShot] reads either. */
+    val shot: CupShot? = null,
+    /** The picked recipe's first Steam step before Start (#1494), read with [shot]; null for one with no [shot], or with a run. */
+    val steam: CupSteam? = null,
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
     /** The run's latest cue, for its step card to flash on, whatever the sound and vibration settings. */
@@ -265,6 +269,8 @@ internal class RecipeRunController(
     private val notify: (String) -> Unit,
     /** The run changed: what is read beside it (its next Steam step) may have too. */
     private val runChanged: () -> Unit = {},
+    /** A recipe's steps as saved ([coffee.crema.ui.recipes.RecipeDocEdits.previewSteps]). */
+    private val storedSteps: (String) -> List<StepView>? = { null },
     private val log: (String) -> Unit,
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
@@ -495,6 +501,11 @@ internal class RecipeRunController(
         update { it.copy(finished = null) }
     }
 
+    /** [recipeId] was picked, or a profile (null): another recipe's Done card is over, and stays so when it's picked again. */
+    fun dismissFinishedOfOther(recipeId: String?) {
+        if (state().finished?.let { recipeId == null || it.recipeId != recipeId } == true) dismissFinished()
+    }
+
     /** `holds.screen`, or a timed hold (Q1's armed start-on-first-pour) not yet over. */
     private fun screenHeld(view: RecipeRunView?): Boolean {
         val holds = view?.holds ?: return false
@@ -572,14 +583,15 @@ internal class RecipeRunController(
     /**
      * The foot's one Start (#1060): arm [recipeId] and start it in the same
      * tap. A machine first step's Start goes to the machine, as the Coffee
-     * button's does. False when either was refused (with its message).
+     * button's does. False when either was refused (with its message), or the
+     * tap is no longer [wanted] once it is armed.
      */
-    suspend fun armAndStart(recipeId: String): Boolean {
+    suspend fun armAndStart(recipeId: String, wanted: () -> Boolean = { true }): Boolean {
         if (!arm(recipeId)) return false
         refresh()
         // Another recipe may have been picked, or the run begun, while it armed.
         val armed = state().view?.takeIf { it.recipeId == recipeId && it.phase == RunPhase.Armed } ?: return false
-        return act(RunActionKind.Start, pressed = armed.press)
+        return wanted() && act(RunActionKind.Start, pressed = armed.press)
     }
 
     /**
@@ -650,11 +662,13 @@ internal class RecipeRunController(
         }.getOrElse { e -> log("Recipe shot unreadable: ${e.message}"); null }
     }
 
-    /** This cup's dose for the hand brew on Brew: the run's, else the picked recipe's. */
-    fun brewDose(): BrewDose? {
-        if (!ready()) return null
-        val view = state().view?.takeIf { runArmedOrLive(it) } ?: uiFlow.value.selectedRecipeId()?.let(::readyView)
-        return view?.brewDose?.let { BrewDose(view.recipeId, it) }
+    /** This cup's dose for the hand brew on Brew, and its shot: the run's, else the picked recipe's, with its steam. */
+    fun cupValues(): RecipeCupValues {
+        if (!ready()) return RecipeCupValues()
+        val run = state().view?.takeIf { runArmedOrLive(it) }
+        val view = run ?: uiFlow.value.selectedRecipeId()?.let(::readyView) ?: return RecipeCupValues()
+        val steam = if (run != null || view.shot == null) null else readyCupSteam(view, storedSteps(view.recipeId))
+        return RecipeCupValues(view.brewDose?.let { BrewDose(view.recipeId, it) }, view.shot?.let { CupShot(view.recipeId, it) }, steam)
     }
 
     /** The arm's plan: the recipe's scale when it is connected, the units, start on the first pour. */
@@ -673,6 +687,9 @@ internal class RecipeRunController(
         coreJson.decodeFromString(ListSerializer(RecipeIssue.serializer()), coffee.crema.core.recipeCall("validate_recipe", input))
             .firstOrNull { it.tier != IssueTier.Info }?.text
     }.getOrElse { "This recipe can't run here." }
+
+    /** The run and step a tap now is for. */
+    fun press(): RunPress? = state().view?.press
 
     /**
      * Take [kind] on the run: on [stepId], or on the step it lands on. Back,

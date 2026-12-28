@@ -284,6 +284,7 @@ internal fun FlowCalSheet(
     val fixedMin = view.fixedMin.toInt() / 1000.0
     val fixedMax = view.fixedMax.toInt() / 1000.0
 
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = controller::close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

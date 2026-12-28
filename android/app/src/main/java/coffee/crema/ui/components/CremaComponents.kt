@@ -40,6 +40,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import java.time.Instant
 import java.time.LocalDate
@@ -647,6 +648,7 @@ fun CremaSplitButton(
                 PhIcon("caret-down", sizeDp = 13, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (open) coffee.crema.ui.brewlog.CoversBrew()
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
@@ -821,6 +823,7 @@ fun CremaConfirmDialog(
     /** False keeps the confirm button disabled, whatever else allows it. */
     armed: Boolean = true,
 ) {
+    coffee.crema.ui.brewlog.CoversBrew()
     val gate = remember(action) { action?.let(::confirmGate) }
     val word = gate?.level?.typedWord()
     val isDanger = gate?.danger == true
@@ -996,6 +999,7 @@ fun CremaAnchoredPopup(
     content: @Composable () -> Unit,
 ) {
     if (!expanded) return
+    coffee.crema.ui.brewlog.CoversBrew()
     val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { gap.roundToPx() }
     val provider = remember(gapPx) {
         object : PopupPositionProvider {
@@ -1207,6 +1211,9 @@ fun CremaFilterChip(
     }
 }
 
+/** A number changed for this cup is italic, and its colour the primary (#1494). */
+internal fun TextStyle.changedForCup(changed: Boolean): TextStyle = if (changed) copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) else this
+
 // ── Value + unit — mono value with a small, faint, baseline-aligned unit ─────
 // The PWA `.pp-metric-val em` / readout-unit pattern: unit is ~0.7× the value,
 // dimmed, and baseline-aligned (the "subscript" the cards/history/brew share).
@@ -1225,12 +1232,14 @@ fun CremaValueUnit(
     // Gap between the value and its unit. A hair wider than the PWA's 1px so the
     // unit (esp. word units like "shots") doesn't crowd the value.
     unitGap: androidx.compose.ui.unit.Dp = 3.dp,
+    /** Another value than the recipe's, for this cup (#1494): copper and italic. */
+    changed: Boolean = false,
 ) {
     Row(modifier) {
         Text(
             value,
-            style = TextStyle(fontFamily = JetBrainsMono, fontSize = valueSize, fontFeatureSettings = "tnum"),
-            color = valueColor,
+            style = TextStyle(fontFamily = JetBrainsMono, fontSize = valueSize, fontFeatureSettings = "tnum").changedForCup(changed),
+            color = if (changed) MaterialTheme.colorScheme.primary else valueColor,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.alignByBaseline(),
@@ -1274,6 +1283,17 @@ internal fun typedValue(text: String, parse: ((String) -> Double?)?, acceptText:
     return if (acceptText && parse != null && trimmed.isNotEmpty()) TypedValue.Text(trimmed) else null
 }
 
+/**
+ * What becomes of a number still being typed in a sheet as its field goes.
+ * Closing the sheet by hand takes it, as Done does. Once the sheet [mayStay]
+ * no longer, it closes by itself and the number is dropped. Asked then, not
+ * as the sheet was last drawn: the page under it may have gone too.
+ */
+class SheetDrafts(val mayStay: () -> Boolean)
+
+/** The open sheet's, for the numbers in it; null: they are always taken. */
+val LocalSheetDrafts = androidx.compose.runtime.staticCompositionLocalOf<SheetDrafts?> { null }
+
 @Composable
 fun TapToEditValue(
     value: Double,
@@ -1307,16 +1327,22 @@ fun TapToEditValue(
     onTyping: ((Double) -> Unit)? = null,
     /** A blank start: Done on its offered text commits it as it is. */
     commitUnchanged: Boolean = false,
+    /** The field opened. */
+    onOpen: (() -> Unit)? = null,
+    /** What the number is: its unit, and whose it is. When it changes, a half-typed one is dropped, never taken as the new one's. */
+    editKey: Any? = null,
     content: @Composable () -> Unit,
 ) {
-    var editing by remember { mutableStateOf(false) }
+    var editing by remember(editKey) { mutableStateOf(false) }
+    val keyNow by rememberUpdatedState(editKey)
+    val drafts = LocalSheetDrafts.current
     if (!editing) {
         Box(
             modifier.clickable(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { editing = true },
+            ) { editing = true; onOpen?.invoke() },
         ) { content() }
         return
     }
@@ -1337,6 +1363,8 @@ fun TapToEditValue(
     fun commit() {
         if (!editing) return
         editing = false
+        // The field goes with its key, and may still say it lost the focus.
+        if (editKey != keyNow || drafts?.mayStay?.invoke() == false) return
         // Left as it opened, it is no edit: a stored value outside the range
         // is never clamped by a look (#1274).
         if (!commitUnchanged && text.trim() == opened.trim()) return
@@ -2277,6 +2305,14 @@ fun CremaStepper(
     // loss ([TapToEditValue]'s onTyping): shot detail's draft takes it at once,
     // so the leave guard sees it and a Save first keeps it (PR #1014 review 8).
     commitAsTyped: Boolean = false,
+    // The value isn't the recipe's own, for this cup (#1494).
+    changed: Boolean = false,
+    // The value's name for a screen reader ("Change shot dose, 18 grams").
+    valueLabel: String? = null,
+    // The person starts to change the value: its field opened, or a step.
+    onOpen: (() -> Unit)? = null,
+    // Whose value this is, with [unit]: a half-typed number is dropped when either changes.
+    editKey: Any? = null,
 ) {
     val chipLabel = gate.fmt(chipFmt ?: fmt)
     val fmtRaw = fmt
@@ -2288,8 +2324,8 @@ fun CremaStepper(
         parse != null -> x
         else -> roundTo(x, places)
     }
-    val dec = { onChange(blank?.start ?: snap(value - step)) }
-    val inc = { onChange(blank?.start ?: snap(value + step)) }
+    val dec = { onOpen?.invoke(); onChange(blank?.start ?: snap(value - step)) }
+    val inc = { onOpen?.invoke(); onChange(blank?.start ?: snap(value + step)) }
     val shown = blank?.text ?: fmt(value)
     val shownUnit = unit.takeIf { blank == null }
     val editValue = blank?.start ?: value
@@ -2316,6 +2352,7 @@ fun CremaStepper(
                         commitUnchanged = blank != null,
                         editStyle = CremaTheme.readout.readoutSm,
                         enabled = enabled,
+                        editKey = listOf(unit, editKey),
                     ) {
                         Text(shown, style = CremaTheme.readout.readoutSm, color = MaterialTheme.colorScheme.onSurface)
                     }
@@ -2381,8 +2418,11 @@ fun CremaStepper(
                         commitUnchanged = blank != null,
                         editStyle = TextStyle(fontFamily = JetBrainsMono, fontSize = style.valueSize),
                         enabled = enabled,
+                        modifier = if (valueLabel != null) Modifier.semantics { contentDescription = valueLabel } else Modifier,
+                        onOpen = onOpen,
+                        editKey = listOf(unit, editKey),
                     ) {
-                        CremaValueUnit(shown, shownUnit, valueSize = style.valueSize)
+                        CremaValueUnit(shown, shownUnit, valueSize = style.valueSize, changed = changed)
                     }
                 }
                 if (sub != null) Box(Modifier.align(Alignment.BottomCenter).offset(y = 7.dp)) { sub() }

@@ -235,7 +235,8 @@ class RecipeRunVmTest {
             played.clear()
             val before = run(vm).stepCue
             after()
-            VmHarness.idleUntil(kind) { played.isNotEmpty() }
+            // The card shows it just after the sound, on the thread that fed the run.
+            VmHarness.idleUntil(kind) { played.isNotEmpty() && (kind == "done" || run(vm).stepCue != before) }
             VmHarness.idle()
             assertEquals(listOf(kind), played.toList())
             if (kind == "done") assertEquals(before, run(vm).stepCue) else {

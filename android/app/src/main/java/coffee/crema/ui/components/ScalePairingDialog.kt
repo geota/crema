@@ -23,6 +23,7 @@ internal fun ScalePairingDialog(
     onCancel: () -> Unit,
 ) {
     val role = if (state.role == ScaleRole.Cup) "brew scale" else "dose scale"
+    coffee.crema.ui.brewlog.CoversBrew()
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Pair $role") },

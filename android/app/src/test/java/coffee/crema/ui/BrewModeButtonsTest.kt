@@ -161,6 +161,30 @@ class BrewModeButtonsTest {
     @Test
     fun `on the phone a start does nothing for a second after a run ends`() = aStartWaitsASecond(phone = true)
 
+    /** A menu or a sheet over Brew closes under a double tap: its second tap starts nothing, and a Stop still goes. */
+    private fun aStartWaitsForASheet(phone: Boolean) {
+        brew(phone)
+        VmHarness.onMain("a sheet closed") { vm.pressGuard.uncovered() }
+        listOf("brew-water", "brew-flush", "brew-steam", "brew-coffee").forEach { chip(it).performClick() }
+        settle()
+        assertTrue(asked.isEmpty(), "it was for the sheet: $asked")
+        VmHarness.advance(1_100)
+        settle()
+        chip("brew-water").performClick()
+        VmHarness.idleUntil("hot water asked for") { HOT_WATER in asked }
+        de1(HOT_WATER, 0)
+        asked.clear()
+        VmHarness.onMain("a sheet closed") { vm.pressGuard.uncovered() }
+        chip("brew-water").performClick()
+        VmHarness.idleUntil("its Stop") { IDLE in asked }
+    }
+
+    @Test
+    fun `on the tablet a tap meant for a sheet starts nothing, and Stop goes`() = aStartWaitsForASheet(phone = false)
+
+    @Test
+    fun `on the phone a tap meant for a sheet starts nothing, and Stop goes`() = aStartWaitsForASheet(phone = true)
+
     @Test
     fun `a Stop goes at once, even right after a run, and Flush stops a flush`() {
         brew(phone = false)

@@ -261,6 +261,13 @@ class RecipeSteamPageTest {
         settle()
         assertEquals(1, asked.count { it == STEAM_STATE })
         VmHarness.advance(1_100)
+        // Nor the second tap on a sheet's backdrop, over it.
+        vm.pressGuard.uncovered()
+        VmHarness.advance(270)
+        compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performClick()
+        settle()
+        assertEquals(1, asked.count { it == STEAM_STATE })
+        VmHarness.advance(1_100)
         compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performClick()
         VmHarness.idleUntil("steam asked for again") { asked.count { it == STEAM_STATE } == 2 }
         // The top up steams with no recipe under way: how it goes, and one Stop.

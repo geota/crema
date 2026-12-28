@@ -124,8 +124,8 @@ class OwnStateReadsTest {
             "applyBeanImportPlan" to setOf("activeBeanId"),
         ),
         "RecipeRunController.kt" to mapOf(
-            // This device's own picked recipe and its cup (#1215): neither runs on a remote ([ready]).
-            "brewDose" to setOf("selectedRecipeId()"),
+            // This device's own picked recipe and its cup (#1215, #1494): neither runs on a remote ([ready]).
+            "cupValues" to setOf("selectedRecipeId()"),
             "recipeToSave" to setOf("selectedRecipeId()"),
             // The profiles a shot runs, frozen at an arm on this device (#1488).
             "shotProfiles" to setOf("drinkProfiles()"),

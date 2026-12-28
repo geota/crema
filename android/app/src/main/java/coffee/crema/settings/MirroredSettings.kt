@@ -2,10 +2,13 @@ package coffee.crema.settings
 
 import coffee.crema.core.BrewDoseView
 import coffee.crema.core.CupDoseFrom
+import coffee.crema.core.RecipeShotView
 import coffee.crema.core.RelayBrewDoseSet
+import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.SteamStepView
 import coffee.crema.core.SteamTimeSource
+import coffee.crema.core.YieldTarget
 import coffee.crema.machine.CommandOutcome
 import coffee.crema.machine.MachineCommand
 import coffee.crema.profiles.CremaProfile
@@ -87,6 +90,8 @@ data class MirroredSettings(
     val steamStep: SteamStepEdit? = null,
     /** The hand brew's dose of the hub's run as last typed here, until its snapshot shows it (#1215). */
     val brewDose: BrewDoseEdit? = null,
+    /** The one shot of the hub's recipe as last set here, until its snapshot shows it (#1494). */
+    val shotStep: ShotStepEdit? = null,
     /** The last pending edit's generation. */
     val generation: Long = 0L,
 ) {
@@ -109,6 +114,7 @@ data class MirroredSettings(
         recipes = recipes,
         steamStep = steamStep?.takeUnless { it.answered },
         brewDose = brewDose?.takeUnless { it.answered },
+        shotStep = shotStep?.takeUnless { it.answered },
         lastRev = cfg.rev,
     ).let { if (it.isGrinderStale(cfg.rev)) it else it.copy(grinder = cfg.grinder, grinderRev = cfg.rev) }
         .let { if (it.isDoseStale(cfg.rev)) it else it.copy(doseFollow = cfg.doseFollow, doseScale = cfg.doseScale, doseRev = cfg.rev) }
@@ -161,7 +167,7 @@ data class MirroredSettings(
      *  run may be over, so its recipes wait for this session's first snapshot. */
     fun welcomed(hubName: String): MirroredSettings =
         copy(
-            reconnecting = false, lostAtMs = null, recipes = null, steamStep = null, brewDose = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
+            reconnecting = false, lostAtMs = null, recipes = null, steamStep = null, brewDose = null, shotStep = null, lastRev = null, grinderRev = null, doseRev = null, milkProbe = null, milkProbeRev = null,
             vessels = null, vesselsRev = null,
             hubName = hubName.ifBlank { this.hubName },
         )
@@ -198,6 +204,27 @@ data class MirroredSettings(
         val edit = brewDose?.takeIf { it.generation == generation } ?: return this
         val shown = recipes?.recipeRun?.let { run -> run.brewDose?.let(edit::shownBy) } == true
         return copy(brewDose = edit.copy(answered = true).takeIf { accepted && !shown })
+    }
+
+    /** Show Shot step [stepId] of the hub's run [runId] as [set] until the hub answers; with the edit's generation. */
+    fun withShotStep(runId: String, stepId: String, set: RelayShotStepSet): Pair<MirroredSettings, Long> {
+        val gen = generation + 1
+        // A yield set right after a dose doesn't hide that the dose is still on its way.
+        val before = shotStep?.takeIf { it.runId == runId && it.stepId == stepId && (set !is RelayShotStepSet.Dose && set != RelayShotStepSet.Reset) }
+        val dose = before?.let { if (it.set is RelayShotStepSet.Dose) it else it.dose }
+        return copy(generation = gen, shotStep = ShotStepEdit(runId, stepId, set, gen, dose = dose)) to gen
+    }
+
+    /** The hub answered the shot's edit made at [generation], as [steamStepSettled]. */
+    fun shotStepSettled(generation: Long, accepted: Boolean): MirroredSettings {
+        shotStep?.dose?.takeIf { it.generation == generation }?.let { dose ->
+            return copy(shotStep = shotStep.copy(dose = dose.copy(answered = true).takeIf { accepted }))
+        }
+        val edit = shotStep?.takeIf { it.generation == generation } ?: return this
+        // The dose set before it is another change.
+        if (!accepted) return copy(shotStep = edit.dose)
+        val shown = recipes?.recipeRun?.shot?.let(edit::shownBy) == true
+        return copy(shotStep = edit.copy(answered = true).takeIf { !shown })
     }
 
     /** The hub answered the edit of [key] made at [generation]. A later edit of
@@ -240,6 +267,38 @@ data class BrewDoseEdit(val runId: String, val set: RelayBrewDoseSet?, val gener
     fun shownBy(dose: BrewDoseView): Boolean {
         val typed = g ?: return dose.from != CupDoseFrom.Typed
         return dose.from == CupDoseFrom.Typed && kotlin.math.abs(dose.g - typed) < 0.05f
+    }
+}
+
+/** A remote's change of the one shot of the hub's recipe, on its way or waiting for the hub's snapshot. */
+data class ShotStepEdit(
+    val runId: String, val stepId: String, val set: RelayShotStepSet, val generation: Long, val answered: Boolean = false,
+    /** The dose set before this yield, not yet shown by the hub either. */
+    val dose: ShotStepEdit? = null,
+) {
+    /** The hub's shot with this edit's own number; what follows from it, and the words, are the hub's to say. */
+    fun over(hubs: RecipeShotView): RecipeShotView {
+        val shot = dose?.over(hubs) ?: hubs
+        val to = when (set) {
+            is RelayShotStepSet.Dose -> set.tenthsG?.let { shot.copy(doseG = it.toInt() / 10f, from = CupDoseFrom.Typed) }
+            is RelayShotStepSet.Yield -> set.tenthsG?.let { t -> (t.toInt() / 10f).let { shot.copy(yieldG = it, yieldTarget = YieldTarget.Grams(it)) } }
+            is RelayShotStepSet.Ratio -> shot.copy(yieldTarget = YieldTarget.Ratio(set.hundredths.toInt() / 100f))
+            is RelayShotStepSet.KeepYield, RelayShotStepSet.Reset -> null
+        } ?: shot
+        return to.copy(line = null, yieldAction = null, backLabel = null)
+    }
+
+    /** [shot], the hub's, has it. A clear, and Keep or Scale, show no number to tell by. */
+    fun shownBy(shot: RecipeShotView): Boolean {
+        if (dose?.shownBy(shot) == false) return false
+        fun same(a: Float, b: Float, within: Float) = kotlin.math.abs(a - b) < within
+        val yieldTo = shot.yieldTarget
+        return when (set) {
+            is RelayShotStepSet.Dose -> set.tenthsG?.let { shot.from != CupDoseFrom.Scale && same(shot.doseG, it.toInt() / 10f, 0.05f) } ?: answered
+            is RelayShotStepSet.Yield -> set.tenthsG?.let { yieldTo is YieldTarget.Grams && same(yieldTo.value, it.toInt() / 10f, 0.05f) } ?: answered
+            is RelayShotStepSet.Ratio -> yieldTo is YieldTarget.Ratio && same(yieldTo.value, set.hundredths.toInt() / 100f, 0.005f)
+            is RelayShotStepSet.KeepYield, RelayShotStepSet.Reset -> answered
+        }
     }
 }
 

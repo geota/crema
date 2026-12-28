@@ -11,9 +11,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.StepDetail
 import coffee.crema.core.StepDetailSteamInner
+import coffee.crema.core.StepView
 import coffee.crema.core.SteamStepView
 import coffee.crema.settings.Setting
 import coffee.crema.ui.components.CremaIconButton
@@ -27,6 +29,7 @@ import kotlin.math.roundToInt
  */
 data class CupSteam(
     val recipeName: String,
+    /** Empty before Start. */
     val runId: String,
     /** The step as the recipe has it. */
     val detail: StepDetailSteamInner,
@@ -37,6 +40,17 @@ data class CupSteam(
 ) {
     /** Something is set for this cup. */
     val isSet: Boolean get() = step.setMilkG != null || step.setS != null
+}
+
+/**
+ * The picked recipe's first Steam step before Start, as the core's [ready] view
+ * has it: set with no run id, it waits in the core for the arm. [stored]: the
+ * recipe's steps as saved, for what Reset goes back to.
+ */
+internal fun readyCupSteam(ready: RecipeRunView, stored: List<StepView>?): CupSteam? {
+    val step = ready.steam ?: return null
+    val detail = (stored?.firstOrNull { it.id == step.stepId }?.detail as? StepDetail.Steam)?.content ?: return null
+    return CupSteam(ready.recipeName, runId = "", detail, step, RowGate.Open)
 }
 
 /** The Steam step the run has next, while the card edits it; null without one. */
@@ -82,11 +96,11 @@ fun rememberCupSteamSide(cup: CupSteam?): CupSteamSide = remember(cup?.runId, cu
 
 /** The Steam card's line while a recipe's Steam step sets it, with ↺ back to the recipe's. */
 @Composable
-fun CupSteamRow(cup: CupSteam, unit: String, onReset: () -> Unit) {
+fun CupSteamRow(cup: CupSteam, unit: String, /** Null: its Reset is elsewhere. */ onReset: (() -> Unit)?) {
     val line = cupSteamLine(cup.step, cup.detail, cup.recipeName, unit)
     Row(Modifier.testTag("cup-steam-line"), verticalAlignment = Alignment.CenterVertically) {
         Text(line.text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (line.backTo != null && cup.gate.editable) {
+        if (onReset != null && line.backTo != null && cup.gate.editable) {
             CremaIconButton(icon = "arrow-counter-clockwise", onClick = onReset, contentDescription = "Back to ${line.backTo}")
         }
     }

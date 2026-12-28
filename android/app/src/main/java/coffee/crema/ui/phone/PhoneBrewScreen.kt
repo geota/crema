@@ -130,8 +130,11 @@ import androidx.compose.ui.platform.testTag
 import coffee.crema.ui.WaterPourText
 import coffee.crema.ui.brewlog.BIG_BUTTON
 import coffee.crema.ui.brewlog.PressGuard
+import coffee.crema.ui.cupShot
+import coffee.crema.ui.brewlog.Covered
 import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
+import coffee.crema.ui.brewlog.OnPage
 import coffee.crema.ui.brewlog.watchPresses
 import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
@@ -171,7 +174,7 @@ fun PhoneBrewScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     // This cup's chip and ready-card lines (#662), from the core.
-    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
+    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.cupShot(), ui.steamMilk.view?.step, ui.recipeRun.steam, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
@@ -200,6 +203,14 @@ fun PhoneBrewScreen(
     val hubPage = hubRun?.takeIf { !manual && !running }
 
     var quickOpen by remember { mutableStateOf(false) }
+    // Closed by the water, not by hand.
+    var quickEnded by remember { mutableStateOf(false) }
+    val quickDrafts = remember { coffee.crema.ui.components.SheetDrafts { !quickEnded } }
+    coffee.crema.ui.ClosesForWater(ui) {
+        quickEnded = quickOpen
+        quickOpen = false
+    }
+    vm.pressGuard.OnPage()
     var devicesOpen by rememberDevicesSheetOpen(ui)
     var menuOpen by remember { mutableStateOf(false) }
     var swapOpen by remember { mutableStateOf(false) }
@@ -210,7 +221,7 @@ fun PhoneBrewScreen(
                 title = "Brew",
                 actions = listOfNotNull(
                     // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
-                    BarAction("sliders-horizontal") { quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
+                    BarAction("sliders-horizontal") { vm.openCupEditor { quickEnded = false; quickOpen = true } }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -293,7 +304,11 @@ fun PhoneBrewScreen(
                 }
             }
             // Under the strip, as on the tablet: over it, it hid the profile's name.
-            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manual, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
+            // With a dose stepper it is in that heading, where it moves nothing.
+            val chipShown = coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manual, runnerRecipe, hubPage)
+            val doseChip = (if (hubPage != null || runnerRecipe != null && !recipeShot) coffee.crema.ui.brewlog.doseStepperOn(ui, runnerRecipe, hubPage) else null)
+                ?.let { shot -> coffee.crema.ui.brewlog.DoseChip(shot) { if (chipShown) coffee.crema.ui.components.CupChip(cupView, ui, vm) } }
+            if (chipShown && doseChip == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
 
@@ -339,16 +354,16 @@ fun PhoneBrewScreen(
 
             // The espresso page has no banner of its own for a lost hub.
             if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
-            if (hubPage != null) {
+            if (hubPage != null) CompositionLocalProvider(coffee.crema.ui.brewlog.LocalDoseChip provides doseChip) {
                 coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
-            } else if (runnerRecipe != null && !recipeShot) {
+            } else if (runnerRecipe != null && !recipeShot) CompositionLocalProvider(coffee.crema.ui.brewlog.LocalDoseChip provides doseChip) {
                 // The recipe runner (R12).
                 coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav, onSettings = onSettings)
             } else if (running || recipeShot) {
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
                         ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
-                        steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(ui, it, phone = true) } },
+                        steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(vm, ui, it, phone = true) } },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }
@@ -413,6 +428,7 @@ fun PhoneBrewScreen(
                     targetsKnown = !ui.awaitingHubValues,
                     tempUnit = ui.tempUnit,
                     connected = connected,
+                    pressGuard = vm.pressGuard,
                     // X60: each acts on what it showed when touched (Stop or its start).
                     onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
                     onWater = { stop -> vm.modeTap(MachineState.HotWater, stop) },
@@ -437,12 +453,15 @@ fun PhoneBrewScreen(
     }
 
     if (quickOpen) {
+        vm.pressGuard.Covered()
+        androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quickDrafts) {
         PhoneQuickSheet(
             ui = ui,
             active = active,
             vm = vm,
             onDismiss = { quickOpen = false },
         )
+        }
     }
     if (devicesOpen) {
         PhoneDevicesSheet(
@@ -1575,8 +1594,12 @@ internal fun ReadyHero(
 
 /** What the shot would be: its targets, [profile]'s plan curve, and its key numbers. */
 @Composable
-internal fun ReadyShot(ui: MainUiState, profile: CremaProfile?, dose: Double, yieldOut: Double, brewTemp: Float, preinfS: Double) {
-    ReadyTargets(ui, dose, yieldOut)
+internal fun ReadyShot(
+    ui: MainUiState, profile: CremaProfile?, dose: Double, yieldOut: Double, brewTemp: Float, preinfS: Double,
+    /** A recipe's dose stepper in the targets' place, while it can change (#1494). */
+    stepper: (@Composable () -> Unit)? = null,
+) {
+    if (stepper != null) stepper() else ReadyTargets(ui, dose, yieldOut)
     // Plan curve — the full target profile, dimmed.
     Box(
         Modifier
@@ -1954,6 +1977,7 @@ private fun ModeCluster(
     targetsKnown: Boolean,
     tempUnit: String,
     connected: Boolean,
+    pressGuard: PressGuard,
     /** Steam, Water and Flush: true when the pill showed its run's Stop at the touch (X60). */
     onSteam: (Boolean) -> Unit,
     onWater: (Boolean) -> Unit,
@@ -1987,7 +2011,7 @@ private fun ModeCluster(
             else "${deg(targets.steamTempC)} · ${targets.steamTimeoutS.toInt()}s",
             "cloud", tel.modeSteam,
             active = steaming,
-            enabled = connected, atTemperature = steamHot, onTap = onSteam, modifier = Modifier.weight(1f).testTag("brew-steam"),
+            enabled = connected, atTemperature = steamHot, onTap = onSteam, guard = pressGuard, tag = "brew-steam", modifier = Modifier.weight(1f),
         )
         ModePill(
             "Water",
@@ -1996,7 +2020,7 @@ private fun ModeCluster(
             else hotWaterTarget?.let { "${hotWaterCompactAmount(it)} · ${deg(targets.hotWaterTempC)}" } ?: deg(targets.hotWaterTempC),
             "drop", tel.modeWater,
             active = dispensing,
-            enabled = connected, atTemperature = groupHot, onTap = onWater, modifier = Modifier.weight(1f).testTag("brew-water"),
+            enabled = connected, atTemperature = groupHot, onTap = onWater, guard = pressGuard, tag = "brew-water", modifier = Modifier.weight(1f),
         )
         ModePill(
             "Flush",
@@ -2005,7 +2029,7 @@ private fun ModeCluster(
             else "${targets.flushTimeS.toInt()}s purge",
             "sparkle", tel.modeFlush,
             active = flushing,
-            enabled = connected, atTemperature = groupHot, onTap = onFlush, modifier = Modifier.weight(1f).testTag("brew-flush"),
+            enabled = connected, atTemperature = groupHot, onTap = onFlush, guard = pressGuard, tag = "brew-flush", modifier = Modifier.weight(1f),
         )
     }
 }
@@ -2094,17 +2118,19 @@ private fun ModePill(
      *  greys the whole pill for "not pressable"; a cold heater IS pressable. */
     atTemperature: Boolean,
     /** True when the pill showed its run's Stop (`active`) at the touch (X60). */
-    onTap: (Boolean) -> Unit, modifier: Modifier = Modifier,
+    onTap: (Boolean) -> Unit,
+    /** Its start takes no press meant for a sheet that just closed; its Stop always goes. */
+    guard: PressGuard, tag: String, modifier: Modifier = Modifier,
 ) {
     val shown = rememberPressShown(active)
     val bg = color.copy(alpha = 0.16f).blendOverSurface(MaterialTheme.colorScheme.surfaceContainer)
     Surface(
-        onClick = { onTap(shown.take()) },
+        onClick = { shown.take().let { if (it || guard.takesUncovered(tag)) onTap(it) } },
         enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         color = bg,
         border = if (active) androidx.compose.foundation.BorderStroke(1.5.dp, color) else null,
-        modifier = modifier.alpha(if (enabled) 1f else 0.55f).recordPressShown(shown),
+        modifier = modifier.testTag(tag).alpha(if (enabled) 1f else 0.55f).pressOf(guard, tag, PressGuard.Control(active, starts = !active)).recordPressShown(shown),
     ) {
         Column(
             Modifier.padding(vertical = 9.dp, horizontal = 4.dp),

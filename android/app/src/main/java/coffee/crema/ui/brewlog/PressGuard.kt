@@ -4,9 +4,11 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -31,7 +33,12 @@ internal const val START_AFTER_MS = 1_000L
  * - Next, Pause and the other hand actions take a double tap as one, also one that began on Start.
  * - A button that ends the drink ignores a press begun within a double tap of
  *   the last action, or of the small buttons changing places.
+ * - After a sheet, dialog or menu over them closes, none takes a press begun
+ *   within [START_AFTER_MS]: it was meant for the sheet. The DE1's own mode
+ *   buttons ask this alone ([takesUncovered]).
  * - Stop is never asked: it always goes.
+ * - What a press asked for and still waits ([taps]) is off once the person
+ *   does anything else: another press, a sheet over the page, or leaving it.
  *
  * It is the session's, not a button's, so drawing another button in the same
  * place doesn't reset it. Each button tells it what a press began on
@@ -69,6 +76,31 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
     private var shiftedAt: Long? = null
     private var row: Any? = null
 
+    /** Presses count from here on: a sheet that covered the buttons closed. */
+    private var uncoveredFrom = Long.MIN_VALUE
+
+    /** The last button whose click counted. */
+    private var taken: Any? = null
+
+    /** Changes with each thing the person does after a button's click, but for the same button again. */
+    var taps = 0
+        private set
+
+    /** The person did something else: whatever still waits for an earlier press is off. */
+    fun movedOn() {
+        taps++
+        taken = null
+    }
+
+    /** [by] went down somewhere on the page, on a button or not. */
+    fun touched(by: Any) {
+        val on = presses[by]?.control?.id
+        if (on == null || on != taken) movedOn()
+    }
+
+    /** A sheet over the buttons closed. */
+    fun uncovered() { uncoveredFrom = clock() + START_AFTER_MS }
+
     /** [place] shows [control] now. Picking another recipe swaps one Start at rest for another: no press was meant for the first. */
     fun shows(place: String, control: Any, kind: Kind = Kind.Run) {
         val was = places[place]
@@ -101,7 +133,10 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
     }
 
     /** A key goes down on the button at [place]; not a held key's repeats. */
-    fun keyBegan(place: String, control: Control) = pressBegan(KEY, place, control)
+    fun keyBegan(place: String, control: Control) {
+        pressBegan(KEY, place, control)
+        touched(KEY)
+    }
 
     /** The key lifts over the button at [place], whose click comes now. The press, for [keyEnded]. */
     fun keyLifts(place: String): Any {
@@ -116,16 +151,23 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
 
     fun keyEnded(press: Any) { if (presses[KEY] === press) pressEnded(KEY) }
 
+    /** The press on the button at [place] whose click is handled now. */
+    private fun lifting(place: String): Press? = presses.values.filter { it.lifting && it.place == place }.minByOrNull { it.at }
+
+    /** Whether the click now handled on the start at [place] began with no sheet over it, nor just after one. */
+    fun takesUncovered(place: String): Boolean = (lifting(place)?.at ?: clock()) >= uncoveredFrom
+
     /**
      * Whether the click now handled does what the button at [place] shows,
      * [control]. One with no press of its own is TalkBack's: a press of this
      * moment.
      */
     fun takes(place: String, control: Control): Boolean {
-        val own = presses.values.filter { it.lifting && it.place == place }.minByOrNull { it.at }
+        val own = lifting(place)
         if (own != null && own.control?.id != control.id) return false
         val now = clock()
         val began = own?.at ?: now
+        if (began < uncoveredFrom) return false
         fun doubles(at: Long?) = at != null && began - at < ViewConfiguration.getDoubleTapTimeout()
         val at = places[place]
         val from = at?.startsFrom
@@ -136,6 +178,9 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
         // A double tap on Start doesn't take the first step's Next with it.
         if (control.hand || control.starts) handActedAt = now
         shiftedAt = now
+        // TalkBack's click has no press to tell of.
+        if (taken != control.id) movedOn()
+        taken = control.id
         return true
     }
 
@@ -152,10 +197,13 @@ internal fun Modifier.watchPresses(guard: PressGuard): Modifier = pointerInput(g
         awaitPointerEventScope {
             while (true) {
                 val changes = awaitPointerEvent(PointerEventPass.Initial).changes
+                val began = changes.filter { it.pressed && !it.previousPressed }.map { it.id }
                 changes.singleOrNull { it.pressed }?.takeIf { !it.previousPressed }?.let { guard.fingerAlone(it.id) }
                 changes.forEach { if (it.pressed) down += it.id else guard.pressLifts(it.id) }
                 // The click comes in the Main pass of the release: the press ends after it.
-                awaitPointerEvent(PointerEventPass.Final).changes.forEach {
+                val after = awaitPointerEvent(PointerEventPass.Final).changes
+                began.forEach(guard::touched)
+                after.forEach {
                     if (!it.pressed && down.remove(it.id)) guard.pressEnded(it.id)
                 }
             }
@@ -199,3 +247,31 @@ internal fun Modifier.pressOf(guard: PressGuard, place: String, control: PressGu
 /** [place] shows [control] from this composition on. */
 @Composable
 internal fun PressGuard.Shows(place: String, control: Any, kind: PressGuard.Kind = PressGuard.Kind.Run) = SideEffect { shows(place, control, kind) }
+
+/** While this is drawn, a sheet covers Brew's buttons: a tap meant for it that comes as it goes away is none of theirs. */
+@Composable
+internal fun PressGuard.Covered() = DisposableEffect(this) {
+    movedOn()
+    onDispose { uncovered() }
+}
+
+/** On Brew's page: leaving it, for another page or another app, is moving on. */
+@Composable
+internal fun PressGuard.OnPage() {
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(this, lifecycle) {
+        val left = androidx.lifecycle.LifecycleEventObserver { _, event -> if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) movedOn() }
+        lifecycle.addObserver(left)
+        onDispose {
+            lifecycle.removeObserver(left)
+            movedOn()
+        }
+    }
+}
+
+/** The session's guard, for the sheets, dialogs and menus that may stand over Brew. */
+internal val LocalPressGuard = staticCompositionLocalOf<PressGuard?> { null }
+
+/** In an open sheet, dialog or menu: [Covered] on the session's guard. */
+@Composable
+internal fun CoversBrew() { LocalPressGuard.current?.Covered() }

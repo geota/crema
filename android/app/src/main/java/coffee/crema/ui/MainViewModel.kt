@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -415,7 +416,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         },
         recipeToSave = { done -> recipeRun.recipeToSave(done) },
-        brewDose = { recipeRun.brewDose() },
+        recipeCup = { recipeRun.cupValues() },
         persistCup = {
             val blob = bridge.cupJson()
             viewModelScope.launch {
@@ -1385,6 +1386,7 @@ class MainViewModel @JvmOverloads constructor(
             // What Save would write to it too.
             session.refreshCup()
         },
+        storedSteps = { guided.docEdits.previewSteps(it) },
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
@@ -1434,16 +1436,62 @@ class MainViewModel @JvmOverloads constructor(
     /** Which presses on Brew's recipe buttons count: the session's, whichever button stands there. */
     internal val pressGuard = coffee.crema.ui.brewlog.PressGuard()
 
-    /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
-    fun recipeStart(recipeId: String) {
-        viewModelScope.launch {
-            // The pickers' recent ones, and its method's default, follow what was made (as the web).
-            if (recipeRun.armAndStart(recipeId)) guided.touchRecipe(recipeId)
+    /** The person has done nothing else since now, and the same recipe is on Brew: what a press that waits is still good for. */
+    private fun stillWanted(): () -> Boolean {
+        val taps = pressGuard.taps
+        val recipe = effectiveState().selectedRecipeId()
+        return { pressGuard.taps == taps && effectiveState().selectedRecipeId() == recipe }
+    }
+
+    /** The Start or Next that waits for a change of this cup, and whether it is [stillWanted]. */
+    private var heldStart: Pair<kotlinx.coroutines.Job, () -> Boolean>? = null
+
+    /**
+     * [go] with a Start or a Next: at once, or, with a change of this cup still
+     * on its way to the core (a dose typed just before it), after that change.
+     * One waits at a time, for [START_WAIT_MS] at most, and only while it is
+     * [stillWanted]; else it does nothing and says so.
+     */
+    private fun afterCupChanges(go: suspend (wanted: () -> Boolean) -> Unit) {
+        // The same button again while it waits.
+        if (heldStart?.let { (job, wanted) -> job.isActive && wanted() } == true) return
+        heldStart?.first?.cancel()
+        heldStart = null
+        if (!session.cupChangesWait) {
+            viewModelScope.launch { go { true } }
+            return
         }
+        val wanted = stillWanted()
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            val came = kotlinx.coroutines.withTimeoutOrNull(START_WAIT_MS) { session.cupChangesIn(); true } == true
+            heldStart = null
+            if (came && wanted()) go(wanted) else notifyUser(START_DROPPED)
+        }
+        heldStart = job to wanted
+        job.start()
+    }
+
+    /** Stop: a Start or an editor that still waits is off. */
+    private fun dropWaiting() {
+        pressGuard.movedOn()
+        heldStart?.first?.cancel()
+        heldStart = null
+        cupOpening?.cancel()
+    }
+
+    /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
+    fun recipeStart(recipeId: String) = afterCupChanges { wanted ->
+        // The pickers' recent ones, and its method's default, follow what was made (as the web).
+        if (recipeRun.armAndStart(recipeId, wanted)) guided.touchRecipe(recipeId)
     }
 
     /** Take [kind] on the run, on [stepId] or the step it lands on; with [pressed], only if the run is still there. */
     fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null, pressed: RunPress? = null) {
+        // A dose typed just before it is the one it takes. Nothing else waits.
+        if (kind == coffee.crema.core.RunActionKind.Start || kind == coffee.crema.core.RunActionKind.StartMachine || kind == coffee.crema.core.RunActionKind.Next) {
+            val shown = pressed ?: recipeRun.press()
+            return afterCupChanges { recipeRun.act(kind, stepId, shown) }
+        }
         viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
     }
 
@@ -1506,6 +1554,103 @@ class MainViewModel @JvmOverloads constructor(
         val step = run.current ?: run.steps.firstOrNull()?.id ?: return
         machine.execute(MachineCommand.SetBrewDose(runId, step, set, tappedMs.coerceAtLeast(0).toULong())) { outcome ->
             _ui.update { it.copy(mirror = it.mirror?.brewDoseSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /**
+     * Change the recipe's one shot [of] for this cup (#1494), here or on the
+     * hub: its dose or its yield, or whether the yield follows the dose. It
+     * takes effect at once and starts nothing. The core's refusal is a message.
+     * On a remote it is for the run it was shown for, never the next one.
+     */
+    fun setRecipeShot(of: CupShot, set: coffee.crema.core.RelayShotStepSet) {
+        if (_ui.value.mirror == null) return session.setRecipeShot(of.recipeId, of.view.stepId, set, refused = ::notifyUser)
+        val runId = of.runId?.takeIf { it == effectiveState().brewRun()?.runId } ?: return notifyUser(RecipeRunController.MOVED_ON)
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        var gen = 0L
+        _ui.update { s ->
+            val (next, at) = s.mirror?.withShotStep(runId, of.view.stepId, set) ?: return@update s
+            gen = at
+            s.copy(mirror = next)
+        }
+        machine.execute(MachineCommand.SetShotStep(runId, of.view.stepId, set, tappedMs.coerceAtLeast(0).toULong())) { outcome ->
+            _ui.update { it.copy(mirror = it.mirror?.shotStepSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /** The yield of the recipe's shot [of] in [mode], g or 1:x: on a remote, worked out from what it shows. */
+    fun setRecipeShotMode(of: CupShot, mode: coffee.crema.core.YieldMode) {
+        if (_ui.value.mirror == null) return setCupYieldMode(mode)
+        val ratio = (of.view.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
+        if ((ratio != null) == (mode == coffee.crema.core.YieldMode.Ratio)) return
+        val (r, g) = coffee.crema.ui.screens.switchEditorYield(ratio, of.view.doseG.toDouble(), of.view.yieldG.toDouble())
+        val set = if (r != null) coffee.crema.core.RelayShotStepSet.Ratio(coffee.crema.ui.brewlog.cupUnits(r, 100))
+        else coffee.crema.core.RelayShotStepSet.Yield(coffee.crema.ui.brewlog.cupUnits(g, 10))
+        setRecipeShot(of, set)
+    }
+
+    /**
+     * An editor of this cup's dose, yield or milk opened: hot water that would
+     * start by itself (#864) waits for a Start now, here or on the hub. It
+     * never starts anything. A remote says so only of a run that has such
+     * water, and tells the person only when that water still comes.
+     */
+    fun recipeEditorOpened() {
+        if (_ui.value.mirror == null) session.recipeEditorOpened() else viewModelScope.launch { holdHubWater() }
+    }
+
+    /** False, and a message, when the hub's water still comes by itself. */
+    private suspend fun holdHubWater(): Boolean {
+        val shown = effectiveState()
+        val run = shown.brewRun()?.takeIf { it.waterFollow != null && shown.hubTakesTaps() } ?: return true
+        val step = run.current ?: run.steps.firstOrNull()?.id ?: return true
+        val tappedMs = proxy.hubNowMs()?.coerceAtLeast(0)?.toULong()
+        val outcome = if (tappedMs == null) CommandOutcome.Refused(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        else proxy.askHub(MachineCommand.RecipeStep(run.runId ?: return true, step, coffee.crema.core.RelayRecipeStepAction.EDIT, tappedMs))
+        val why = when (outcome) {
+            is CommandOutcome.Refused -> outcome.reason
+            is CommandOutcome.Unknown -> "No reply from ${shown.remoteHubLabel()}"
+            else -> return true
+        }
+        when (effectiveState().brewRun()?.waterFollow?.kind) {
+            coffee.crema.core.WaterFollowKind.Follows -> notifyUser("The hot water still follows the shot: $why")
+            coffee.crema.core.WaterFollowKind.Countdown -> notifyUser("The hot water still comes. Tap Stop to stop it. $why")
+            else -> return true
+        }
+        return false
+    }
+
+    private var cupOpening: kotlinx.coroutines.Job? = null
+
+    /**
+     * Open an editor over Brew (a step's sheet, the chip's list, Quick
+     * Controls) with [open]. It would cover Stop: while water is to come by
+     * itself it opens only once the run, here or the hub's, shows that is off,
+     * on the same step and with the tap [stillWanted]. If the water still
+     * comes it stays shut and says why.
+     */
+    fun openCupEditor(open: () -> Unit) {
+        cupOpening?.cancel()
+        // Also for TalkBack, whose tap no page sees.
+        pressGuard.movedOn()
+        val shown = effectiveState()
+        val run = shown.brewRun()
+        // A view-only remote can't call it off, nor stop it.
+        if (!waterPromised(run) || shown.mirror != null && !shown.hubTakesTaps()) {
+            recipeEditorOpened()
+            return open()
+        }
+        val wanted = stillWanted()
+        cupOpening = viewModelScope.launch {
+            if (shown.mirror == null) session.recipeEditorOpened() else if (!holdHubWater()) return@launch
+            val now = kotlinx.coroutines.withTimeoutOrNull(WATER_HOLD_MS) { ui.first { it.waterRuns() || !waterPromised(it.brewRun()) } }
+            when {
+                !wanted() -> Unit
+                now == null -> notifyUser(if (waterCountingDown(effectiveState().brewRun())) "The hot water still comes. Tap Stop to stop it." else "The hot water still follows the shot.")
+                now.waterRuns() -> notifyUser("The hot water has already started. Tap Stop to stop it.")
+                now.brewRun()?.press != run?.press -> notifyUser(RecipeRunController.MOVED_ON)
+                else -> open()
+            }
         }
     }
 
@@ -1612,7 +1757,11 @@ class MainViewModel @JvmOverloads constructor(
         override fun applyStartShot(tappedHere: Boolean): CommandOutcome = session.applyStartShot(tappedHere)
         override fun relayStartRefusal(tappedMs: ULong): String? =
             bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
-        override fun applyMachineState(request: MachineRequest) = session.applyMachineState(request)
+        override fun applyMachineState(request: MachineRequest): String? {
+            // A remote's Stop too.
+            if (request == MachineCommand.Stop.request) dropWaiting()
+            return session.applyMachineState(request)
+        }
         override fun applyWake() = session.applyWake()
         override fun applyCancelMaintenance() = session.applyCancelMaintenance()
         override fun applyTareScale() = scaleController.applyTareScale()
@@ -2206,6 +2355,8 @@ class MainViewModel @JvmOverloads constructor(
         store = steamCalibrationStore,
         uiState = { _ui.value },
         updateUi = { transform -> _ui.update(transform) },
+        // The picked recipe's Steam step takes its time from these before Start.
+        changed = { if (_ui.value.recipeRun.steam != null) session.refreshCup() },
         log = { appendLog(it) },
     )
 
@@ -3465,6 +3616,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Profile, profileId),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
+        recipeRun.dismissFinishedOfOther(null)
         persistPrefs()
     }
 
@@ -3585,6 +3737,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
+        recipeRun.dismissFinishedOfOther(id)
         // A hand brew's method opens on it from the pick; any other recipe is recent once made ([recipeStart]).
         if (recipe != null) guided.setDefaultBrewRecipe(recipe)
         persistPrefs()
@@ -3611,6 +3764,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Save [doneSave], a built-in's as a copy called [copyName]. */
     fun saveDone(copyName: String? = null) {
+        if (doneSave() == null) return notifyUser("Nothing to save")
         viewModelScope.launch {
             val outcome = library.quickSave(copyName, toProfile = false, done = true)
             if (outcome is CommandOutcome.Refused) notifyUser(outcome.reason)
@@ -4899,10 +5053,11 @@ class MainViewModel @JvmOverloads constructor(
     private fun cupLocked(): Boolean =
         _ui.value.mirror == null && session.cupChangeRefusal()?.also(::notifyUser) != null
 
-    /** ↺ on the recipe's milk or steam time set for this cup (#1494). */
+    /** ↺ on the recipe's milk or steam time set for this cup (#1494), here or on the hub. */
     fun resetCupMilk(item: coffee.crema.core.CupMilkItem) {
+        if (_ui.value.mirror != null) return effectiveState().cupSteam()?.takeIf { it.step.stepId == item.stepId }?.let { setSteamStep(it, null) } ?: Unit
         val runId = _ui.value.recipeRun.view?.runId ?: return
-        if (_ui.value.mirror == null) viewModelScope.launch { recipeRun.setSteamStep(runId, item.stepId, null) }
+        viewModelScope.launch { recipeRun.setSteamStep(runId, item.stepId, null) }
     }
 
     private var cupResetUndo: Pair<coffee.crema.core.CupField, Double>? = null
@@ -5300,7 +5455,10 @@ class MainViewModel @JvmOverloads constructor(
     fun startEspresso() = machine.execute(MachineCommand.RawEspresso)
 
     /** Stop a running shot (return to idle). */
-    fun stopShot() = machine.execute(MachineCommand.Stop)
+    fun stopShot() {
+        dropWaiting()
+        machine.execute(MachineCommand.Stop)
+    }
 
     /** Stop or Purge in a recipe's foot: Brew's Stop, only while [button] is
      *  still what it does. The flow may have changed since it was drawn. */
@@ -5759,7 +5917,7 @@ class MainViewModel @JvmOverloads constructor(
     // also goes to the core, which picks the scale's LCD unit from it.
 
     /** Weight readout unit (`"g" | "oz"`). Persisted display pref; the core and a connected scale follow it. */
-    fun setWeightUnit(unit: String) = machineConfig.setWeightUnit(unit)
+    fun setWeightUnit(unit: String) = machineConfig.setWeightUnit(unit).also { session.refreshCupNow() } // The picked recipe's yield is in it.
 
     /** Temperature readout unit (`"C" | "F"`). Persisted display pref. */
     fun setTempUnit(unit: String) = settings.setTempUnit(unit)
@@ -7043,6 +7201,13 @@ class MainViewModel @JvmOverloads constructor(
     internal companion object {
         /** The live libraries reach the history index this long after their last change: a bean edit's burst writes once. */
         const val LIVE_SETTLE_MS = 250L
+
+        /** An editor waits this long for the hot water's count to be off. */
+        const val WATER_HOLD_MS = 4_000L
+
+        /** How long a Start or a Next waits for a change of this cup made just before it. */
+        const val START_WAIT_MS = 1_000L
+        const val START_DROPPED = "That didn\u2019t go through. Tap again."
 
         /** What Erase all data tells: done, or that some of it stayed, as the web's factory reset does (#428). */
         fun eraseNotice(left: List<String>): String =

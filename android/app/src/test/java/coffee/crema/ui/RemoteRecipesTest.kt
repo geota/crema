@@ -1,6 +1,9 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -11,6 +14,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.proxy.Golden
@@ -32,6 +38,7 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
@@ -516,6 +523,393 @@ class RemoteRecipesTest {
         assertNull(vm.cupView()?.brewItem, "nothing left to reset")
     }
 
+    /** The hub's run with its one shot (#1494): [g] g to [y] g. */
+    private fun shotRun(g: Float, y: Float = 40f, open: Boolean = true, runId: String? = null, phase: String = "armed"): JsonElement {
+        val run = hubRun(phase, if (phase == "armed") null else "s_shot0001").jsonObject
+        val view = coffee.crema.core.RecipeShotView(
+            stepId = "s_shot0001", doseG = g, yieldG = y, yieldTarget = coffee.crema.core.YieldTarget.Grams(y), result = "\u2192 ${y.toInt()} g 1:2",
+            from = if (g == 18f) coffee.crema.core.CupDoseFrom.Recipe else coffee.crema.core.CupDoseFrom.Typed,
+            doseChanged = g != 18f, yieldChanged = y != 36f, open = open, minG = 5f, maxG = 30f, stepG = 0.5f,
+            line = if (g == 18f) null else "Yield follows: 40 g · 1:2",
+            yieldAction = if (g == 18f) null else coffee.crema.core.ShotYieldAction("Keep 36 g", keepYield = true),
+            backLabel = if (g == 18f) null else "Back to 18 g",
+            lockedLine = if (open) null else "20 g → 40 g for this cup",
+            doseLabel = "Change shot dose, ${g.toInt()} grams", yieldLabel = "Change shot yield, ${y.toInt()} grams",
+        )
+        return JsonObject(run + ("shot" to coreJson.encodeToJsonElement(coffee.crema.core.RecipeShotView.serializer(), view)) +
+            (runId?.let { mapOf("runId" to JsonPrimitive(it)) } ?: emptyMap()))
+    }
+
+    private fun shotSets() = fixture.handled.filter { it.first == "setShotStep" }.map { it.second.substringBeforeLast(',') }
+
+    /** A remote changes the hub's shot: shown at once, sent alone, and the hub's own again with its words when refused. */
+    /** Milk before Start is the hub's own to set: a remote's picked recipe has no run there yet. */
+    @Test
+    fun `a remote has no milk to set before the hub has a run`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        show(phone = false, vm)
+        assertNull(VmHarness.ownState(vm).recipeRun.steam)
+        compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("a step's editor") { it.config.getOrNull(SemanticsActions.OnClick)?.label?.startsWith("Change ") == true }).assertCountEquals(0)
+    }
+
+    @Test
+    fun `a remote changes the shot of the hub's recipe`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        fixture.push(snapshot(shotRun(18f, 36f)))
+        show(phone = false, vm)
+        compose.onNodeWithTag("shot-dose").assertExists()
+        fun shown() = assertNotNull(VmHarness.ownState(vm).cupShot())
+        fixture.holdReplies = true
+        vm.setRecipeShot(shown(), RelayShotStepSet.Dose(200u))
+        assertEquals(20f, shown().view.doseG, "before the answer")
+        assertTrue(shown().waiting)
+        fixture.holdReplies = false
+        VmHarness.idleUntil("at the hub") { shotSets().size == 1 }
+        assertEquals("run:two,s_shot0001,dose:200", shotSets().single())
+        fixture.push(snapshot(shotRun(20f)))
+        assertTrue(!shown().waiting)
+        compose.waitForIdle()
+        compose.onNodeWithText("Keep 36 g").performClick()
+        VmHarness.idleUntil("the yield kept") { shotSets().size == 2 }
+        assertEquals("run:two,s_shot0001,keep", shotSets().last())
+
+        // Refused: the hub's words, and its value again.
+        fixture.refused += "setShotStep"
+        vm.setRecipeShot(shown(), RelayShotStepSet.Dose(null))
+        VmHarness.idleUntil("the refusal") { VmHarness.ownState(vm).mirror?.shotStep == null && shotSets().size == 3 }
+        assertEquals("run:two,s_shot0001,dose:reset", shotSets().last(), "a reset is a clear")
+        assertEquals(20f, shown().view.doseG)
+        assertTrue(vm.ui.value.userMessages.any { "refused by the hub" in it })
+
+        // The card the finger is on is the last run's: nothing is sent to the next one unseen.
+        val old = shown()
+        fixture.push(snapshot(shotRun(18f, 36f, runId = "run:three")))
+        assertEquals(18f, shown().view.doseG)
+        vm.setRecipeShot(old, RelayShotStepSet.Dose(210u))
+        VmHarness.idle()
+        assertEquals(3, shotSets().size)
+        assertTrue(RecipeRunController.MOVED_ON in vm.ui.value.userMessages)
+
+        fixture.push(snapshot(shotRun(20f, open = false, phase = "running")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("shot-dose").assertDoesNotExist()
+        compose.onNodeWithText("20 g → 40 g for this cup").assertExists()
+    }
+
+    /** The hub's armed recipe, picked here. */
+    private fun armedShot(phone: Boolean, run: JsonElement = shotRun(18f, 36f)): MainViewModel {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        fixture.push(snapshot(run))
+        show(phone, vm)
+        return vm
+    }
+
+    private fun there(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** The step's row whose sheet is [label]. */
+    private fun row(label: String) = compose.onNode(androidx.compose.ui.test.SemanticsMatcher(label) { it.config.getOrNull(SemanticsActions.OnClick)?.label == label })
+
+    private fun typeInto(tag: String, number: String, typed: String) {
+        compose.onNode(hasText(number) and hasText("g") and hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag(tag))).performClick()
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement(typed)
+    }
+
+    /** The yield's sheet belongs to the run it was opened on: the hub arming the same recipe again closes it, and takes nothing half typed in it. */
+    @Test
+    fun `a sheet open on a remote doesn't outlive the hub's run`() {
+        val vm = armedShot(phone = false)
+        row("Change shot yield, 36 grams").performClick()
+        compose.waitForIdle()
+        assertTrue(there("shot-yield-sheet"))
+        typeInto("shot-yield-sheet", "36", "45")
+        fixture.push(snapshot(shotRun(18f, 36f, runId = "run:three")))
+        compose.waitForIdle()
+        assertFalse(there("shot-yield-sheet"))
+        VmHarness.idle()
+        assertEquals(emptyList(), shotSets())
+        assertTrue(vm.ui.value.userMessages.isEmpty(), "${vm.ui.value.userMessages}")
+    }
+
+    /** With a dose, and then a yield, still on their way, 1:x would be worked out from numbers the hub may change: off until it shows both. */
+    @Test
+    fun `a remote's g or 1 to x switch waits for the hub to show the dose and the yield`() {
+        val vm = armedShot(phone = false)
+        fun of() = assertNotNull(VmHarness.ownState(vm).cupShot())
+        row("Change shot yield, 36 grams").performClick()
+        compose.waitForIdle()
+        val sheet = androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("shot-yield-sheet"))
+        val ratio = hasText("1:x", ignoreCase = true) and hasClickAction() and sheet
+        compose.onNode(ratio).assertExists()
+        fixture.holdReplies = true
+        vm.setRecipeShot(of(), coffee.crema.core.RelayShotStepSet.Dose(200u))
+        compose.onNode(hasText("45") and hasClickAction() and sheet).performClick()
+        compose.waitForIdle()
+        assertEquals(20f to 45f, of().view.doseG to of().view.yieldG)
+        compose.onNode(ratio).assertDoesNotExist()
+        fixture.holdReplies = false
+        VmHarness.idleUntil("both at the hub") { shotSets().size == 2 }
+        VmHarness.idleUntil("answered") { VmHarness.ownState(vm).mirror?.shotStep?.let { it.answered && it.dose?.answered == true } == true }
+        // The hub's view has the yield, and the dose from before.
+        compose.waitForIdle()
+        compose.onNode(ratio).assertDoesNotExist()
+        fixture.push(snapshot(shotRun(20f, 45f)))
+        compose.waitForIdle()
+        compose.onNode(ratio).performClick()
+        VmHarness.idleUntil("the ratio at the hub") { shotSets().size == 3 }
+        assertEquals(listOf("run:two,s_shot0001,dose:200", "run:two,s_shot0001,yield:450", "run:two,s_shot0001,ratio:225"), shotSets())
+    }
+
+    /** Start on a remote sends the dose still being typed, and then the start. */
+    private fun startTakesTyped(phone: Boolean) {
+        armedShot(phone)
+        VmHarness.advance(5_000)
+        typeInto("shot-dose", "18.0", "20")
+        assertEquals(emptyList(), shotSets())
+        compose.onNodeWithTag("hub-run-main").performClick()
+        VmHarness.idleUntil("the start at the hub") { taps().isNotEmpty() }
+        assertEquals(listOf("setShotStep", "recipeStep"), fixture.handled.map { it.first }.filter { it == "setShotStep" || it == "recipeStep" })
+        assertEquals(listOf("run:two,s_shot0001,dose:200"), shotSets())
+    }
+
+    @Test
+    fun `Start on a remote takes a dose still being typed`() = startTakesTyped(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `Start on a remote phone takes a dose still being typed`() = startTakesTyped(phone = true)
+
+    /** The hub sets the step by time while milk is half typed here: the number is no seconds. */
+    @Test
+    fun `milk half typed on a remote is dropped when the hub turns the step to time`() {
+        val (vm, _) = remote()
+        fun hub(setS: Float?) = steaming().let { s ->
+            val view = assertNotNull(s.steamMilk).view
+            s.copy(recipeRun = JsonObject(shotRun(18f, 36f, open = false).jsonObject + hubRun("running", "s_wait0001").jsonObject.filterKeys { it == "phase" || it == "current" || it == "steps" }),
+                steamMilk = SteamMilkSnapshot(view.copy(step = assertNotNull(view.step).copy(setS = setS))))
+        }
+        fixture.push(hub(null))
+        show(phone = false, vm)
+        row("Change milk").performClick()
+        compose.waitForIdle()
+        typeInto("steam-step-sheet", "130", "150")
+        fixture.push(hub(28f))
+        compose.waitForIdle()
+        compose.onAllNodes(androidx.compose.ui.test.hasSetTextAction()).assertCountEquals(0)
+        assertTrue(there("steam-step-sheet"))
+        assertEquals(emptyList(), setSteams())
+    }
+
+    /** The hub's water counts down, its milk still ahead: [kind] is what became of the water. */
+    private fun watering(kind: coffee.crema.core.WaterFollowKind) = steaming().let { s ->
+        val follow = coreJson.encodeToJsonElement(coffee.crema.core.WaterFollowView.serializer(), coffee.crema.core.WaterFollowView(kind, stepId = "s_wait0001"))
+        s.copy(recipeRun = JsonObject(shotRun(18f, 36f, open = false).jsonObject + hubRun("running", "s_wait0001").jsonObject.filterKeys { it == "phase" || it == "current" || it == "steps" } + ("waterFollow" to follow)))
+    }
+
+    private fun edits() = taps().filter { "edit" in it.second }
+
+    /** Over a slow link the milk's sheet waits for the hub to say its count is off: till then Stop is on screen. */
+    private fun sheetWaitsForTheHub(phone: Boolean) {
+        val (vm, _) = remote()
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Countdown))
+        show(phone, vm)
+        fixture.holdReplies = true
+        row("Change milk").performScrollTo().performClick()
+        VmHarness.idleUntil("the hub asked") { edits().size == 1 }
+        compose.waitForIdle()
+        assertFalse(there("steam-step-sheet"), "no answer yet")
+        compose.onNodeWithTag("hub-run-stop").assertExists()
+        // Taken, but its view still counts.
+        fixture.holdReplies = false
+        VmHarness.idle()
+        compose.waitForIdle()
+        assertFalse(there("steam-step-sheet"), "still counting")
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Waiting))
+        VmHarness.idleUntil("the sheet") { compose.waitForIdle(); there("steam-step-sheet") }
+        assertTrue(vm.ui.value.userMessages.isEmpty(), "${vm.ui.value.userMessages}")
+        // Something runs on the hub: it goes, for good.
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Countdown))
+        compose.waitForIdle()
+        assertFalse(there("steam-step-sheet"))
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Waiting))
+        compose.waitForIdle()
+        assertFalse(there("steam-step-sheet"))
+    }
+
+    @Test
+    fun `a sheet on a remote waits until the hub's water is called off`() = sheetWaitsForTheHub(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a sheet on a remote phone waits until the hub's water is called off`() = sheetWaitsForTheHub(phone = true)
+
+    /** Refused, or never seen to stop: no sheet, Stop where it was, and why. */
+    @Test
+    fun `a sheet on a remote stays shut while the hub's water still comes`() {
+        val (vm, _) = remote()
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Countdown))
+        show(phone = false, vm)
+        fixture.refused += "recipeStep"
+        row("Change milk").performClick()
+        VmHarness.idleUntil("told") { vm.ui.value.userMessages.any { "Tap Stop" in it && "refused by the hub" in it } }
+        fixture.refused.clear()
+        row("Change milk").performClick()
+        VmHarness.idleUntil("the hub asked") { edits().size == 2 }
+        val told = vm.ui.value.userMessages.size
+        VmHarness.idleUntil("told again") { VmHarness.advance(500); vm.ui.value.userMessages.size > told }
+        // The water came first.
+        row("Change milk").performClick()
+        VmHarness.idleUntil("the hub asked again") { edits().size == 3 }
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.HotWater) }
+        VmHarness.idleUntil("told it runs") { vm.ui.value.userMessages.any { "already started" in it } }
+        compose.waitForIdle()
+        assertFalse(there("steam-step-sheet"))
+        compose.onNodeWithTag("hub-run-stop").assertExists()
+    }
+
+    private fun openQuick(phone: Boolean) {
+        if (!phone) return run { compose.onNode(hasText("Quick Controls") and hasClickAction()).performSemanticsAction(SemanticsActions.OnClick) }
+        // The first of the title bar's icons: they have no name.
+        val icons = compose.onAllNodes(hasClickAction())
+        val bar = icons.fetchSemanticsNodes().withIndex().filter { it.value.boundsInRoot.bottom <= 64f && androidx.compose.ui.semantics.SemanticsProperties.Text !in it.value.config }.minBy { it.value.boundsInRoot.left }
+        icons[bar.index].performSemanticsAction(SemanticsActions.OnClick)
+    }
+
+    private fun quickShows() = compose.onAllNodes(hasText("Quick Controls") and !hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+
+    /** Quick Controls opens once the hub has called off the water that follows its shot, and goes as water counts down. */
+    private fun quickControlsAndWater(phone: Boolean) {
+        val (vm, _) = remote()
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Follows))
+        show(phone, vm)
+        fixture.holdReplies = true
+        openQuick(phone)
+        VmHarness.idleUntil("the hub asked") { edits().size == 1 }
+        compose.waitForIdle()
+        assertFalse(quickShows(), "no answer yet")
+        fixture.holdReplies = false
+        VmHarness.idle()
+        compose.waitForIdle()
+        assertFalse(quickShows(), "it still follows")
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Waiting))
+        VmHarness.idleUntil("Quick Controls") { compose.waitForIdle(); quickShows() }
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Countdown))
+        VmHarness.idleUntil("it goes") { compose.waitForIdle(); !quickShows() }
+        // Refused: it stays shut, and says so.
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Follows))
+        compose.waitForIdle()
+        fixture.refused += "recipeStep"
+        openQuick(phone)
+        VmHarness.idleUntil("told") { vm.ui.value.userMessages.any { "still follows the shot" in it } }
+        compose.waitForIdle()
+        assertFalse(quickShows())
+        // With no water to follow it opens at once.
+        fixture.push(steaming())
+        compose.waitForIdle()
+        openQuick(phone)
+        compose.waitForIdle()
+        assertTrue(quickShows())
+    }
+
+    @Test
+    fun `Quick Controls on a remote never cover the hub's water`() = quickControlsAndWater(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `Quick Controls on a remote phone never cover the hub's water`() = quickControlsAndWater(phone = true)
+
+    @Test
+    fun `the chip's list on a remote goes as the hub's water counts down`() {
+        val (vm, _) = remote()
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Waiting))
+        show(phone = false, vm)
+        compose.onNode(hasText("This cup", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Reset all")).assertExists()
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Countdown))
+        VmHarness.idleUntil("it goes") { compose.waitForIdle(); compose.onAllNodes(hasText("Reset all")).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** The milk's sheet asked for while the hub's water counts down, and [then] before the hub answers: it never opens. */
+    private fun sheetDropped(after: coffee.crema.core.WaterFollowKind? = coffee.crema.core.WaterFollowKind.Waiting, open: () -> Unit = { row("Change milk").performClick() }, then: (MainViewModel) -> Unit): MainViewModel {
+        val (vm, _) = remote()
+        fixture.push(watering(coffee.crema.core.WaterFollowKind.Countdown))
+        show(phone = false, vm)
+        fixture.holdReplies = true
+        open()
+        VmHarness.idleUntil("the hub asked") { edits().size == 1 }
+        then(vm)
+        compose.waitForIdle()
+        fixture.holdReplies = false
+        VmHarness.idle()
+        if (after != null) fixture.push(watering(after))
+        VmHarness.advance(5_000)
+        compose.waitForIdle()
+        assertFalse(there("steam-step-sheet"))
+        return vm
+    }
+
+    @Test
+    fun `an editor that waits is dropped at Stop`() {
+        val vm = sheetDropped { compose.onNodeWithTag("hub-run-stop").performClick() }
+        assertTrue(vm.ui.value.userMessages.none { "hot water" in it }, "${vm.ui.value.userMessages}")
+    }
+
+    @Test
+    fun `an editor that waits is dropped as Brew is touched elsewhere`() {
+        sheetDropped { compose.onNodeWithTag("recipe-lead").performClick() }
+    }
+
+    @Test
+    fun `an editor that waits is dropped as the hub's step changes`() {
+        val vm = sheetDropped(after = null, open = { openQuick(phone = false) }) { fixture.push(snapshot(hubRun("running", "s_steam001")).copy(steamStepTaps = true, steamMilk = steaming().steamMilk)) }
+        assertFalse(quickShows())
+        assertTrue(RecipeRunController.MOVED_ON in vm.ui.value.userMessages, "${vm.ui.value.userMessages}")
+    }
+
+    @Test
+    fun `of two editors that wait the last one opens`() {
+        sheetDropped { openQuick(phone = false) }
+        assertTrue(quickShows())
+    }
+
+    /** A hand step on the hub before its shot: the phone's chip is in the dose's heading. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on a remote phone the chip stays through a hand step before the shot`() {
+        val (vm, _) = remote()
+        val run = JsonObject(shotRun(20f).jsonObject + hubRun("running", "s_wait0001").jsonObject.filterKeys { it == "phase" || it == "current" || it == "steps" })
+        fixture.push(snapshot(run))
+        vm.setCupValue(coffee.crema.core.CupField.Dose, 20.0)
+        show(phone = true, vm)
+        VmHarness.idleUntil("the chip") { compose.waitForIdle(); compose.onAllNodes(hasText("This cup", substring = true) and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("dose-chip")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    /** An editor on a remote stops the hub's counting water, and only when the hub has some. */
+    @Test
+    fun `an editor opened on a remote is told to a hub whose water follows`() {
+        val (vm, _) = remote()
+        fun edits() = taps().filter { "edit" in it.second }
+        fixture.push(snapshot(shotRun(18f, 36f)))
+        vm.recipeEditorOpened()
+        VmHarness.idle()
+        assertEquals(0, edits().size)
+        val follow = coreJson.encodeToJsonElement(coffee.crema.core.WaterFollowView.serializer(), coffee.crema.core.WaterFollowView(coffee.crema.core.WaterFollowKind.Ready, stepId = "s_water001"))
+        fixture.push(snapshot(JsonObject(shotRun(18f, 36f).jsonObject + ("waterFollow" to follow))))
+        vm.recipeEditorOpened()
+        VmHarness.idleUntil("told") { edits().size == 1 }
+        assertTrue(vm.ui.value.userMessages.isEmpty())
+    }
+
     /** The hub's Steam step on this remote's Steam card (#1207). */
     private fun steaming(set: Float? = null, taps: Boolean? = true) = snapshot(hubRun("running", "s_wait0001")).copy(
         steamStepTaps = taps,
@@ -557,6 +951,47 @@ class RemoteRecipesTest {
         VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { "refused by the hub" in it } && VmHarness.ownState(vm).mirror?.steamStep == null }
         assertEquals(140f, shown())
         assertTrue(fixture.handled.none { it.first.startsWith("setQcSteam") || it.first == "setSteamTime" }, "${fixture.handled}")
+    }
+
+    /** [steaming] with nothing else set for the hub's cup. */
+    private fun milkOnly(set: Float?) = steaming(set).copy(cup = RemoteFixture.hubCupWith(null, coffee.crema.core.CupChanges()))
+
+    /** Milk alone set on the hub has a chip here too; its \u21ba names the step, and the chip goes at once. */
+    @Test
+    fun `the chip on a remote has the hub's milk, and takes it off there`() {
+        val (vm, _) = remote()
+        vm.setWeightUnit("g")
+        fixture.push(milkOnly(null))
+        show(phone = false, vm)
+        val chip = hasText("This cup", substring = true) and hasClickAction()
+        compose.onNode(chip).assertDoesNotExist()
+        fixture.push(milkOnly(140f))
+        compose.waitForIdle()
+        compose.onNode(chip).assertTextContains("140 g", substring = true).performClick()
+        compose.waitForIdle()
+        fixture.holdReplies = true
+        compose.onNode(hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isPopup()) and androidx.compose.ui.test.SemanticsMatcher("\u21ba") { androidx.compose.ui.semantics.SemanticsProperties.Text !in it.config }).performClick()
+        compose.waitForIdle()
+        compose.onNode(chip).assertDoesNotExist()
+        fixture.holdReplies = false
+        VmHarness.idleUntil("the reset at the hub") { setSteams().isNotEmpty() }
+        assertEquals(listOf("run:two,s_steam001,reset"), setSteams())
+    }
+
+    /** Reset all names the shot of the hub's run: the hub's core takes the milk off with it. */
+    @Test
+    fun `Reset all on a remote with only milk set goes to the hub`() {
+        val (vm, _) = remote()
+        fixture.push(milkOnly(140f).let { s ->
+            s.copy(recipeRun = JsonObject(shotRun(18f, 36f, open = false).jsonObject + hubRun("running", "s_wait0001").jsonObject.filterKeys { it == "phase" || it == "current" || it == "steps" }))
+        })
+        show(phone = false, vm)
+        compose.onNode(hasText("This cup", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Reset all")).performClick()
+        VmHarness.idleUntil("the reset at the hub") { shotSets().isNotEmpty() }
+        assertEquals(listOf("run:two,s_shot0001,reset"), shotSets())
+        assertTrue(vm.ui.value.userMessages.isEmpty(), "${vm.ui.value.userMessages}")
     }
 
     @Test

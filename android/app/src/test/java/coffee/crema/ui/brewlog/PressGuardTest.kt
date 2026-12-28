@@ -63,6 +63,16 @@ class PressGuardTest {
         return guard.takes("big", big).also { guard.pressEnded(finger) }
     }
 
+    @Test fun `a press begun before a sheet over it had closed for a while starts nothing`() {
+        shows(START)
+        now += 5_000
+        guard.uncovered()
+        now += 500
+        assertFalse(press())
+        now += 1_000
+        assertTrue(press())
+    }
+
     @Test fun `a second tap meant for Next never starts the DE1`() {
         shows(next(1))
         now += 5_000
@@ -71,6 +81,22 @@ class PressGuardTest {
         for (wait in listOf(100L, 400L, 300L)) { now += wait; assertFalse(press(), "$wait later") }
         now += 1_000
         assertTrue(press())
+    }
+
+    @Test fun `anything but the same button again is moving on`() {
+        shows(START)
+        now += 5_000
+        assertTrue(press())
+        val asked = guard.taps
+        guard.pressBegan(FINGER, "big", big)
+        guard.touched(FINGER)
+        assertEquals(asked, guard.taps, "the same button")
+        guard.pressEnded(FINGER)
+        guard.touched(FINGER)
+        assertEquals(asked + 1, guard.taps, "the page")
+        guard.pressBegan(FINGER, "big", big)
+        guard.touched(FINGER)
+        assertEquals(asked + 2, guard.taps, "that button after the page")
     }
 
     @Test fun `a double tap on Next leaves one step, not two`() {

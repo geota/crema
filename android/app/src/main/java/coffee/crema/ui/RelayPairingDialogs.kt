@@ -76,6 +76,7 @@ internal fun PairingCodeDialog(prompt: PairingPrompt, onPair: (code: String, can
     var canControl by remember(prompt.clientName) { mutableStateOf(true) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(prompt.requestId) { runCatching { focus.requestFocus() } }
+    coffee.crema.ui.brewlog.CoversBrew()
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -185,6 +186,7 @@ private fun ScopeOption(label: String, selected: Boolean, onSelect: () -> Unit) 
 internal fun RemotePairingSheet(state: PairingState, onCancel: () -> Unit, onTryAgain: () -> Unit, onDismiss: () -> Unit) {
     if (state is PairingState.Idle || state is PairingState.Paired) return
     val inProgress = state is PairingState.Waiting || state is PairingState.ShowCode
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = if (inProgress) onCancel else onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

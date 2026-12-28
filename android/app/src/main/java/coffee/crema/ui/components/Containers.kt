@@ -233,6 +233,7 @@ internal fun VesselSheets(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ContainerBottomSheet(onClose: () -> Unit, content: @Composable () -> Unit) {
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(onDismissRequest = onClose, containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp)) { content() }
     }
@@ -412,6 +413,7 @@ internal fun ContainersCard(ui: MainUiState, onAdd: () -> Unit, onEdit: (Contain
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ContainerSheet(vm: MainViewModel, ui: MainUiState, start: Container?, wide: Boolean, onClose: () -> Unit) {
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

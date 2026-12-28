@@ -3,8 +3,10 @@ package coffee.crema.ui.brewlog
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -29,12 +32,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -45,11 +50,13 @@ import coffee.crema.core.MachineSession
 import coffee.crema.core.RunLead
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StartPolicy
+import coffee.crema.core.SteamStepView
 import coffee.crema.core.StepDetail
 import coffee.crema.core.StepGroup
 import coffee.crema.core.StepKindName
 import coffee.crema.core.StepStatus
 import coffee.crema.core.StepView
+import coffee.crema.core.WaterMode
 import coffee.crema.core.steamAtTemperature
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
@@ -62,8 +69,11 @@ import coffee.crema.ui.components.CalibrateLink
 import coffee.crema.ui.components.CremaCard
 import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
+import coffee.crema.ui.components.changedForCup
 import coffee.crema.ui.components.warningColor
 import coffee.crema.ui.convertPressure
+import coffee.crema.ui.cupShot
+import coffee.crema.ui.doseTyped
 import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.flowRunning
@@ -216,7 +226,7 @@ internal fun LeadCardBox(
     }
 }
 
-private val MONO_SMALL = TextStyle(fontFamily = JetBrainsMono, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+internal val MONO_SMALL = TextStyle(fontFamily = JetBrainsMono, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
 
 private val LeadMeasure.color: Color
     @Composable get() = when (this) {
@@ -290,7 +300,7 @@ private fun statusLabel(s: StepStatus): String? = when (s) {
 }
 
 /** What a step's row needs beside the step. */
-internal data class StepRowFacts(val unit: String, val tempUnit: String, /** "Oat · Small jug". */ val milk: String? = null, /** "Now", "Next" or "Follows". */ val tag: String? = null, val current: Boolean = false, /** A Steam step's milk or time for this cup: "201 g". */ val steam: String? = null)
+internal data class StepRowFacts(val unit: String, val tempUnit: String, /** "Oat · Small jug". */ val milk: String? = null, /** "Now", "Next" or "Follows". */ val tag: String? = null, val current: Boolean = false, /** A Steam step's milk or time for this cup: "201 g". */ val steam: String? = null, /** The amount isn't the recipe's, for this cup (#1494). */ val changed: Boolean = false)
 
 /** The row's facts for [s]: [current] is the run's, [follows] the water that comes by itself after the shot. */
 internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?): StepRowFacts {
@@ -298,12 +308,24 @@ internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?
     // A machine step that waits for its start hasn't begun: it is next.
     val waits = isNow && s.group == StepGroup.Machine && !flowRunning() && !shotStarting && recipeRun.view?.starting == null && !waterCountingDown(recipeRun.view)
     val tag = statusLabel(s.status) ?: if (isNow) (if (waits) "Next" else "Now") else "Follows".takeIf { s.id == follows }
-    return StepRowFacts(weightUnit, tempUnit, stepMilk(s), tag, isNow, steamAmount(s))
+    return StepRowFacts(weightUnit, tempUnit, stepMilk(s), tag, isNow, steamAmount(s), changedForCup(s))
 }
+
+/** Whether this cup has another amount for [s] than the recipe: the core's word for its shot, the water that follows that, or a Steam step set. */
+private fun MainUiState.changedForCup(s: StepView): Boolean = when (val d = s.detail) {
+    is StepDetail.Shot -> cupShot()?.view?.let { it.stepId == s.id && (it.doseTyped || it.yieldChanged) } == true
+    is StepDetail.Water -> d.content.mode == WaterMode.TimesShot && cupShot()?.view?.yieldChanged == true
+    is StepDetail.Steam -> steamFor(s)?.let { (it.setMilkG != null || it.setS != null) } == true
+    else -> false
+}
+
+/** Steam step [s] in this cup: the run's next, or the picked recipe's before Start. */
+private fun MainUiState.steamFor(s: StepView): SteamStepView? =
+    (steamMilk.view?.step ?: recipeRun.steam?.step)?.takeIf { it.stepId == s.id }
 
 /** This cup's own milk or time for a Steam step [s]: what was weighed for it, else what was set; null for the recipe's. */
 private fun MainUiState.steamAmount(s: StepView): String? {
-    val cup = steamMilk.view?.step?.takeIf { it.stepId == s.id } ?: return null
+    val cup = steamFor(s) ?: return null
     cup.setS?.let { return steamSeconds(it) }
     return (cup.milkG ?: cup.setMilkG)?.takeIf { cup.setMilkG != null || (s.detail as? StepDetail.Steam)?.content?.milkG != null }?.let { milkText(it, weightUnit) }
 }
@@ -311,10 +333,11 @@ private fun MainUiState.steamAmount(s: StepView): String? {
 /**
  * One step: its icon, or a check once it is done; its name over its profile,
  * milk or temperature; its amount, or once it ran only what was recorded.
- * [compact] is a phone's line beside the shot: one line, no second.
+ * [compact] is a phone's line beside the shot: one line, no second. With
+ * [edit] the whole row opens the step's sheet, and says so by its mark.
  */
 @Composable
-internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier, compact: Boolean = false) {
+internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier, compact: Boolean = false, edit: RowEdit? = null) {
     val primary = MaterialTheme.colorScheme.primary
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val done = s.status == StepStatus.Done || s.status == StepStatus.Redone
@@ -322,10 +345,14 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
     val record = if (over) s.record(f.unit) else null
     val amount = if (over) record?.amount else f.steam ?: s.amount(f.unit)
     val under = if (over) record?.under else s.under(f.milk, f.tempUnit)?.replace(" °", "\u00a0°")
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // "0.69 oz → 1.27 oz" is two lines in a tablet's column, which leaves the step its name.
+    val narrow = !compact && maxWidth < 300.dp
     Row(
         Modifier
             .fillMaxWidth()
             .background(if (f.current) primary.copy(alpha = 0.14f) else Color.Transparent)
+            .then(if (edit == null) Modifier else Modifier.heightIn(min = 48.dp).clickable(onClickLabel = edit.label, role = Role.Button, onClick = edit.onOpen))
             .then(if (f.current) Modifier.testTag("recipe-run-step-current") else Modifier)
             .then(modifier)
             .padding(horizontal = 16.dp),
@@ -348,12 +375,14 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
         f.tag?.let { StepTag(it, if (f.current) primary else quiet) }
         amount?.let {
             Text(
-                it, Modifier.widthIn(max = 160.dp),
-                style = MONO_SMALL.copy(fontSize = if (compact) 13.sp else 14.sp),
-                color = if (over) quiet else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                it, Modifier.widthIn(max = if (narrow) 112.dp else 160.dp),
+                style = MONO_SMALL.copy(fontSize = if (compact) 13.sp else 14.sp).changedForCup(f.changed && !over),
+                color = if (over) quiet else if (f.changed) primary else MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End, maxLines = if (narrow) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        if (edit != null) PhIcon("caret-right", sizeDp = 14, tint = quiet, contentDescription = null)
+    }
     }
 }
 

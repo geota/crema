@@ -134,8 +134,8 @@ internal class MachineSessionController(
     private val persistCup: () -> Unit = {},
     /** What Save writes to the armed recipe (#1390), read on the lane. */
     private val recipeToSave: (done: Boolean) -> coffee.crema.core.QuickSaveRecipe? = { null },
-    /** This cup's dose for the hand brew on Brew (#1215). */
-    private val brewDose: () -> BrewDose? = { null },
+    /** This cup's dose for the hand brew on Brew (#1215), and its shot (#1494). */
+    private val recipeCup: () -> RecipeCupValues = { RecipeCupValues() },
     /** Post the remote's one "ready" notification (#671 "Tell me when ready"). */
     private val postReadyNotification: () -> Unit = {},
     /** Send a webhook event (#661): the sender decides whether it goes out. */
@@ -946,11 +946,20 @@ internal class MachineSessionController(
     private var shotStartedAtElapsed: Long? = null
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
+    /** The last of this cup's changes on its way to the core. */
+    private var cupWork: kotlinx.coroutines.Job? = null
+
+    /** A change of this cup is on its way to the core. */
+    val cupChangesWait: Boolean get() = cupWork?.isActive == true
+
+    /** The core has this cup's changes so far: a Start tapped after one runs with it. At once with none on its way. */
+    suspend fun cupChangesIn() { cupWork?.takeIf { it.isActive }?.join() }
+
     /** Run a cup call on the lane, apply its output, and read the next cup.
      *  One that [changes] the cup says why, when the core refused it. */
     private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, changes: Boolean = false, call: () -> String) {
         val links = lane.currentLinks() // as asked: a later link gets none of it
-        scope.launch(lane.dispatcher) {
+        cupWork = scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
                 return@launch
@@ -1065,6 +1074,36 @@ internal class MachineSessionController(
         }
     }
 
+    /** Change Shot step [stepId] of [recipeId] for this cup (#1494). [refused] gets the core's words. */
+    fun setRecipeShot(recipeId: String, stepId: String, set: coffee.crema.core.RelayShotStepSet, refused: (String) -> Unit) {
+        fun value(field: CupField, v: Double?) = listOf("field" to kotlinx.serialization.json.JsonPrimitive(field.string)) +
+            listOfNotNull(v?.let { "value" to kotlinx.serialization.json.JsonPrimitive(it) })
+        val change = when (set) {
+            is coffee.crema.core.RelayShotStepSet.Dose -> value(CupField.Dose, set.tenthsG?.let { it.toInt() / 10.0 })
+            is coffee.crema.core.RelayShotStepSet.Yield -> value(CupField.Yield, set.tenthsG?.let { it.toInt() / 10.0 })
+            is coffee.crema.core.RelayShotStepSet.Ratio -> value(CupField.Ratio, set.hundredths.toInt() / 100.0)
+            is coffee.crema.core.RelayShotStepSet.KeepYield -> listOf("keepYield" to kotlinx.serialization.json.JsonPrimitive(set.keep))
+            coffee.crema.core.RelayShotStepSet.Reset -> return resetCup()
+        }
+        val request = JsonObject(
+            mapOf(
+                "recipeId" to kotlinx.serialization.json.JsonPrimitive(recipeId),
+                "stepId" to kotlinx.serialization.json.JsonPrimitive(stepId),
+            ) + change,
+        )
+        cupCall("Set the recipe's shot") {
+            try {
+                bridge.setRecipeShot(request.toString(), nowMs(), wallMs())
+            } catch (e: coffee.crema.core.CremaException.Failed) {
+                scope.launch { refused(e.message ?: "The shot couldn’t change") }
+                throw e
+            }
+        }
+    }
+
+    /** An editor of this cup's values opened (#1494): water that would start by itself waits. */
+    fun recipeEditorOpened() = cupCall("Opened an editor") { bridge.recipeEditorOpened(nowMs()) }
+
     /**
      * A pick that cleared this cup's changes says so, with Undo (#662): the
      * core's line ("Blooming · this cup's 40 g, 94 °C cleared"). On the lane.
@@ -1175,7 +1214,7 @@ internal class MachineSessionController(
                 val input = coffee.crema.core.CupViewInput(
                     cup = cup, grind = null, nowMs = System.currentTimeMillis(), tzOffsetMin = tz,
                     tempUnit = s.tempUnit, weightUnit = s.weightUnit,
-                    brew = s.hubBrewInput(),
+                    brew = s.hubBrewInput(), hubSteam = s.steamMilk.view?.step,
                 )
                 coffee.crema.core.cupViewJson(json.encodeToString(coffee.crema.core.CupViewInput.serializer(), input))
             }
@@ -1272,9 +1311,9 @@ internal class MachineSessionController(
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
         val save = if (mirror == null) recipeToSave(false)?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed, it.copy, it.recipeOnly) } else null
-        val dose = if (mirror == null) brewDose() else null
+        val own = if (mirror == null) recipeCup() else RecipeCupValues()
         beforeCupShows?.invoke()
-        showCup(read, cup, save, dose)
+        showCup(read, cup, save, own)
     }
 
     /**
@@ -1287,10 +1326,10 @@ internal class MachineSessionController(
 
     /** Show [cup], unless a later [read] than its own is shown, and in one step with it the recipe
      *  [save] writes to (none on a remote): Save's button never names the wrong owner for the cup. */
-    @Synchronized private fun showCup(read: Long, cup: ResolvedCup, save: coffee.crema.core.RecipeSaveTarget? = null, dose: BrewDose? = null) {
+    @Synchronized private fun showCup(read: Long, cup: ResolvedCup, save: coffee.crema.core.RecipeSaveTarget? = null, own: RecipeCupValues = RecipeCupValues()) {
         if (read < cupShown) return
         cupShown = read
-        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save, dose = dose)) }
+        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save, dose = own.dose, shot = own.shot, steam = own.steam)) }
     }
 
     /** Test seam: the cup is worked out and not shown yet, on the reading thread. */

@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coffee.crema.ui.brewlog.Covered
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.combine
@@ -410,6 +411,8 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
             CremaTheme(darkTheme = darkTheme, forceDark = false) {
+            // Around the sheets below too: closing one holds Brew's buttons back a moment.
+            CompositionLocalProvider(coffee.crema.ui.brewlog.LocalPressGuard provides viewModel.pressGuard) {
                 val machineConnected = ui.bleState == De1BleManager.State.READY
                 val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
                 val onRailConnect: (String) -> Unit = { which ->
@@ -698,6 +701,7 @@ class MainActivity : ComponentActivity() {
                 )
                 // A user Disconnect while the machine pours asks first (#320).
                 if (ui.disconnectConfirm) {
+                    viewModel.pressGuard.Covered()
                     val text = confirmText(ConfirmQuestion.DisconnectWhilePouring)
                     CremaConfirmDialog(
                         title = text.title,
@@ -710,6 +714,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // Forget asks first (#618), in the core's words on both shells.
                 ui.forgetConfirm?.takeIf { it != coffee.crema.core.ForgetKind.Scale || ui.scaleAssignmentIdle() }?.let { kind ->
+                    viewModel.pressGuard.Covered()
                     val text = remember(kind) { forgetDeviceText(kind) }
                     CremaConfirmDialog(
                         title = text.title,
@@ -1155,6 +1160,7 @@ class MainActivity : ComponentActivity() {
                 }
                 }
                 }
+            }
             }
         }
     }
@@ -1795,6 +1801,7 @@ private fun Field(label: String, value: String) {
  */
 @Composable
 private fun AdoptDialog(prompt: AdoptPrompt, onUseHub: () -> Unit, onKeepMine: () -> Unit) {
+    coffee.crema.ui.brewlog.CoversBrew()
     AlertDialog(
         onDismissRequest = onKeepMine,
         title = { Text("Use ${prompt.hubName}’s machine and brew settings on this device?") },

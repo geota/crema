@@ -334,6 +334,10 @@ class ProxyController(
      *  else this device. Chosen with the transport on each mode switch. */
     val machine: MachineCommands get() = relayMachine ?: localMachine
 
+    /** Send [cmd] to the hub and wait for its answer, which only the caller tells. */
+    suspend fun askHub(cmd: coffee.crema.machine.MachineCommand.Relayable): coffee.crema.machine.CommandOutcome =
+        relayMachine?.forward(cmd) ?: coffee.crema.machine.CommandOutcome.Refused(coffee.crema.machine.RelayMachine.UNREACHABLE)
+
     /** Child scope for the SECONDARY mode's collectors + its [ProxyTransport],
      *  cancelled on every mode switch and in [close] so they don't leak across
      *  secondary→x→secondary cycles (issue 10). */
