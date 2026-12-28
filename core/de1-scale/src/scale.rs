@@ -1755,6 +1755,28 @@ impl Scale {
         }
     }
 
+    /// The query that reads the mode a shot's timer commands depend on, sent
+    /// at the shot's start: a Bookoo Ultra's
+    /// ([`bookoo::BookooScale::ask_timer_mode`]). `None` for every other
+    /// scale.
+    pub fn ask_timer_mode(&mut self) -> Option<Vec<u8>> {
+        match &mut self.inner {
+            Inner::Bookoo(state) => state.ask_timer_mode().map(|cmd| cmd.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// Whether the scale is known to ignore timer commands in the mode it is
+    /// in: a Bookoo Ultra in weight mode
+    /// ([`bookoo::BookooScale::ignores_timer_commands`]).
+    #[must_use]
+    pub fn ignores_timer(&self) -> bool {
+        match &self.inner {
+            Inner::Bookoo(state) => state.ignores_timer_commands(),
+            _ => false,
+        }
+    }
+
     /// The writes for one timer command: [`timer`](Self::timer)'s frame
     /// (twice for a Decent Scale that may drop commands, like
     /// [`tare_writes`](Self::tare_writes)). A Difluid stop is followed by the
@@ -1808,8 +1830,9 @@ impl Scale {
     }
 
     /// The link dropped, and the same scale is expected back: what it was
-    /// doing then is no longer known (a Bookoo Ultra's automatic phase). What
-    /// it is stays: firmware, mode, the Decent tare counter.
+    /// doing then is no longer known (a Bookoo Ultra's mode and automatic
+    /// phase). What it is stays: firmware, a Mini's mode, the Decent tare
+    /// counter.
     pub fn link_lost(&mut self) {
         if let Inner::Bookoo(state) = &mut self.inner {
             state.link_lost();
@@ -2454,7 +2477,7 @@ mod tests {
         assert_eq!(ultra.tare_writes(), vec![tare.clone()]);
         // No fallback on an Ultra.
         assert!(ultra.tare_fallback_writes().is_empty());
-        // A Mini's 03 0e Auto index on an Ultra means nothing.
+        // Index 2 is ratio on an Ultra, not the Mini's Auto.
         ultra.absorb_command_notification(&bookoo_settings_frame(2));
         assert_eq!(ultra.tare_writes(), vec![tare]);
     }

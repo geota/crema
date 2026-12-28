@@ -994,6 +994,11 @@ pub struct CremaCore {
     /// The check that the scale's timer followed this shot's reset and start
     /// (#654). `None` outside a shot and wherever the check doesn't run.
     timer_check: Option<TimerCheck>,
+    /// This shot's timer reset waits for the scale's mode: the last one read
+    /// on this link was one that ignores timer commands, and it may be old.
+    timer_reset_held: bool,
+    /// This shot sent the scale's timer a start, so it sends the stop too.
+    timer_start_sent: bool,
     /// The scale timer the last reading showed, ms — the start check's
     /// baseline.
     last_device_timer_ms: Option<u32>,
@@ -1815,6 +1820,8 @@ impl CremaCore {
             tare_fallback_wait_ended: None,
             tare_watch: None,
             timer_check: None,
+            timer_reset_held: false,
+            timer_start_sent: false,
             last_device_timer_ms: None,
             tare_unlanded: false,
             water_pour: None,
@@ -2189,6 +2196,7 @@ impl CremaCore {
         self.tare_fallback_sent |= self.tare_gate.is_some();
         self.tare_watch = None;
         self.timer_check = None;
+        self.timer_reset_held = false;
         self.last_device_timer_ms = None;
     }
 
@@ -3721,6 +3729,85 @@ impl CremaCore {
             && self.scale.codec.as_ref().is_some_and(Scale::checks_timer)
     }
 
+    /// Whether the scale is known to ignore timer commands now
+    /// ([`Scale::ignores_timer`]).
+    fn scale_ignores_timer(&self) -> bool {
+        self.scale.codec.as_ref().is_some_and(Scale::ignores_timer)
+    }
+
+    /// A shot starts: reset the scale's timer, and ask a Bookoo Ultra its
+    /// mode, since weight mode ignores timer commands.
+    ///
+    /// The reset can't wait for the answer without coming later than it must
+    /// on a scale that never answers, so it goes by the last mode read on
+    /// this link. When that is weight the reset is held until the answer
+    /// ([`shot_timer_mode_reported`](Self::shot_timer_mode_reported)), or
+    /// first flow without one.
+    fn begin_shot_timer(&mut self, now: Duration, out: &mut CoreOutput) {
+        self.timer_reset_held = self.scale_ignores_timer();
+        if !self.timer_reset_held {
+            self.reset_shot_timer(now, out);
+        }
+        if !self.scale.link_down
+            && let Some(query) = self.scale.codec.as_mut().and_then(Scale::ask_timer_mode)
+        {
+            Self::push_scale_write(out, query);
+        }
+    }
+
+    /// Reset the scale's timer for the shot, and check that it took (#654).
+    fn reset_shot_timer(&mut self, now: Duration, out: &mut CoreOutput) {
+        self.push_timer_command(TimerCommand::Reset, out);
+        if self.timer_check_applies() {
+            self.timer_check = Some(TimerCheck::AfterReset { at: now });
+        }
+    }
+
+    /// The scale reported its mode. One that ignores timer commands ends the
+    /// shot's timer check; any other lets a held reset go.
+    fn shot_timer_mode_reported(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.scale_ignores_timer() {
+            self.timer_check = None;
+        } else if std::mem::take(&mut self.timer_reset_held) {
+            self.reset_shot_timer(now, out);
+        }
+    }
+
+    /// First flow: start the scale's timer, unless it is known to ignore it,
+    /// and check that it runs (#654), which replaces the reset's check. A
+    /// reset still held got no answer to go by: it goes out first.
+    fn start_shot_timer(&mut self, now: Duration, out: &mut CoreOutput) {
+        let held = std::mem::take(&mut self.timer_reset_held);
+        if self.scale_ignores_timer() {
+            return;
+        }
+        if held {
+            self.push_timer_command(TimerCommand::Reset, out);
+        }
+        self.push_timer_command(TimerCommand::Start, out);
+        self.timer_start_sent = true;
+        self.timer_check = self
+            .timer_check_applies()
+            .then_some(TimerCheck::AfterStart {
+                at: now,
+                from_ms: self.last_device_timer_ms,
+            });
+    }
+
+    /// The shot is over, or its machine gone: stop the scale's timer. One
+    /// known to ignore commands gets none, unless the shot sent a start,
+    /// before the answer came or the mode changed.
+    fn stop_shot_timer(&mut self, out: &mut CoreOutput) {
+        let held = std::mem::take(&mut self.timer_reset_held);
+        if self.scale_ignores_timer() && !self.timer_start_sent {
+            return;
+        }
+        if held {
+            self.push_timer_command(TimerCommand::Reset, out);
+        }
+        self.push_timer_command(TimerCommand::Stop, out);
+    }
+
     /// Run the pending scale-timer check on a reading's timer (#654), on
     /// the first reading at least [`TIMER_CHECK_AFTER`] after the command:
     ///
@@ -4427,7 +4514,7 @@ impl CremaCore {
             Source::De1State => self.handle_state(data, now, &mut out),
             Source::De1ShotSample => self.handle_sample(data, now, &mut out),
             Source::ScaleWeight => self.handle_scale_weight(data, now, &mut out),
-            Source::ScaleCommand => self.handle_scale_command(data, &mut out),
+            Source::ScaleCommand => self.handle_scale_command(data, now, &mut out),
             Source::De1WaterLevels => self.handle_water_levels(data, now_ms, &mut out),
             Source::De1Version => self.handle_version(data, &mut out),
             Source::De1MmrRead => self.handle_mmr_read(data, &mut out),
@@ -4779,7 +4866,7 @@ impl CremaCore {
             && !self.scale_timer_stopped_for_drop
         {
             self.scale_timer_stopped_for_drop = true;
-            self.push_timer_command(TimerCommand::Stop, out);
+            self.stop_shot_timer(out);
         }
     }
 
@@ -6365,7 +6452,7 @@ impl CremaCore {
     /// response — including every frame from a scale that models no command
     /// channel — is silently dropped (it is not a decode failure, just traffic
     /// the core does not model).
-    fn handle_scale_command(&mut self, data: &[u8], out: &mut CoreOutput) {
+    fn handle_scale_command(&mut self, data: &[u8], now: Duration, out: &mut CoreOutput) {
         let Some(scale) = &mut self.scale.codec else {
             return;
         };
@@ -6382,6 +6469,9 @@ impl CremaCore {
         let Some(response) = response else {
             return;
         };
+        if matches!(response, ScaleConfigUpdate::Settings { .. }) {
+            self.shot_timer_mode_reported(now, out);
+        }
         let event = match response {
             ScaleConfigUpdate::SerialInfo {
                 firmware,
@@ -8006,11 +8096,10 @@ impl CremaCore {
                 // while its timer runs (#654). The check that it took
                 // follows on the readings.
                 self.timer_check = None;
+                self.timer_reset_held = false;
+                self.timer_start_sent = false;
                 if !self.shot_began_unseen {
-                    self.push_timer_command(TimerCommand::Reset, out);
-                    if self.timer_check_applies() {
-                        self.timer_check = Some(TimerCheck::AfterReset { at: now });
-                    }
+                    self.begin_shot_timer(now, out);
                 }
                 out.events.push(Event::ShotStarted);
             }
@@ -8087,7 +8176,7 @@ impl CremaCore {
                 self.timer_check = None;
                 // Stop the scale's built-in timer alongside the auto-stop.
                 if !self.shot_began_unseen {
-                    self.push_timer_command(TimerCommand::Stop, out);
+                    self.stop_shot_timer(out);
                 }
                 // `record.duration` is the domain `Duration`; narrow to the
                 // u32 ms the FFI `ShotCompleted` event carries.
@@ -8158,14 +8247,7 @@ impl CremaCore {
         // leaves the scale's timer alone: it can only be wrong, and
         // the command can beep.
         if !self.shot_began_unseen {
-            self.push_timer_command(TimerCommand::Start, out);
-            // Check that it runs (#654): this replaces the reset's check.
-            self.timer_check = self
-                .timer_check_applies()
-                .then_some(TimerCheck::AfterStart {
-                    at: now,
-                    from_ms: self.last_device_timer_ms,
-                });
+            self.start_shot_timer(now, out);
         }
         self.arm_espresso_stop(now);
     }

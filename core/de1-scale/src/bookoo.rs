@@ -16,11 +16,17 @@
 //! Flow-Rate, Timer and Auto, which the undocumented `0x0E` / `03 0e` pair
 //! sets and reports (captured on a Mini). The Ultra has weight, timing and
 //! ratio modes, timing and ratio each with a manual and an automatic submode
-//! (V4). No documented or captured frame reports which one is active, so Crema
-//! neither reads nor sets an Ultra's mode with `0x0E`. It follows the
-//! automatic submode of timing or ratio mode alike through the documented
-//! `03 0D` events, and sets an Ultra-V4 auto-stop for timing and ratio mode
-//! separately.
+//! (V4). Its `03 0e` reply to `0x0F` carries the active one in its first data
+//! byte: 0 weight, 1 timing, 2 ratio (captured on an Ultra V3.1.0,
+//! 2026-12-28; undocumented). That is not the Mini's meaning of the index.
+//! V3.1.0 sends nothing when the mode changes on the scale, so a mode read
+//! earlier may be old. Weight mode ignores `0x04`–`0x06`, as the doc says,
+//! though each write is acknowledged, so Crema reads the mode at a shot's
+//! start ([`BookooScale::ask_timer_mode`]) and uses it for the shot's timer
+//! commands only. The doc's `0x0C` switches an Ultra's mode; Crema doesn't
+//! send it. Crema follows the automatic submode of timing or ratio mode alike
+//! through the documented `03 0D` events, and sets an Ultra-V4 auto-stop for
+//! timing and ratio mode separately.
 //!
 //! # Weight notification packet
 //!
@@ -151,6 +157,8 @@
 //! 0x0A QUERY_SERIAL           query serial number (scale replies 03 0c …)
 //! 0x0B set_auto_stop_mode     auto-stop, Mini / Ultra <= V3.1.2 format
 //! 0x0B set_auto_stop_v4       auto-stop, Ultra >= V4.0.0 format
+//! 0x0C (not sent)             switch the operating mode, Ultra >= V3.0.4
+//!                             (the format differs by firmware)
 //! 0x0D set_powder_weight      powder weight (the dose) for ratio mode,
 //!                             grams × 10 as u16 big-endian in p1 p2;
 //!                             Ultra >= beta V3.2.4 / release V4.0.0
@@ -165,7 +173,7 @@
 //! ```
 //!
 //! `0x01`–`0x08`, `0x11`/`0x12`, `0x15` and `0x25` are in the published
-//! protocol, as are `0x0B` and `0x0D` on the Ultra. `0x0A`, `0x0E`, `0x0F`, `0x10` and the
+//! protocol, as are `0x0B`, `0x0C` and `0x0D` on the Ultra. `0x0A`, `0x0E`, `0x0F`, `0x10` and the
 //! Mini's `0x0B` are not ("other data is not open"): they were
 //! reverse-engineered from a Bluetooth-HCI capture of the official BOOKOO app
 //! with a known action order — see each builder's doc comment.
@@ -572,6 +580,8 @@ const ULTRA_BETA_V3_2_4: u16 = 324;
 const ULTRA_V4_0_0: u16 = 400;
 /// Ultra V4.0.1: the first release with `0x25`.
 const ULTRA_V4_0_1: u16 = 401;
+/// An Ultra's weight mode in its `03 0e` reply (1 is timing, 2 ratio).
+const ULTRA_WEIGHT_MODE: u8 = 0;
 
 impl BookooFirmware {
     /// The model this version belongs to: major 1 is a Mini, majors 3–9 an
@@ -635,10 +645,8 @@ impl BookooFirmware {
     }
 
     /// Whether the `03 0e` settings reply's mode index means the Mini's
-    /// Flow-Rate / Timer / Auto (captured on a Mini; the Ultra's modes —
-    /// weight, timing, ratio, the last two with manual and automatic
-    /// submodes — have no known index, so Crema neither reads nor sets them
-    /// with `0x0E` there).
+    /// Flow-Rate / Timer / Auto (captured on a Mini). An Ultra's index means
+    /// weight / timing / ratio, and Crema never sets it.
     #[must_use]
     pub const fn has_mini_modes(self) -> bool {
         matches!(self.model(), Some(BookooModel::Mini))
@@ -749,14 +757,20 @@ enum AutoPhase {
 
 /// What Crema has learnt about a connected Bookoo from its replies: the
 /// firmware (from `03 0c`), the Mini's active mode (from `03 0e`) and the
-/// Ultra's automatic-submode phase (from `03 0D` events), plus the powder
-/// weight Crema last sent it. A new connection starts empty; until the
+/// Ultra's automatic-submode phase (from `03 0D` events), the Ultra's mode as
+/// far as a shot's timer goes, plus the powder weight Crema last sent it. A new connection starts empty; until the
 /// firmware arrives, no version-gated command is sent.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BookooScale {
     firmware: Option<BookooFirmware>,
     active_mode: Option<u8>,
     auto_phase: Option<AutoPhase>,
+    /// The mode index an Ultra last reported on this link; `None` from
+    /// [`ask_timer_mode`](Self::ask_timer_mode) until the next reply.
+    ultra_mode: Option<u8>,
+    /// The next settings reply answers
+    /// [`ask_timer_mode`](Self::ask_timer_mode).
+    timer_mode_asked: bool,
     /// The `0x0D` powder weight (tenths of a gram) sent on this link.
     powder_weight_sent: Option<u16>,
 }
@@ -765,15 +779,20 @@ impl BookooScale {
     /// Fold a decoded `ff12` reply into what the scale has told us.
     ///
     /// A settings reply whose mode index differs from the last one means the
-    /// mode changed. On an Ultra the index's meaning is unknown, but a change
-    /// still makes the tracked automatic-submode phase stale, so it is
-    /// cleared.
+    /// mode changed. On an Ultra that makes the tracked automatic-submode
+    /// phase stale, so it is cleared. The answer to
+    /// [`ask_timer_mode`](Self::ask_timer_mode) is kept out of that: it says
+    /// whether the timer takes commands, and changes no tare.
     pub fn absorb(&mut self, response: &CommandResponse) {
         match response {
             CommandResponse::Serial {
                 firmware_version, ..
             } => self.firmware = Some(BookooFirmware(*firmware_version)),
             CommandResponse::Settings { active_mode, .. } => {
+                self.ultra_mode = Some(*active_mode);
+                if std::mem::take(&mut self.timer_mode_asked) {
+                    return;
+                }
                 if self.active_mode.is_some_and(|last| last != *active_mode) {
                     self.auto_phase = None;
                 }
@@ -782,9 +801,33 @@ impl BookooScale {
         }
     }
 
-    /// The link dropped: the automatic phase may change unheard.
+    /// The link dropped: the automatic phase and an Ultra's mode may change
+    /// unheard, and a query's answer is lost.
     pub fn link_lost(&mut self) {
         self.auto_phase = None;
+        self.ultra_mode = None;
+        self.timer_mode_asked = false;
+    }
+
+    /// The query that reads an Ultra's mode for a shot's timer commands,
+    /// recorded as sent: the mode is unknown until the reply. `None` for a
+    /// Mini, and while the firmware is unknown.
+    pub fn ask_timer_mode(&mut self) -> Option<[u8; 6]> {
+        if self.firmware.and_then(BookooFirmware::model) != Some(BookooModel::Ultra) {
+            return None;
+        }
+        self.ultra_mode = None;
+        self.timer_mode_asked = true;
+        Some(QUERY_SETTINGS)
+    }
+
+    /// Whether the scale is known to ignore `0x04`–`0x06`: an Ultra whose
+    /// last reply on this link said weight mode. Any other index, or none, is
+    /// not known to.
+    #[must_use]
+    pub fn ignores_timer_commands(&self) -> bool {
+        self.firmware.and_then(BookooFirmware::model) == Some(BookooModel::Ultra)
+            && self.ultra_mode == Some(ULTRA_WEIGHT_MODE)
     }
 
     /// Fold an Ultra automatic-mode event into the tracked phase.
@@ -900,14 +943,15 @@ impl BookooScale {
     }
 
     /// Whether the scale's timer is known to follow `0x04`–`0x06`, so the
-    /// core can check that it started (#654): an Ultra in any mode (Crema
-    /// can't read its mode), and a Mini whose reported mode is Timer (its
+    /// core can check that it started (#654): an Ultra not known to be in
+    /// weight mode ([`ignores_timer_commands`](Self::ignores_timer_commands)),
+    /// and a Mini whose reported mode is Timer (its
     /// timer ignores the commands in Flow-Rate and Auto). Not while the
     /// firmware, or a Mini's mode, is unknown.
     #[must_use]
     pub fn timer_follows_commands(&self) -> bool {
         match self.firmware.and_then(BookooFirmware::model) {
-            Some(BookooModel::Ultra) => true,
+            Some(BookooModel::Ultra) => !self.ignores_timer_commands(),
             Some(BookooModel::Mini) => self.active_mode == Some(BookooMode::Timer.index()),
             None => false,
         }
@@ -954,8 +998,8 @@ impl BookooScale {
     /// ([`powder_weight_tenths`]) and it differs from what this link was last
     /// sent.
     ///
-    /// Crema can't tell an Ultra's timing mode from its ratio mode (no frame
-    /// reports it), so the dose goes out in either; timing mode ignores it.
+    /// The dose goes out in every mode: a mode Crema read may be old, and only
+    /// ratio mode uses it.
     /// A new connection starts with nothing sent, so a reconnect resends.
     pub fn powder_weight_write(&mut self, dose_g: f32) -> Option<[u8; 6]> {
         if !self
@@ -1164,8 +1208,9 @@ pub enum CommandResponse {
     },
     /// A `03 0e` settings response, returned by a [`QUERY_SETTINGS`] query.
     Settings {
-        /// The active display-mode index, byte `[2]` — `0` = Flow-Rate,
-        /// `1` = Timer, `2` = Auto (the [`BookooMode`] discriminants).
+        /// The active mode index, byte `[2]`. On a Mini `0` = Flow-Rate,
+        /// `1` = Timer, `2` = Auto (the [`BookooMode`] discriminants); on an
+        /// Ultra `0` = weight, `1` = timing, `2` = ratio.
         active_mode: u8,
         /// The enabled-modes bitmask, byte `[3]` — a 3-bit mask, bit `n` set
         /// when the [`BookooMode`] of index `n` is enabled.
@@ -2043,6 +2088,64 @@ mod tests {
         assert_eq!(ultra.tare_frames(), &[tare]);
         ultra.absorb_frame(&auto_event(0));
         assert_eq!(ultra.tare_frames(), &[tare_and_start, tare]);
+    }
+
+    #[test]
+    fn an_ultra_in_weight_mode_ignores_timer_commands() {
+        for fw in [310, 403] {
+            assert!(bookoo_with(Some(fw), Some(0)).ignores_timer_commands());
+            assert!(!bookoo_with(Some(fw), Some(0)).timer_follows_commands());
+            // Timing, ratio, an index with no known meaning, no reply.
+            for mode in [Some(1), Some(2), Some(3), None] {
+                let ultra = bookoo_with(Some(fw), mode);
+                assert!(!ultra.ignores_timer_commands(), "fw {fw}, {mode:?}");
+                assert!(ultra.timer_follows_commands(), "fw {fw}, {mode:?}");
+            }
+        }
+        // Index 0 is Flow-Rate on a Mini, and nothing with the model unknown.
+        for fw in [Some(143), None] {
+            let mut other = bookoo_with(fw, Some(0));
+            assert!(!other.ignores_timer_commands(), "{fw:?}");
+            assert_eq!(other.ask_timer_mode(), None, "{fw:?}");
+        }
+    }
+
+    #[test]
+    fn asking_an_ultras_mode_forgets_the_last_one_until_the_reply() {
+        let reply = |active_mode| CommandResponse::Settings {
+            active_mode,
+            enabled_modes: 0b1111,
+        };
+        let mut ultra = bookoo_with(Some(310), Some(0));
+        assert_eq!(ultra.ask_timer_mode(), Some(QUERY_SETTINGS));
+        assert!(!ultra.ignores_timer_commands());
+        ultra.absorb(&reply(0));
+        assert!(ultra.ignores_timer_commands());
+        // A new link knows nothing, and its first reply is no answer.
+        ultra.ask_timer_mode();
+        ultra.absorb(&reply(0));
+        ultra.ask_timer_mode();
+        ultra.link_lost();
+        assert!(!ultra.ignores_timer_commands());
+        assert!(!ultra.timer_mode_asked);
+    }
+
+    /// The answer to a shot's query leaves the tare as it was without the
+    /// query; the next other reply clears the phase as it always did.
+    #[test]
+    fn the_answer_to_a_shots_query_changes_no_tare() {
+        let reply = |active_mode| CommandResponse::Settings {
+            active_mode,
+            enabled_modes: 0b1111,
+        };
+        let mut ultra = bookoo_with(Some(403), Some(1));
+        ultra.absorb_frame(&auto_event(0));
+        ultra.ask_timer_mode();
+        ultra.absorb(&reply(0));
+        assert!(ultra.ignores_timer_commands());
+        assert_eq!(ultra.tare_plan(), &[TARE_AND_START, TARE]);
+        ultra.absorb(&reply(0));
+        assert_eq!(ultra.tare_plan(), &[TARE]);
     }
 
     #[test]
