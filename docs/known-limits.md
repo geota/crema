@@ -90,6 +90,9 @@ that issue and in #965, #1015 and #1017.
 - **Seconds set for one cup on a Steam step that goes by milk** can't be saved to
   the recipe. When Save makes a copy of a built-in recipe, they are dropped
   without a word (#1494).
+- **After a restore,** each brewing method's default recipe can count as made at
+  the time of the restore, because the default is the recipe made last. The
+  order of recent recipes can change. The recipes and their defaults are kept.
 
 ## Containers and tares
 
