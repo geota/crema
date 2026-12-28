@@ -23,7 +23,7 @@
     "openapi": "openapi-typescript src/lib/visualizer/openapi.json -o src/lib/visualizer/openapi.d.ts"
   },
   "devDependencies": {
-    "@playwright/test": "1.66.0",
+    "@playwright/test": "1.66.1",
     "@sveltejs/adapter-static": "^4.0.1",
     "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -32,11 +32,11 @@
     "@types/web-bluetooth": "^0.0.22",
     "@vite-pwa/sveltekit": "2.0.6",
     "fake-indexeddb": "6.2.9",
-    "jsdom": "31.2.0",
+    "jsdom": "31.3.0",
     "magicast": "^0.5.5",
     "openapi-typescript": "^7.13.0",
     "subset-font": "^2.10.0",
-    "svelte": "^5.61.1",
+    "svelte": "^5.63.0",
     "svelte-check": "^4.8.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
@@ -45,7 +45,7 @@
   },
   "dependencies": {
     "@beacio/core": "2.2.4",
-    "bits-ui": "^2.24.1",
+    "bits-ui": "^2.24.3",
     "effect": "^4.2.1",
     "fflate": "^0.8.4",
     "mqtt": "5.18.0",
