@@ -45,11 +45,11 @@ interface Press {
 }
 
 /** The key's place among the pointers. */
-const KEY = 'key';
+const KEYBOARD_PRESS = 'key';
 
 export class PressGuard {
 	/** Each pointer's press, under way or released and not clicked yet. */
-	readonly #presses = new Map<number | typeof KEY, Press>();
+	readonly #presses = new Map<number | typeof KEYBOARD_PRESS, Press>();
 	/** The big button now. */
 	#main: string | null = null;
 	/** When a start took the big button's place, and from when it takes presses. */
@@ -110,7 +110,7 @@ export class PressGuard {
 		return [...this.#presses.values()].filter((p) => p.held && p.type !== null);
 	}
 
-	#drop(id: number | typeof KEY): void {
+	#drop(id: number | typeof KEYBOARD_PRESS): void {
 		const press = this.#presses.get(id);
 		if (!press) return;
 		this.#presses.delete(id);
@@ -133,20 +133,20 @@ export class PressGuard {
 		for (const [id, p] of this.#presses) {
 			if (p.button !== e.currentTarget) continue;
 			p.valid = false;
-			if (id === KEY || !p.held) this.#drop(id);
+			if (id === KEYBOARD_PRESS || !p.held) this.#drop(id);
 		}
 	};
 
 	/** The press a click ends: its own pointer's, or where the browser doesn't name it the last one released on this button. */
 	#own(e: ClickLike): Press | null {
-		const own = (id: number | typeof KEY): Press | null => {
+		const own = (id: number | typeof KEYBOARD_PRESS): Press | null => {
 			const press = this.#presses.get(id) ?? null;
 			this.#drop(id);
 			return press?.valid ? press : null;
 		};
-		if (e.detail === 0) return own(KEY);
+		if (e.detail === 0) return own(KEYBOARD_PRESS);
 		if (e.pointerId !== undefined && this.#presses.has(e.pointerId)) return own(e.pointerId);
-		const here = [...this.#presses].filter(([id, p]) => id !== KEY && (e.currentTarget == null || p.button === e.currentTarget));
+		const here = [...this.#presses].filter(([id, p]) => id !== KEYBOARD_PRESS && (e.currentTarget == null || p.button === e.currentTarget));
 		const last = here.filter(([, p]) => !p.held).at(-1) ?? here.at(-1);
 		return last ? own(last[0]) : null;
 	}
@@ -179,7 +179,7 @@ export class PressGuard {
 	key(e: KeyboardEvent, control: Control): void {
 		if (e.key !== 'Enter' && e.key !== ' ') return;
 		if (e.repeat) e.preventDefault();
-		else if (e.key === ' ') this.#presses.set(KEY, { control, at: this.#now(), button: e.currentTarget, held: true, valid: true, type: null });
+		else if (e.key === ' ') this.#presses.set(KEYBOARD_PRESS, { control, at: this.#now(), button: e.currentTarget, held: true, valid: true, type: null });
 	}
 }
 
