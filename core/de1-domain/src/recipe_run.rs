@@ -1615,7 +1615,8 @@ impl RecipeRun {
 
     /// `doc` is picked and not armed: a run of it left before it began, whose
     /// Steam step `step_id` is set to `to` for the next arm, as after the
-    /// Undo of a pick. What waits in `old`, the run before it, stays.
+    /// Undo of a pick. What waits in `old`, the run before it, stays. Milk that
+    /// stands on the scale now, `standing_g`, is older than `to`.
     ///
     /// # Errors
     /// As [`set_steam_step`](Self::set_steam_step).
@@ -1625,13 +1626,20 @@ impl RecipeRun {
         old: Option<&Self>,
         step_id: &str,
         to: Option<SteamSetTo>,
+        standing_g: Option<f32>,
         now: RunNow,
     ) -> Result<Self, String> {
         let mut run = Self::arm(doc, RunArm::default(), run_id.clone(), now);
         if let Some(old) = old {
             run.keep_steam_inputs(old);
         }
-        run.set_steam_step(&run_id, step_id, to, None, now)?;
+        run.set_steam_step(&run_id, step_id, to, standing_g, now)?;
+        if to.is_none()
+            && let Some(i) = run.doc.steps.iter().position(|s| s.id == step_id)
+        {
+            // No weigh is kept here to go back to: the arm takes the jug's.
+            run.steps[i].steam_input.scale_holds(None);
+        }
         run.disarm();
         run.steam_left = true;
         Ok(run)
@@ -1851,7 +1859,8 @@ impl RecipeRun {
         for s in &mut self.steps {
             saved |= s.steam_input.change(|input| input.scale_holds(milk_g));
         }
-        saved
+        // What waits for an arm is in no snapshot.
+        saved && !self.steam_left
     }
 
     /// What the pending Steam step's steam runs to, as it begins: on a DE1

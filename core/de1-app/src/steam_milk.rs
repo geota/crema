@@ -1176,7 +1176,7 @@ impl CremaCore {
     }
 
     /// The milk on a scale; with some on both, the one steady last.
-    fn milk_on_scales(&self) -> Option<MilkWeigh> {
+    pub(crate) fn milk_on_scales(&self) -> Option<MilkWeigh> {
         let [cup, dose] = self.milk_weighs();
         match (cup, dose) {
             (Some(c), Some(d)) => {

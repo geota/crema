@@ -980,8 +980,8 @@ fn ready_step(core: &CremaCore, doc: &RecipeDoc) -> Option<SteamStepView> {
 /// The ready view's Steam step is the one Start gives, whatever was set or
 /// weighed, in either order. Seconds that equal the recipe's own fallback
 /// (25 s) are set all the same, over the calibration's 29 s.
-/// Milk on the scale from before counts as new to the run, so it ends
-/// seconds set before Start.
+/// Milk that stood there when a value was set is older than it, and milk
+/// weighed since is newer, as on an armed run.
 #[test]
 fn the_ready_views_steam_step_is_the_armed_one() {
     let milk = |core: &mut CremaCore| {
@@ -992,26 +992,99 @@ fn the_ready_views_steam_step_is_the_armed_one() {
     let off = |core: &mut CremaCore| {
         let _ = core.set_steam_from_milk(false);
     };
+    let later = |core: &CremaCore| crate::duration_to_ms(core.clock) + 100;
+    let refill = |core: &mut CremaCore| {
+        let t = later(core);
+        let _ = hold(core, JUG_G + 230.3, t, t + 2_000);
+    };
+    let lift = |core: &mut CremaCore| {
+        let t = later(core);
+        let _ = hold(core, 0.0, t, t + 3_000);
+    };
+    let again = |core: &mut CremaCore| {
+        let t = later(core);
+        let _ = weigh(core, 200.0, t);
+    };
+    let reset = |core: &mut CremaCore| {
+        let now = at(core);
+        core.recipe_set_steam_step("", STEP, None, now)
+            .expect("reset");
+    };
     type Does<'a> = &'a dyn Fn(&mut CremaCore);
-    // Named, what is done, then the seconds and grams shown as set.
-    type Case<'a> = (&'a str, &'a [Does<'a>], Option<f32>, Option<f32>);
-    let cases: [Case; 9] = [
-        ("as stored", &[], None, None),
-        ("seconds", &[&seconds], Some(25.0), None),
-        ("grams", &[&grams], None, Some(150.0)),
-        ("grams, then seconds", &[&grams, &seconds], Some(25.0), None),
-        ("milk stands", &[&milk], None, None),
-        ("milk stands, then seconds", &[&milk, &seconds], None, None),
+    // Named, what is done, the seconds and grams shown as set, and the time
+    // of a step by milk.
+    type Case<'a> = (&'a str, &'a [Does<'a>], Option<f32>, Option<f32>, f32);
+    let cases: [Case; 14] = [
+        ("as stored", &[], None, None, 29.0),
+        ("seconds", &[&seconds], Some(25.0), None, 25.0),
+        ("grams", &[&grams], None, Some(150.0), 34.0),
         (
-            "milk stands, then grams",
+            "grams, then seconds",
+            &[&grams, &seconds],
+            Some(25.0),
+            None,
+            25.0,
+        ),
+        ("milk", &[&milk], None, None, 45.0),
+        (
+            "milk, then seconds",
+            &[&milk, &seconds],
+            Some(25.0),
+            None,
+            25.0,
+        ),
+        (
+            "milk, then grams",
             &[&milk, &grams],
             None,
             Some(150.0),
+            34.0,
         ),
-        ("seconds, then a weigh", &[&seconds, &milk], None, None),
-        ("no steam from milk", &[&milk, &off], None, None),
+        (
+            "seconds, then a weigh",
+            &[&seconds, &milk],
+            None,
+            None,
+            45.0,
+        ),
+        (
+            "milk, seconds, refill",
+            &[&milk, &seconds, &refill],
+            None,
+            None,
+            52.0,
+        ),
+        (
+            "milk, grams, refill",
+            &[&milk, &grams, &refill],
+            None,
+            Some(150.0),
+            52.0,
+        ),
+        (
+            "milk, seconds, lift",
+            &[&milk, &seconds, &lift],
+            Some(25.0),
+            None,
+            25.0,
+        ),
+        (
+            "milk, seconds, back",
+            &[&milk, &seconds, &lift, &again],
+            None,
+            None,
+            45.0,
+        ),
+        (
+            "milk, seconds, reset",
+            &[&milk, &seconds, &reset],
+            None,
+            None,
+            45.0,
+        ),
+        ("no steam from milk", &[&milk, &off], None, None, 29.0),
     ];
-    for (case, does, set_s, set_milk_g) in cases {
+    for (case, does, set_s, set_milk_g, by_milk_s) in cases {
         for (steps, timed) in [
             (json!([by_milk(), pour()]), false),
             (json!([pour(), for_a_time(STEP, 25.0)]), true),
@@ -1020,7 +1093,7 @@ fn the_ready_views_steam_step_is_the_armed_one() {
                 continue;
             }
             // A weigh gives a step for a time none, so it ends no seconds.
-            let set_s = if timed && case.contains("seconds") {
+            let set_s = if timed && case.contains("seconds") && !case.contains("reset") {
                 Some(25.0)
             } else {
                 set_s
@@ -1037,11 +1110,16 @@ fn the_ready_views_steam_step_is_the_armed_one() {
                 "{case}"
             );
             assert!(!shown.on_de1, "{case}");
-            if set_s.is_some() {
-                assert_eq!(shown.time.seconds, Some(25.0), "{case}");
-            }
+            let time_s = if timed { 25.0 } else { by_milk_s };
+            assert_eq!(shown.time.seconds, Some(time_s), "{case}, timed: {timed}");
+            assert!(
+                core.take_recipe_session_change().is_none(),
+                "{case}: nothing to save before Start"
+            );
+            let on_scale = core.milk_on_scales().map(|w| w.milk_g);
             arm(&mut core, "recipe:example", &steps);
-            hold_on(&mut core);
+            hold_on(&mut core, on_scale);
+            assert_eq!(wanted(&core).0, time_s, "{case}: what the DE1 gets");
             let armed = SteamStepView {
                 on_de1: false,
                 ..step_view(&core)
@@ -1052,11 +1130,10 @@ fn the_ready_views_steam_step_is_the_armed_one() {
 }
 
 /// The next readings, the scale as it is.
-fn hold_on(core: &mut CremaCore) {
+fn hold_on(core: &mut CremaCore, milk_g: Option<f32>) {
     let t = crate::duration_to_ms(core.clock) + 100;
-    if core.standing_milk_g().is_some() {
-        let _ = hold(core, JUG_G + 200.3, t, t + 1_000);
-    }
+    let g = milk_g.map_or(0.0, |g| JUG_G + g);
+    let _ = hold(core, g, t, t + 1_000);
 }
 
 #[test]
