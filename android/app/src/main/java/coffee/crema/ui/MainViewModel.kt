@@ -5861,10 +5861,7 @@ class MainViewModel @JvmOverloads constructor(
     // also goes to the core, which picks the scale's LCD unit from it.
 
     /** Weight readout unit (`"g" | "oz"`). Persisted display pref; the core and a connected scale follow it. */
-    fun setWeightUnit(unit: String) {
-        machineConfig.setWeightUnit(unit)
-        session.refreshCupNow() // The picked recipe's yield is in it.
-    }
+    fun setWeightUnit(unit: String) = machineConfig.setWeightUnit(unit).also { session.refreshCupNow() } // The picked recipe's yield is in it.
 
     /** Temperature readout unit (`"C" | "F"`). Persisted display pref. */
     fun setTempUnit(unit: String) = settings.setTempUnit(unit)
