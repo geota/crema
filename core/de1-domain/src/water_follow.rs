@@ -93,6 +93,16 @@ pub fn follow_class(facts: &MachineFacts) -> Option<FollowClass> {
     }
 }
 
+/// Whether hot water asked for right after a shot starts at once on this DE1,
+/// though its flows otherwise wait for a press at the group head: for about 5
+/// seconds after a shot, firmware 1359 or newer takes the app's request without
+/// one. For the words only; it changes nothing that is sent. False while any
+/// fact is unread.
+#[must_use]
+pub fn water_starts_after_shot(facts: &MachineFacts) -> bool {
+    follow_class(facts) == Some(FollowClass::GroupHead)
+}
+
 /// Whether this build of Crema offers the water on `class`. `may_try`: the
 /// build may try a class that hasn't passed yet (a nightly).
 #[must_use]
@@ -170,15 +180,15 @@ pub fn follow_setting(facts: &MachineFacts, may_try: bool) -> WaterFollowSetting
     // A group head whose firmware can't take it.
     WaterFollowSetting {
         shown: follow_offered(FollowClass::GroupHead, may_try),
-        note: if build < GROUP_HEAD_FOLLOW_BUILD {
+        note: {
+            let has = if build < GROUP_HEAD_FOLLOW_BUILD {
+                format!("and has firmware {build}")
+            } else {
+                format!("and its firmware, {build}, is one that Decent withdrew")
+            };
             format!(
-                "This DE1 starts hot water only from its group head. That changes with \
-                 firmware {GROUP_HEAD_FOLLOW_BUILD}; it has {build}."
-            )
-        } else {
-            format!(
-                "This DE1 starts hot water only from its group head. Its firmware, {build}, \
-                 is one that Decent withdrew."
+                "This DE1 starts hot water only from its group head, {has}. This needs firmware \
+                 {GROUP_HEAD_FOLLOW_BUILD} or newer: Settings › Machine › Update firmware."
             )
         },
         ..hidden
@@ -379,6 +389,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_group_head_with_the_window_starts_water_after_a_shot() {
+        for (f, starts) in [
+            (facts(3, 1358, 1), false),
+            (facts(3, 1359, 1), true),
+            (facts(3, 1360, 1), true),
+            (facts(3, 1363, 1), false),
+            (facts(0, 1359, 1), false),
+            (facts(3, 1359, 128), false),
+            (MachineFacts::default(), false),
+        ] {
+            assert_eq!(water_starts_after_shot(&f), starts, "{f:?}");
+        }
+    }
+
     /// No class has passed yet, so only a build that may try one offers it.
     #[test]
     fn only_a_build_that_may_try_offers_a_class_that_has_not_passed() {
@@ -407,13 +432,20 @@ mod tests {
         let head = follow_setting(&facts(3, 1359, 1), true);
         assert!(head.enabled && head.untested);
         assert!(head.note.ends_with("the water needs no press."));
-        for (build, words) in [
-            (1333, "firmware 1359; it has 1333."),
-            (1363, "Decent withdrew."),
+        for (build, has) in [
+            (1333, "and has firmware 1333."),
+            (1358, "and has firmware 1358."),
+            (1363, "and its firmware, 1363, is one that Decent withdrew."),
         ] {
             let old = follow_setting(&facts(3, build, 1), true);
             assert!(old.shown && !old.enabled && !old.untested && !old.needs_de1);
-            assert!(old.note.ends_with(words), "{}", old.note);
+            assert_eq!(
+                old.note,
+                format!(
+                    "This DE1 starts hot water only from its group head, {has} This needs \
+                     firmware 1359 or newer: Settings › Machine › Update firmware."
+                )
+            );
         }
         assert!(
             !follow_setting(&facts(0, 1400, 128), true).shown,

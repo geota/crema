@@ -6,7 +6,7 @@
 
 import type { De1State } from '#lib/ble/index.js';
 import {
-	DecentFirmwareChannel,
+	FirmwareChannel,
 	FlashPhase,
 	type FlashBlocker,
 	type FlashFailure,
@@ -21,16 +21,28 @@ export const ALPHA_POINTS: readonly string[] = [
 	"You'll need to switch the DE1 off and on at the end."
 ];
 
-/** "Stable" / "Nightly (early access)". */
-export function channelLabel(channel: DecentFirmwareChannel): string {
+/** "Stable" / "Nightly (early access)" / "Nightly (Decenza)". */
+export function channelLabel(channel: FirmwareChannel): string {
 	switch (channel) {
-		case DecentFirmwareChannel.Stable:
+		case FirmwareChannel.Stable:
 			return 'Stable';
-		case DecentFirmwareChannel.Beta:
+		case FirmwareChannel.Beta:
 			return 'Beta';
-		case DecentFirmwareChannel.Nightly:
+		case FirmwareChannel.Nightly:
 			return 'Nightly (early access)';
+		case FirmwareChannel.NightlyDecenza:
+			return 'Nightly (Decenza)';
 	}
+}
+
+/** Who serves a channel's file. */
+export function serverName(channel: FirmwareChannel): string {
+	return channel === FirmwareChannel.NightlyDecenza ? "Decenza's GitHub" : 'Decent';
+}
+
+/** The start was refused: the file isn't the build the confirm step showed. */
+export function notConfirmed(build: number): string {
+	return `The file is build ${build}, not the build you confirmed. Nothing was written to your DE1.`;
 }
 
 /** The heading for a phase. */

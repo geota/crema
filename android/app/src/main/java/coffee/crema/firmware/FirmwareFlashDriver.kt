@@ -57,7 +57,7 @@ const val DRAIN_TIMEOUT_MS = 6_000L
 /** The core surface the driver needs. [BridgeFlashCore] is the real one. */
 interface FlashCorePort {
     fun blockers(conditions: FlashShellConditions): List<FlashBlocker>
-    fun start(image: ByteArray, conditions: FlashShellConditions, nowMs: Long): FlashStep
+    fun start(image: ByteArray, confirmedId: String, conditions: FlashShellConditions, nowMs: Long): FlashStep
     fun onWriteAck(nowMs: Long): FlashStep
     fun onWriteFailed(message: String, nowMs: Long): FlashStep
     fun onFwMap(data: ByteArray, nowMs: Long): FlashStep
@@ -115,8 +115,8 @@ class BridgeFlashCore(private val bridge: CremaBridge) : FlashCorePort {
             bridge.firmwareFlashBlockers(cond(conditions)),
         )
 
-    override fun start(image: ByteArray, conditions: FlashShellConditions, nowMs: Long) =
-        step(bridge.firmwareFlashStart(image, cond(conditions), nowMs.toULong()))
+    override fun start(image: ByteArray, confirmedId: String, conditions: FlashShellConditions, nowMs: Long) =
+        step(bridge.firmwareFlashStart(image, confirmedId, cond(conditions), nowMs.toULong()))
 
     override fun onWriteAck(nowMs: Long) = step(bridge.firmwareFlashOnWriteAck(nowMs.toULong()))
     override fun onWriteFailed(message: String, nowMs: Long) =
@@ -184,9 +184,9 @@ class FirmwareFlashDriver(
     var current: FlashStatus? = null
         private set
 
-    /** Start flashing [image]; returns the core's refusal, or null once under way. */
-    suspend fun start(image: ByteArray, conditions: FlashShellConditions): FlashStartError? {
-        val step = lock.withLock { core.start(image, conditions, clock()).also { if (it.error == null) flash++ } }
+    /** Start flashing [image], which must be the one with the id [confirmedId]; returns the core's refusal, or null once under way. */
+    suspend fun start(image: ByteArray, confirmedId: String, conditions: FlashShellConditions): FlashStartError? {
+        val step = lock.withLock { core.start(image, confirmedId, conditions, clock()).also { if (it.error == null) flash++ } }
         step.error?.let {
             lock.withLock { apply(step, force = true) }
             return it

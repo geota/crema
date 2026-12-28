@@ -15,7 +15,7 @@ function step(id: string, kind: StepKindName, extra: object = {}): StepView {
 const pending = (id: string, kind: StepKindName) => step(id, kind, { status: StepStatus.Pending });
 const view = (lead: RunLead | undefined, steps: StepView[], extra: object = {}): RecipeRunView =>
 	({ runId: 'run:1', recipeId: 'r', recipeName: 'R', phase: RunPhase.Running, page: 'manual', steps, current: steps.find((s) => s.status === StepStatus.Current)?.id, lead, clock: {}, holds: {}, ...extra }) as unknown as RecipeRunView;
-const FACTS: LeadFacts = { weight: 'g', temp: 'C', scaleG: null, flowGs: null, scaleConnected: true, stepClockMs: null, groupHead: false, flowS: 0, pour: null, shotS: null, waterC: null, steam: null, countdown: null };
+const FACTS: LeadFacts = { weight: 'g', temp: 'C', scaleG: null, flowGs: null, scaleConnected: true, stepClockMs: null, groupHead: false, waterAfterShot: false, flowS: 0, pour: null, shotS: null, waterC: null, steam: null, countdown: null };
 const card = (v: RecipeRunView | null, facts: Partial<LeadFacts> = {}) => leadCard(v, { ...FACTS, ...facts })!;
 const figure = (c: ReturnType<typeof card>) => (c.figure ? [c.figure.about ? 'about' : '', c.figure.value, c.figure.unit, c.figure.of].filter(Boolean).join(' ') : null);
 const lines = (c: ReturnType<typeof card>) => c.lines.map((l) => l.text);
@@ -90,6 +90,16 @@ describe('the machine', () => {
 		expect(card(view(RunLead.Water, [water], { starting: MachineSession.Steam })).title).toBe('Start the hot water');
 		const starting = card(view(RunLead.Water, [water], { starting: MachineSession.Water }));
 		expect([starting.eyebrow, starting.title]).toEqual(['Starting', 'Starting the hot water']);
+	});
+	test('a DE1 that starts water right after a shot asks for the cup first', () => {
+		const at = (extra: object = {}, facts: Partial<LeadFacts> = {}) => card(view(RunLead.Water, [water], extra), { groupHead: true, waterAfterShot: true, ...facts });
+		expect(at().title).toBe('Put the cup under the spout, then tap Start');
+		expect(lines(at())).toEqual(['Right after a shot the water starts at once. Later, press Water on the group head too.']);
+		const asked = at({ starting: MachineSession.Water });
+		expect([asked.title, ...lines(asked)]).toEqual(['Starting the hot water', 'If it doesn’t start, press Water on the group head.']);
+		// The other flows still need the press.
+		const shot = step('Shot', StepKindName.Shot);
+		expect(card(view(RunLead.Shot, [shot]), { groupHead: true, waterAfterShot: true }).title).toBe('Tap Start, then press Espresso on the group head');
 	});
 	test('water running leads a hand step, an armed run and no run at all', () => {
 		const hand = step('Add ice', StepKindName.Add);

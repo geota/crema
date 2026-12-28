@@ -66,6 +66,7 @@ import coffee.crema.firmware.etaText
 import coffee.crema.firmware.failureText
 import coffee.crema.firmware.waitingText
 import coffee.crema.firmware.phaseLabel
+import coffee.crema.firmware.serverName
 import coffee.crema.firmware.powerCycleLinkAction
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
@@ -75,7 +76,7 @@ import coffee.crema.ui.components.PhIcon
 /**
  * Settings → Machine → "Update firmware…" (alpha), phone and tablet — web
  * parity with `FirmwareUpdateFlow.svelte`. Alpha warning (click-through) →
- * choose a build → download from Decent and verify → type UPDATE → progress
+ * choose a build → download and verify → type UPDATE → progress
  * (phase, percent, ETA, a confirmed Cancel until verify) → switch the DE1 off
  * and on (waiting / reconnect states, a confirmed Exit) → the read-back
  * result, or a failure with Retry. Every step has one footer row: the way back
@@ -244,7 +245,7 @@ private fun ColumnScope.ChooseStep(ui: FirmwareFlowUi, flow: FirmwareUpdateContr
 private fun ColumnScope.SourceStep(ui: FirmwareFlowUi, flow: FirmwareUpdateController) {
     val a = ui.selected ?: return
     if (ui.downloading) {
-        Text("Downloading build ${a.build} from Decent…", style = MaterialTheme.typography.bodyMedium)
+        Text("Downloading build ${a.build} from ${serverName(a.channel)}…", style = MaterialTheme.typography.bodyMedium)
         LinearProgressIndicator(progress = { ui.downloadProgress }, modifier = Modifier.fillMaxWidth())
     }
     ui.sourceProblem?.let { Banner(it) }
@@ -260,7 +261,8 @@ private fun ColumnScope.SourceStep(ui: FirmwareFlowUi, flow: FirmwareUpdateContr
 
 @Composable
 private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateController, installed: UInt?) {
-    val a = ui.selected ?: return
+    // The image the verified bytes are, whatever is selected: what is shown is what starts.
+    val a = ui.verified?.artifact ?: return
     var typed by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxWidth()
@@ -294,7 +296,7 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
                 CremaButton(onClick = { flow.refreshBlockers() }, variant = CremaButtonVariant.Text, label = "Check again")
             }
             CremaButton(
-                onClick = { flow.start() },
+                onClick = { flow.start(a.id) },
                 enabled = typedMatches(gate, typed) && ui.blockers.isEmpty(),
                 // Red only when the core says the flash is dangerous (X44).
                 danger = gate.danger,

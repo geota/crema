@@ -282,4 +282,18 @@ class RecipeLeadTest {
         assertEquals("Press Espresso on the group head", shotWaitLead(shot, StartPolicy.GroupHeadOnly, asked = true).title)
         assertEquals(listOf("18 → 36 g · Sample profile"), shotWaitLead(shot, StartPolicy.AppStart).says())
     }
+
+    @Test fun `a DE1 that starts water right after a shot asks for the cup first`() {
+        val water = step("Water", "water", "current", "machine").copy(primary = "108 g", waterG = 108f)
+        fun lead(asked: Boolean = false, canStart: Boolean = true, policy: StartPolicy = StartPolicy.GroupHeadOnly, after: Boolean = true) =
+            waterWaitLead(water, policy, "g", "C", asked = asked, canStart = canStart, startsAfterShot = after)
+        assertEquals("Put the cup under the spout, then tap Start", lead().title)
+        assertEquals(listOf("Right after a shot the water starts at once. Later, press Water on the group head too."), lead().says())
+        assertEquals("Starting the hot water", lead(asked = true).title)
+        assertEquals(listOf("If it doesn’t start, press Water on the group head."), lead(asked = true).says())
+        // As before on older firmware, and where this device can't start it.
+        assertEquals("Tap Start, then press Water on the group head", lead(after = false).title)
+        assertEquals("Press Water on the group head", lead(canStart = false).title)
+        assertEquals("Start the hot water", lead(policy = StartPolicy.AppStart).title)
+    }
 }

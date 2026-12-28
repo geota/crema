@@ -36,6 +36,7 @@
 		failureText,
 		phaseLabel,
 		powerCycleLinkAction,
+		serverName,
 		waitingText
 	} from '#lib/firmware/flash-copy.js';
 
@@ -68,6 +69,8 @@
 
 	const status = $derived(flow.status);
 	const selected = $derived(flow.selected);
+	/** What the confirm step shows and starts: the image the verified bytes are. */
+	const confirmed = $derived(flow.verified?.artifact ?? null);
 	const running = $derived(flow.running);
 
 	let panel = $state<HTMLDivElement | null>(null);
@@ -212,7 +215,7 @@
 		{:else if flow.step === 'source' && selected}
 			<div class="fu-body">
 				{#if flow.downloading}
-					<div class="fu-sub" aria-live="polite">Downloading build {selected.build} from Decent…</div>
+					<div class="fu-sub" aria-live="polite">Downloading build {selected.build} from {serverName(selected.channel)}…</div>
 					<progress
 						max="1"
 						value={flow.downloadProgress}
@@ -251,9 +254,15 @@
 							<input type="file" accept=".dat,application/octet-stream" onchange={onFile} />
 						</label>
 					</div>
+				{:else if flow.sourceProblem && !flow.downloading}
+					<div class="fu-actions-right">
+						<button type="button" class="st-btn st-btn-primary" onclick={() => flow.fetchImage()}>
+							Try again
+						</button>
+					</div>
 				{/if}
 			</div>
-		{:else if flow.step === 'confirm' && selected}
+		{:else if flow.step === 'confirm' && confirmed}
 			<div class="fu-body">
 				<div class="fu-rows">
 					<div class="fu-row">
@@ -263,19 +272,19 @@
 					<div class="fu-row">
 						<span class="fu-row-label">Installing</span>
 						<span class="fu-row-value fu-row-value-chosen"
-							>{selected.build} · {channelLabel(selected.channel)}</span
+							>{confirmed.build} · {channelLabel(confirmed.channel)}</span
 						>
 					</div>
 					<div class="fu-row">
 						<span class="fu-row-label">Verified</span>
-						<span class="fu-row-value">SHA-256 {selected.sha256.slice(0, 12)}…</span>
+						<span class="fu-row-value">SHA-256 {confirmed.sha256.slice(0, 12)}…</span>
 					</div>
 					<div class="fu-row">
 						<span class="fu-row-label">Takes about</span>
-						<span class="fu-row-value">{minutes(selected.chunkCount)}</span>
+						<span class="fu-row-value">{minutes(confirmed.chunkCount)}</span>
 					</div>
 				</div>
-				{#if relation(selected.build).warn}
+				{#if relation(confirmed.build).warn}
 					<div class="fu-banner fu-banner-warn" role="alert">
 						<Icon cls="ph ph-warning-circle" aria-hidden="true" />
 						<span>This rolls the DE1 back to an older build.</span>
@@ -324,7 +333,7 @@
 						type="button"
 						class={['st-btn', gate.danger ? 'st-btn-danger' : 'st-btn-primary']}
 						disabled={!typedMatches || flow.blockers.length > 0}
-						onclick={() => flow.startFlash()}>{question.confirmLabel}</button
+						onclick={() => flow.startFlash(confirmed.id)}>{question.confirmLabel}</button
 					>
 				</div>
 			</div>
@@ -720,5 +729,9 @@
 	.fu-actions-right {
 		margin-left: auto;
 		justify-content: flex-end;
+	}
+	.fu-panel .st-btn:disabled {
+		opacity: 0.45;
+		cursor: default;
 	}
 </style>

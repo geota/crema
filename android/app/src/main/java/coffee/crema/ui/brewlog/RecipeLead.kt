@@ -274,15 +274,26 @@ internal fun shotWaitLead(step: StepView, policy: StartPolicy, asked: Boolean = 
 internal fun shotRunLead(elapsedMs: Long): LeadCard =
     LeadCard(eyebrow = "Shot", figure = LeadFigure(fmt("%.0f", floor(elapsedMs / 1000f)), "s"))
 
-/** A Water step that waits for its start. */
-internal fun waterWaitLead(step: StepView, policy: StartPolicy, unit: String, tempUnit: String, asked: Boolean = false, canStart: Boolean = true): LeadCard {
+/**
+ * A Water step that waits for its start. [startsAfterShot]: this DE1 takes the
+ * app's water right after a shot without the press at the group head, so the
+ * cup has to be there before Start.
+ */
+internal fun waterWaitLead(step: StepView, policy: StartPolicy, unit: String, tempUnit: String, asked: Boolean = false, canStart: Boolean = true, startsAfterShot: Boolean = false): LeadCard {
     val temp = step.waterTemp(tempUnit)
     val amount = step.waterG?.let { gramsText(kotlin.math.round(it), unit) }
+    val atOnce = startsAfterShot && canStart && policy == StartPolicy.GroupHeadOnly
+    val how = if (!atOnce) null else if (asked) "If it doesn’t start, press Water on the group head." else "Right after a shot the water starts at once. Later, press Water on the group head too."
     return LeadCard(
         eyebrow = "Waiting for you",
-        title = if (policy == StartPolicy.GroupHeadOnly) pressTitle("Water", asked, canStart) else "Start the hot water",
+        title = when {
+            atOnce && asked -> "Starting the hot water"
+            atOnce -> "Put the cup under the spout, then tap Start"
+            policy == StartPolicy.GroupHeadOnly -> pressTitle("Water", asked, canStart)
+            else -> "Start the hot water"
+        },
         figure = amount?.let { LeadFigure(it.substringBefore(' '), it.substringAfter(' '), temp?.let { t -> "at $t" }) },
-        lines = if (amount != null) emptyList() else listOfNotNull(listOfNotNull(step.primary, temp).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { LeadLine(it) }),
+        lines = (if (amount != null) emptyList() else listOfNotNull(listOfNotNull(step.primary, temp).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { LeadLine(it) })) + listOfNotNull(how?.let { LeadLine(it) }),
     )
 }
 

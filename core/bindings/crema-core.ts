@@ -5934,27 +5934,35 @@ export interface FilterPillsInput {
 	selected?: string;
 }
 
-/** One of Decent's de1app update channels. */
-export enum DecentFirmwareChannel {
+/**
+ * Where a firmware build is published. Decent makes every build; three of the
+ * channels are its own (de1app's), and one is another app's.
+ */
+export enum FirmwareChannel {
 	/** `de1plus` — de1app's default (stable) channel. */
 	Stable = "Stable",
 	/** `de1beta`. */
 	Beta = "Beta",
 	/** `de1nightly`. */
 	Nightly = "Nightly",
+	/**
+	 * Pre-releases Decent makes for the Decenza app, served by Decenza's
+	 * public GitHub repository. Not an official channel.
+	 */
+	NightlyDecenza = "NightlyDecenza",
 }
 
-/** One official DE1 firmware image crema knows how to verify. */
+/** One DE1 firmware image, made by Decent, that crema knows how to verify. */
 export interface FirmwareArtifact {
 	/** Stable id, e.g. `"de1-1358"`. */
 	id: string;
 	/** The build the header carries and the DE1 reports afterwards. */
 	build: number;
-	/** The Decent channel crema labels this image with. */
-	channel: DecentFirmwareChannel;
-	/** Every Decent channel serving this exact file on the verified date. */
-	channels: DecentFirmwareChannel[];
-	/** Official download URLs, preferred first. */
+	/** The channel crema labels this image with; it says who serves the file. */
+	channel: FirmwareChannel;
+	/** Every channel serving this exact file on the verified date. */
+	channels: FirmwareChannel[];
+	/** Download URLs, preferred first. */
 	urls: string[];
 	/** Exact file length in bytes. */
 	byteLength: number;
@@ -5968,7 +5976,7 @@ export interface FirmwareArtifact {
 	cpuByteCount: number;
 	/** Number of 16-byte upload writes (`byte_length / 16`). */
 	chunkCount: number;
-	/** Short release notes (from the de1app commit that shipped it). */
+	/** Short release notes, shown before the user picks the image. */
 	releaseNotes: string;
 	/** Where the pinned values come from. */
 	provenance: string;
@@ -5998,8 +6006,9 @@ export enum FirmwareBuildStatus {
 	 */
 	RolledBack = "RolledBack",
 	/**
-	 * A build Decent made for another app, on none of its channels (1359,
-	 * Decenza's). Not "newer than known", and nothing to update from.
+	 * A pre-release Decent made for another app, on none of its own channels
+	 * (1359, Decenza's). Whether it is still the newest one is
+	 * [`FirmwareBuildReport::newest_pre_release`].
 	 */
 	VendorBuild = "VendorBuild",
 	/**
@@ -6018,8 +6027,18 @@ export interface FirmwareBuildReport {
 	status: FirmwareBuildStatus;
 	/** The installed build, when known. */
 	installed?: number;
-	/** The newest released build crema knows about. */
+	/**
+	 * Decent's newest: the newest released build on its own channels. Never
+	 * a pre-release from another channel.
+	 */
 	newestBuild: number;
+	/**
+	 * The newest pre-release from another channel (Decenza's), only while it
+	 * is newer than `newest_build`.
+	 */
+	newestPreRelease?: number;
+	/** Decent has a newer build on its own channels than the installed one. */
+	officialUpdate: boolean;
 	/** The build Decent's stable channel serves. */
 	stableBuild: number;
 	/** The build Decent's beta channel serves. */
@@ -6027,10 +6046,10 @@ export interface FirmwareBuildReport {
 	/** The build Decent's nightly channel serves. */
 	nightlyBuild: number;
 	/**
-	 * The Decent channels serving the installed build today (empty when
+	 * The channels serving the installed build today (empty when
 	 * none do, or the build is unknown).
 	 */
-	channels: DecentFirmwareChannel[];
+	channels: FirmwareChannel[];
 	/** [`KNOWN_FIRMWARE_BUILDS_REVISION`]. */
 	tableRevision: number;
 	/** [`KNOWN_FIRMWARE_BUILDS_VERIFIED`]. */
@@ -6335,6 +6354,11 @@ export type FlashStartError =
 	| { type: "InvalidImage", content: {
 	/** Why. */
 	error: FirmwareImageError;
+}}
+	/** The image is a pinned one, but not the one the user confirmed. */
+	| { type: "NotConfirmed", content: {
+	/** The build it is. */
+	build: number;
 }};
 
 /** What one call into the flash returns. */

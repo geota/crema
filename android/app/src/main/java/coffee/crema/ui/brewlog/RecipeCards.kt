@@ -93,6 +93,7 @@ import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
 import coffee.crema.ui.waterCountingDown
 import coffee.crema.ui.waterRunning
+import coffee.crema.ui.waterStartsAfterShot
 import kotlinx.coroutines.delay
 
 /* The cards of a recipe on Brew: what leads now, the steps, and the shot it pulled. */
@@ -145,7 +146,7 @@ private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boo
     if (step.group == StepGroup.Machine && step.status == StepStatus.Unconfirmed) return lostLead(step)
     return when (step.kind) {
         StepKindName.Shot -> shotWaitLead(step, policy, asked = view.starting == MachineSession.Shot, canStart = canStart)
-        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit, asked = view.starting == MachineSession.Water, canStart = canStart)
+        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit, asked = view.starting == MachineSession.Water, canStart = canStart, startsAfterShot = remember(ui.de1MachineInfo) { ui.waterStartsAfterShot() })
         StepKindName.Steam -> {
             val detail = (step.detail as? StepDetail.Steam)?.content
             val milk = ui.steamMilk.view?.step?.takeIf { it.stepId == step.id }

@@ -5291,12 +5291,38 @@ pub fn classify_firmware_build(installed: Option<u32>) -> String {
     de1_domain::classify_firmware_build_json(installed)
 }
 
-/// The pinned manifest of official DE1 firmware images crema can verify, as
-/// a JSON array of `FirmwareArtifact`. See [`de1_domain::firmware_manifest`].
+/// Whether hot water asked for right after a shot starts at once on this DE1,
+/// from its raw `GhcInfo`, firmware build and model (`None` = not read). For
+/// the words on a DE1 that starts its flows at the group head. See
+/// [`de1_domain::water_follow::water_starts_after_shot`].
 #[uniffi::export]
 #[must_use]
-pub fn firmware_manifest() -> String {
-    de1_domain::firmware_manifest_json()
+pub fn water_starts_after_shot(
+    ghc_info: Option<u32>,
+    firmware: Option<u32>,
+    model: Option<u32>,
+) -> bool {
+    de1_domain::water_follow::water_starts_after_shot(&de1_domain::water_follow::MachineFacts {
+        ghc_info,
+        firmware,
+        model,
+    })
+}
+
+/// The DE1 firmware images the updater lists, as a JSON array of
+/// `FirmwareArtifact`; the shells filter nothing themselves. See [`de1_domain::offered_firmware`].
+#[uniffi::export]
+#[must_use]
+pub fn offered_firmware() -> String {
+    de1_domain::offered_firmware_json()
+}
+
+/// The id of the manifest image the updater selects when it opens, for an
+/// installed build (`None` = not read yet). See [`de1_domain::preselected_firmware`].
+#[uniffi::export]
+#[must_use]
+pub fn preselected_firmware(installed: Option<u32>) -> Option<String> {
+    de1_domain::preselected_firmware(installed).map(|a| a.id)
 }
 
 /// Validate a downloaded firmware file against the pinned manifest, as a JSON
@@ -7660,17 +7686,18 @@ impl CremaBridge {
             .unwrap_or_else(|_| "[]".to_string())
     }
 
-    /// Validate `image` against the pinned manifest and the preconditions,
-    /// then start the flash.
+    /// Validate `image` against the pinned manifest, the id the user confirmed
+    /// and the preconditions, then start the flash.
     pub fn firmware_flash_start(
         &self,
         image: Vec<u8>,
+        confirmed_id: String,
         conditions_json: String,
         now_ms: u64,
     ) -> String {
         let conditions = parse_flash_conditions(&conditions_json);
         self.core()
-            .firmware_flash_start(image, conditions, now_ms)
+            .firmware_flash_start(image, &confirmed_id, conditions, now_ms)
             .to_json()
     }
 
@@ -8504,9 +8531,14 @@ mod tests {
 
     #[test]
     fn firmware_flash_facades_speak_json() {
-        let manifest = firmware_manifest();
-        assert!(manifest.contains(r#""build":1333"#) && manifest.contains(r#""build":1358"#));
-        assert!(manifest.contains("fast.decentespresso.com/download/sync/de1nightly"));
+        let offered = offered_firmware();
+        assert!(offered.contains(r#""build":1333"#) && offered.contains(r#""build":1358"#));
+        assert!(offered.contains("fast.decentespresso.com/download/sync/de1nightly"));
+        assert_eq!(
+            preselected_firmware(Some(1358)).as_deref(),
+            Some("de1-1358")
+        );
+        assert_eq!(preselected_firmware(None), None);
         let check = validate_firmware_image(vec![0u8; 8]);
         assert!(check.contains(r#""ok":false"#) && check.contains("TooShort"));
         let bridge = CremaBridge::new();
@@ -8514,6 +8546,7 @@ mod tests {
         assert!(blockers.contains("NotConnected") && blockers.contains("LowPower"));
         let step = bridge.firmware_flash_start(
             vec![0x42; 4096],
+            "de1-1358".into(),
             r#"{"connected":false,"ready":false,"guidedBrewActive":false,"powerOk":true}"#.into(),
             1,
         );

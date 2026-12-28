@@ -3,23 +3,30 @@
  *
  * Crema never bundles firmware. The image is fetched at runtime from Decent's
  * own update channel (`fast.decentespresso.com/download/sync/<channel>/fw/
- * bootfwupdate.dat`, the file de1app syncs — `de1plus/updater.tcl:969`) and
- * must match the core's pinned manifest byte for byte before it can be
- * flashed.
+ * bootfwupdate.dat`, the file de1app syncs — `de1plus/updater.tcl:969`), or for
+ * build 1359 from Decenza's public GitHub repository, and must match the core's
+ * pinned manifest byte for byte before it can be flashed.
  *
  * Decent's server sends no `Access-Control-Allow-Origin` header (probed
  * 2026-10-11), so a browser `fetch` from crema's origin is normally refused.
  * Crema does not proxy the file through anyone else: the fallback is to open
  * the official URL (the browser downloads it) and have the user pick the
- * downloaded file, which is validated exactly like a fetched one.
+ * downloaded file, which is validated exactly like a fetched one. GitHub does
+ * send the header, so a failed 1359 download has no such fallback.
  */
 
-import { firmwareManifest, validateFirmwareImage } from '#lib/wasm/de1_wasm.js';
-import type { FirmwareArtifact, FirmwareImageCheck } from '#lib/core/index.js';
+import { offeredFirmware as offeredFirmwareJson, preselectedFirmware, validateFirmwareImage } from '#lib/wasm/de1_wasm.js';
+import { FirmwareChannel, type FirmwareArtifact, type FirmwareImageCheck } from '#lib/core/index.js';
+import { serverName } from './flash-copy';
 
-/** The pinned official images (stable first). */
-export function pinnedFirmware(): FirmwareArtifact[] {
-	return JSON.parse(firmwareManifest()) as FirmwareArtifact[];
+/** The images the updater lists. The core decides which; nothing is filtered here. */
+export function offeredFirmware(): FirmwareArtifact[] {
+	return JSON.parse(offeredFirmwareJson()) as FirmwareArtifact[];
+}
+
+/** The id of the image to select on opening, for the installed build (`null` = not read). */
+export function preselectedFirmwareId(installed: number | null): string | null {
+	return preselectedFirmware(installed ?? undefined) ?? null;
 }
 
 /** Validate bytes against the manifest (the core's `validate_firmware_image`). */
@@ -35,7 +42,7 @@ export type ImageVerdict =
 export function verifyImageFor(wanted: FirmwareArtifact, bytes: Uint8Array): ImageVerdict {
 	const check = checkFirmwareImage(bytes);
 	if (!check.ok || check.artifact == null) {
-		return { ok: false, problem: imageProblem(check), check };
+		return { ok: false, problem: imageProblem(check, wanted.channel), check };
 	}
 	if (check.artifact.id !== wanted.id) {
 		return {
@@ -47,8 +54,8 @@ export function verifyImageFor(wanted: FirmwareArtifact, bytes: Uint8Array): Ima
 	return { ok: true, image: bytes, check };
 }
 
-/** Plain-English reason a file was refused. */
-export function imageProblem(check: FirmwareImageCheck): string {
+/** Plain-English reason a file was refused, for an image from `channel`. */
+export function imageProblem(check: FirmwareImageCheck, channel: FirmwareChannel): string {
 	const e = check.error;
 	switch (e?.type) {
 		case 'TooShort':
@@ -56,7 +63,9 @@ export function imageProblem(check: FirmwareImageCheck): string {
 		case 'BengleImage':
 			return 'This is Bengle firmware. Crema only updates classic DE1 machines.';
 		case 'NotADe1Image':
-			return "This file isn't DE1 firmware. Use the bootfwupdate.dat file from Decent.";
+			return channel !== FirmwareChannel.NightlyDecenza
+				? "This file isn't DE1 firmware. Use the bootfwupdate.dat file from Decent."
+				: "This file isn't DE1 firmware.";
 		case 'NotInManifest':
 			return `This is DE1 build ${e.content.build}, but not a copy Crema has verified (it may be newer, or damaged). Crema only installs builds it knows byte for byte.`;
 		case 'Malformed':
@@ -72,15 +81,17 @@ export type DownloadResult =
 	| { kind: 'blocked'; detail: string };
 
 /**
- * Try each official URL. `blocked` means the browser refused the request
+ * Try each pinned URL. `blocked` means the browser refused Decent's server
  * (CORS) or the network failed — fall back to the manual download.
  */
-export async function downloadOfficialImage(
+export async function downloadFirmwareImage(
 	artifact: FirmwareArtifact,
 	fetchFn: typeof fetch = fetch,
 	onProgress?: (received: number, total: number) => void
 ): Promise<DownloadResult> {
+	const server = serverName(artifact.channel);
 	let detail = 'no URL';
+	let gone = false;
 	for (const url of artifact.urls) {
 		let res: Response;
 		try {
@@ -91,11 +102,12 @@ export async function downloadOfficialImage(
 		}
 		if (!res.ok) {
 			detail = `HTTP ${res.status}`;
+			gone = res.status === 404 || res.status === 410;
 			continue;
 		}
 		const declared = Number(res.headers.get('content-length') ?? '0');
 		if (declared > artifact.byteLength * 2) {
-			return { kind: 'rejected', problem: 'Decent is serving a file far too large to be DE1 firmware.' };
+			return { kind: 'rejected', problem: `${server} is serving a file far too large to be DE1 firmware.` };
 		}
 		let bytes: Uint8Array;
 		try {
@@ -107,7 +119,11 @@ export async function downloadOfficialImage(
 		if (verdict.ok) return { kind: 'ok', image: verdict.image, check: verdict.check };
 		return { kind: 'rejected', problem: verdict.problem };
 	}
-	return { kind: 'blocked', detail };
+	if (artifact.channel !== FirmwareChannel.NightlyDecenza) return { kind: 'blocked', detail };
+	const what = gone
+		? `${server} no longer has the file for build ${artifact.build}.`
+		: `Couldn't download the firmware from ${server} (${detail}).`;
+	return { kind: 'rejected', problem: `${what} Nothing was written to your DE1.` };
 }
 
 async function readAll(

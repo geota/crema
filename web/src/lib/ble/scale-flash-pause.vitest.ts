@@ -107,7 +107,7 @@ describe('scale Bluetooth during a firmware flash (Decenza 270b89df)', () => {
 			}),
 			fakeIo()
 		);
-		await h.driver.start(new Uint8Array(32), OK);
+		await h.driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle();
 		expect(h.events).toEqual(['standDown']);
 		expect(h.pause.paused).toBe(true);
@@ -130,7 +130,7 @@ describe('scale Bluetooth during a firmware flash (Decenza 270b89df)', () => {
 				throw new Error('GATT 133');
 			})
 		);
-		await h.driver.start(new Uint8Array(32), OK);
+		await h.driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle();
 		expect(h.pause.paused).toBe(false);
 		expect(h.events).toEqual(['standDown', 'bringBack']);
@@ -145,7 +145,7 @@ describe('scale Bluetooth during a firmware flash (Decenza 270b89df)', () => {
 			}),
 			fakeIo(() => new Promise<void>((r) => (release = r)))
 		);
-		await h.driver.start(new Uint8Array(32), OK);
+		await h.driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle(5);
 		expect(h.pause.paused).toBe(true);
 		const cancelled = h.driver.cancel();
@@ -183,7 +183,7 @@ describe('scale Bluetooth during a firmware flash (Decenza 270b89df)', () => {
 				fakeIo(() => new Promise<void>((r) => setTimeout(r, 10))),
 				false
 			);
-			await h.driver.start(new Uint8Array(32), OK);
+			await h.driver.start(new Uint8Array(32), 'de1-1358', OK);
 			if (askMidFlash) h.pause.holdConnect();
 			await settle(40);
 			return h.events;

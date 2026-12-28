@@ -22,7 +22,8 @@ import type {
 import { FlashPhase } from '#lib/core/index.js';
 import { describeError } from '#lib/utils/error.js';
 import { FlashDriver, type FlashCore, type FlashIo, type FlashKeepAlive } from './flash-driver';
-import { downloadOfficialImage, pinnedFirmware, verifyImageFor } from './source';
+import { notConfirmed } from './flash-copy';
+import { downloadFirmwareImage, offeredFirmware, preselectedFirmwareId, verifyImageFor } from './source';
 import { FLASH_REFUSED_FOR_RESTORE, type MachineBusy } from '#lib/restore/tab-safety.js';
 
 /** {@link MachineBusy} reasons: a flash starting, handed over, then running.
@@ -162,7 +163,11 @@ export class FirmwareUpdateController {
 	/** The browser refused the download (CORS): offer the manual path. */
 	manualNeeded = $state(false);
 	sourceProblem = $state<string | null>(null);
-	image = $state.raw<Uint8Array | null>(null);
+	/**
+	 * The bytes that passed verification, with the image they are. The confirm
+	 * step shows this one, and only it can start.
+	 */
+	verified = $state.raw<{ artifact: FirmwareArtifact; image: Uint8Array } | null>(null);
 	blockers = $state<FlashBlocker[]>([]);
 	status = $state<FlashStatus | null>(null);
 	startProblem = $state<string | null>(null);
@@ -174,13 +179,16 @@ export class FirmwareUpdateController {
 	readonly artifacts: FirmwareArtifact[];
 	private readonly driver: FlashDriver;
 	private readonly store: MarkerStore | null;
-	/** Bumped when the user leaves the source step, so a late download is ignored. */
-	private downloadToken = 0;
+	/**
+	 * The request the flow is on. Whatever waits on a download, a file or the
+	 * core notes it first and touches nothing once it has moved on.
+	 */
+	private request = 0;
 	/** The DE1 this flash is for (set at start, or from a restored marker). */
 	private machine: string | null = null;
 
 	constructor(private readonly deps: FirmwareUpdateDeps) {
-		this.artifacts = pinnedFirmware();
+		this.artifacts = offeredFirmware();
 		this.store = deps.store === undefined ? defaultStore() : deps.store;
 		this.driver = new FlashDriver(deps.core, deps.io, {
 			onStatus: (s) => {
@@ -302,6 +310,13 @@ export class FirmwareUpdateController {
 	}
 
 
+	/** Drop the request before: its download, its file and its verified image. */
+	private supersede(): number {
+		this.downloading = false;
+		this.verified = null;
+		return ++this.request;
+	}
+
 	/** Open the flow — straight to the flash view when one exists. */
 	async open(): Promise<void> {
 		const status = await this.driver.refresh();
@@ -309,14 +324,14 @@ export class FirmwareUpdateController {
 			this.step = 'flash';
 			return;
 		}
+		this.supersede();
 		this.acknowledged = false;
-		this.image = null;
 		this.sourceProblem = null;
 		this.manualNeeded = false;
 		this.startProblem = null;
 		this.confirmingCancel = false;
 		this.confirmingExit = false;
-		this.selectedId = this.defaultArtifact()?.id ?? null;
+		this.selectedId = preselectedFirmwareId(this.deps.installedBuild());
 		this.step = 'warning';
 	}
 
@@ -328,6 +343,7 @@ export class FirmwareUpdateController {
 	 */
 	async close(): Promise<void> {
 		if (this.running || this.holdsLink) return;
+		this.supersede();
 		this.confirmingCancel = false;
 		this.confirmingExit = false;
 		if (this.status !== null && !this.status.locksWrites) {
@@ -341,37 +357,36 @@ export class FirmwareUpdateController {
 	}
 
 	select(id: string): void {
+		this.supersede();
 		this.selectedId = id;
-		this.image = null;
 	}
 
 	/** Back from the source step (a download in flight is then ignored). */
 	backToChoose(): void {
-		this.downloadToken++;
-		this.downloading = false;
+		this.supersede();
 		this.step = 'choose';
 	}
 
-	/** Leave "choose": try the official download. */
+	/** Leave "choose": try the download. */
 	async fetchImage(): Promise<void> {
 		const artifact = this.selected;
 		if (artifact === null) return;
-		const token = ++this.downloadToken;
+		const request = this.supersede();
 		this.step = 'source';
 		this.sourceProblem = null;
 		this.manualNeeded = false;
 		this.downloading = true;
 		this.downloadProgress = 0;
 		try {
-			const result = await downloadOfficialImage(artifact, this.deps.fetchFn, (got, total) => {
-				if (token === this.downloadToken) {
+			const result = await downloadFirmwareImage(artifact, this.deps.fetchFn, (got, total) => {
+				if (request === this.request) {
 					this.downloadProgress = total > 0 ? Math.min(1, got / total) : 0;
 				}
 			});
-			if (token !== this.downloadToken) return;
+			if (request !== this.request) return;
 			if (result.kind === 'ok') {
-				this.image = result.image;
-				await this.toConfirm();
+				this.verified = { artifact, image: result.image };
+				await this.toConfirm(request);
 			} else if (result.kind === 'rejected') {
 				this.sourceProblem = result.problem;
 			} else {
@@ -379,9 +394,9 @@ export class FirmwareUpdateController {
 				this.manualNeeded = true;
 			}
 		} catch (error) {
-			if (token === this.downloadToken) this.sourceProblem = describeError(error);
+			if (request === this.request) this.sourceProblem = describeError(error);
 		} finally {
-			if (token === this.downloadToken) this.downloading = false;
+			if (request === this.request) this.downloading = false;
 		}
 	}
 
@@ -389,23 +404,26 @@ export class FirmwareUpdateController {
 	async useFile(file: Blob): Promise<void> {
 		const artifact = this.selected;
 		if (artifact === null) return;
+		const request = this.supersede();
 		this.sourceProblem = null;
 		if (file.size > artifact.byteLength * 2) {
 			this.sourceProblem = 'This file is far too large to be DE1 firmware.';
 			return;
 		}
 		const bytes = new Uint8Array(await file.arrayBuffer());
+		if (request !== this.request) return;
 		const verdict = verifyImageFor(artifact, bytes);
 		if (!verdict.ok) {
 			this.sourceProblem = verdict.problem;
 			return;
 		}
-		this.image = verdict.image;
-		await this.toConfirm();
+		this.verified = { artifact, image: verdict.image };
+		await this.toConfirm(request);
 	}
 
-	private async toConfirm(): Promise<void> {
+	private async toConfirm(request: number): Promise<void> {
 		await this.refreshBlockers();
+		if (request !== this.request) return;
 		this.step = 'confirm';
 	}
 
@@ -414,31 +432,42 @@ export class FirmwareUpdateController {
 		return this.blockers;
 	}
 
-	/** Start (or retry) the flash with the verified image. */
-	async startFlash(): Promise<void> {
-		const image = this.image;
-		if (image === null) return;
+	/**
+	 * Start the flash the user confirmed: the image with the id the confirm step
+	 * showed. The core refuses any other bytes.
+	 */
+	async startFlash(confirmedId: string): Promise<void> {
+		if (this.verified === null) return;
+		const { image } = this.verified;
+		const request = this.request;
 		this.startProblem = this.unavailable;
 		if (this.startProblem !== null) {
 			this.step = 'confirm';
 			return;
 		}
-		if ((await this.refreshBlockers()).length > 0) {
+		const blocked = (await this.refreshBlockers()).length > 0;
+		if (request !== this.request) return;
+		if (blocked) {
 			this.step = 'confirm';
 			return;
 		}
 		// A restore in any tab holds the machine: a flash mustn't start under it.
 		const busy = this.deps.machineBusy;
 		if (busy && !(await busy.hold(FLASH_STARTING))) {
+			if (request !== this.request) return;
 			this.startProblem = FLASH_REFUSED_FOR_RESTORE;
 			this.step = 'confirm';
 			return;
 		}
 		try {
+			const conditions = await this.deps.conditions();
+			if (request !== this.request) return;
 			this.machine = this.deps.machineId?.() ?? null;
-			const error = await this.driver.start(image, await this.deps.conditions());
+			const error = await this.driver.start(image, confirmedId, conditions);
 			if (error !== null) {
+				if (request !== this.request) return;
 				if (error.type === 'Blocked') this.blockers = error.content.blockers;
+				else if (error.type === 'NotConfirmed') this.startProblem = notConfirmed(error.content.build);
 				else this.startProblem = 'The firmware file failed verification.';
 				this.step = 'confirm';
 				return;
@@ -484,27 +513,18 @@ export class FirmwareUpdateController {
 	/** After a failure: back to the confirm step with the same image. */
 	async retry(): Promise<void> {
 		if (this.status?.locksWrites) return;
+		const request = this.request;
 		await this.driver.dismiss();
-		if (this.image === null) {
+		if (request !== this.request) return;
+		if (this.verified === null) {
 			this.step = 'choose';
 			return;
 		}
-		await this.toConfirm();
+		await this.toConfirm(request);
 	}
 
 	/** Stop the clock (page teardown); the core keeps the flash. */
 	dispose(): void {
 		this.driver.dispose();
-	}
-
-	/** The newest pinned build above the installed one, else the newest. */
-	private defaultArtifact(): FirmwareArtifact | null {
-		const installed = this.deps.installedBuild();
-		const byBuild = [...this.artifacts].sort((a, b) => b.build - a.build);
-		return (
-			(installed !== null ? byBuild.find((a) => a.build > installed) : undefined) ??
-			byBuild[0] ??
-			null
-		);
 	}
 }

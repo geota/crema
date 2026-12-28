@@ -53,6 +53,8 @@ export interface LeadFacts {
 	stepClockMs: number | null;
 	/** This DE1 starts flows only at its group head. */
 	groupHead: boolean;
+	/** …but for about 5 s after a shot it starts hot water at once (firmware 1359 or newer). */
+	waterAfterShot: boolean;
 	/** Seconds the flow on the DE1 has run. */
 	flowS: number;
 	pour: WaterPourView | null;
@@ -210,12 +212,22 @@ type Figure = LeadCardView['figure'];
 function pressTitle(view: RecipeRunView, name: keyof typeof PRESSES): string {
 	return view.starting === PRESSES[name] ? `Press ${name} on the group head` : `Tap Start, then press ${name} on the group head`;
 }
+/**
+ * The same on a DE1 that takes the app's water right after a shot: the press may
+ * not be needed, so the cup has to be there before Start.
+ */
+function waterAfterShotWords(asked: boolean, lines: LeadLine[]): Pick<LeadCardView, 'title' | 'lines'> {
+	return asked
+		? { title: 'Starting the hot water', lines: [...lines, { text: 'If it doesn’t start, press Water on the group head.' }] }
+		: { title: 'Put the cup under the spout, then tap Start', lines: [...lines, { text: 'Right after a shot the water starts at once. Later, press Water on the group head too.' }] };
+}
 /** The group head's buttons, and what each makes. */
 const PRESSES = { Espresso: MachineSession.Shot, Water: MachineSession.Water, Steam: MachineSession.Steam };
 
 /** A machine step that waits for its press, or whose start is on its way. */
 function waitingCard(view: RecipeRunView, name: 'Espresso' | 'Water', what: string, f: LeadFacts, figure: Figure, line: string): LeadCardView {
 	const card: LeadCardView = { tone: 'accent', eyebrow: 'Waiting for you', title: null, figure, side: '', pct: null, lines: line ? [{ text: line }] : [], status: '' };
+	if (f.groupHead && name === 'Water' && f.waterAfterShot) return { ...card, ...waterAfterShotWords(view.starting === PRESSES.Water, card.lines) };
 	if (f.groupHead) return { ...card, title: pressTitle(view, name) };
 	return view.starting === PRESSES[name] ? { ...card, eyebrow: 'Starting', title: `Starting the ${what}` } : { ...card, title: `Start the ${what}` };
 }

@@ -2,7 +2,7 @@ package coffee.crema.firmware
 
 import coffee.crema.ble.BleLink
 import coffee.crema.ble.TestLink
-import coffee.crema.core.DecentFirmwareChannel
+import coffee.crema.core.FirmwareChannel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FlashAction
 import coffee.crema.core.FlashActionWriteInner
@@ -42,8 +42,8 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class FirmwareFlashDriverTest {
     private val artifact = FirmwareArtifact(
-        id = "de1-1358", build = 1358u, channel = DecentFirmwareChannel.Nightly,
-        channels = listOf(DecentFirmwareChannel.Nightly), urls = listOf("https://x"), byteLength = 32u,
+        id = "de1-1358", build = 1358u, channel = FirmwareChannel.Nightly,
+        channels = listOf(FirmwareChannel.Nightly), urls = listOf("https://x"), byteLength = 32u,
         sha256 = "0".repeat(64), boardMarker = 0xDE100001u, bodyByteCount = 1u, cpuByteCount = 1u,
         chunkCount = 2u, releaseNotes = "", provenance = "",
     )
@@ -72,7 +72,7 @@ class FirmwareFlashDriverTest {
             return step
         }
         override fun blockers(conditions: FlashShellConditions) = emptyList<FlashBlocker>()
-        override fun start(image: ByteArray, conditions: FlashShellConditions, nowMs: Long) = next("start")
+        override fun start(image: ByteArray, confirmedId: String, conditions: FlashShellConditions, nowMs: Long) = next("start")
         override fun onWriteAck(nowMs: Long) = next("ack")
         override fun onWriteFailed(message: String, nowMs: Long): FlashStep { failMessages += message; return next("failed") }
         override fun onFwMap(data: ByteArray, nowMs: Long) = next("fwMap")
@@ -154,7 +154,7 @@ class FirmwareFlashDriverTest {
             val old = TestLink().also { io.link = it }
             val late = CompletableDeferred<Unit>().also { io.hold = it }
             val d = driver(core, io, mutableListOf(), mutableListOf())
-            d.start(ByteArray(32), ok)
+            d.start(ByteArray(32), "de1-1358", ok)
             runCurrent()
             assertEquals(1, io.attempts)
             val oldFrames = io.frames!!
@@ -182,7 +182,7 @@ class FirmwareFlashDriverTest {
         val core = ScriptedCore(mutableMapOf("start" to ArrayDeque(listOf(verify, verify))))
         val io = FakeIo(failWrites = true)
         val d = driver(core, io, mutableListOf(), mutableListOf())
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(100); runCurrent()
         assertTrue("failed" in core.calls)
         val frame = byteArrayOf(0, 0, 0, 1, -1, -1, -3)
@@ -192,7 +192,7 @@ class FirmwareFlashDriverTest {
         assertEquals(1, core.calls.count { it == "fwMap" })
 
         val old = io.frames!!
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         old(frame)
         advanceTimeBy(100); runCurrent()
         assertEquals(1, core.calls.count { it == "fwMap" })
@@ -225,7 +225,7 @@ class FirmwareFlashDriverTest {
             "status" to ArrayDeque(listOf(ack("readSerial"))),
         ))
         val io = FakeIo()
-        driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(16), ok)
+        driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(16), "de1-1358", ok)
         runCurrent(); advanceTimeBy(20); runCurrent()
         advanceTimeBy(TICK_MS); runCurrent() // → erase
         advanceTimeBy(20); runCurrent()
@@ -263,7 +263,7 @@ class FirmwareFlashDriverTest {
         ))
         val io = FakeIo()
         val keep = mutableListOf<Boolean>()
-        assertNull(driver(core, io, mutableListOf(), keep).start(ByteArray(32), ok))
+        assertNull(driver(core, io, mutableListOf(), keep).start(ByteArray(32), "de1-1358", ok))
         advanceTimeBy(100); runCurrent()
         assertEquals(listOf(listOf(0), listOf(16, 0, 0, 0), listOf(16, 0, 0, 16)), io.writes.map { it.second })
         assertEquals("drain", io.events.first(), "ordinary writes drain before the first flash write")
@@ -297,7 +297,7 @@ class FirmwareFlashDriverTest {
         ))
         val port = ScalePort()
         val (d, pause) = scaleDriver(core, FakeIo(), port)
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         runCurrent()
         assertEquals(listOf("standDown"), port.events)
         assertTrue(pause.paused)
@@ -317,7 +317,7 @@ class FirmwareFlashDriverTest {
         ))
         val port = ScalePort()
         val (d, pause) = scaleDriver(core, FakeIo(failWrites = true), port)
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(100); runCurrent()
         assertFalse(pause.paused)
         assertEquals(listOf("standDown", "bringBack"), port.events)
@@ -331,7 +331,7 @@ class FirmwareFlashDriverTest {
         ))
         val port = ScalePort()
         val (d, pause) = scaleDriver(core, FakeIo().apply { hold = CompletableDeferred() }, port)
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         runCurrent()
         assertTrue(pause.paused)
         d.cancel()
@@ -366,7 +366,7 @@ class FirmwareFlashDriverTest {
         ))
         val port = ScalePort(wanted = false)
         val (d, _) = scaleDriver(core, FakeIo(failWrites = true), port)
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(100); runCurrent()
         assertEquals(listOf("standDown"), port.events)
     }
@@ -379,7 +379,7 @@ class FirmwareFlashDriverTest {
         ))
         val io = FakeIo(failWrites = true)
         val statuses = mutableListOf<FlashStatus?>()
-        driver(core, io, statuses, mutableListOf()).start(ByteArray(32), ok)
+        driver(core, io, statuses, mutableListOf()).start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(100); runCurrent()
         assertEquals(1, io.attempts, "no per-chunk retry (audit M2)")
         assertEquals(1, core.failMessages.size)
@@ -394,7 +394,7 @@ class FirmwareFlashDriverTest {
             "start" to ArrayDeque(listOf(FlashStep(listOf(write(WriteTarget.De1FwMapRequest, 0)), status(FlashPhase.Erasing)))),
         ))
         val io = FakeIo().apply { hold = CompletableDeferred() }
-        driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(32), ok)
+        driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(TICK_MS * 4 + 1); runCurrent()
         assertEquals(0, io.writes.size)
         assertTrue(core.calls.count { it == "tick" } >= 3, "the core's timeouts run during an in-flight write (audit M4)")
@@ -412,7 +412,7 @@ class FirmwareFlashDriverTest {
         val gate = CompletableDeferred<Unit>()
         val io = FakeIo().apply { hold = gate }
         val d = driver(core, io, mutableListOf(), mutableListOf())
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         runCurrent() // chunk 1 in flight
         d.cancel()
         gate.complete(Unit)
@@ -430,7 +430,7 @@ class FirmwareFlashDriverTest {
             "start" to ArrayDeque(listOf(FlashStep(listOf(FlashAction.ReadFwMap), status(FlashPhase.Erasing)))),
         ))
         val d = driver(core, FakeIo(), mutableListOf(), mutableListOf())
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(TICK_MS * 3); runCurrent()
         assertTrue("fwMap" in core.calls)
         assertTrue("tick" in core.calls)
@@ -441,7 +441,7 @@ class FirmwareFlashDriverTest {
         val failing = ScriptedCore(mutableMapOf(
             "start" to ArrayDeque(listOf(FlashStep(listOf(FlashAction.ReadFwMap), status(FlashPhase.Verifying)))),
         ))
-        driver(failing, FakeIo(failReads = true), mutableListOf(), mutableListOf()).start(ByteArray(32), ok)
+        driver(failing, FakeIo(failReads = true), mutableListOf(), mutableListOf()).start(ByteArray(32), "de1-1358", ok)
         runCurrent()
         assertTrue("readFailed" in failing.calls)
     }
@@ -470,7 +470,7 @@ class FirmwareFlashDriverTest {
         val err = FlashStartError.Blocked(FlashStartErrorBlockedInner(listOf(FlashBlocker.LowPower)))
         val core = ScriptedCore(mutableMapOf("start" to ArrayDeque(listOf(FlashStep(emptyList(), null, err)))))
         val io = FakeIo()
-        assertEquals(err, driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(1), ok))
+        assertEquals(err, driver(core, io, mutableListOf(), mutableListOf()).start(ByteArray(1), "de1-1358", ok))
         advanceTimeBy(TICK_MS * 2); runCurrent()
         assertTrue("tick" !in core.calls, "no clock without a flash")
         assertTrue(io.writes.isEmpty())
@@ -483,7 +483,7 @@ class FirmwareFlashDriverTest {
         ))
         val logs = mutableListOf<String>()
         val d = FirmwareFlashDriver(core, FakeIo(), backgroundScope, clock = { testScheduler.currentTime }, onStatus = {}, onLog = { logs += it })
-        d.start(ByteArray(32), ok)
+        d.start(ByteArray(32), "de1-1358", ok)
         core.throwOn += "tick"
         advanceTimeBy(TICK_MS * 3 + 1); runCurrent()
         core.throwOn.clear()
@@ -501,7 +501,7 @@ class FirmwareFlashDriverTest {
         ))
         core.throwOn += "ack"
         val statuses = mutableListOf<FlashStatus?>()
-        driver(core, FakeIo(), statuses, mutableListOf()).start(ByteArray(32), ok)
+        driver(core, FakeIo(), statuses, mutableListOf()).start(ByteArray(32), "de1-1358", ok)
         advanceTimeBy(100); runCurrent()
         assertTrue(core.failMessages.single().startsWith("driver error"))
         assertEquals(FlashPhase.Failed, statuses.last()?.phase)
@@ -516,7 +516,7 @@ class FirmwareFlashDriverTest {
         FirmwareFlashDriver(
             core, FakeIo(), backgroundScope, clock = { 0L }, onStatus = {}, onLog = { logs += it },
             transportLabel = { "Nordic BLE, DE1 AA:BB" },
-        ).start(ByteArray(32), ok)
+        ).start(ByteArray(32), "de1-1358", ok)
         assertTrue("Firmware: [+00:00] start: build 1358" in logs, "$logs")
         assertTrue(logs.any { "over Nordic BLE, DE1 AA:BB" in it }, "$logs")
     }

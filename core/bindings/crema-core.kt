@@ -6046,9 +6046,10 @@ data class FilterPillsInput (
 	val selected: String? = null
 )
 
-/// One of Decent's de1app update channels.
+/// Where a firmware build is published. Decent makes every build; three of the
+/// channels are its own (de1app's), and one is another app's.
 @Serializable
-enum class DecentFirmwareChannel(val string: String) {
+enum class FirmwareChannel(val string: String) {
 	/// `de1plus` — de1app's default (stable) channel.
 	@SerialName("Stable")
 	Stable("Stable"),
@@ -6058,20 +6059,24 @@ enum class DecentFirmwareChannel(val string: String) {
 	/// `de1nightly`.
 	@SerialName("Nightly")
 	Nightly("Nightly"),
+	/// Pre-releases Decent makes for the Decenza app, served by Decenza's
+	/// public GitHub repository. Not an official channel.
+	@SerialName("NightlyDecenza")
+	NightlyDecenza("NightlyDecenza"),
 }
 
-/// One official DE1 firmware image crema knows how to verify.
+/// One DE1 firmware image, made by Decent, that crema knows how to verify.
 @Serializable
 data class FirmwareArtifact (
 	/// Stable id, e.g. `"de1-1358"`.
 	val id: String,
 	/// The build the header carries and the DE1 reports afterwards.
 	val build: UInt,
-	/// The Decent channel crema labels this image with.
-	val channel: DecentFirmwareChannel,
-	/// Every Decent channel serving this exact file on the verified date.
-	val channels: List<DecentFirmwareChannel>,
-	/// Official download URLs, preferred first.
+	/// The channel crema labels this image with; it says who serves the file.
+	val channel: FirmwareChannel,
+	/// Every channel serving this exact file on the verified date.
+	val channels: List<FirmwareChannel>,
+	/// Download URLs, preferred first.
 	val urls: List<String>,
 	/// Exact file length in bytes.
 	val byteLength: UInt,
@@ -6085,7 +6090,7 @@ data class FirmwareArtifact (
 	val cpuByteCount: UInt,
 	/// Number of 16-byte upload writes (`byte_length / 16`).
 	val chunkCount: UInt,
-	/// Short release notes (from the de1app commit that shipped it).
+	/// Short release notes, shown before the user picks the image.
 	val releaseNotes: String,
 	/// Where the pinned values come from.
 	val provenance: String
@@ -6115,8 +6120,9 @@ enum class FirmwareBuildStatus(val string: String) {
 	/// whatever its number.
 	@SerialName("RolledBack")
 	RolledBack("RolledBack"),
-	/// A build Decent made for another app, on none of its channels (1359,
-	/// Decenza's). Not "newer than known", and nothing to update from.
+	/// A pre-release Decent made for another app, on none of its own channels
+	/// (1359, Decenza's). Whether it is still the newest one is
+	/// [`FirmwareBuildReport::newest_pre_release`].
 	@SerialName("VendorBuild")
 	VendorBuild("VendorBuild"),
 	/// Above the newest released build and not a known rolled-back one —
@@ -6133,17 +6139,23 @@ data class FirmwareBuildReport (
 	val status: FirmwareBuildStatus,
 	/// The installed build, when known.
 	val installed: UInt? = null,
-	/// The newest released build crema knows about.
+	/// Decent's newest: the newest released build on its own channels. Never
+	/// a pre-release from another channel.
 	val newestBuild: UInt,
+	/// The newest pre-release from another channel (Decenza's), only while it
+	/// is newer than `newest_build`.
+	val newestPreRelease: UInt? = null,
+	/// Decent has a newer build on its own channels than the installed one.
+	val officialUpdate: Boolean,
 	/// The build Decent's stable channel serves.
 	val stableBuild: UInt,
 	/// The build Decent's beta channel serves.
 	val betaBuild: UInt,
 	/// The build Decent's nightly channel serves.
 	val nightlyBuild: UInt,
-	/// The Decent channels serving the installed build today (empty when
+	/// The channels serving the installed build today (empty when
 	/// none do, or the build is unknown).
-	val channels: List<DecentFirmwareChannel>,
+	val channels: List<FirmwareChannel>,
 	/// [`KNOWN_FIRMWARE_BUILDS_REVISION`].
 	val tableRevision: UInt,
 	/// [`KNOWN_FIRMWARE_BUILDS_VERIFIED`].
@@ -6508,6 +6520,13 @@ data class FlashStartErrorInvalidImageInner (
 	val error: FirmwareImageError
 )
 
+/// Generated type representing the anonymous struct variant `NotConfirmed` of the `FlashStartError` Rust enum
+@Serializable
+data class FlashStartErrorNotConfirmedInner (
+	/// The build it is.
+	val build: UInt
+)
+
 /// Why [`CremaCore::firmware_flash_start`] refused.
 @Serializable
 sealed class FlashStartError {
@@ -6519,6 +6538,10 @@ sealed class FlashStartError {
 	@Serializable
 	@SerialName("InvalidImage")
 	data class InvalidImage(val content: FlashStartErrorInvalidImageInner): FlashStartError()
+	/// The image is a pinned one, but not the one the user confirmed.
+	@Serializable
+	@SerialName("NotConfirmed")
+	data class NotConfirmed(val content: FlashStartErrorNotConfirmedInner): FlashStartError()
 }
 
 /// What one call into the flash returns.

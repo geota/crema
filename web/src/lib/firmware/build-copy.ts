@@ -50,54 +50,47 @@ export function firmwareCardCopy(r: FirmwareBuildReport, connected: boolean): Fi
 		};
 	}
 	const newest = `build ${r.newestBuild}${r.nightlyBuild === r.newestBuild && r.stableBuild !== r.newestBuild ? ' (nightly)' : ''}`;
+	// Decent's newest and the newest pre-release are two answers: say which.
+	const preRelease =
+		r.newestPreRelease != null && r.newestPreRelease !== b
+			? `A newer pre-release, build ${r.newestPreRelease} (Decenza), is available.`
+			: null;
+	const card = (title: string, ...note: (string | null)[]): FirmwareCardCopy => ({
+		title: `Build ${b} · ${title}`,
+		note: note.filter((n) => n !== null).join(' '),
+		offerUpdate: r.officialUpdate
+	});
 	switch (r.status) {
 		case FirmwareBuildStatus.Newest:
-			return {
-				title: `Build ${b} · newest`,
-				note:
-					r.stableBuild === b
-						? 'Decent has no newer build.'
-						: `Decent has no newer build. Its stable channel is on build ${r.stableBuild}.`,
-				offerUpdate: false
-			};
+			return card(
+				"Decent's newest",
+				r.stableBuild === b ? null : `Decent's stable channel is on build ${r.stableBuild}.`,
+				preRelease ?? 'There is no newer build.'
+			);
 		case FirmwareBuildStatus.Stable:
-			return {
-				title: `Build ${b} · stable`,
-				note: `Decent's stable build. Newer: ${newest}.`,
-				offerUpdate: true
-			};
+			return card('stable', `Decent's stable build. Newer: ${newest}.`);
 		case FirmwareBuildStatus.BetweenStableAndNewest:
-			return {
-				title: `Build ${b} · newer than stable`,
-				note: `Newer than Decent's stable build ${r.stableBuild}. Newest: ${newest}.`,
-				offerUpdate: true
-			};
+			return card('newer than stable', `Newer than Decent's stable build ${r.stableBuild}. Decent's newest: ${newest}.`);
 		case FirmwareBuildStatus.OlderThanStable:
-			return {
-				title: `Build ${b} · older than stable`,
-				note: `Decent stable is build ${r.stableBuild}; the newest is ${newest}.`,
-				offerUpdate: true
-			};
+			return card('older than stable', `Decent stable is build ${r.stableBuild}; Decent's newest is ${newest}.`);
 		case FirmwareBuildStatus.RolledBack:
-			return {
-				title: `Build ${b} · withdrawn`,
-				note:
-					`Decent withdrew this build and went back to build ${r.stableBuild}.` +
-					(b > r.newestBuild ? ` Its number is higher, but it isn't newer than build ${r.newestBuild}.` : ''),
-				offerUpdate: true
-			};
+			return card(
+				'withdrawn',
+				`Decent withdrew this build and went back to build ${r.stableBuild}.`,
+				b > r.newestBuild ? `Its number is higher, but it isn't newer than build ${r.newestBuild}.` : null
+			);
 		case FirmwareBuildStatus.VendorBuild:
-			return {
-				title: `Build ${b} · Decenza build`,
-				note: `A build Decent made for the Decenza app; it isn't on Decent's channels. Decent's newest is ${newest}.`,
-				offerUpdate: false
-			};
+			return card(
+				r.newestPreRelease === b ? 'newest, pre-release' : 'pre-release',
+				'Nightly (Decenza): a build Decent made for the Decenza app.',
+				r.officialUpdate ? `Newer: ${newest}.` : `Newest on Decent's own channels: ${newest}.`,
+				preRelease
+			);
 		case FirmwareBuildStatus.NewerThanKnown:
-			return {
-				title: `Build ${b} · newer than Crema knows`,
-				note: `Newer than build ${r.newestBuild}, the newest in Crema's list (checked ${r.tableVerified}).`,
-				offerUpdate: false
-			};
+			return card(
+				'newer than Crema knows',
+				`Newer than build ${r.newestBuild}, Decent's newest in Crema's list (checked ${r.tableVerified}).`
+			);
 		default:
 			return { title: `Build ${b}`, note: '', offerUpdate: false };
 	}

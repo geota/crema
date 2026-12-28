@@ -362,6 +362,11 @@ pub enum FlashStartError {
         /// Why.
         error: FirmwareImageError,
     },
+    /// The image is a pinned one, but not the one the user confirmed.
+    NotConfirmed {
+        /// The build it is.
+        build: u32,
+    },
 }
 
 /// What one call into the flash returns.
@@ -726,6 +731,17 @@ impl FirmwareFlash {
             secs % 60,
             line.as_ref()
         ));
+    }
+
+    /// This flash, or why not: its image isn't the one with id `confirmed`.
+    pub(crate) fn confirmed_as(self, confirmed: &str) -> Result<Self, FlashStartError> {
+        if self.artifact.id == confirmed {
+            Ok(self)
+        } else {
+            Err(FlashStartError::NotConfirmed {
+                build: self.artifact.build,
+            })
+        }
     }
 
     fn note_start(&mut self, now_ms: u64) {
@@ -1652,11 +1668,23 @@ pub(crate) mod tests {
     /// Build a flash around a synthetic image, bypassing the manifest digest
     /// (no firmware bytes live in the repo).
     pub(crate) fn synthetic_flash(chunks: u32, now: u64) -> (FirmwareFlash, Vec<FlashAction>) {
+        synthetic_flash_of(1358, chunks, now)
+    }
+
+    /// [`synthetic_flash`] to a pinned `build` of the caller's choice.
+    pub(crate) fn synthetic_flash_of(
+        build: u32,
+        chunks: u32,
+        now: u64,
+    ) -> (FirmwareFlash, Vec<FlashAction>) {
         let mut image = vec![0u8; chunks as usize * 16];
         for (i, b) in image.iter_mut().enumerate() {
             *b = u8::try_from(i % 251).unwrap();
         }
-        let artifact = de1_domain::firmware_manifest()[1].clone();
+        let artifact = de1_domain::firmware_manifest()
+            .into_iter()
+            .find(|a| a.build == build)
+            .unwrap();
         let mut flash = FirmwareFlash::blank(image, artifact, now);
         flash.note_start(now);
         let a = flash.send(Pending::Sleep, now);
@@ -2813,9 +2841,15 @@ mod core_tests {
     /// A connected DE1Pro on build 1333, idle.
     fn ready_core() -> CremaCore {
         let mut core = CremaCore::new();
+        connect(&mut core, 1333);
+        core
+    }
+
+    /// What `core` hears when an idle DE1Pro on `build` connects.
+    fn connect(core: &mut CremaCore, build: u32) {
         core.on_notification(
             Source::De1MmrRead,
-            &mmr_packet(MmrRegister::FirmwareVersion, 1333),
+            &mmr_packet(MmrRegister::FirmwareVersion, build),
             10,
         );
         core.on_notification(
@@ -2824,7 +2858,6 @@ mod core_tests {
             20,
         );
         core.on_notification(Source::De1State, &[2, 0], 30);
-        core
     }
 
     #[test]
@@ -2939,6 +2972,7 @@ mod core_tests {
         let mut core = ready_core();
         let step = core.firmware_flash_start(
             vec![0; 64],
+            "de1-1358",
             FlashShellConditions {
                 power_ok: false,
                 ..OK
@@ -2947,7 +2981,7 @@ mod core_tests {
         );
         assert!(matches!(step.error, Some(FlashStartError::Blocked { .. })));
         assert!(step.actions.is_empty());
-        let step = core.firmware_flash_start(vec![0x42; 4096], OK, 100);
+        let step = core.firmware_flash_start(vec![0x42; 4096], "de1-1358", OK, 100);
         assert!(matches!(
             step.error,
             Some(FlashStartError::InvalidImage { .. })
@@ -3223,15 +3257,27 @@ mod core_tests {
         assert!(core.firmware_flash_status(300).status.is_none());
     }
 
-    /// Drive a whole flash through the CremaCore surface, the way a shell
-    /// would, against a simulated DE1. Returns the bytes written to the
-    /// simulated bank and the final status.
+    /// The simulated DE1 the flash writes to.
+    struct SimDe1 {
+        /// The build it runs, and reports.
+        build: u32,
+        /// The spare bank.
+        bank: Vec<u8>,
+    }
+
+    /// Drive a whole flash of `image` (build `to`) through the CremaCore
+    /// surface, the way a shell would, against `de1`: it starts the new build
+    /// only after a power-cycle, and only if every byte arrived. With
+    /// `app_restarts` the app is killed during the wait for that power-cycle,
+    /// so a new core restores the wait. Returns the final status.
     fn drive(
         core: &mut CremaCore,
         first: Vec<FlashAction>,
-        image_len: usize,
-    ) -> (Vec<u8>, FlashStatus) {
-        let mut bank = vec![0u8; image_len];
+        de1: &mut SimDe1,
+        (to, image): (u32, &[u8]),
+        app_restarts: bool,
+    ) -> FlashStatus {
+        de1.bank = vec![0u8; image.len()];
         let mut verify_requested = false;
         let mut queue: std::collections::VecDeque<FlashAction> = first.into();
         let mut now = 100u64;
@@ -3247,7 +3293,7 @@ mod core_tests {
                                 let off = (usize::from(data[1]) << 16)
                                     | (usize::from(data[2]) << 8)
                                     | usize::from(data[3]);
-                                bank[off..off + 16].copy_from_slice(&data[4..]);
+                                de1.bank[off..off + 16].copy_from_slice(&data[4..]);
                             }
                             _ => {}
                         }
@@ -3255,18 +3301,19 @@ mod core_tests {
                     }
                     FlashAction::SubscribeFwMap => continue,
                     FlashAction::ReadFwMap => {
-                        let frame: [u8; 7] = if verify_requested {
+                        let frame: [u8; 7] = if !verify_requested {
+                            [0, 0, 0, 1, 0xFF, 0xFF, 0xFF]
+                        } else if de1.bank == image {
                             [0, 0, 0, 1, 0xFF, 0xFF, 0xFD]
                         } else {
-                            [0, 0, 0, 1, 0xFF, 0xFF, 0xFF]
+                            [0, 0, 0, 1, 0, 0, 0]
                         };
                         core.firmware_flash_on_fw_map(&frame, now)
                     }
                     FlashAction::ReadBuild { .. } => {
-                        let target = core.firmware_flash.as_ref().unwrap().target_build();
                         core.on_notification(
                             Source::De1MmrRead,
-                            &mmr_packet(MmrRegister::FirmwareVersion, target),
+                            &mmr_packet(MmrRegister::FirmwareVersion, de1.build),
                             now,
                         );
                         core.firmware_flash_status(now)
@@ -3289,15 +3336,100 @@ mod core_tests {
             if status.phase == FlashPhase::AwaitingPowerCycle && !restarted {
                 restarted = true;
                 assert!(core.firmware_locks_writes());
-                core.de1_link_lost();
+                if app_restarts {
+                    *core = CremaCore::new();
+                    queue.clear();
+                    let status = core
+                        .firmware_flash_restore_awaiting(to, status.verify_unconfirmed, now)
+                        .status
+                        .unwrap();
+                    assert_eq!(status.phase, FlashPhase::AwaitingPowerCycle);
+                    assert_eq!(status.target_build, to);
+                    core.firmware_flash_bind_machine(4242, "");
+                    assert!(core.firmware_locks_writes(), "still held after the restart");
+                } else {
+                    core.de1_link_lost();
+                }
+                de1.build = to;
                 now += 45_000;
                 queue.extend(core.firmware_flash_link_restored(now, "").actions);
             }
             if matches!(status.phase, FlashPhase::Succeeded | FlashPhase::Failed) {
-                return (bank, status);
+                return status;
             }
         }
         panic!("flash did not finish");
+    }
+
+    /// 1359 is no dead end: the same updater goes back to a Decent build, also
+    /// when the app is killed during the wait for the power-cycle.
+    #[test]
+    fn a_de1_goes_from_1358_to_1359_and_back() {
+        for app_restarts in [false, true] {
+            for back in [1358, 1333] {
+                let mut de1 = SimDe1 {
+                    build: 1358,
+                    bank: Vec::new(),
+                };
+                let mut core = CremaCore::new();
+                for to in [1359, back] {
+                    connect(&mut core, de1.build);
+                    assert!(core.firmware_flash_blockers(OK).is_empty());
+                    let (flash, first) = tests::synthetic_flash_of(to, 64, 100);
+                    let image = flash.image.clone();
+                    core.firmware_flash = Some(flash);
+                    let status = drive(&mut core, first, &mut de1, (to, &image), app_restarts);
+                    assert_eq!(status.phase, FlashPhase::Succeeded, "{to}: {status:?}");
+                    assert_eq!(status.target_build, to);
+                    assert_eq!(de1.bank, image);
+                    assert_eq!(core.firmware_build_report().installed, Some(to));
+                    assert!(!core.firmware_locks_writes());
+                    assert!(core.firmware_flash_dismiss());
+                }
+            }
+        }
+    }
+
+    /// A Crema update during the wait for the power-cycle can bring a table in
+    /// which 1359 is no longer offered. The flash to it still finishes.
+    #[test]
+    fn a_restored_flash_to_1359_finishes_when_1359_is_no_longer_offered() {
+        use de1_domain::{FirmwareChannel, firmware_build_test_tables::with_moved};
+        with_moved(FirmwareChannel::Nightly, 1360, || {
+            let offered = de1_domain::offered_firmware();
+            assert!(offered.iter().all(|a| a.build != 1359));
+            let mut de1 = SimDe1 {
+                build: 1358,
+                bank: Vec::new(),
+            };
+            let mut core = CremaCore::new();
+            connect(&mut core, de1.build);
+            let (flash, first) = tests::synthetic_flash_of(1359, 64, 100);
+            let image = flash.image.clone();
+            core.firmware_flash = Some(flash);
+            let status = drive(&mut core, first, &mut de1, (1359, &image), true);
+            assert_eq!(status.phase, FlashPhase::Succeeded, "{status:?}");
+            assert!(!core.firmware_locks_writes());
+            let report = core.firmware_build_report();
+            assert_eq!(report.installed, Some(1359));
+            assert!(report.official_update, "1360 is there for it");
+        });
+    }
+
+    /// The core refuses bytes that aren't the confirmed image, though they are
+    /// a pinned one. The real images are not in the repo, so this goes through
+    /// the check itself.
+    #[test]
+    fn a_verified_image_that_was_not_confirmed_is_refused_in_both_directions() {
+        for (is, confirmed) in [(1359, "de1-1358"), (1358, "de1-1359")] {
+            let (flash, _) = tests::synthetic_flash_of(is, 8, 100);
+            assert_eq!(
+                flash.confirmed_as(confirmed).err(),
+                Some(FlashStartError::NotConfirmed { build: is })
+            );
+            let (flash, _) = tests::synthetic_flash_of(is, 8, 100);
+            assert!(flash.confirmed_as(&format!("de1-{is}")).is_ok());
+        }
     }
 
     #[test]
@@ -3305,15 +3437,20 @@ mod core_tests {
         let mut core = ready_core();
         let first = install(&mut core, 512);
         let image = core.firmware_flash.as_ref().unwrap().image.clone();
-        let (bank, status) = drive(&mut core, first, image.len());
+        let mut de1 = SimDe1 {
+            build: 1333,
+            bank: Vec::new(),
+        };
+        let status = drive(&mut core, first, &mut de1, (1358, &image), false);
         assert_eq!(status.phase, FlashPhase::Succeeded, "{status:?}");
-        assert_eq!(bank, image);
+        assert_eq!(de1.bank, image);
         assert!(!core.firmware_locks_writes());
     }
 
-    /// The real official images, when a local copy is available (crema never
-    /// commits firmware bytes). `CREMA_FIRMWARE_DIR` must hold Decent's files
-    /// named `de1plus.dat` (1333) and/or `de1nightly.dat` (1358).
+    /// The real images, when a local copy is available (crema never commits
+    /// firmware bytes). `CREMA_FIRMWARE_DIR` must hold Decent's files named
+    /// `de1plus.dat` (1333) and/or `de1nightly.dat` (1358), and/or Decenza's
+    /// `de1-1359.bin`.
     #[test]
     fn real_images_validate_and_flash_end_to_end_when_present() {
         let Ok(dir) = std::env::var("CREMA_FIRMWARE_DIR") else {
@@ -3323,6 +3460,7 @@ mod core_tests {
         for (file, build, chunks) in [
             ("de1plus.dat", 1333, 28_544),
             ("de1nightly.dat", 1358, 28_992),
+            ("de1-1359.bin", 1359, 29_056),
         ] {
             let Ok(image) = std::fs::read(std::path::Path::new(&dir).join(file)) else {
                 continue;
@@ -3331,13 +3469,26 @@ mod core_tests {
             assert!(check.ok, "{file}: {:?}", check.error);
             assert_eq!(check.artifact.as_ref().unwrap().build, build);
             let mut core = ready_core();
-            let step = core.firmware_flash_start(image.clone(), OK, 100);
+            // Not the one the user confirmed: refused, in either direction.
+            let other = if build == 1358 {
+                "de1-1359"
+            } else {
+                "de1-1358"
+            };
+            let step = core.firmware_flash_start(image.clone(), other, OK, 100);
+            assert_eq!(step.error, Some(FlashStartError::NotConfirmed { build }));
+            assert!(step.actions.is_empty() && !core.firmware_locks_writes());
+            let step = core.firmware_flash_start(image.clone(), &format!("de1-{build}"), OK, 100);
             assert!(step.error.is_none(), "{:?}", step.error);
             assert_eq!(step.status.as_ref().unwrap().chunks_total, chunks);
-            let (bank, status) = drive(&mut core, step.actions, image.len());
+            let mut de1 = SimDe1 {
+                build: 1333,
+                bank: Vec::new(),
+            };
+            let status = drive(&mut core, step.actions, &mut de1, (build, &image), false);
             assert_eq!(status.phase, FlashPhase::Succeeded, "{file}");
             assert_eq!(
-                bank, image,
+                de1.bank, image,
                 "{file}: every chunk at its own big-endian offset"
             );
             assert_eq!(status.chunks_acked, chunks);

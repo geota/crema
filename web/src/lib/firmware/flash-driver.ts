@@ -174,11 +174,11 @@ export class FlashDriver {
 	}
 
 	/**
-	 * Start flashing `image`. Resolves to the core's refusal, or `null` once
+	 * Start flashing `image`, which must be the one with the id `confirmedId`. Resolves to the core's refusal, or `null` once
 	 * the first action is under way.
 	 */
-	async start(image: Uint8Array, conditions: FlashShellConditions): Promise<FlashStartError | null> {
-		const step = await this.core.firmwareFlashStart(image, conditions, this.now());
+	async start(image: Uint8Array, confirmedId: string, conditions: FlashShellConditions): Promise<FlashStartError | null> {
+		const step = await this.core.firmwareFlashStart(image, confirmedId, conditions, this.now());
 		if (step.error) {
 			this.apply(step, true);
 			return step.error;

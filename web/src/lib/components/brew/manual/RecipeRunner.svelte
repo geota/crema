@@ -127,8 +127,8 @@
 			vessel: VesselReadout | null;
 			onStart: () => void;
 		} | null;
-		/** The hot water running now, for how long, and at what temperature. */
-		water?: { pour: WaterPourView | null; elapsedSec: number; tempC: number | null } | null;
+		/** The hot water running now, for how long, and at what temperature; and whether this DE1 starts it at once right after a shot. */
+		water?: { pour: WaterPourView | null; elapsedSec: number; tempC: number | null; startsAfterShot?: boolean } | null;
 		/** Seconds of a shot running with no Shot step to show it. */
 		shotS?: number | null;
 		/** The shot this run has made: its curve, and "36.2 g · 28 s · 9.1 bar". */
@@ -211,6 +211,7 @@
 			scaleConnected: runScale.connected,
 			stepClockMs: run.stepClockMs,
 			groupHead: steam?.groupHead ?? false,
+			waterAfterShot: water?.startsAfterShot ?? false,
 			flowS: steam?.run ? steam.elapsedSec : (water?.elapsedSec ?? 0),
 			pour: water?.pour ?? null,
 			waterC: waterStep ?? water?.tempC ?? null,

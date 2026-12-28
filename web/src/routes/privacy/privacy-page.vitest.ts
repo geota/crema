@@ -83,6 +83,12 @@ describe('privacy policy page', () => {
 		expect(t).toMatch(/no backup copy left behind/);
 	});
 
+	it('says that firmware 1359 comes from GitHub', () => {
+		const section = text().split('3.6 Firmware')[1].split('3.7 ')[0];
+		expect(section).toMatch(/build 1359/);
+		expect(section).toContain('raw.githubusercontent.com');
+	});
+
 	it('names the firmware version among the Decent upload fields', () => {
 		expect(text()).toMatch(/serial number, model and firmware version/);
 	});

@@ -1,7 +1,7 @@
 package coffee.crema.firmware
 
 import coffee.crema.ble.De1BleManager
-import coffee.crema.core.DecentFirmwareChannel
+import coffee.crema.core.FirmwareChannel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FirmwareImageCheck
 import coffee.crema.core.FirmwareImageError
@@ -13,11 +13,17 @@ import coffee.crema.core.FlashPhase
 import coffee.crema.core.FlashShellConditions
 import coffee.crema.core.FlashStatus
 import coffee.crema.core.FlashStep
+import coffee.crema.core.offeredFirmware
+import coffee.crema.core.preselectedFirmware
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
@@ -29,14 +35,15 @@ import kotlin.test.assertTrue
 /** The flow's gating (web `firmware-update.vitest.ts` parity) + its copy. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FirmwareUpdateControllerTest {
-    private fun artifact(build: UInt, channel: DecentFirmwareChannel) = FirmwareArtifact(
+    private fun artifact(build: UInt, channel: FirmwareChannel) = FirmwareArtifact(
         id = "de1-$build", build = build, channel = channel, channels = listOf(channel),
         urls = listOf("https://fast.decentespresso.com/x/$build"), byteLength = 16u, sha256 = "a".repeat(64),
         boardMarker = 0xDE100001u, bodyByteCount = 1u, cpuByteCount = 1u, chunkCount = 1u,
         releaseNotes = "", provenance = "",
     )
-    private val stable = artifact(1333u, DecentFirmwareChannel.Stable)
-    private val nightly = artifact(1358u, DecentFirmwareChannel.Nightly)
+    private val stable = artifact(1333u, FirmwareChannel.Stable)
+    private val nightly = artifact(1358u, FirmwareChannel.Nightly)
+    private val decenza = artifact(1359u, FirmwareChannel.NightlyDecenza)
 
     private fun status(
         phase: FlashPhase,
@@ -64,7 +71,12 @@ class FirmwareUpdateControllerTest {
         val restores = mutableListOf<Pair<UInt, Boolean>>()
         private fun now() = FlashStep(emptyList(), current)
         override fun blockers(conditions: FlashShellConditions) = blockerList
-        override fun start(image: ByteArray, conditions: FlashShellConditions, nowMs: Long): FlashStep { starts++; return now() }
+        val started = mutableListOf<Pair<Byte, String>>()
+        override fun start(image: ByteArray, confirmedId: String, conditions: FlashShellConditions, nowMs: Long): FlashStep {
+            starts++
+            started += image[0] to confirmedId
+            return now()
+        }
         override fun onWriteAck(nowMs: Long) = now()
         override fun onWriteFailed(message: String, nowMs: Long) = now()
         override fun onFwMap(data: ByteArray, nowMs: Long) = now()
@@ -132,12 +144,14 @@ class FirmwareUpdateControllerTest {
         linkUp: () -> Boolean = { false },
         wall: () -> Long = { 1_000_000L },
         restoreRunning: () -> Boolean = { false },
+        validate: (ByteArray) -> FirmwareImageCheck = { check },
     ) = FirmwareUpdateController(
         scope = this,
         core = core,
         catalog = object : FirmwareCatalog {
-            override fun manifest() = listOf(stable, nightly)
-            override fun validate(image: ByteArray) = check
+            override fun offered() = listOf(stable, nightly, decenza)
+            override fun preselected(installed: UInt?) = preselectedFirmware(installed)
+            override fun validate(image: ByteArray) = validate(image)
         },
         fetcher = fetcher,
         conditions = { FlashShellConditions(true, true, false, true) },
@@ -164,11 +178,64 @@ class FirmwareUpdateControllerTest {
     }
 
     @Test
-    fun defaultsToTheNewestBuildAboveTheInstalledOne() = runTest {
-        val a = controller(installed = 1333u); a.open(); runCurrent()
-        assertEquals(1358u, a.ui.value.selected?.build)
-        val b = controller(installed = 1358u); b.open(); runCurrent()
-        assertEquals(1358u, b.ui.value.selected?.build)
+    fun decenzas1359IsListedButNeverPreselected() = runTest {
+        val builds = listOf(1238u, 1333u, 1337u, 1341u, 1342u, 1346u, 1352u, 1356u, 1358u, 1359u, 1363u, 1400u)
+        for (installed in builds + null) {
+            val c = controller(installed = installed); c.open(); runCurrent()
+            // Nothing selected on a build newer than all of Decent's, or not read yet.
+            val opensOn = if (installed == null || installed == 1359u || installed == 1400u) null else 1358u
+            assertEquals(opensOn, c.ui.value.selected?.build, "$installed")
+            assertTrue(decenza in c.ui.value.artifacts)
+        }
+    }
+
+    @Test
+    fun beforeItIsChosen1359SaysWhatItIsAndWhereItComesFrom() {
+        val pinned = Json.decodeFromString(ListSerializer(FirmwareArtifact.serializer()), offeredFirmware()).last()
+        assertEquals("Build 1359 · Nightly (Decenza)", "Build ${pinned.build} · ${channelLabel(pinned.channel)}")
+        for (words in listOf("Pre-release.", "start hot water within 5 seconds after a shot", "early build", "Decent made for the Decenza app", "isn't on Decent's channels", "Decenza's GitHub")) {
+            assertContains(pinned.releaseNotes, words)
+        }
+    }
+
+    @Test
+    fun aMissing1359SaysSoAndNothingStarts() = runTest {
+        val core = StubCore()
+        val asked = mutableListOf<String>()
+        val gone = controller(core = core, fetcher = { url, _, _ -> asked += url; throw FirmwareHttpException(404) })
+        gone.open(); runCurrent()
+        gone.select(decenza.id)
+        gone.download(); runCurrent()
+        assertEquals(decenza.urls, asked)
+        assertEquals(FlowStep.Source, gone.ui.value.step)
+        assertEquals(
+            "Decenza’s GitHub no longer has the file for build 1359. Nothing was written to your DE1.",
+            gone.ui.value.sourceProblem,
+        )
+        gone.start(decenza.id); runCurrent()
+        assertEquals(0, core.starts)
+
+        val offline = controller(fetcher = { _, _, _ -> error("no network") })
+        offline.open(); runCurrent()
+        offline.select(decenza.id)
+        offline.download(); runCurrent()
+        assertEquals(
+            "Couldn’t download the firmware from Decenza’s GitHub (no network). Nothing was written to your DE1.",
+            offline.ui.value.sourceProblem,
+        )
+    }
+
+    @Test
+    fun aWrongFileFor1359NamesDecenzasGitHubNotDecent() = runTest {
+        val huge = controller(fetcher = { _, _, _ -> ByteArray(64) })
+        huge.open(); runCurrent()
+        huge.select(decenza.id)
+        huge.download(); runCurrent()
+        assertEquals("Decenza’s GitHub is serving a file far too large to be DE1 firmware.", huge.ui.value.sourceProblem)
+
+        val other = FirmwareImageCheck(ok = false, byteLength = 16u, sha256 = "b", error = FirmwareImageError.NotInManifest(FirmwareImageErrorNotInManifestInner(1360u, "b")))
+        assertContains(imageProblem(other, decenza.channel), "Decenza’s GitHub is serving DE1 build 1360")
+        assertContains(imageProblem(other, nightly.channel), "Decent is serving DE1 build 1360")
     }
 
     @Test
@@ -178,7 +245,7 @@ class FirmwareUpdateControllerTest {
         offline.download(); runCurrent()
         assertEquals(FlowStep.Source, offline.ui.value.step)
         assertContains(offline.ui.value.sourceProblem ?: "", "Couldn’t download")
-        assertFalse(offline.ui.value.imageReady)
+        assertNull(offline.ui.value.verified)
 
         val unpinned = controller(
             fetcher = { _, _, _ -> ByteArray(16) },
@@ -188,6 +255,16 @@ class FirmwareUpdateControllerTest {
         unpinned.download(); runCurrent()
         assertEquals(FlowStep.Source, unpinned.ui.value.step)
         assertContains(unpinned.ui.value.sourceProblem ?: "", "build 1360")
+
+        val bengle = controller(
+            fetcher = { _, _, _ -> ByteArray(16) },
+            check = FirmwareImageCheck(ok = false, byteLength = 16u, sha256 = "b", error = FirmwareImageError.BengleImage),
+        )
+        bengle.open(); runCurrent()
+        bengle.download(); runCurrent()
+        assertEquals(FlowStep.Source, bengle.ui.value.step)
+        assertContains(bengle.ui.value.sourceProblem ?: "", "Bengle")
+        assertNull(bengle.ui.value.verified)
 
         val huge = controller(fetcher = { _, _, _ -> ByteArray(64) })
         huge.open(); runCurrent()
@@ -211,6 +288,82 @@ class FirmwareUpdateControllerTest {
         assertNull(c.ui.value.sourceProblem)
     }
 
+    /** Good firmware whose first byte says which build it is, as the core would. */
+    private fun bytesOf(a: FirmwareArtifact) = ByteArray(16).also { it[0] = (a.build % 100u).toByte() }
+    private val eitherIsGood: (ByteArray) -> FirmwareImageCheck = { b ->
+        val which = listOf(nightly, decenza).first { bytesOf(it)[0] == b[0] }
+        FirmwareImageCheck(ok = true, artifact = which, byteLength = 16u, sha256 = "a")
+    }
+
+    @Test
+    fun aGoodImageOfAnotherBuildIsRefusedInBothDirections() = runTest {
+        for ((picked, given) in listOf(nightly to decenza, decenza to nightly)) {
+            val c = controller(fetcher = { _, _, _ -> bytesOf(given) }, validate = eitherIsGood)
+            c.open(); runCurrent()
+            c.select(picked.id)
+            c.download(); runCurrent()
+            assertEquals(FlowStep.Source, c.ui.value.step)
+            assertEquals("This file is build ${given.build}, not build ${picked.build}.", c.ui.value.sourceProblem)
+            assertNull(c.ui.value.verified)
+        }
+    }
+
+    /** The fetch here ignores its cancel, as a read that has just ended would. */
+    @Test
+    fun aDownloadLeftBehindNeverReachesTheReopenedFlow() = runTest {
+        for ((first, second) in listOf(nightly to decenza, decenza to nightly)) {
+            val core = StubCore()
+            val downloads = mutableListOf<CompletableDeferred<ByteArray>>()
+            val c = controller(
+                core = core,
+                fetcher = { _, _, onProgress ->
+                    val answer = CompletableDeferred<ByteArray>().also { downloads += it }
+                    withContext(NonCancellable) { answer.await() }.also { onProgress(1f) }
+                },
+                validate = eitherIsGood,
+            )
+            c.open(); runCurrent()
+            c.select(first.id)
+            c.download(); runCurrent()
+            c.close(); runCurrent()
+            downloads[0].complete(bytesOf(first)); runCurrent()
+            assertEquals(FlowStep.Closed, c.ui.value.step)
+            assertNull(c.ui.value.verified)
+
+            c.open(); runCurrent()
+            c.select(first.id)
+            c.download(); runCurrent()
+            c.close(); runCurrent()
+            c.open(); runCurrent()
+            c.select(second.id)
+            c.download(); runCurrent()
+            downloads[1].complete(bytesOf(first)); runCurrent()
+            assertEquals(FlowStep.Source, c.ui.value.step)
+            assertTrue(c.ui.value.downloading)
+            assertEquals(0f, c.ui.value.downloadProgress)
+            assertNull(c.ui.value.verified)
+
+            downloads[2].complete(bytesOf(second)); runCurrent()
+            assertEquals(FlowStep.Confirm, c.ui.value.step)
+            assertEquals(second.id, c.ui.value.verified?.artifact?.id)
+            c.start(second.id); runCurrent()
+            assertEquals(listOf(bytesOf(second)[0] to second.id), core.started)
+        }
+    }
+
+    @Test
+    fun closingDropsTheVerifiedImage() = runTest {
+        val core = StubCore()
+        val c = controller(core = core, fetcher = { _, _, _ -> bytesOf(nightly) }, validate = eitherIsGood)
+        c.open(); runCurrent()
+        c.download(); runCurrent()
+        assertEquals(FlowStep.Confirm, c.ui.value.step)
+        c.close(); runCurrent()
+        c.start(nightly.id); runCurrent()
+        assertEquals(0, core.starts)
+        assertEquals(FlowStep.Closed, c.ui.value.step)
+    }
+
     @Test
     fun aVerifiedDownloadGoesToConfirmAndBlockersStopTheStart() = runTest {
         val core = StubCore(listOf(FlashBlocker.LowPower))
@@ -223,7 +376,7 @@ class FirmwareUpdateControllerTest {
         c.download(); runCurrent()
         assertEquals(FlowStep.Confirm, c.ui.value.step)
         assertEquals(listOf<FlashBlocker>(FlashBlocker.LowPower), c.ui.value.blockers)
-        c.start(); runCurrent()
+        c.start(nightly.id); runCurrent()
         assertEquals(FlowStep.Confirm, c.ui.value.step)
         assertEquals(0, core.starts)
     }
@@ -240,12 +393,12 @@ class FirmwareUpdateControllerTest {
         )
         c.open(); runCurrent()
         c.download(); runCurrent()
-        c.start(); runCurrent()
+        c.start(nightly.id); runCurrent()
         assertEquals(FlowStep.Confirm, c.ui.value.step)
         assertEquals("A restore is running. Try again when it's done.", c.ui.value.startProblem)
         assertEquals(0, core.starts)
         restoring = false
-        c.start(); runCurrent()
+        c.start(nightly.id); runCurrent()
         assertEquals(1, core.starts)
     }
 
@@ -419,7 +572,7 @@ class FirmwareUpdateControllerTest {
         c.open(); runCurrent()
         c.download(); runCurrent()
         core.current = status(FlashPhase.Preparing)
-        c.start(); runCurrent()
+        c.start(nightly.id); runCurrent()
         assertEquals(listOf(0u to "AA:AA"), core.bound, "the core binds the serial from the identity reads")
     }
 

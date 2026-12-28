@@ -17,6 +17,7 @@
  * four.
  */
 
+import { waterStartsAfterShot } from '#lib/wasm/de1_wasm.js';
 import { MmrRegister, StartPolicy } from '#lib/core/crema-core.js';
 import {
 	getCremaUiState,
@@ -136,6 +137,19 @@ export class MachineReadout {
 	 */
 	get startPolicy(): StartPolicy {
 		return this.snapshot.startPolicy;
+	}
+
+	/**
+	 * Hot water asked for right after a shot starts at once, though this DE1's
+	 * flows wait for a press at the group head: firmware 1359 or newer. The
+	 * core's rule, for the words.
+	 */
+	get waterStartsAfterShot(): boolean {
+		const info = this.snapshot.de1MachineInfo;
+		const ghc = info[MmrRegister.GhcInfo];
+		// The wasm core is up once this has been read.
+		if (ghc == null) return false;
+		return waterStartsAfterShot(ghc, info[MmrRegister.FirmwareVersion], info[MmrRegister.MachineModel]);
 	}
 
 	/**
