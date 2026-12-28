@@ -107,8 +107,15 @@ internal fun readHubRecipes(cfg: ConfigSnapshot): RecipeRelayFields? {
 /** The hub whose recipes Brew's picker lists, by name; null when they are this device's own. */
 internal fun MainUiState.pickerHub(): String? = if (mirror != null) remoteHubLabel() else null
 
-/** The recipes Brew's picker lists that only the runner brews: the hub's on a remote, else this device's. */
-internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> = if (mirror != null) hubRecipeRows() else brewLibrary.docRecipes
+/**
+ * The recipes Brew's picker lists that only the runner brews: the hub's on a
+ * remote, else this device's: the person's own, then the built-in drinks
+ * that aren't hidden, the last picked first.
+ */
+internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> {
+    if (mirror != null) return hubRecipeRows()
+    return brewLibrary.ownDocRecipes + brewLibrary.visibleDocRecipes.filter { it.builtin }.sortedByDescending { it.lastUsedAt ?: 0 }
+}
 
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */
 internal fun MainUiState.hubLinkDown(): Boolean = mirror?.reconnecting == true

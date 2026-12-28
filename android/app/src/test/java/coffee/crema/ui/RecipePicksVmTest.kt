@@ -459,6 +459,38 @@ class RecipePicksVmTest {
         assertAtRest(vm)
     }
 
+    private fun startsOnTheBeansProfile(bag: String?, linked: Boolean, fallback: Boolean) {
+        val vm = session()
+        val (forBag, kept, onBrew) = state(vm).profiles
+        if (linked) vm.updateBean("a", "") { it.copy(linkedProfileId = forBag.id) }
+        VmHarness.idle()
+        tap(vm) { vm.setActiveBean(bag) }
+        val from = if (fallback) kept.id else "profile:gone"
+        val id = store(vm, "house",
+            """{"id":"s_shot0000","kind":"shot","profile":{"type":"beanProfile","fallbackId":"$from","fallbackName":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}""")
+        tap(vm) { vm.pickProfile(onBrew.id) }
+        tap(vm) { vm.pickRecipe(id) }
+        assertEquals(bag to onBrew.id, state(vm).let { it.activeBeanId to it.activeProfileId })
+        assertTrue(arm(vm, id, startOnPour = false))
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        val want = if (linked) forBag else if (fallback) kept else onBrew
+        VmHarness.idleUntil("the shot's profile is the one Brew has") { state(vm).activeProfileId == want.id }
+        act(vm, RunActionKind.Start)
+        VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
+        assertFalse(state(vm).recipeRun.stopped)
+    }
+
+    /** #1488: these armed with no profile, and Start was refused. */
+    @Test fun `a shot on the bean's profile starts on the bag's linked one`() = startsOnTheBeansProfile("a", linked = true, fallback = true)
+
+    @Test fun `with an unlinked bag it starts on its fallback`() = startsOnTheBeansProfile("a", linked = false, fallback = true)
+
+    @Test fun `with no bag it starts on its fallback`() = startsOnTheBeansProfile(null, linked = false, fallback = true)
+
+    @Test fun `with an unlinked bag and its fallback gone it starts on Brew's`() = startsOnTheBeansProfile("a", linked = false, fallback = false)
+
+    @Test fun `with no bag and its fallback gone it starts on Brew's`() = startsOnTheBeansProfile(null, linked = false, fallback = false)
+
     // ── While something is being made ────────────────────────────────────
 
     /** Every pick is refused with [message], and the selection and the run stay. */

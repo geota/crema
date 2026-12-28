@@ -528,7 +528,7 @@ class RecipeRunVmTest {
         val held = VmHarness.ownState(vm).profiles.first().id
         val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(shotDoc.replace("profile:example", held)))
         VmHarness.idle()
-        assertEquals(listOf(id), VmHarness.ownState(vm).brewLibrary.docRecipes.map { it.id }, "a recipe only the runner brews")
+        assertEquals(listOf(id), VmHarness.ownState(vm).brewLibrary.ownDocRecipes.map { it.id }, "a recipe only the runner brews")
         return id
     }
 

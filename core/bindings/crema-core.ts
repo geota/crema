@@ -5598,6 +5598,23 @@ export interface DoseWeighed {
 	scale?: string;
 }
 
+/** A profile in the library, for a built-in drink's shot. */
+export interface DrinkProfile {
+	id: string;
+	name: string;
+}
+
+/**
+ * The profiles a built-in drink's shot can use now, each only while the
+ * library has it.
+ */
+export interface DrinkProfiles {
+	/** The one the active bag links: it goes first. */
+	bean?: DrinkProfile;
+	/** The one selected on Brew. */
+	brew?: DrinkProfile;
+}
+
 /** [`duplicate_roaster`]'s input over JSON. */
 export interface DuplicateRoasterInput {
 	source: Roaster;
@@ -9323,6 +9340,11 @@ export interface QuickSaveRecipe {
 	 */
 	copy: boolean;
 	/**
+	 * It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
+	 * offered, and nothing here writes the profile. Absent is `false`.
+	 */
+	recipeOnly?: boolean;
+	/**
 	 * What the core is told once it is stored, and once it is undone: a
 	 * [`RecipeCupSave`], passed back as it is.
 	 */
@@ -9366,7 +9388,10 @@ export interface QuickSaveInput {
 	 * is one of its steps'.
 	 */
 	recipe?: QuickSaveRecipe;
-	/** "Save to profile instead…" was picked: the plan as with no recipe. */
+	/**
+	 * "Save to profile instead…" was picked: the plan as with no recipe,
+	 * unless that is a built-in drink, which never offers it.
+	 */
 	toProfile?: boolean;
 }
 
@@ -10492,6 +10517,8 @@ export interface RecipeSaveTarget {
 	changed: boolean;
 	/** It is a built-in: Save makes a copy. */
 	copy?: boolean;
+	/** [`crate::QuickSaveRecipe::recipe_only`]. */
+	recipeOnly?: boolean;
 }
 
 /** What [`WaterPourView::added_g`] was read from. */
@@ -10649,6 +10676,8 @@ export interface RecipeTemplateInfo {
 	icon?: string;
 	/** Its step kinds' wire names, in order. */
 	kinds: string[];
+	/** The drink in one plain line. */
+	description: string;
 	/** Checked with a barista. */
 	checked: boolean;
 }

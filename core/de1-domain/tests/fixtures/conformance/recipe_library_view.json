@@ -164,7 +164,7 @@
 			}
 		},
 		{
-			"name": "A method chip narrows the list; Show hidden brings the built-in back, ordered by name among the never made",
+			"name": "A method chip narrows the list; Show hidden brings the built-in back, after the person's own never made",
 			"input": {
 				"records": [
 					{
@@ -301,8 +301,8 @@
 			"expected": {
 				"ids": [
 					"recipe:pinned",
-					"builtin:kasuya-4-6",
-					"recipe:never"
+					"recipe:never",
+					"builtin:kasuya-4-6"
 				],
 				"methodChips": [
 					{

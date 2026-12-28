@@ -83,7 +83,9 @@ internal fun SmallSheet(onDismiss: () -> Unit, tag: String, content: @Composable
  * projection: a shot or water step, a tea; #1066), in every recipe card's
  * shape ([coffee.crema.ui.brewlog.RecipeCardLayout]): its hand brew's
  * method and numbers from the core's summary where it has one, its steps,
- * Make it now, and ⋯ with Edit, Duplicate, Share and Delete.
+ * Make it now, and ⋯ with Edit, Duplicate, Share and Delete. A built-in
+ * drink (#1488) has its description and credit, and Duplicate to edit and
+ * Hide as a built-in hand brew does.
  */
 @Composable
 fun DocRecipeCard(
@@ -92,19 +94,30 @@ fun DocRecipeCard(
     onDuplicate: () -> Unit = {},
     onDelete: () -> Unit = {},
     onShare: () -> Unit = {},
+    /** A hidden built-in (shown under "Show hidden"). */
+    isHidden: Boolean = false,
+    onSetHidden: (Boolean) -> Unit = {},
     onOpen: () -> Unit,
 ) {
     coffee.crema.ui.brewlog.RecipeCardLayout(
         picked = r.picked,
         method = r.methodId,
         eyebrow = r.methodName,
+        badges = { if (r.builtin) coffee.crema.ui.brewlog.RecipeBadge(if (isHidden) "HIDDEN" else "BUILT-IN", primary = false) },
         name = r.name,
+        credit = { coffee.crema.ui.brewlog.RecipeCreditLine(r.credit, r.sourceUrl) },
         brewLine = r.brewLine,
         stepChain = r.stepChain,
+        notes = { coffee.crema.ui.brewlog.RecipeNotesLine(r.notes, maxLines = 2) },
         onBrew = onBrew,
         modifier = Modifier.testTag("doc-recipe-card"),
         menu = { askDelete ->
-            listOf(
+            if (r.builtin) listOf(
+                coffee.crema.ui.components.OverflowItem("copy", "Duplicate to edit", onDuplicate),
+                coffee.crema.ui.components.OverflowItem("share-network", "Share…", onShare),
+                if (isHidden) coffee.crema.ui.components.OverflowItem("arrow-counter-clockwise", "Unhide recipe", { onSetHidden(false) })
+                else coffee.crema.ui.components.OverflowItem("archive", "Hide recipe", { onSetHidden(true) }),
+            ) else listOf(
                 coffee.crema.ui.components.OverflowItem("pencil-simple", "Edit", onOpen),
                 coffee.crema.ui.components.OverflowItem("copy", "Duplicate", onDuplicate),
                 coffee.crema.ui.components.OverflowItem("share-network", "Share…", onShare),

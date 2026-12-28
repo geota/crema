@@ -346,7 +346,14 @@ fn the_bridge_answers_every_listed_fn() {
     assert_eq!(builtins.as_array().unwrap().len(), 13);
     let templates: Value =
         serde_json::from_str(&recipe_call("recipe_templates", "null").unwrap()).unwrap();
-    assert_eq!(templates.as_array().unwrap().len(), 12);
+    assert_eq!(templates.as_array().unwrap().len(), 17);
+    let drinks = recipe_call(
+        "builtin_drinks",
+        r#"{"bean": null, "brew": {"id": "p-1", "name": "Adaptive"}}"#,
+    );
+    let drinks: Value = serde_json::from_str(&drinks.unwrap()).unwrap();
+    assert_eq!(drinks[0]["id"], "builtin:drink-espresso");
+    assert_eq!(drinks[0]["steps"][0]["profile"]["name"], "Adaptive");
 }
 
 #[test]

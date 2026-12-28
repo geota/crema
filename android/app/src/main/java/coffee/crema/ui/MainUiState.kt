@@ -572,13 +572,26 @@ data class BrewLibraryUi(
      *  written once when the migration is, until dismissed
      *  ([GuidedBrewController.dismissMigrationNotice] hides every copy). */
     val migrationNotice: Int? = null,
-    /** Stored recipes with no hand-brew form (a machine step, a tea): the
-     *  Library lists them, the recipe editor opens them, Brew runs them (#1066). */
+    /** Recipes with no hand-brew form (a machine step, a tea): the Library
+     *  lists them, the recipe editor opens them, Brew runs them (#1066). The
+     *  person's own, then the built-in drinks, hidden ones included (#1488). */
     val docRecipes: List<DocRecipe> = emptyList(),
+    /** What the built-in drinks' shots use now: a change changes the recipe Brew would start. */
+    val drinkProfiles: coffee.crema.core.DrinkProfiles = coffee.crema.core.DrinkProfiles(),
     /** Stored recipes this build can't read (from a newer Crema, or a kind it
      *  can't guide yet): only the Library lists them, only to delete. */
     val unusableRecipes: List<UnusableRecipe> = emptyList(),
-)
+) {
+    /** The person's own of [docRecipes]. */
+    val ownDocRecipes: List<DocRecipe> get() = docRecipes.filter { !it.builtin }
+
+    /** [docRecipes] without the built-in drinks the person hid. */
+    val visibleDocRecipes: List<DocRecipe> get() = docRecipes.filter { !it.builtin || it.id !in hiddenBuiltinRecipes }
+
+    /** How many built-ins are hidden, hand brews and drinks. */
+    val hiddenRecipeCount: Int
+        get() = builtinRecipes.count { it.id in hiddenBuiltinRecipes } + docRecipes.count { it.builtin && it.id in hiddenBuiltinRecipes }
+}
 
 /** A stored recipe this build can't read, and [why]: "Needs a newer Crema". */
 data class UnusableRecipe(val id: String, val name: String, val why: String)
@@ -598,6 +611,15 @@ data class DocRecipe(
     val stepLabels: List<String> = emptyList(),
     /** A hub's recipe on a remote (#859): its steps with their key numbers, "18 → 36 g › 130 g". */
     val chainLine: String? = null,
+    /** One of the library's built-in drinks: read-only, changed only through a copy (#1488). */
+    val builtin: Boolean = false,
+    /** A built-in drink's one-line description. */
+    val notes: String? = null,
+    /** Where a built-in drink's amounts come from. */
+    val credit: String? = null,
+    val sourceUrl: String? = null,
+    /** When a built-in drink was last picked on this device. */
+    val lastUsedAt: Long? = null,
 ) {
     /** Its method: the core's (from its hand brew), else the stored one; null for a recipe with no hand brew. */
     val methodId: String? get() = summary?.method?.takeIf { it.isNotBlank() } ?: method?.takeIf { it.isNotBlank() }
@@ -623,6 +645,12 @@ data class DocRecipe(
 
     /** What a picker row shows under the name: a hub recipe's chain, else the method, else the steps. */
     val pickerMeta: String get() = chainLine ?: methodName ?: stepChain
+
+    /** Whether a search for [query] finds it; a blank one finds all. */
+    fun matches(query: String): Boolean {
+        val q = query.trim()
+        return q.isEmpty() || listOfNotNull(name, pickerMeta, notes, credit).any { it.contains(q, ignoreCase = true) }
+    }
 }
 
 /** [this] as the recipe runner shows it. */

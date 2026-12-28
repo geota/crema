@@ -92,7 +92,7 @@ impl CremaCore {
             .transpose()?;
         self.drop_replaced_brew_dose();
         self.picked_brew = doc.as_ref().and_then(any_brew_of);
-        self.recipe_picked = doc.is_some();
+        self.recipe_picked = doc.as_ref().map(|d| d.id.clone());
         let now = crate::ms_to_duration(now_ms);
         let id = doc.as_ref().map(|d| d.id.as_str());
         let cup = &self.user_session.cup;

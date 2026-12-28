@@ -34,6 +34,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -568,18 +569,20 @@ internal class RecipeRunController(
 
     /**
      * Each Shot step's profile, frozen at arm (§3.5): the body its Start
-     * runs, by step id. A step whose profile isn't in the library has none,
-     * and its Start is refused.
+     * runs, by step id: the first the library has of those the core gives
+     * for it ("the bean's profile" follows the active bag). A step with none
+     * of them has its Start refused.
      */
     private fun shotProfiles(doc: String): JsonObject = buildJsonObject {
-        val steps = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(doc).jsonObject["steps"] as? JsonArray }.getOrNull()
-        steps?.forEach { step ->
-            val o = step as? JsonObject ?: return@forEach
-            if ((o["kind"] as? JsonPrimitive)?.content != "shot") return@forEach
-            val stepId = (o["id"] as? JsonPrimitive)?.content ?: return@forEach
-            val profileId = ((o["profile"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: return@forEach
-            val body = library.profileJson(profileId) ?: return@forEach
-            put(stepId, kotlinx.serialization.json.Json.parseToJsonElement(body))
+        val input = buildJsonObject {
+            put("doc", coreJson.parseToJsonElement(doc))
+            put("profiles", coreJson.encodeToJsonElement(coffee.crema.core.DrinkProfiles.serializer(), drinkProfiles(uiFlow.value)))
+        }
+        val ids = runCatching { coreJson.parseToJsonElement(coffee.crema.core.recipeCall("shot_profile_ids", input.toString())).jsonObject }
+            .getOrElse { e -> log("Reading the shot's profile failed: ${e.message}"); null }
+        ids?.forEach { (stepId, from) ->
+            val body = from.jsonArray.firstNotNullOfOrNull { library.profileJson(it.jsonPrimitive.content) } ?: return@forEach
+            put(stepId, coreJson.parseToJsonElement(body))
         }
     }
 

@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * The recipe library, the recipe and custom-method editors, the recipe
@@ -54,7 +55,7 @@ internal class GuidedBrewController(
      * projections from [MainUiState.brewLibrary]; the runner reads
      * [RecipeLibraryStore.docJson] ([recipeDocJson]).
      */
-    internal val recipes = coffee.crema.brew.RecipeLibraryStore(app.filesDir, scope)
+    internal val recipes = coffee.crema.brew.RecipeLibraryStore(app.filesDir, scope, drinkProfiles = { drinkProfiles(uiState()) })
 
     /**
      * The recipe editor on the core's `RecipeEditorView` (recipes-unified §6,
@@ -145,11 +146,33 @@ internal class GuidedBrewController(
                 builtinRecipes = recipes.builtins,
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
-                docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) },
+                docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) } + drinkCards(),
+                drinkProfiles = drinkProfiles(it),
                 unusableRecipes = recipes.unusable().map { UnusableRecipe(it.id.orEmpty(), it.name.orEmpty(), it.unusable.orEmpty()) },
             ))
         }
         onLibraryChange()
+    }
+
+    /** The built-in drinks as cards (#1488). */
+    private fun drinkCards(): List<DocRecipe> {
+        val key = recipes.drinks() to (uiState().weightUnit to uiState().tempUnit)
+        val cards = drinkCards?.takeIf { it.first == key }?.second
+            ?: key.first.map(::drinkCard).also { drinkCards = key to it }
+        return cards.map { it.copy(lastUsedAt = recipes.builtinLastUsedAt[it.id]) }
+    }
+
+    /** The last [drinkCards] and what they were read from: every change to the library asks again. */
+    @Volatile private var drinkCards: Pair<Any, List<DocRecipe>>? = null
+
+    private fun drinkCard(d: kotlinx.serialization.json.JsonObject): DocRecipe {
+        fun text(key: String) = (d[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
+        return docEdits.card(text("id").orEmpty(), text("name").orEmpty(), method = null).copy(
+            builtin = true,
+            notes = text("notes"),
+            credit = text("credit"),
+            sourceUrl = text("sourceUrl"),
+        )
     }
 
     /**
@@ -182,6 +205,9 @@ internal class GuidedBrewController(
         scope.launch {
             coffee.crema.persist.StoreLock.awaitFree()
             loadRecipes()
+            // A built-in drink's shot follows the bag and Brew's profile (#1488).
+            uiFlow.map { drinkProfiles(it) }.distinctUntilChanged()
+                .collect { now -> if (now != uiState().brewLibrary.drinkProfiles) syncLibrary() }
         }
         // Rows saved with a custom method snapshot its label; keep the
         // id → label fallback current for methods this device doesn't know.
@@ -216,6 +242,9 @@ internal class GuidedBrewController(
     /** Whether [id] is a built-in (read-only) recipe. */
     fun isBuiltinRecipe(id: String): Boolean = recipes.isBuiltin(id)
 
+    /** Whether [id] is a built-in drink (#1488): it has no `BrewRecipe`, its copy is the document's. */
+    fun isBuiltinDrink(id: String): Boolean = recipes.isBuiltin(id) && recipes.get(id) == null
+
     /**
      * Tombstone a user recipe (an opaque one too); a method it was the
      * default of falls back to its next most recent. Built-ins can't be deleted.
@@ -236,6 +265,12 @@ internal class GuidedBrewController(
      */
     fun setDefaultBrewRecipe(recipe: coffee.crema.core.BrewRecipe) {
         recipes.touch(recipe)
+        syncLibrary()
+    }
+
+    /** Remember recipe [id], one with no hand-brew form, as just picked. */
+    fun touchRecipe(id: String) {
+        recipes.touch(id)
         syncLibrary()
     }
 
@@ -564,4 +599,10 @@ internal class GuidedBrewController(
     private companion object {
         const val DOC_NOT_SAVED = "That recipe couldn't be saved."
     }
+}
+
+/** The profiles a built-in drink's shot can use on this device now (#1488); the core picks between them. */
+internal fun drinkProfiles(s: MainUiState): coffee.crema.core.DrinkProfiles {
+    fun named(id: String?) = id?.let { s.profiles.firstOrNull { p -> p.id == it } }?.let { coffee.crema.core.DrinkProfile(it.id, it.name) }
+    return coffee.crema.core.DrinkProfiles(bean = named(s.activeBag()?.linkedProfileId), brew = named(s.activeProfileId))
 }

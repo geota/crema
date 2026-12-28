@@ -2,7 +2,7 @@
 //! drawing itself, so both shells draw the same one.
 //!
 //! The drawings are `recipes/icons.json`, taken from the approved
-//! `designs/recipes/icons.html`: the drinks' cups, the nine brewers and the
+//! `designs/recipes/icons.html` (the last five cups are drawn to match, #1488): the drinks' cups, the nine brewers and the
 //! glyphs. A shell only paints [`RecipeIconDrawing::layers`] in order.
 
 use std::collections::BTreeMap;
@@ -188,6 +188,11 @@ const CUPS: &[(&str, &str)] = &[
     ("tea", "Tea"),
     ("hotchoc", "Hot chocolate"),
     ("babyccino", "Babyccino"),
+    ("affogato", "Affogato"),
+    ("mocha", "Mocha"),
+    ("macchiato", "Macchiato"),
+    ("icedamericano", "Iced Americano"),
+    ("tonic", "Espresso tonic"),
 ];
 
 const BREWERS: &[(&str, &str)] = &[
@@ -379,7 +384,7 @@ mod tests {
     #[test]
     fn the_drawings_use_only_what_a_shell_paints() {
         let all = icons();
-        assert_eq!((all.cups.len(), all.glyphs.len()), (13, 29));
+        assert_eq!((all.cups.len(), all.glyphs.len()), (18, 29));
         let layers = all.cups.values().flat_map(|c| &c.layers);
         for l in layers.chain(all.glyphs.values().flatten()) {
             let theme = ["ink", "line", "tint", "water", "steam"].contains(&l.color.as_str());

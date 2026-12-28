@@ -18,6 +18,11 @@ impl CremaCore {
     /// `None` when that recipe isn't armed here, or none of this cup's values
     /// is one of its steps'. A dose typed for its hand brew needs no run: the
     /// recipe only has to be picked.
+    ///
+    /// Nor does a built-in drink's Shot (#1488): this cup's values on the
+    /// profile it would run go to a copy. With nothing for it, the answer is
+    /// the drink unchanged, so while one is on Brew a Save never writes a
+    /// profile.
     #[must_use]
     pub fn recipe_quick_save(&self, stored: &RecipeDoc) -> Option<QuickSaveRecipe> {
         if self.read_only {
@@ -27,7 +32,8 @@ impl CremaCore {
             .recipe_selected_run()
             .filter(|run| run.doc().id == stored.id);
         let brew = self.brew_dose_to_save(stored);
-        if run.is_none() && brew.is_none() {
+        let drink = self.built_in_drink_on_brew(stored);
+        if run.is_none() && brew.is_none() && !drink {
             return None;
         }
         let cup = &self.user_session.cup;
@@ -47,7 +53,62 @@ impl CremaCore {
                     profile: self.user_session.recipe_shot_profiles.get(&p.step_id)?,
                 })
             });
-        recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref())
+        if !drink {
+            return recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref());
+        }
+        // A finished run's profile is let go: the values are the next cup's.
+        let run = run.filter(|run| prepared.is_some() || run.phase() != RunPhase::Done);
+        let shot = shot.or_else(|| {
+            let doc = run.map_or(stored, RecipeRun::doc);
+            self.waiting_drink_one_offs(doc)
+                .filter(|_| prepared.is_none())
+        });
+        let save = recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref()).or_else(|| {
+            Some(QuickSaveRecipe {
+                id: stored.id.clone(),
+                name: stored.name.trim().to_owned(),
+                doc: serde_json::to_value(stored).ok()?,
+                copy: true,
+                cup: serde_json::to_value(RecipeCupSave::default()).ok()?,
+                ..QuickSaveRecipe::default()
+            })
+        })?;
+        Some(QuickSaveRecipe {
+            recipe_only: Some(true),
+            ..save
+        })
+    }
+
+    /// Whether `stored` is a built-in with a Shot, and Brew shows it: picked,
+    /// or its run armed or in progress.
+    fn built_in_drink_on_brew(&self, stored: &RecipeDoc) -> bool {
+        let shot = |s: &de1_domain::RecipeStep| matches!(s.kind, StepKind::Shot(_));
+        de1_domain::is_builtin_recipe(&stored.id)
+            && stored.steps.iter().any(shot)
+            && (self.recipe_picked.as_ref() == Some(&stored.id)
+                || self
+                    .recipe_selected_run()
+                    .is_some_and(|run| run.doc().id == stored.id && run.phase() != RunPhase::Done))
+    }
+
+    /// This cup's values for the Shot of `doc`, while the DE1 holds no step of
+    /// a recipe: the ones set on the profile that Shot names.
+    fn waiting_drink_one_offs<'a>(&'a self, doc: &'a RecipeDoc) -> Option<ShotOneOffs<'a>> {
+        let (profile, _) = self.profile_sync.desired_profile()?;
+        let cup = &self.user_session.cup;
+        let step = doc.steps.iter().find(|s| {
+            matches!(&s.kind, StepKind::Shot(shot)
+                if matches!(&shot.profile, ProfileChoice::Profile { id, .. } if *id == profile.id))
+        })?;
+        let typed = cup.changes.dose.filter(|_| self.cup_weigh_dose().is_none());
+        cup.applies_to(Some(&profile.id)).then_some(ShotOneOffs {
+            step_id: &step.id,
+            changes: CupChanges {
+                dose: typed,
+                ..cup.changes
+            },
+            profile,
+        })
     }
 
     /// The Shot step prepared on the DE1, if a recipe has one.

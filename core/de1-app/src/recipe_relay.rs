@@ -68,15 +68,23 @@ impl CremaCore {
         .fitted(RECIPE_FIELDS_MAX_BYTES)
     }
 
-    /// The armed recipe, while this cup has values of its steps.
+    /// The armed recipe, else the picked one, while this cup has values of its
+    /// steps: the one the hub's own Save would write.
     fn recipe_save_target(&self, records: &[Value]) -> Option<RecipeSaveTarget> {
-        let id = self.user_session.recipe_run.as_ref()?.doc().id.as_str();
-        let stored = records.iter().find(|r| r["id"] == id)?;
-        let save = self.recipe_quick_save(&RecipeDoc::from_value(stored.clone()).ok()?)?;
+        let run = self.user_session.recipe_run.as_ref();
+        let armed = run.map(|run| run.doc().id.as_str());
+        let save = [armed, self.recipe_picked.as_deref()]
+            .into_iter()
+            .flatten()
+            .find_map(|id| {
+                let stored = records.iter().find(|r| r["id"] == id)?;
+                self.recipe_quick_save(&RecipeDoc::from_value(stored.clone()).ok()?)
+            })?;
         Some(RecipeSaveTarget {
             name: save.name,
             changed: save.changed,
             copy: save.copy,
+            recipe_only: save.recipe_only,
         })
     }
 

@@ -511,7 +511,7 @@ impl CremaCore {
         }) {
             return Err(ButtonRefusal::InRecipe);
         }
-        if self.recipe_picked {
+        if self.recipe_picked.is_some() {
             return Err(ButtonRefusal::RecipePicked);
         }
         if self.maintenance_in_progress() {
