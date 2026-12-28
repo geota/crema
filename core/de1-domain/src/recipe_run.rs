@@ -1757,6 +1757,29 @@ impl RecipeRun {
         })
     }
 
+    /// The Steam step an arm of `doc` now would have pending: with the milk or
+    /// time that waits in `left`, the run before it, and with `standing`, the
+    /// milk on the scale, which counts unless it stood there already when the
+    /// step was set.
+    #[must_use]
+    pub fn ready_steam(
+        doc: RecipeDoc,
+        left: Option<&Self>,
+        standing: Option<SteamWeigh>,
+        now: RunNow,
+    ) -> Option<PendingSteam> {
+        let mut run = Self::arm(doc, RunArm::default(), String::new(), now);
+        if let Some(left) = left {
+            run.keep_steam_inputs(left);
+        }
+        if let Some(milk) = standing
+            && !run.pending_steam()?.input.stands(milk.milk_g)
+        {
+            run.steam_weighed(milk);
+        }
+        run.pending_steam()
+    }
+
     /// The grams Steam step `i` asks for in this cup: the person's, else the
     /// recipe's; `None` for a step "for a time".
     fn steam_milk_g(&self, i: usize, step: &SteamStep) -> Option<f32> {
@@ -3835,6 +3858,7 @@ impl RecipeRun {
             flow_running: false,
             starting: None,
             shot: None,
+            steam: None,
             water_follow: None,
             lead: None,
             waits_for_next: false,

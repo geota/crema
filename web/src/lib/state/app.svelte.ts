@@ -1616,12 +1616,13 @@ export class CremaApp {
 	}
 	/**
 	 * Recipe document `docJson` before Start arms it, with the dose this cup
-	 * would give it. Read again when the cup changes; `null` when the core
-	 * can't answer.
+	 * would give it. Read again when the cup, or what its Steam step's time
+	 * comes from, changes; `null` when the core can't answer.
 	 */
 	recipeReadyView(docJson: string): RecipeRunView | null {
 		void this.resolvedCup;
 		void this.#waterFollowRev;
+		void [this.cupView, getSteamMilkStore().view, getSteamMilkStore().points];
 		const s = getSettingsStore().current;
 		try {
 			const request = { doc: JSON.parse(docJson), shotProfiles: shotProfiles(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };

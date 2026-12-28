@@ -88,7 +88,7 @@
 	import { pourWords } from '#lib/brew/water-pour.js';
 	import { milkTemp, probeRun } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
-	import { cupSteam, NOT_ARMED, waitingCupSteam, waitingSteam } from '#lib/steam/cup-steam.js';
+	import { cupSteam, NOT_ARMED, readyCupSteam } from '#lib/steam/cup-steam.js';
 	import type { SteamSetTo } from '#lib/history/recipe-capture.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
@@ -179,7 +179,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, waterCountingDown, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunPhase, StartPolicy, StepGroup, StepKindName, StepStatus, WaterFollowKind, type SteamStepTime, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunPhase, StartPolicy, StepGroup, StepKindName, StepStatus, WaterFollowKind, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import {
 		brewPickLock,
@@ -2828,26 +2828,10 @@
 	/** The same for the picked recipe with one shot, before Start arms it (#1494). */
 	const steamWaits = $derived.by(() => {
 		const r = selection.runnerRecipe;
-		return r && !runOnBrew && shotCup ? waitingSteam(recipeRun.ready(r.id), previewSteps(r.id), app?.cupView?.milkItems) : null;
-	});
-	/** Its step as stored, with this cup's milk or time: what the core reckons its steam time from. */
-	const steamWaitsStep = $derived.by(() => {
-		if (!steamWaits) return null;
-		const { stepId, cup } = steamWaits;
-		const doc = getRecipeStore().doc(selection.runnerRecipe!.id) as unknown as { steps: { id: string }[] } | null;
-		return JSON.stringify({ ...doc?.steps.find((s) => s.id === stepId), milkG: cup.milkG, steamS: cup.steamS });
-	});
-	let steamWaitsTime = $state.raw<SteamStepTime | null>(null);
-	$effect(() => {
-		// Reckoned again with the steam flow and its calibration.
-		void [steam.view?.flowMlS, steam.points];
-		if (!steamWaitsStep) return;
-		let here = true;
-		void steam.stepPreview(steamWaitsStep).then((t) => here && (steamWaitsTime = t));
-		return () => (here = false);
+		return r && !runOnBrew && shotCup ? readyCupSteam(recipeRun.ready(r.id), previewSteps(r.id), setCupSteam) : null;
 	});
 	/** What the milk sheet sets: the armed run's step, else the picked recipe's. */
-	const milkCup = $derived(steamCup ?? (steamWaits && waitingCupSteam(steamWaits, steamWaitsTime, setCupSteam)));
+	const milkCup = $derived(steamCup ?? steamWaits);
 	/**
 	 * Manual has no Quick Controls (brew modes §3), except while the recipe has
 	 * a Steam step to come: the Steam card sets it for this cup (#1207).

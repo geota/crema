@@ -926,6 +926,7 @@ impl CremaCore {
             grind: input.grind.clone(),
             brew: self.cup_brew_input(input.now_ms),
             milk: self.cup_milk_items(&input.weight_unit),
+            hub_steam: None,
             now_ms: input.now_ms,
             tz_offset_min: input.tz_offset_min,
             temp_unit: input.temp_unit.clone(),
