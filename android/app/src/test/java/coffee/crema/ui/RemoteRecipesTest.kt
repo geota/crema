@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -632,6 +633,94 @@ class RemoteRecipesTest {
         compose.waitForIdle()
         compose.onNodeWithTag("hub-run").assertDoesNotExist()
         compose.onNodeWithText("Coffee", useUnmergedTree = true).assertExists()
+    }
+
+    /** The hub's flow keeps a named Stop from its countdown to its end. */
+    private fun stopsTheHubsFlow(phone: Boolean) {
+        val (vm, _) = remote()
+        val steam = JsonObject(hubRun("running", "s_steam001").jsonObject + ("lead" to JsonPrimitive("steam")))
+        // The golden's steam step as one of hot water.
+        val water = JsonObject(steam + ("lead" to JsonPrimitive("water")) + ("steps" to kotlinx.serialization.json.JsonArray(steam.getValue("steps").jsonArray.map {
+            if (it.jsonObject["id"] != JsonPrimitive("s_steam001")) it
+            else JsonObject(it.jsonObject + mapOf("kind" to JsonPrimitive("water"), "primary" to JsonPrimitive("108 g"), "detail" to coreJson.parseToJsonElement("""{"type":"water","content":{"mode":"grams","value":108.0,"tempC":90.0,"vesselId":null,"timesShotMax":null,"runsAs":null}}""")))
+        })))
+        val stops = { fixture.handled.count { it == "machineState" to "IDLE" } }
+        fun stop(at: String, label: String = "Stop") {
+            compose.waitForIdle()
+            val before = stops()
+            compose.onNodeWithTag("hub-run-stop").assertTextContains(label).performClick()
+            VmHarness.idleUntil("$label at the hub, $at") { stops() == before + 1 }
+            assertTrue(compose.onAllNodesWithTag("steam-run").fetchSemanticsNodes().isEmpty(), "one $label")
+        }
+        fixture.push(snapshot(JsonObject(water + ("waterFollow" to coreJson.parseToJsonElement("""{"kind":"countdown","stepId":"s_steam001","endsAtMs":99999999999999}""")))))
+        show(phone, vm)
+        stop("counting down")
+        val starting = JsonObject(water + ("starting" to JsonPrimitive("water")))
+        fixture.push(snapshot(starting))
+        stop("asked for")
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.HotWater) }
+        stop("pouring")
+        edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.Idle) }
+
+        // Water that waits for the group head hasn't begun.
+        fixture.push(snapshot(starting, policy = StartPolicy.GroupHeadOnly))
+        compose.waitForIdle()
+        compose.onNodeWithTag("hub-run-stop").assertDoesNotExist()
+        said("Press Water on the group head")
+
+        for ((appStop, puffing) in listOf(true to false, true to true, false to false)) {
+            fixture.push(snapshot(steam).copy(steamMilk = coffee.crema.settings.SteamMilkSnapshot(
+                view = coffee.crema.core.SteamMilkView(status = coffee.crema.core.SteamMilkStatus.Set, running = coffee.crema.core.SteamRunView(stopsAtS = 30f, milkG = null, appStop = appStop, canStopSooner = true, puffing = puffing)),
+            )))
+            edit(vm) { it.copy(machineStateName = coffee.crema.core.MachineState.Steam) }
+            if (appStop) stop("steaming", if (puffing) "Purge" else "Stop")
+            else {
+                compose.onNodeWithTag("hub-run-stop").assertDoesNotExist()
+                said("Stop at the group head.")
+            }
+        }
+    }
+
+    @Test
+    fun `a view-only remote's Stop sends nothing and says why`() {
+        fixture.viewOnly = true
+        val (vm, _) = remote()
+        fixture.push(snapshot(JsonObject(hubRun("running", "s_steam001").jsonObject + ("starting" to JsonPrimitive("water")))))
+        show(phone = false, vm)
+        compose.onNodeWithTag("hub-run-stop").performClick()
+        VmHarness.idleUntil("the refusal") { vm.ui.value.userMessages.any { it == coffee.crema.machine.RelayMachine.viewOnly(hub) } }
+        assertTrue(fixture.handled.none { it.first == "machineState" }, "${fixture.handled}")
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone stops the hub's water and steam by name`() = stopsTheHubsFlow(phone = true)
+
+    @Test
+    fun `the tablet stops the hub's water and steam by name`() = stopsTheHubsFlow(phone = false)
+
+    /** A pour's snapshots, one a second, differ in its amount: the remote's core is told of a setting only as it changes. */
+    @Test
+    fun `a pour's snapshots push no settings again, and a change in the middle of one still goes`() {
+        val (vm, _) = remote()
+        val field = RemoteConfigController::class.java.getDeclaredField("pushCoreInputs").apply { isAccessible = true }
+        val controller = VmHarness.remoteConfig(vm)
+        @Suppress("UNCHECKED_CAST")
+        val real = field.get(controller) as (MainUiState) -> Unit
+        val pushed = mutableListOf<MainUiState>()
+        field.set(controller, { s: MainUiState -> pushed += s; real(s) })
+        fun pour(g: Int, base: ConfigSnapshot = snapshot()) =
+            fixture.push(base.copy(waterPour = coreJson.parseToJsonElement("""{"addedG":$g.0,"targetG":165.0,"source":"scale"}""")))
+        pour(1)
+        pushed.clear()
+        for (g in 2..12) pour(g)
+        assertEquals(0, pushed.size)
+        assertEquals(12f, vm.ui.value.waterPour(vm.live.value)?.addedG, "the amount shows")
+        val longer = snapshot().copy(maxShotDurationS = S.maxShotDurationS + 7)
+        pour(13, longer)
+        assertEquals(listOf(S.maxShotDurationS + 7), pushed.map { it.maxShotDurationS })
+        pour(14, longer)
+        assertEquals(1, pushed.size)
     }
 
     @Test

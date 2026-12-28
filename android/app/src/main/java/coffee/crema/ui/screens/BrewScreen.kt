@@ -29,6 +29,7 @@ import coffee.crema.ui.WaterPourText
 import coffee.crema.ui.brewlog.BIG_BUTTON
 import coffee.crema.ui.brewlog.PressGuard
 import coffee.crema.ui.brewlog.Shows
+import coffee.crema.ui.brewlog.pressOf
 import coffee.crema.ui.brewlog.watchPresses
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.waterRunning
@@ -307,7 +308,7 @@ fun BrewScreen(
             probeDot = ui.probeRailDot(),
             doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
-        Column(Modifier.weight(1f).fillMaxHeight()) {
+        Column(Modifier.weight(1f).fillMaxHeight().watchPresses(vm.pressGuard)) {
             BrewHeader(
                 active = active,
                 run = ui.effectiveBrew(),
@@ -387,7 +388,7 @@ fun BrewScreen(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 onNav = onNav,
                 onSettings = onSettings,
-                channels = { LiveReadouts(vm.live) { live -> ChannelsRow(ui = ui, live = live, active = null, readOnly = true) } },
+                channels = { LiveReadouts(vm.live) { live -> ChannelsRow(ui = ui, live = live, active = null, readOnly = true, fourFrom = 900.dp) } },
             ) else Row(
                 modifier = Modifier
                     .weight(1f)
@@ -457,6 +458,14 @@ fun BrewScreen(
                     if (shotSteps != null || hubSteps != null) {
                         // As tall as its steps; Stop conditions stay at the column's foot.
                         Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps ?: hubSteps!!, phone = false) }
+                    } else if (readyShot != null && runnerRecipe != null && ui.machineStateName != MachineState.HotWaterRinse) {
+                        // The recipe's steps have the Phase card's place, under
+                        // water or steam that runs without it. The foot has its Stop.
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            coffee.crema.ui.brewlog.RunningFlowCard(vm, ui)
+                            coffee.crema.ui.brewlog.RecipeReadySteps(vm, ui, runnerRecipe, onSettings = onSettings)
+                            coffee.crema.ui.brewlog.RecipeStatusLines(ui)
+                        }
                     } else if (mode != null && steamRun != null) {
                         // Steam from milk weight (#848): when it stops, −5 s and Stop.
                         LiveReadouts(vm.live) { live ->
@@ -500,9 +509,6 @@ fun BrewScreen(
                         // Last shot stays anchored to the column's bottom edge
                         // exactly where Phase leaves it.
                         Spacer(Modifier.weight(1f))
-                    } else if (readyShot != null && runnerRecipe != null) {
-                        // The recipe's steps have the Phase card's place.
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { coffee.crema.ui.brewlog.RecipeReadySteps(vm, ui, runnerRecipe, onSettings = onSettings) }
                     } else if (!running && ui.hasSteamRestingCard()) {
                         // The phase preview yields its slot to the steam card.
                         SteamRestingCard(ui, wide = true, onTopUp = vm.steamMilk::topUp, onCalibrate = vm.steamMilk::openCalibration)
@@ -2285,6 +2291,8 @@ private fun ChannelsRow(
     /** On a recipe's page: nothing here tares or picks a container. */
     readOnly: Boolean = false,
     onLedger: ((ScaleRole) -> Unit)? = null,
+    /** From this width they stand in one row. */
+    fourFrom: androidx.compose.ui.unit.Dp = 760.dp,
     /** The flow calibration chip (#674), in the Flow card's label row. */
     flowChip: @Composable () -> Unit = {},
 ) {
@@ -2418,7 +2426,7 @@ private fun ChannelsRow(
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < 760.dp) {
+        if (maxWidth < fourFrom) {
             // 2×2 grid — each card gets ~half the width, enough for dual values.
             // 94dp (not the wide band's 86): the temp/weight cards carry a
             // third "target …" line that clipped at 86 on ~8" tablets
@@ -2788,7 +2796,7 @@ private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean,
     val shown = rememberPressShown(shows)
     // In a recipe's button's place, a start takes a new press (a remote whose hub's run just ended).
     guard.Shows(BIG_BUTTON, shows, PressGuard.Kind.Other)
-    val tap = { shown.take().let { if (it == CoffeeButton.Stop || guard.takes(BIG_BUTTON, starts = it == CoffeeButton.Coffee)) onTap(it) } }
+    val tap = { shown.take().let { if (it == CoffeeButton.Stop || guard.takes(BIG_BUTTON, PressGuard.Control(it, starts = it == CoffeeButton.Coffee))) onTap(it) } }
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     // Tappable to start (Coffee) or stop (Stop); inert while a profile uploads
@@ -2802,7 +2810,7 @@ private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean,
             .clip(RoundedCornerShape(999.dp))
             .background(if (clickable || running) bg else bg.copy(alpha = 0.4f))
             .testTag("brew-coffee")
-            .watchPresses(guard)
+            .pressOf(guard, BIG_BUTTON, PressGuard.Control(shows, starts = shows == CoffeeButton.Coffee))
             .recordPressShown(shown)
             .clickable(enabled = clickable, onClick = tap)
             .padding(horizontal = 24.dp),

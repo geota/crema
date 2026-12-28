@@ -210,6 +210,15 @@ internal class RemoteConfigController(
 
     // ── A remote's mirror slice ──────────────────────────────────────────────
 
+    /** What of the hub's last applied snapshot, and of the edits over it, the core got; null: nothing since the role began. */
+    private var pushedInputs: Any? = null
+
+    /** This snapshot without its number and what a remote only shows: readings, and the hub's recipes and run. */
+    private fun ConfigSnapshot.settingsOnly() = copy(
+        rev = 0, waterPour = null, timeToReady = null, vessels = null, grinder = null, doseFollow = null, milkProbe = null,
+        recipeMenu = null, recipeRun = null, lastRun = null, pickLock = null, recipeSave = null,
+    )
+
     /**
      * Apply a hub's pushed [ConfigSnapshot] on this remote: it goes into the
      * mirror slice only, never into this device's own values, so nothing a
@@ -246,9 +255,14 @@ internal class RemoteConfigController(
             val m = s.mirror?.takeUnless { it.frozen || it.isStale(cfg.rev) } ?: return@updateUi s
             s.copy(mirror = m.applied(cfg, overlay, cfg.activeProfileJson, recipes))
         }
-        // The remote's core follows the hub's values (§7.4).
-        pushCoreInputs(effectiveState())
-        onHubRetention(cfg.retention)
+        // The remote's core follows the hub's values (§7.4) as they change: a
+        // pour's snapshots, one a second, differ only in how much is in.
+        val inputs = cfg.settingsOnly() to uiState().mirror?.run { Triple(pending, unconfirmed, cupHeld) }
+        if (inputs != pushedInputs) {
+            pushedInputs = inputs
+            pushCoreInputs(effectiveState())
+            onHubRetention(cfg.retention)
+        }
         appendLog("Config from the hub applied (profile ${cfg.activeProfileId})")
     }
 
@@ -329,6 +343,7 @@ internal class RemoteConfigController(
      * one, and every other role drops it.
      */
     fun onRoleStarting(role: String, refind: Boolean) {
+        pushedInputs = null
         val wasRemote = uiState().mirror != null
         // Any switch cancels an open T6 confirmation (a refusal, a re-find):
         // nothing is adopted (spec §7.5 step 3). The dialog goes, the slice

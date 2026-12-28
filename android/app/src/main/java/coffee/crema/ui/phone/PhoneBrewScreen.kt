@@ -130,6 +130,7 @@ import coffee.crema.ui.WaterPourText
 import coffee.crema.ui.brewlog.BIG_BUTTON
 import coffee.crema.ui.brewlog.PressGuard
 import coffee.crema.ui.brewlog.Shows
+import coffee.crema.ui.brewlog.pressOf
 import coffee.crema.ui.brewlog.watchPresses
 import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
@@ -221,6 +222,7 @@ fun PhoneBrewScreen(
             Modifier
                 .padding(inner)
                 .fillMaxSize()
+                .watchPresses(vm.pressGuard)
                 .padding(horizontal = CremaEdge)
                 .padding(top = 2.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
@@ -301,10 +303,9 @@ fun PhoneBrewScreen(
             val steamRun = ui.steamRun()
             // A recipe's lead card or Done card has the minute after a steam (#856).
             val recipeSteam = runnerRecipe != null && !recipeShot && (ui.recipeRun.live || ui.recipeRun.finishedOf(runnerRecipe.id) != null)
-            val hubSteam = hubPage != null && runLive(hubPage)
-            // Its lead card says how the water and the steam are doing.
-            val leads = ui.recipeRun.live && runnerRecipe != null && !recipeShot || hubSteam
-            if (mode != null && steamRun != null && leads || leads && ui.machineStateName == MachineState.HotWater) Unit
+            // A recipe's page has its own card for the water and the steam, and the foot their Stop.
+            val leads = runnerRecipe != null && !recipeShot || hubPage != null && runLive(hubPage)
+            if (leads && (ui.machineStateName == MachineState.Steam || ui.machineStateName == MachineState.HotWater)) Unit
             else if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->
@@ -2134,7 +2135,7 @@ private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean,
     val shown = rememberPressShown(shows)
     // In a recipe's button's place, a start takes a new press (a remote whose hub's run just ended).
     guard.Shows(BIG_BUTTON, shows, PressGuard.Kind.Other)
-    val tap = { shown.take().let { if (it == CoffeeButton.Stop || guard.takes(BIG_BUTTON, starts = it == CoffeeButton.Coffee)) onTap(it) } }
+    val tap = { shown.take().let { if (it == CoffeeButton.Stop || guard.takes(BIG_BUTTON, PressGuard.Control(it, starts = it == CoffeeButton.Coffee))) onTap(it) } }
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
@@ -2145,7 +2146,7 @@ private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean,
         enabled = clickable,
         shape = RoundedCornerShape(999.dp),
         color = if (clickable || running) bg else bg.copy(alpha = 0.4f),
-        modifier = Modifier.fillMaxWidth().height(58.dp).testTag("brew-coffee").watchPresses(guard).recordPressShown(shown),
+        modifier = Modifier.fillMaxWidth().height(58.dp).testTag("brew-coffee").pressOf(guard, BIG_BUTTON, PressGuard.Control(shows, starts = shows == CoffeeButton.Coffee)).recordPressShown(shown),
     ) {
         Row(
             Modifier.fillMaxSize(),

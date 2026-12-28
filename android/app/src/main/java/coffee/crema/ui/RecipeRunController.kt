@@ -68,6 +68,10 @@ data class RecipeRunUi(
     val shotCup: coffee.crema.core.ResolvedCup? = null,
     /** The run whose shot the live chart's samples are from; null when no run's. */
     val shotRunId: String? = null,
+    /** The Shot step it was pulled for, when it was the run's own at the time. */
+    val shotStepId: String? = null,
+    /** [shotRunId] of a shot since discarded as aborted: its Undo brings the curve back. */
+    val discardedShotRunId: String? = null,
     /** Why the core's gate refuses every pick now ([gatePickLock]), or null. */
     val pickLock: coffee.crema.core.BrewPickLock? = null,
     /** The armed recipe Brew's Save writes to (#1390), read with `resolvedCup`. */

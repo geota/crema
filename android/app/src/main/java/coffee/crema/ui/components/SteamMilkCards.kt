@@ -337,7 +337,14 @@ fun SteamDoneCard(done: SteamDone, wide: Boolean, unit: String, onTopUp: () -> U
  * recipe's. Only for a DE1 at rest: both would end whatever it is doing.
  */
 @Composable
-fun SteamAfter(done: SteamDone, onTopUp: () -> Unit, onStart: () -> Unit, modifier: Modifier = Modifier) {
+fun SteamAfter(
+    done: SteamDone,
+    onTopUp: () -> Unit,
+    onStart: () -> Unit,
+    modifier: Modifier = Modifier,
+    topUpModifier: Modifier = Modifier,
+    startModifier: Modifier = Modifier,
+) {
     Column(
         modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.testTag("steam-after"),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -345,11 +352,11 @@ fun SteamAfter(done: SteamDone, onTopUp: () -> Unit, onStart: () -> Unit, modifi
         if (done.topUp == SteamTopUp.Set) {
             SteamTitle("Set to 5 s", wide = true)
             SteamSub("Wand back in the milk.")
-            CremaButton(onStart, variant = CremaButtonVariant.Tonal, label = "Start steam")
+            CremaButton(onStart, startModifier, variant = CremaButtonVariant.Tonal, label = "Start steam")
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SteamTitle(done.title, wide = false, Modifier.weight(1f))
-                StripPill("Top up 5 s", onTopUp, enabled = done.topUp == SteamTopUp.Offered)
+                StripPill("Top up 5 s", onTopUp, enabled = done.topUp == SteamTopUp.Offered, topUpModifier)
             }
             done.probe?.sub?.let { SteamSub(it) }
             Text("Wipe the wand. The DE1 purged it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
@@ -412,9 +419,9 @@ private fun SteamStrip(modifier: Modifier, tint: Color? = null, content: @Compos
 
 /** A small pill on the phone's strip, with a 40 dp touch target. */
 @Composable
-private fun StripPill(label: String, onClick: () -> Unit, enabled: Boolean = true) {
+private fun StripPill(label: String, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
     androidx.compose.material3.FilledTonalButton(
-        onClick, Modifier.height(40.dp), enabled = enabled, contentPadding = PaddingValues(horizontal = 14.dp),
+        onClick, modifier.height(40.dp), enabled = enabled, contentPadding = PaddingValues(horizontal = 14.dp),
         colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface,
         ),

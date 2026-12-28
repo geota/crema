@@ -96,6 +96,21 @@ internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTa
     return if (ui.recipeRun.view?.phase == RunPhase.Paused && !ui.flowRunning()) pausedLead(card, canTap) else card
 }
 
+/** The steam or hot water running now, on [step] or on none; null while neither does. */
+@Composable
+internal fun flowLead(ui: MainUiState, live: LiveTelemetry, step: StepView? = null): LeadCard? = when (ui.machineStateName) {
+    MachineState.Steam -> {
+        val steam = ui.steamRun() ?: coffee.crema.core.SteamRunView(stopsAtS = null, milkG = null, appStop = false, canStopSooner = false, puffing = false)
+        val jug = step?.let { s -> ui.steamMilk.view?.step?.takeIf { it.stepId == s.id }?.containerId ?: (s.detail as? StepDetail.Steam)?.content?.vesselId }
+        steamRunLead(steam, live.modeElapsedMs, ui.probeRun(), ui.weightUnit, ui.jugName(jug))
+    }
+    MachineState.HotWater -> {
+        val tempC = (step?.detail as? StepDetail.Water)?.content?.tempC ?: rememberModeTargets(ui).hotWaterTempC
+        ui.waterRunning(live)?.let { waterRunLead(it, formatTempCompact(tempC, ui.tempUnit)) }
+    }
+    else -> null
+}
+
 /** The lead's facts from [ui] and [live], as [LeadCard]. */
 @Composable
 private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean): LeadCard? {
@@ -107,14 +122,8 @@ private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boo
     val state = ui.machineStateName
     val lead = leadOf(view, state)
     // What the DE1 does leads, on its step or not.
-    if (lead == RunLead.Steam && state == MachineState.Steam) {
-        val steam = ui.steamRun() ?: coffee.crema.core.SteamRunView(stopsAtS = null, milkG = null, appStop = false, canStopSooner = false, puffing = false)
-        val jug = ui.steamMilk.view?.step?.takeIf { it.stepId == step.id }?.containerId ?: (step.detail as? StepDetail.Steam)?.content?.vesselId
-        return steamRunLead(steam, live.modeElapsedMs, ui.probeRun(), ui.weightUnit, ui.jugName(jug))
-    }
-    if (lead == RunLead.Water && state == MachineState.HotWater) {
-        val tempC = (step.detail as? StepDetail.Water)?.content?.tempC ?: targets.hotWaterTempC
-        ui.waterRunning(live)?.let { return waterRunLead(it, formatTempCompact(tempC, ui.tempUnit)) }
+    if (lead == RunLead.Steam && state == MachineState.Steam || lead == RunLead.Water && state == MachineState.HotWater) {
+        flowLead(ui, live, step)?.let { return it }
     }
     if (lead == RunLead.Shot && (state == MachineState.Espresso || step.kind != StepKindName.Shot)) return shotRunLead(live.shotElapsedMs)
     val groupHead = policy == StartPolicy.GroupHeadOnly
@@ -354,7 +363,8 @@ private fun StepTag(text: String, color: Color) =
 /** The shot this run pulled: what was recorded of it, over its curve. */
 @Composable
 internal fun ThisShotCard(vm: MainViewModel, ui: MainUiState, steps: List<StepView>, modifier: Modifier = Modifier, /** Fills the height it is given, not the phone's 96 dp. */ fill: Boolean = false) {
-    val shot = steps.lastOrNull { it.kind == StepKindName.Shot && it.result != null }
+    // The curve is one shot's: another step's figures aren't its.
+    val shot = steps.lastOrNull { it.kind == StepKindName.Shot && it.result != null && ui.recipeRun.shotStepId.let { id -> id == null || id == it.id } }
     CremaCard(modifier.fillMaxWidth().testTag("recipe-curve")) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             LiveReadouts(vm.live) { live ->

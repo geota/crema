@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -55,6 +58,7 @@ import coffee.crema.core.ClockCounts
 import coffee.crema.core.CoffeeButton
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.HeadlessSource
+import coffee.crema.core.MachineSession
 import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunActionKind
@@ -98,6 +102,7 @@ import coffee.crema.ui.recipesOffLine
 import coffee.crema.ui.remoteHubLabel
 import coffee.crema.ui.remoteStatus
 import coffee.crema.ui.runStartPolicy
+import coffee.crema.ui.runLive
 import coffee.crema.ui.startsWithRun
 import coffee.crema.ui.steamAtRest
 import coffee.crema.ui.steamDone
@@ -251,7 +256,8 @@ internal fun RecipeRunnerBody(
     val gap = Arrangement.spacedBy(if (wide) 8.dp else 10.dp)
     val shot = ui.recipeCurve()
     val needsDe1 = remember(recipe.id, ui.brewLibrary) { vm.recipeNeedsDe1(recipe.id) }
-    val brewTemp = (rememberRecipeShotPreview(vm, ui, recipe)?.cup ?: run.shotCup)?.brewTemp?.value
+    // Only the phone's tiles say it, and only for a recipe the DE1 has a part in.
+    val brewTemp = if (wide || !needsDe1) null else (rememberRecipeShotPreview(vm, ui, recipe)?.cup ?: run.shotCup)?.brewTemp?.value
     val onDose = run.view.onDose
     val machine: @Composable () -> Unit = {
         if (wide) {
@@ -268,42 +274,71 @@ internal fun RecipeRunnerBody(
             if (needsDe1 || ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp) coffee.crema.ui.phone.MachineTiles(ui, it, ui.bleState == De1BleManager.State.READY, machine = needsDe1, recipeScale = scale, brewTemp = brewTemp) }
     }
     if (!run.live) {
-        Column(modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()), verticalArrangement = gap) {
+        val lead: @Composable () -> Unit = {
+            RunningFlowCard(vm, ui)
             // The run that just finished, in place of the runner: the next
             // cup (armed under it by the core) waits for Start.
             val finished = run.finishedOf(recipe.id)
             if (finished != null) {
                 RunDoneCard(vm, ui, finished, onNav)
-                if (shot) ThisShotCard(vm, ui, emptyList())
+                if (shot && !wide) ThisShotCard(vm, ui, emptyList())
             } else RecipeReady(vm, ui, recipe, onNav, onSettings)
-            RecipesOffLine(ui)
-            StoppedLine(run)
+            RecipeStatusLines(ui)
+        }
+        if (wide && needsDe1) WidePage(modifier.testTag("recipe-runner"), lead) {
+            machine()
+            if (shot) ThisShotCard(vm, ui, emptyList(), Modifier.weight(1f), fill = true)
+        } else Column(modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()).widthIn(max = 640.dp), verticalArrangement = gap) {
+            lead()
             machine()
         }
         return
     }
     val lead: @Composable () -> Unit = {
         RunLeadCard(vm, ui, now, Modifier.fillMaxWidth())
-        RunActions(vm, ui)
+        RunActions(vm, ui, now)
         StoppedLine(run)
     }
-    if (wide) Row(modifier.testTag("recipe-runner"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        // As tall as its steps, scrolling only past the page.
-        RunStepsCard(ui, Modifier.width(248.dp), scroll = true)
-        BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
-            // The curve takes what the cards leave; on a short screen they scroll.
-            val room = maxHeight
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = gap) {
-                lead()
-                machine()
-                if (shot) ThisShotCard(vm, ui, run.view?.steps.orEmpty(), Modifier.height((room - 300.dp).coerceIn(180.dp, 420.dp)), fill = true)
-            }
-        }
+    if (wide) WidePage(modifier.testTag("recipe-runner"), lead, steps = { RunStepsCard(ui, it, scroll = true) }) {
+        machine()
+        if (shot) ThisShotCard(vm, ui, run.view?.steps.orEmpty(), Modifier.weight(1f), fill = true)
     } else Column(modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()), verticalArrangement = gap) {
         lead()
         RunStepsCard(ui, Modifier.fillMaxWidth(), scroll = false)
         if (shot) ThisShotCard(vm, ui, run.view?.steps.orEmpty())
         machine()
+    }
+}
+
+/**
+ * The tablet's page of a recipe (step-types.html): what leads and its steps on
+ * the left, the readings over the shot's curve on the right. The curve takes
+ * the height the readings leave, so it always ends above the foot; with no
+ * curve that space stays empty.
+ */
+@Composable
+private fun WidePage(modifier: Modifier, lead: @Composable () -> Unit, steps: (@Composable (Modifier) -> Unit)? = null, right: @Composable ColumnScope.() -> Unit) {
+    val gap = Arrangement.spacedBy(8.dp)
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        BoxWithConstraints(Modifier.width(380.dp).fillMaxHeight()) {
+            // On a short screen each part scrolls, and the steps keep some room.
+            val most = if (steps == null) maxHeight else maxHeight - 96.dp
+            Column(verticalArrangement = gap) {
+                Column(Modifier.heightIn(max = most).verticalScroll(rememberScrollState()), verticalArrangement = gap) { lead() }
+                // As tall as its steps, scrolling only past the page.
+                steps?.invoke(Modifier.weight(1f, fill = false).fillMaxWidth())
+            }
+        }
+        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = gap, content = right)
+    }
+}
+
+/** Steam or hot water that runs with no recipe under way, a top up say: how it is doing. The foot has its buttons. */
+@Composable
+internal fun RunningFlowCard(vm: MainViewModel, ui: MainUiState) {
+    if (ui.machineStateName != MachineState.Steam && ui.machineStateName != MachineState.HotWater) return
+    LiveReadouts(vm.live) { live ->
+        flowLead(ui, live)?.let { LeadCardBox(it, flash = false, total = null, dimmed = false, onCalibrate = null, modifier = Modifier.fillMaxWidth()) }
     }
 }
 
@@ -331,21 +366,19 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
             }
             RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
         }
-        wide -> Row(modifier.testTag("hub-run"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.width(248.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RunStepsCard(shown, Modifier.weight(1f, fill = false).fillMaxWidth(), scroll = true)
-            }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        wide -> WidePage(
+            modifier.testTag("hub-run"),
+            lead = {
                 HubRunBanner(ui)
                 RunLeadCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
-                RunActions(vm, shown, remote = true)
-                RunWeightTile(vm, shown, Modifier.fillMaxWidth())
-            }
-        }
+                RunActions(vm, shown, now, remote = true)
+            },
+            steps = { RunStepsCard(shown, it, scroll = true) },
+        ) { RunWeightTile(vm, shown, Modifier.fillMaxWidth()) }
         else -> Column(page, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             HubRunBanner(ui)
             RunLeadCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
-            RunActions(vm, shown, remote = true)
+            RunActions(vm, shown, now, remote = true)
             RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
             RunWeightTile(vm, shown, Modifier.fillMaxWidth())
         }
@@ -396,17 +429,23 @@ internal fun hubRunWaitsFor(run: RecipeRunView): String? =
 internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
     // The banner says what to do while the link is down.
     if (ui.hubLinkDown()) return
-    // Already running: the mode's own Stop is what there is to do.
-    if (ui.machineStateName in setOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater)) return
-    // The hub's water is about to start by itself (#864): Brew's Stop, which the hub always takes.
-    if (waterCountingDown(run)) {
+    // Brew's Stop, or Purge: one button from the countdown (#864) through the
+    // start to the end of the pour. A view-only remote's says why it can't.
+    val stop = ui.hubStop(run)
+    if (stop != null) {
+        val control = stop.control(null)
+        vm.pressGuard.Shows(BIG_BUTTON, control.id)
         return Row(modifier, horizontalArrangement = Arrangement.Center) {
-            StartBrewButton(
-                icon = "stop", enabled = true, modifier = Modifier, label = RunFoot.Stop.name, tag = "hub-run-stop",
-                container = StopContainer, content = StopContent, onClick = vm::stopShot,
-            )
+            key(stop) {
+                StartBrewButton(
+                    icon = "stop", enabled = true, modifier = Modifier.pressOf(vm.pressGuard, BIG_BUTTON, control), label = stop.name, tag = "hub-run-stop",
+                    container = StopContainer, content = StopContent, onClick = vm::stopShot,
+                )
+            }
         }
     }
+    // Something else of the hub's runs, or steam only its group head stops.
+    if (ui.machineStateName in setOf(MachineState.Espresso, MachineState.Steam, MachineState.HotWater)) return
     val flow = hubRunWaitsFor(run)
     val hub = ui.remoteHubLabel()
     val atMachine = flow != null && ui.runStartPolicy() == StartPolicy.GroupHeadOnly
@@ -449,6 +488,19 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     }
 }
 
+/**
+ * What stops the hub's flow in its [run] now ([brewStop]), or null: water it
+ * counts down to, has asked for or pours, and steam the app can stop. Water
+ * that waits for a press at the group head hasn't begun.
+ */
+private fun MainUiState.hubStop(run: RecipeRunView): RunFoot? = when {
+    !runLive(run) -> null
+    waterCountingDown(run) -> RunFoot.Stop
+    machineStateName == MachineState.HotWater || machineStateName == MachineState.Steam -> brewStop()
+    run.starting == MachineSession.Water && runStartPolicy() != StartPolicy.GroupHeadOnly -> RunFoot.Stop
+    else -> null
+}
+
 /** The runner's big button for the hub's [run], on its run and step: the next step's is another button. */
 @Composable
 private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, foot: RunFoot, modifier: Modifier) {
@@ -461,17 +513,19 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
         RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> foot.recovers?.first
         RunFoot.Arm, RunFoot.Resume, RunFoot.Wake, RunFoot.Stop, RunFoot.Purge, RunFoot.None -> null
     }
-    vm.pressGuard.Shows(BIG_BUTTON, listOf(foot, run.press))
-    Row(modifier.watchPresses(vm.pressGuard), horizontalArrangement = Arrangement.Center) {
+    val control = foot.control(run.press)
+    vm.pressGuard.Shows(BIG_BUTTON, control.id)
+    Row(modifier, horizontalArrangement = Arrangement.Center) {
         key(foot, run.press) {
-            if (foot == RunFoot.Wake) WakeButton(vm, Modifier, tag = "hub-run-wake")
+            val pressed = Modifier.pressOf(vm.pressGuard, BIG_BUTTON, control)
+            if (foot == RunFoot.Wake) WakeButton(vm, pressed, tag = "hub-run-wake")
             else if (asks != null) StartBrewButton(
                 icon = if (foot.recovers != null) null else when (foot) { RunFoot.StartSteam -> "cloud"; RunFoot.Next -> "arrow-right"; else -> "play" },
                 enabled = !waiting,
-                modifier = Modifier,
+                modifier = pressed,
                 label = foot.recovers?.second ?: when (foot) { RunFoot.StartSteam -> "Start steam"; RunFoot.Next -> "Next"; else -> "Start" },
                 tag = "hub-run-main",
-                onClick = { if (vm.pressGuard.takes(BIG_BUTTON, starts = foot.starts)) vm.hubRecipeAct(asks, run.press) },
+                onClick = { if (vm.pressGuard.takes(BIG_BUTTON, control)) vm.hubRecipeAct(asks, run.press) },
             )
         }
     }
@@ -596,7 +650,7 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
     val total = f.totalMs ?: row?.durationMs?.takeIf { it > 0 }
     CremaCard(Modifier.fillMaxWidth().testTag("recipe-run-done")) {
         Column(
-            Modifier.fillMaxWidth().watchPresses(vm.pressGuard).padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -872,11 +926,10 @@ private fun RunLeadCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
 /** The small actions under the lead card, each only while the core allows it. They wrap. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RunActions(vm: MainViewModel, ui: MainUiState, remote: Boolean = false) {
+private fun RunActions(vm: MainViewModel, ui: MainUiState, now: Long, remote: Boolean = false) {
     val run = ui.recipeRun
     val view = run.view ?: return
-    val now = rememberRunNow(run)
-    val actions = when {
+    val allowed = when {
         remote && !ui.hubTakesTaps() -> emptyList()
         // Only the group head ends this steam: the recipe can still be left.
         ui.machineStateName == MachineState.Steam && ui.brewStop() == null -> stepActions(run).filter { (kind) -> kind == RunActionKind.End }
@@ -892,36 +945,42 @@ private fun RunActions(vm: MainViewModel, ui: MainUiState, remote: Boolean = fal
     val offer = view.detachOffer?.takeIf { o ->
         !remote && now < o.untilMs && coffee.crema.ui.RecipeRunController.detachTakes(view) && view.steps.any { it.id == o.stepId && it.kind == StepKindName.Shot }
     }
-    if (actions.isEmpty() && offer == null) return
     // The big button's own isn't repeated.
     val big = runFoot(run, view.recipeId).recovers?.first
-    FlowRow(Modifier.fillMaxWidth().watchPresses(vm.pressGuard).testTag("recipe-actions"), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    val actions = allowed.filter { (kind) -> kind != big }
+    val row = actions.map { (kind) -> kind } + listOfNotNull(offer?.let { RunActionKind.Detach })
+    SideEffect { vm.pressGuard.row(row) }
+    if (row.isEmpty()) return
+    FlowRow(Modifier.fillMaxWidth().testTag("recipe-actions"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         // The next step's button is another one, as the foot's.
-        actions.filter { (kind) -> kind != big }.forEach { (kind, label) -> key(kind, view.press) {
-            CremaButton(
-                onClick = {
-                    if (vm.pressGuard.takes(SMALL_BUTTONS, starts = false)) {
-                        if (remote) vm.hubRecipeAct(kind, view.press) else vm.recipeAct(kind, pressed = view.press)
-                    }
-                },
-                variant = CremaButtonVariant.Text,
+        actions.forEach { (kind, label) -> key(kind, view.press) {
+            SmallAction(
+                vm, PressGuard.Control(listOf(kind, view.press), hand = kind != RunActionKind.End, ends = kind == RunActionKind.End),
                 // The core takes neither while the machine runs (web's runner).
                 enabled = !run.busy && !(kind in FLOW_WAITS && ui.flowRunning()),
-                label = label,
-                modifier = Modifier.testTag("recipe-act-${kind.string}"),
-            )
+                label = label, tag = "recipe-act-${kind.string}",
+            ) { if (remote) vm.hubRecipeAct(kind, view.press) else vm.recipeAct(kind, pressed = view.press) }
         } }
         if (offer != null) key(offer.runId, offer.stepId) {
-            CremaButton(
-                onClick = { if (vm.pressGuard.takes(SMALL_BUTTONS, starts = false)) vm.recipeDetach() },
-                variant = CremaButtonVariant.Text,
-                enabled = !run.busy,
-                label = "Don’t count that shot",
-                modifier = Modifier.testTag("recipe-detach"),
+            SmallAction(
+                vm, PressGuard.Control(listOf(offer.runId, offer.stepId), ends = true),
+                // Nor this one: "Finish steaming first".
+                enabled = !run.busy && !ui.flowRunning(),
+                label = "Don’t count that shot", tag = "recipe-detach", onTap = vm::recipeDetach,
             )
         }
     }
 }
+
+/** One of them, by [PressGuard]'s rules. */
+@Composable
+private fun SmallAction(vm: MainViewModel, control: PressGuard.Control, enabled: Boolean, label: String, tag: String, onTap: () -> Unit) = CremaButton(
+    onClick = { if (vm.pressGuard.takes(tag, control)) onTap() },
+    variant = CremaButtonVariant.Outlined,
+    enabled = enabled,
+    label = label,
+    modifier = Modifier.pressOf(vm.pressGuard, tag, control).testTag(tag),
+)
 
 /** The live run's current step, when it is a Steam step. */
 private val RecipeRunUi.steamStep: StepDetailSteamInner? get() = (current?.detail as? StepDetail.Steam)?.content?.takeIf { live }
@@ -940,9 +999,18 @@ private fun RunSteamAfter(vm: MainViewModel, ui: MainUiState) {
     vm.pressGuard.Shows(TOP_UP, done.topUp)
     SteamAfter(
         done,
-        onTopUp = { if (vm.pressGuard.takes(TOP_UP, starts = false)) vm.steamMilk.topUp() },
-        onStart = { if (vm.pressGuard.takes(TOP_UP, starts = true)) vm.tapRecipeTopUpSteam() },
+        onTopUp = { if (vm.pressGuard.takes(TOP_UP, SET_TOP_UP)) vm.steamMilk.topUp() },
+        onStart = { if (vm.pressGuard.takes(TOP_UP, START_TOP_UP)) vm.tapRecipeTopUpSteam() },
+        topUpModifier = Modifier.pressOf(vm.pressGuard, TOP_UP, SET_TOP_UP),
+        startModifier = Modifier.pressOf(vm.pressGuard, TOP_UP, START_TOP_UP),
     )
+}
+
+/** Before Start, what holds the recipe up. */
+@Composable
+internal fun RecipeStatusLines(ui: MainUiState) {
+    RecipesOffLine(ui)
+    StoppedLine(ui.recipeRun)
 }
 
 /** Why Start is off, beside it: the history can't hold a run (#860). */
@@ -971,8 +1039,10 @@ private fun StoppedLine(run: RecipeRunUi) {
 
 /** Where the big button stands: a recipe's, or Coffee in its place ([PressGuard]). */
 internal const val BIG_BUTTON = "big"
-private const val SMALL_BUTTONS = "small"
+private val SOONER = PressGuard.Control("sooner")
 private const val TOP_UP = "top up"
+private val SET_TOP_UP = PressGuard.Control("top up")
+private val START_TOP_UP = PressGuard.Control("start top up", starts = true)
 
 /** What the foot's big button does now; None: nothing to press here. */
 internal enum class RunFoot { Arm, Start, StartMachine, StartSteam, Wake, Next, Resume, MarkDone, Redo, Skip, Stop, Purge, None }
@@ -1035,6 +1105,10 @@ private val RunFoot.startsStep: Boolean get() = this == RunFoot.StartMachine || 
 /** A press on it can start the DE1, now or as the recipe's first step. */
 private val RunFoot.starts: Boolean get() = this == RunFoot.Arm || this == RunFoot.Start || startsStep
 
+/** What the big button shows, for [press]'s run and step. Next and the like move a hand step. */
+private fun RunFoot.control(press: Any?): PressGuard.Control =
+    PressGuard.Control(listOf(this, press), starts = starts, hand = this == RunFoot.Next || this == RunFoot.Resume || recovers != null)
+
 /**
  * The foot now: Brew's Stop, else [runFoot]. Under a steam only the group head
  * stops, a run has none: the card says what to do. While the DE1 sleeps, Wake
@@ -1071,9 +1145,10 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
     val enabled = !run.busy && !run.stopped && run.booted && ui.recipesOffLine() == null && !(foot.startsStep && run.view?.starting != null)
     // Before the run moves every Start is the same one, armed or not.
     val atRest = foot.starts && !run.live
-    vm.pressGuard.Shows(BIG_BUTTON, if (atRest) "start ${recipe.id}" else listOf(foot, press), if (atRest) PressGuard.Kind.Rest else PressGuard.Kind.Run)
-    Row(modifier.watchPresses(vm.pressGuard), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-        val wide = if (fill) Modifier.weight(2f) else Modifier
+    val control = foot.control(press).let { if (atRest) it.copy(id = "start ${recipe.id}") else it }
+    vm.pressGuard.Shows(BIG_BUTTON, control.id, if (atRest) PressGuard.Kind.Rest else PressGuard.Kind.Run)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+        val wide = (if (fill) Modifier.weight(2f) else Modifier).pressOf(vm.pressGuard, BIG_BUTTON, control)
         // Each label is its own button: a press never lands on one it didn't begin on.
         when (foot) {
             // Brew's Stop, whatever the runner is busy with. It outlasts a step
@@ -1081,7 +1156,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
             RunFoot.Stop, RunFoot.Purge -> {
                 val steam = ui.steamRun()?.takeIf { foot == RunFoot.Stop && it.appStop && !it.puffing && ui.mirror == null }
                 if (steam != null) StartBrewButton(
-                    icon = null, enabled = steam.canStopSooner, modifier = if (fill) Modifier.weight(1f) else Modifier, label = "−5 s", tag = "recipe-sooner",
+                    icon = null, enabled = steam.canStopSooner, modifier = (if (fill) Modifier.weight(1f) else Modifier).pressOf(vm.pressGuard, "sooner", SOONER), label = "−5 s", tag = "recipe-sooner",
                     container = MaterialTheme.colorScheme.surfaceContainerHighest, content = MaterialTheme.colorScheme.onSurface,
                     onClick = vm.steamMilk::stopSooner,
                 )
@@ -1123,7 +1198,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                 },
                 tag = "recipe-main",
                 onClick = {
-                    if (vm.pressGuard.takes(BIG_BUTTON, starts = foot.starts)) when (foot) {
+                    if (vm.pressGuard.takes(BIG_BUTTON, control)) when (foot) {
                         RunFoot.Arm -> vm.recipeStart(recipe.id)
                         RunFoot.Start -> vm.recipeAct(RunActionKind.Start, pressed = press)
                         // A flow on the DE1: the core refuses it, a message.

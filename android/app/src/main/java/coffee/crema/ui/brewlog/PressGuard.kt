@@ -1,109 +1,186 @@
 package coffee.crema.ui.brewlog
 
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
 
 /** From a recipe control to one that starts the DE1 in its place: as long as the core's `MODE_START_HOLD_MS`. */
 internal const val START_AFTER_MS = 1_000L
 
 /**
- * Which presses on Brew's recipe buttons count (recipe-brew-page.md section 4).
- * A second tap meant for Next must never land on the Start that took its
- * place, and one step's Next never on the next step's.
+ * Which presses on Brew's recipe buttons count (recipe-brew-page.md section 4),
+ * by web's rules (`press-guard.ts`).
  *
+ * - A press, a finger's or a key's, belongs to what its button showed when it
+ *   began: if that changed before the release, it does nothing. Another
+ *   finger's press or release says nothing about it.
  * - A button that can start the DE1 and took the place of a recipe's button
  *   counts only a new press, begun [START_AFTER_MS] or more after it appeared
- *   and after the press on the old one ended.
- * - Any other button ignores a press begun within a double tap of the last.
+ *   and after every press from before it ended.
+ * - Next, Pause and the other hand actions take a double tap as one.
+ * - A button that ends the drink ignores a press begun within a double tap of
+ *   the last action, or of the small buttons changing places.
  * - Stop is never asked: it always goes.
  *
- * Each finger is its own press: one still down from before a Start appeared
- * holds that Start back until it lifts, and no finger's release speaks for
- * another's.
- *
  * It is the session's, not a button's, so drawing another button in the same
- * place doesn't reset it. [watchPresses] tells it when each press begins and
- * ends; a click with none (a keyboard, TalkBack) is a press of that moment.
+ * place doesn't reset it. Each button tells it what a press began on
+ * ([pressOf]); the page around them tells it when the finger lifts
+ * ([watchPresses]), so a press outlasts the button it began on.
  */
 class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
     /** A button of a run under way (or its Stop), a recipe's Start at rest, or one that is no recipe's. */
     enum class Kind { Run, Rest, Other }
 
-    /** [from]: when it began to wait, its appearance or the end of the last press from before it. */
-    private class Place(val control: Any, val kind: Kind, val appearedAt: Long, val replaced: Boolean, var from: Long = appearedAt)
+    /** What a button shows: [id] is its whole identity (action, recipe, run and step). */
+    data class Control(
+        val id: Any,
+        /** It can start the DE1. */
+        val starts: Boolean = false,
+        /** It moves a recipe's hand steps: Next, Pause, Skip, Back. */
+        val hand: Boolean = false,
+        /** It ends the drink or drops its shot, for good. */
+        val ends: Boolean = false,
+    )
+
+    /** [control] null: it began on another button. */
+    private class Press(val place: String, val control: Control?, val at: Long, var lifting: Boolean = false)
+
+    /** What stands somewhere. A start there takes presses begun from [startsFrom] on; null: any. */
+    private class Place(val control: Any, val kind: Kind, val appearedAt: Long, var startsFrom: Long?)
 
     private val places = HashMap<String, Place>()
 
-    /** When each finger that is down went down. */
-    private val downAt = HashMap<Any, Long>()
+    /** Each press under way: a finger's by its pointer, the keyboard's by [KEY]. */
+    private val presses = HashMap<Any, Press>()
+    private var handActedAt: Long? = null
 
-    /** Those lifting now, whose click is on its way. */
-    private val lifting = HashSet<Any>()
-    private var lastUpAt: Long? = null
+    /** When the small buttons last changed places, or a press last did something. */
+    private var shiftedAt: Long? = null
+    private var row: Any? = null
 
     /** [place] shows [control] now. Picking another recipe swaps one Start at rest for another: no press was meant for the first. */
     fun shows(place: String, control: Any, kind: Kind = Kind.Run) {
         val was = places[place]
         if (was?.control == control) return
-        places[place] = Place(control, kind, clock(), replaced = was?.kind == Kind.Run || was?.kind == Kind.Rest && kind == Kind.Run)
-    }
-
-    fun pressBegan(finger: Any) { downAt[finger] = clock() }
-
-    /** [finger] lifts: a click before its [pressEnded] is its own. */
-    fun pressLifts(finger: Any) { if (finger in downAt) lifting += finger }
-
-    fun pressEnded(finger: Any) {
-        lifting -= finger
-        val began = downAt.remove(finger) ?: return
         val now = clock()
-        lastUpAt = now
-        // It began on what stood there before: the new one waits from its end.
-        places.values.forEach { if (began <= it.appearedAt) it.from = now }
+        val replaced = was?.kind == Kind.Run || was?.kind == Kind.Rest && kind == Kind.Run
+        places[place] = Place(control, kind, now, if (replaced) now + START_AFTER_MS else null)
     }
 
-    /** Whether the click now handled counts; [starts]: it can start the DE1. */
-    fun takes(place: String, starts: Boolean): Boolean {
-        val own = lifting.mapNotNull { downAt[it] }.minOrNull()
-        val began = own ?: clock()
-        if (lastUpAt?.let { began - it < ViewConfiguration.getDoubleTapTimeout() } == true) return false
+    /** The small buttons are [actions] now, in order: any may stand where another did. */
+    fun row(actions: Any) {
+        if (row != null && row != actions) shiftedAt = clock()
+        row = actions
+    }
+
+    /** [by] goes down on the button at [place], which shows [control]. */
+    fun pressBegan(by: Any, place: String, control: Control) { presses[by] = Press(place, control, clock()) }
+
+    /** [by] lifts: a click before its [pressEnded] is its own. */
+    fun pressLifts(by: Any) { presses[by]?.lifting = true }
+
+    fun pressEnded(by: Any) {
+        val press = presses.remove(by) ?: return
+        val now = clock()
+        // It began on what stood there before: the new one waits from its end.
+        places.values.forEach { if (it.startsFrom != null && press.at <= it.appearedAt) it.startsFrom = now + START_AFTER_MS }
+    }
+
+    /** A key goes down on the button at [place]; not a held key's repeats. */
+    fun keyBegan(place: String, control: Control) = pressBegan(KEY, place, control)
+
+    /** The key lifts over the button at [place], whose click comes now. The press, for [keyEnded]. */
+    fun keyLifts(place: String): Any {
+        val press = presses[KEY]
+        if (press?.place == place) return press.also { it.lifting = true }
+        pressEnded(KEY)
+        return Press(place, null, clock(), lifting = true).also { presses[KEY] = it }
+    }
+
+    fun keyEnded(press: Any) { if (presses[KEY] === press) pressEnded(KEY) }
+
+    /**
+     * Whether the click now handled does what the button at [place] shows,
+     * [control]. One with no press of its own is TalkBack's: a press of this
+     * moment.
+     */
+    fun takes(place: String, control: Control): Boolean {
+        val own = presses.values.filter { it.lifting && it.place == place }.minByOrNull { it.at }
+        if (own != null && own.control?.id != control.id) return false
+        val now = clock()
+        val began = own?.at ?: now
+        fun doubles(at: Long?) = at != null && began - at < ViewConfiguration.getDoubleTapTimeout()
         val at = places[place]
-        if (at?.replaced == true) {
-            // Pressed on what stood here before.
-            if (own != null && own < at.appearedAt) return false
-            if (starts && (began - at.from < START_AFTER_MS || downAt.values.any { it <= at.appearedAt })) return false
+        val from = at?.startsFrom
+        // A finger down since before the start appeared holds it back until it lifts.
+        if (control.starts && from != null && (began < from || presses.any { (by, it) -> by != KEY && it !== own && it.at <= at.appearedAt })) return false
+        if (control.ends && doubles(shiftedAt)) return false
+        if (control.hand) {
+            if (doubles(handActedAt)) return false
+            handActedAt = now
         }
-        // With no press of its own to end, this is it.
-        if (own == null) lastUpAt = began
+        shiftedAt = now
         return true
+    }
+
+    private companion object {
+        /** The keyboard's place among the fingers. */
+        const val KEY = "key"
     }
 }
 
-/** Tells [guard] when each finger's press inside begins and ends, ahead of the buttons; takes nothing. */
+/** Around all of Brew's buttons: tells [guard] when each finger lifts, and when its click is over. It takes nothing. */
 internal fun Modifier.watchPresses(guard: PressGuard): Modifier = pointerInput(guard) {
-    val area = Any()
     val down = HashSet<PointerId>()
     try {
         awaitPointerEventScope {
             while (true) {
                 awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
-                    if (it.pressed && down.add(it.id)) guard.pressBegan(area to it.id)
-                    if (!it.pressed && it.id in down) guard.pressLifts(area to it.id)
+                    if (it.pressed) down += it.id else guard.pressLifts(it.id)
                 }
                 // The click comes in the Main pass of the release: the press ends after it.
                 awaitPointerEvent(PointerEventPass.Final).changes.forEach {
-                    if (!it.pressed && down.remove(it.id)) guard.pressEnded(area to it.id)
+                    if (!it.pressed && down.remove(it.id)) guard.pressEnded(it.id)
                 }
             }
         }
     } finally {
-        down.forEach { guard.pressEnded(area to it) }
+        down.forEach(guard::pressEnded)
+    }
+}
+
+/** The keys a button takes as a click. */
+private val CLICK_KEYS = setOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_SPACE)
+
+/** The button at [place] shows [control]: tells [guard] what each press on it began on. Inside [watchPresses], ahead of the `clickable`. */
+@Composable
+internal fun Modifier.pressOf(guard: PressGuard, place: String, control: PressGuard.Control): Modifier {
+    val shown by rememberUpdatedState(control)
+    val view = LocalView.current
+    return pointerInput(guard, place) {
+        awaitPointerEventScope {
+            while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
+                if (it.pressed && !it.previousPressed) guard.pressBegan(it.id, place, shown)
+            }
+        }
+    }.onPreviewKeyEvent { event ->
+        val key = event.nativeKeyEvent
+        if (key.keyCode in CLICK_KEYS) when (key.action) {
+            KeyEvent.ACTION_DOWN -> if (key.repeatCount == 0) guard.keyBegan(place, shown)
+            // The click is part of this event: the press ends after it.
+            KeyEvent.ACTION_UP -> guard.keyLifts(place).let { press -> view.post { guard.keyEnded(press) } }
+        }
+        false
     }
 }
 

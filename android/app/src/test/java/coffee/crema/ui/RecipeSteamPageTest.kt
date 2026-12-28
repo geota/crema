@@ -240,10 +240,27 @@ class RecipeSteamPageTest {
         settle()
         assertEquals(1, asked.count { it == STEAM_STATE })
         de1(2, 0)
-        // It took Top up's place: a double tap there starts nothing.
+        // It took Top up's place: a press begun too soon starts nothing, however long it is held.
+        VmHarness.advance(700)
+        compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performTouchInput { down(center) }
+        VmHarness.advance(400)
+        compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performTouchInput { up() }
+        settle()
+        assertEquals(1, asked.count { it == STEAM_STATE })
         VmHarness.advance(1_100)
         compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performClick()
         VmHarness.idleUntil("steam asked for again") { asked.count { it == STEAM_STATE } == 2 }
+        // The top up steams with no recipe under way: how it goes, and one Stop.
+        de1(5, 7)
+        assertTrue(there("recipe-run-done") && there("recipe-lead") && !there("steam-run"), "one steam card")
+        seen("Steaming")
+        compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
+        // As does water from the group head, with what is known of it.
+        de1(6, 5)
+        assertTrue(there("recipe-lead"))
+        seen("Hot water")
+        de1(2, 0)
+        assertTrue(!there("recipe-lead"))
     }
 
     @Test

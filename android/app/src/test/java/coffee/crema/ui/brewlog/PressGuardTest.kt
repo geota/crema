@@ -1,5 +1,6 @@
 package coffee.crema.ui.brewlog
 
+import android.view.KeyEvent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,13 +10,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performKeyPress
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.dp
+import coffee.crema.ui.brewlog.PressGuard.Control
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -33,167 +43,242 @@ class PressGuardTest {
     private var now = 50_000L
     private val guard = PressGuard { now }
 
-    /** A press [holds] ms long whose click lands on what stands there as it ends. */
-    private fun press(starts: Boolean, holds: Long = 40): Boolean {
-        guard.pressBegan(FINGER)
-        now += holds
-        return lift(starts)
+    /** What the big button shows. */
+    private var big by mutableStateOf(next(1))
+
+    private fun shows(control: Control, kind: PressGuard.Kind = PressGuard.Kind.Run) {
+        big = control
+        guard.shows("big", control.id, kind)
     }
 
-    private fun lift(starts: Boolean, finger: Any = FINGER, place: String = "big"): Boolean {
+    /** A press [holds] ms long on what stands there. */
+    private fun press(holds: Long = 40): Boolean {
+        guard.pressBegan(FINGER, "big", big)
+        now += holds
+        return lift()
+    }
+
+    private fun lift(finger: Any = FINGER): Boolean {
         guard.pressLifts(finger)
-        return guard.takes(place, starts).also { guard.pressEnded(finger) }
+        return guard.takes("big", big).also { guard.pressEnded(finger) }
     }
 
     @Test fun `a second tap meant for Next never starts the DE1`() {
-        guard.shows("big", "next 1")
+        shows(next(1))
         now += 5_000
-        assertTrue(press(starts = false))
-        guard.shows("big", "start shot")
-        for (wait in listOf(100L, 400L, 300L)) { now += wait; assertFalse(press(starts = true), "$wait later") }
+        assertTrue(press())
+        shows(START)
+        for (wait in listOf(100L, 400L, 300L)) { now += wait; assertFalse(press(), "$wait later") }
         now += 1_000
-        assertTrue(press(starts = true))
+        assertTrue(press())
     }
 
     @Test fun `a double tap on Next leaves one step, not two`() {
-        guard.shows("big", "next 1")
-        assertTrue(press(starts = false))
-        guard.shows("big", "next 2")
+        shows(next(1))
+        assertTrue(press())
+        shows(next(2))
         now += 120
-        assertFalse(press(starts = false))
+        assertFalse(press())
         now += 400
-        assertTrue(press(starts = false))
-    }
-
-    @Test fun `a press held while Start takes Next's place counts from its end`() {
-        guard.shows("big", "next 1")
-        now += 5_000
-        guard.pressBegan(FINGER)
-        now += 200
-        guard.shows("big", "start shot")
-        now += 3_000
-        assertFalse(lift(starts = true), "it began on Next")
-        now += 900
-        assertFalse(press(starts = true))
-        now += 1_100
-        assertTrue(press(starts = true))
+        assertTrue(press())
     }
 
     @Test fun `the first Start, and one that only changed recipe, take a tap at once`() {
-        guard.shows("big", "start a", PressGuard.Kind.Rest)
-        assertTrue(press(starts = true))
+        shows(Control("start a", starts = true), PressGuard.Kind.Rest)
+        assertTrue(press())
         now += 400
-        guard.shows("big", "start b", PressGuard.Kind.Rest)
-        assertTrue(press(starts = true))
+        shows(Control("start b", starts = true), PressGuard.Kind.Rest)
+        assertTrue(press())
     }
 
     @Test fun `Coffee waits only in a recipe button's place`() {
-        guard.shows("big", "coffee", PressGuard.Kind.Other)
-        guard.shows("big", "stop", PressGuard.Kind.Other)
-        guard.shows("big", "coffee", PressGuard.Kind.Other)
-        assertTrue(press(starts = true))
-        guard.shows("big", "next 1")
+        val coffee = Control("coffee", starts = true)
+        for (c in listOf(coffee, Control("stop"), coffee)) shows(c, PressGuard.Kind.Other)
+        assertTrue(press())
+        shows(next(1))
         now += 5_000
-        guard.shows("big", "coffee", PressGuard.Kind.Other)
+        shows(coffee, PressGuard.Kind.Other)
         now += 400
-        assertFalse(press(starts = true))
-    }
-
-    @Test fun `a keyboard's or TalkBack's click has no press, and is judged as one now`() {
-        guard.shows("big", "next 1")
-        now += 5_000
-        assertTrue(guard.takes("big", starts = false))
-        guard.shows("big", "start shot")
-        now += 700
-        assertFalse(guard.takes("big", starts = true))
-        now += 1_000
-        assertTrue(guard.takes("big", starts = true))
-    }
-
-    @Test fun `a second finger can't start the DE1 while the first still holds Next`() {
-        for ((after, counts) in listOf(START_AFTER_MS - 1 to false, START_AFTER_MS to true)) {
-            guard.shows("big", "next at $now")
-            guard.pressBegan("first")
-            now += 200
-            guard.shows("big", "start at $now")
-            now += 5_000
-            guard.pressBegan("second")
-            assertFalse(lift(starts = true, finger = "second"), "the first is still down")
-            now += 5_000
-            guard.pressLifts("first")
-            guard.pressEnded("first")
-            now += after
-            assertEquals(counts, press(starts = true, holds = 0), "$after ms after the first lifted")
-            now += 5_000
-        }
+        assertFalse(press())
     }
 
     @Test fun `another finger's release says nothing about a press`() {
-        guard.shows("big", "next 1")
-        guard.pressBegan("palm")
+        shows(next(1))
+        guard.pressBegan("palm", "elsewhere", Control("pause"))
         now += 5_000
-        guard.pressBegan(FINGER)
-        now += 100
-        assertTrue(lift(starts = false))
+        assertTrue(press())
         now += 5_000
-        guard.pressBegan(FINGER)
-        guard.shows("big", "next 2")
+        guard.pressBegan(FINGER, "big", big)
+        shows(next(2))
         guard.pressLifts("palm")
         guard.pressEnded("palm")
         now += 5_000
-        assertFalse(lift(starts = false), "it began on the step before")
+        assertFalse(lift(), "it began on the step before")
     }
 
-    @Test fun `a double tap on Pause doesn't end the drink`() {
-        assertTrue(press(starts = false))
-        now += 120
-        guard.pressBegan(FINGER)
-        now += 40
-        assertFalse(lift(starts = false, place = "small"), "End stands where Pause was")
-        now += 400
-        guard.pressBegan(FINGER)
-        assertTrue(lift(starts = false, place = "small"))
+    @Test fun `End takes no press within a double tap of the last action, or of the row changing under it`() {
+        val end = Control("end", ends = true)
+        assertTrue(guard.takes("pause", Control("pause", hand = true)))
+        guard.row(listOf("pause", "end"))
+        for (moved in listOf(false, true)) {
+            now += 5_000
+            if (moved) guard.row(listOf("back", "end")) else assertTrue(guard.takes("next", next(1)))
+            now += 299
+            assertFalse(guard.takes("end", end), "$moved")
+            now += 1
+            assertTrue(guard.takes("end", end), "$moved")
+        }
     }
 
-    /** Next above, Stop below, each in its own watched area, as the small actions and the foot are. */
-    @Test fun `real fingers are told apart, and a Stop goes at once`() {
-        var big by mutableStateOf("next")
-        val did = mutableListOf<String>()
+    // ── Real fingers and keys ──
+
+    private val did = mutableListOf<String>()
+    private lateinit var input: InputModeManager
+
+    /** The page: the big button, the small row's one button beside it, and Stop. Another control is another button. */
+    private fun page() {
         compose.setContent {
-            Column {
-                Row(Modifier.watchPresses(guard)) {
-                    guard.Shows("big", big)
-                    key(big) { Box(Modifier.size(80.dp).testTag("big").clickable { if (guard.takes("big", starts = big == "start")) did += big }) }
-                }
-                Row(Modifier.watchPresses(guard)) { Box(Modifier.size(80.dp).testTag("stop").clickable { did += "stop" }) }
+            input = LocalInputModeManager.current
+            Column(Modifier.watchPresses(guard)) {
+                guard.Shows("big", big.id)
+                key(big.id) { Button("big", big) }
+                key(small.id) { small.takeIf { it.id != "none" }?.let { Button("small", it) } }
+                Row { Box(Modifier.size(80.dp).testTag("stop").pressOf(guard, "stop", STOP).clickable { did += "stop" }) }
             }
         }
-        val at = { tag: String -> compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center }
-        val (top, below) = at("big") to at("stop")
-        // One holds Next; Start takes its place; another taps Start.
-        compose.onRoot().performTouchInput { down(0, top) }
-        now += 100
-        compose.runOnIdle { big = "start" }
         compose.waitForIdle()
-        now += 3_000
-        compose.onRoot().performTouchInput { down(1, top); up(1) }
-        assertEquals(emptyList(), did)
-        compose.onRoot().performTouchInput { down(2, below); up(2) }
-        assertEquals(listOf("stop"), did, "Stop never waits")
-        // Lifting the first starts nothing, nor does a tap within a second of it.
-        compose.onRoot().performTouchInput { up(0) }
-        now += 900
-        compose.onRoot().performTouchInput { down(top); up() }
-        assertEquals(listOf("stop"), did)
-        now += 1_000
-        compose.onRoot().performTouchInput { down(top); up() }
-        assertEquals(listOf("stop", "start"), did)
-        // A Stop held while another finger comes and goes still goes.
+    }
+
+    private var small by mutableStateOf(PAUSE)
+
+    @androidx.compose.runtime.Composable
+    private fun Button(place: String, control: Control) =
+        Box(Modifier.size(80.dp).testTag(place).pressOf(guard, place, control).clickable { if (guard.takes(place, control)) did += "${control.id}" })
+
+    private fun at(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot.center
+
+    private fun becomes(control: Control) {
+        compose.runOnIdle { big = control }
+        compose.waitForIdle()
+    }
+
+    private fun touch(tag: String, holds: Long = 0) {
+        val spot = at(tag)
+        compose.onRoot().performTouchInput { down(9, spot) }
+        now += holds
+        compose.onRoot().performTouchInput { up(9) }
+    }
+
+    @Test fun `a finger's press counts by when it began, a second after the start appeared`() {
+        page()
+        for ((after, counts) in listOf(START_AFTER_MS - 1 to false, START_AFTER_MS to true)) {
+            did.clear()
+            becomes(next(now.toInt()))
+            becomes(Control("start $now", starts = true))
+            now += after
+            touch("big", holds = 5_000)
+            assertEquals(counts, did.isNotEmpty(), "begun $after ms after")
+        }
+    }
+
+    @Test fun `a finger held on another control keeps a start back until a second after it lifts`() {
+        page()
+        for ((after, counts) in listOf(START_AFTER_MS - 1 to false, START_AFTER_MS to true)) {
+            did.clear()
+            compose.runOnIdle { big = next(now.toInt()); small = PAUSE }
+            compose.waitForIdle()
+            val spot = at("small")
+            compose.onRoot().performTouchInput { down(0, spot) }
+            now += 200
+            // The step moves on by itself: Pause goes, under the finger.
+            compose.runOnIdle { big = Control("start $now", starts = true); small = Control("none") }
+            compose.waitForIdle()
+            now += 5_000
+            touch("big")
+            assertEquals(emptyList(), did, "the first is still down")
+            touch("stop")
+            assertEquals(listOf("stop"), did, "Stop never waits")
+            compose.onRoot().performTouchInput { up(0) }
+            assertEquals(listOf("stop"), did, "nor does lifting it do anything")
+            now += after
+            touch("big")
+            assertEquals(counts, did.size == 2, "$after ms after the first lifted")
+        }
+    }
+
+    @Test fun `a Stop held while another finger comes and goes still goes`() {
+        page()
+        val (top, below) = at("big") to at("stop")
         compose.onRoot().performTouchInput { down(0, below); down(1, top); up(1); up(0) }
-        assertEquals("stop", did.last())
+        assertEquals(listOf("next 1", "stop"), did)
+    }
+
+    /** [tag] has the keyboard. */
+    private fun focus(tag: String) {
+        compose.runOnIdle { @OptIn(ExperimentalComposeUiApi::class) input.requestInputMode(InputMode.Keyboard) }
+        compose.onNodeWithTag(tag).requestFocus()
+        compose.waitForIdle()
+    }
+
+    private fun key(tag: String, action: Int, code: Int = KeyEvent.KEYCODE_ENTER, repeat: Int = 0) {
+        compose.onNodeWithTag(tag).performKeyPress(androidx.compose.ui.input.key.KeyEvent(KeyEvent(now, now, action, code, repeat)))
+    }
+
+    @Test fun `a held key counts by when it went down, whatever its repeats`() {
+        page()
+        for (code in listOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER)) {
+            for ((after, counts) in listOf(START_AFTER_MS - 1 to false, START_AFTER_MS to true)) {
+                did.clear()
+                becomes(next(now.toInt()))
+                becomes(Control("start $now", starts = true))
+                focus("big")
+                now += after
+                key("big", KeyEvent.ACTION_DOWN, code)
+                repeat(3) { now += 500; key("big", KeyEvent.ACTION_DOWN, code, repeat = it + 1) }
+                key("big", KeyEvent.ACTION_UP, code)
+                compose.waitForIdle()
+                assertEquals(if (counts) 1 else 0, did.size, "key $code down $after ms after")
+            }
+        }
+    }
+
+    @Test fun `a key pressed on another button does nothing where it lifts`() {
+        page()
+        focus("big")
+        key("big", KeyEvent.ACTION_DOWN)
+        now += 200
+        becomes(START)
+        now += 5_000
+        focus("big")
+        key("big", KeyEvent.ACTION_DOWN, repeat = 9)
+        key("big", KeyEvent.ACTION_UP)
+        compose.waitForIdle()
+        assertEquals(emptyList(), did)
+        now += START_AFTER_MS
+        key("big", KeyEvent.ACTION_DOWN)
+        key("big", KeyEvent.ACTION_UP)
+        assertEquals(listOf("start"), did)
+    }
+
+    @Test fun `TalkBack's click has no press, and is judged as one now`() {
+        page()
+        val click = { compose.onNodeWithTag("big").performSemanticsAction(SemanticsActions.OnClick); compose.waitForIdle() }
+        click()
+        assertEquals(listOf("next 1"), did)
+        becomes(START)
+        now += START_AFTER_MS - 1
+        click()
+        assertEquals(1, did.size)
+        now += 1
+        click()
+        assertEquals(listOf("next 1", "start"), did)
     }
 
     private companion object {
         const val FINGER = "finger"
+        val START = Control("start", starts = true)
+        val STOP = Control("stop")
+        val PAUSE = Control("pause", hand = true)
+        fun next(n: Int) = Control("next $n", hand = true)
     }
 }

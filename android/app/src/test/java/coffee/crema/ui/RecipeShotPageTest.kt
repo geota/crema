@@ -6,6 +6,8 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -434,11 +436,49 @@ class RecipeShotPageTest {
         settle()
         compose.waitForIdle()
         VmHarness.advance(400)
-        compose.onNodeWithTag("recipe-detach").assertTextContains("Don’t count that shot").performClick()
+        // Not while water or steam runs: the core would refuse it.
+        for (flow in listOf(6, 5)) {
+            de1(flow, if (flow == 6) 5 else 7)
+            compose.onNodeWithTag("recipe-detach").assertIsNotEnabled()
+            de1(2, 0)
+        }
+        VmHarness.advance(400)
+        compose.onNodeWithTag("recipe-detach").assertIsEnabled().assertTextContains("Don’t count that shot").performClick()
         VmHarness.idleUntil("taken out") { !run.busy && VmHarness.rows(vm).none { it.run != null } }
         compose.waitForIdle()
         assertTrue(run.live)
         assertTrue(!there("recipe-curve") && !there("recipe-detach"))
+    }
+
+    @Test
+    fun `an aborted shot's curve goes with it, and comes back with its Undo`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        start()
+        de1(4, 4)
+        de1(4, 5)
+        repeat(4) {
+            VmHarness.advance(250)
+            feed(NotificationSource.DE1_SHOT_SAMPLE, ByteArray(19).also { b -> b[0] = it.toByte(); b[2] = 0x60; b[4] = 0x20; b[8] = 0x5C; b[11] = 0x5D })
+        }
+        de1(2, 0)
+        VmHarness.idleUntil("the discard") { ui.discardToastMessage != null }
+        compose.waitForIdle()
+        assertNull(run.shotRunId)
+        assertTrue(run.live && !there("recipe-curve"))
+        VmHarness.idleUntil("kept") { VmHarness.onMain("undo") { vm.undoDiscardShot() }; VmHarness.idle(); ui.lastShot != null }
+        compose.waitForIdle()
+        assertEquals(run.view?.runId, run.shotRunId)
+    }
+
+    /** Nothing can start: the ready page says why, beside the shot it would pull. */
+    @Test
+    fun `the tablet's ready page says why Start is off`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31)) }
+        val store = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
+        store.update { it.copy(recipeRun = it.recipeRun.copy(off = RecipesOff.entries.first(), stopped = true)) }
+        compose.waitForIdle()
+        assertTrue(there("recipe-plan") && there("recipes-off") && there("recipe-run-stopped"))
+        compose.onNodeWithTag("recipe-main").assertIsNotEnabled()
     }
 
     @Test

@@ -1174,7 +1174,14 @@ internal class MachineSessionController(
         val run = uiState().recipeRun
         val runId = run.view?.runId?.takeIf { run.armedOrLive && run.pullsShot }
         val cup = if (runId != null && uiState().mirror == null) coreCup() else null
-        updateUi { it.copy(recipeRun = it.recipeRun.copy(shotCup = cup, shotRunId = if (poured) runId else it.recipeRun.shotRunId)) }
+        updateUi { s ->
+            val now = s.recipeRun.copy(shotCup = cup)
+            s.copy(recipeRun = if (!poured) now else now.copy(
+                shotRunId = runId,
+                shotStepId = run.view?.takeIf { runId != null }?.activeStep()?.takeIf { it.kind == coffee.crema.core.StepKindName.Shot }?.id,
+                discardedShotRunId = null,
+            ))
+        }
         if (cup != null) readStopTargets()
     }
 
@@ -1463,7 +1470,7 @@ internal class MachineSessionController(
             profileUploading = false,
             profileUploadProgress = null,
             // The curve goes below.
-            recipeRun = it.recipeRun.copy(shotRunId = null),
+            recipeRun = it.recipeRun.copy(shotRunId = null, discardedShotRunId = null),
         ) }
         // Drop the live telemetry so the Brew cards clear to "—" for the next
         // connection rather than freezing on the last machine's values. After
