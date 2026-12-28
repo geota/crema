@@ -25,7 +25,7 @@ PKG=dev.maceiras.crema
 ACTIVITY=$PKG/coffee.crema.ui.MainActivity
 WIDGET=$PKG/coffee.crema.widget.CremaWidgetReceiver
 # Longer than the 8 s after which Crema counts a start as stable
-# (SafeMode.bootStable): stopped sooner, the next start shows crash recovery.
+# (SafeMode.bootStable).
 HOLD_S=15
 SCREEN_WAIT_S=120
 OUT=${OUT:-launch-check}
