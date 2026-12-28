@@ -2,7 +2,7 @@
 //! 2): the card of a made shot, its Save and Done's read it, whatever is set,
 //! weighed or undone since. And a recipe's Undo is whole, or refused. A child
 //! of the recipe shot's tests, for their helpers.
-use super::orders::{settle, water, weigh};
+use super::orders::{pick_with, settle, water, weigh};
 use super::*;
 use de1_domain::{MOVED_ON, SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SteamSetTo};
 
@@ -422,6 +422,183 @@ fn milk_with_no_run_id_never_replaces_an_armed_run() {
     let run = run_id(&core);
     assert_eq!(set_waiting(&mut core, 150.0), Err(MOVED_ON.to_owned()));
     assert_eq!(run_id(&core), run);
+}
+
+/// Save's recipe as the library holds it, and the word the shell passes on.
+fn saved_as(save: QuickSaveRecipe) -> (RecipeDoc, de1_domain::RecipeCupSave) {
+    let stored = RecipeDoc::from_value(save.doc).unwrap();
+    (stored, serde_json::from_value(save.cup).unwrap())
+}
+
+/// The library has `recipe`: the pick and the Save's own word, in either order.
+fn store(
+    core: &mut CremaCore,
+    recipe: &RecipeDoc,
+    cup: &de1_domain::RecipeCupSave,
+    undo: bool,
+    pick_first: bool,
+) {
+    assert!(!cup.run_id.is_empty(), "the shells tell only of a run");
+    if pick_first {
+        assert_eq!(pick(core, Some(recipe)).commands, Vec::new());
+    }
+    let t = now(crate::duration_to_ms(core.clock) + 1);
+    let profiles = BTreeMap::from([(STEP.to_owned(), a())]);
+    let facts = RecipeFacts::default();
+    let told = core.recipe_saved(recipe.clone(), profiles, &facts, cup, undo, t);
+    let Ok(RecipeHandChange::Checkpoint { output, .. }) = told else {
+        panic!("{told:?}");
+    };
+    assert_eq!(output.commands, Vec::new());
+    stored_all(core);
+    if !pick_first {
+        assert_eq!(pick(core, Some(recipe)).commands, Vec::new());
+    }
+}
+
+/// Save before the first Start writes the milk that waits, alone or with the
+/// dose. The recipe has it then: nothing is changed, and Start runs it as the
+/// recipe's own. Undo brings back all of it.
+#[test]
+fn a_save_before_start_writes_the_milk_too() {
+    for (dose, pick_first) in [(false, true), (false, false), (true, true), (true, false)] {
+        let case = format!("dose: {dose}, pick first: {pick_first}");
+        let (mut core, doc) = picked(with_milk());
+        if dose {
+            let _ = set(&mut core, CupField::Dose, 20.0);
+        }
+        set_waiting(&mut core, 150.0).unwrap();
+        let chip = cup_view(&core, 0).chip;
+        let save = plan(&core, &doc);
+        assert!(save.changed && !save.copy, "{case}");
+        assert_eq!(save.doc["steps"][1]["milkG"], json!(150.0), "{case}");
+        let shot = if dose { (20.0, 40.0) } else { (18.0, 36.0) };
+        assert_eq!(saved_shot(&save).0, Some(shot.0), "{case}");
+        let (stored, cup) = saved_as(save);
+
+        store(&mut core, &stored, &cup, false, pick_first);
+        assert_eq!(milk_shown(&core, &stored), (None, true), "{case}");
+        assert_eq!(shows(&core, &stored), shot, "{case}");
+        assert!(!plan(&core, &stored).changed, "{case}");
+
+        store(&mut core, &doc, &cup, true, pick_first);
+        assert_eq!(milk_shown(&core, &doc), (chip, true), "{case}");
+        assert_eq!(shows(&core, &doc), shot, "{case}");
+        assert!(plan(&core, &doc).changed, "{case}");
+
+        // Saved again, then Start: once, and not as this cup's own.
+        let (stored, cup) = saved_as(plan(&core, &doc));
+        store(&mut core, &stored, &cup, false, pick_first);
+        armed(&mut core, &stored);
+        assert_eq!(cup_view(&core, 0).chip, None, "{case}");
+        let run = core.user_session.recipe_run.as_ref().unwrap();
+        assert_eq!(run.steam_set().count(), 0, "{case}");
+        assert!(row(&card(&core, &stored), MILK).contains("150 g"), "{case}");
+        assert!(!plan(&core, &stored).changed, "{case}");
+    }
+}
+
+/// A recipe of milk alone, with no Shot step, saves it too.
+#[test]
+fn a_save_before_start_writes_the_milk_of_a_recipe_with_no_shot() {
+    let (mut core, doc) = picked(json!([with_milk()[1]]));
+    assert_eq!(core.recipe_quick_save(&doc), None);
+    set_waiting(&mut core, 150.0).unwrap();
+    let save = plan(&core, &doc);
+    assert_eq!(save.doc["steps"][0]["milkG"], json!(150.0));
+}
+
+/// A built-in's Save is a copy with the milk in it, on the profile the bag
+/// gives now, not at the time the milk was set.
+#[test]
+fn a_built_ins_copy_before_start_has_the_milk() {
+    for dose in [false, true] {
+        let (mut core, doc) = picked(with_milk());
+        let of = |profile: &str| {
+            let mut doc = RecipeDoc {
+                id: "builtin:drink-latte".into(),
+                ..doc.clone()
+            };
+            if let StepKind::Shot(shot) = &mut doc.steps[0].kind {
+                shot.profile = de1_domain::ProfileChoice::Profile {
+                    id: profile.into(),
+                    name: "Bag".into(),
+                    extra: Default::default(),
+                };
+            }
+            doc
+        };
+        let body = |id: &str| CremaProfile {
+            id: id.into(),
+            ..a()
+        };
+        let _ = pick_with(&mut core, &of("profile:a"), &a());
+        set_waiting(&mut core, 150.0).unwrap();
+        let latte = of("profile:b");
+        let _ = pick_with(&mut core, &latte, &body("profile:b"));
+        if dose {
+            let (t, w) = (at(&core), wall(&core));
+            let _ = core.set_cup_value(CupField::Dose, Some(20.0), t, w);
+        }
+        let save = plan(&core, &latte);
+        assert!(save.copy && save.changed);
+        assert_eq!(save.keep_run, None);
+        assert_eq!(save.doc["steps"][0]["profile"]["id"], "profile:b");
+        assert_eq!(save.doc["steps"][1]["milkG"], json!(150.0));
+        assert_eq!(saved_shot(&save).0, Some(if dose { 20.0 } else { 18.0 }));
+        // The copy is picked: the milk is its own, and none waits for it.
+        let copy = RecipeDoc {
+            id: "recipe:copy".into(),
+            ..saved_as(save).0
+        };
+        let _ = pick_with(&mut core, &copy, &body("profile:b"));
+        assert_eq!(milk_shown(&core, &copy), (None, true));
+        assert!(!plan(&core, &copy).changed);
+    }
+}
+
+/// Seconds go to a step that steams for a time. A recipe has no place for
+/// them on a step by milk: Save says nothing changed, and they stay this
+/// cup's. A value the edited recipe no longer takes is dropped from both.
+#[test]
+fn a_save_before_start_never_claims_what_it_cannot_write() {
+    let timed = json!([grams()[0], {"id": MILK, "kind": "steam", "steamS": 20}]);
+    for (steps, writes) in [(timed.clone(), true), (with_milk(), false)] {
+        let (mut core, doc) = picked(steps);
+        let t = now(crate::duration_to_ms(core.clock) + 1);
+        let to = Some(SteamSetTo::SteamS(25.0));
+        let _ = core.recipe_set_steam_step("", MILK, to, t).unwrap();
+        let save = plan(&core, &doc);
+        assert_eq!(save.changed, writes);
+        assert_eq!(save.doc["steps"][1]["steamS"] == json!(25.0), writes);
+        assert!(cup_view(&core, 0).chip.is_some());
+    }
+    let (mut core, _) = picked(with_milk());
+    set_waiting(&mut core, 150.0).unwrap();
+    let edited = doc(timed);
+    let _ = pick(&mut core, Some(&edited));
+    assert_eq!(cup_view(&core, 0).chip, None);
+    assert!(!plan(&core, &edited).changed);
+}
+
+/// The word of a Save made before Start, late: the cup that is Done since
+/// keeps its own Save.
+#[test]
+fn a_save_from_before_start_leaves_dones_save() {
+    let (mut core, doc) = picked(json!([grams()[0], with_milk()[1]]));
+    set_waiting(&mut core, 150.0).unwrap();
+    let (stored, cup) = saved_as(plan(&core, &doc));
+    armed(&mut core, &doc);
+    let _ = set(&mut core, CupField::Dose, 20.0);
+    settle(&mut core);
+    pull(&mut core);
+    tap(&mut core, MILK, RunActionKind::Skip);
+    assert!(done(&core) && line(&core).is_some());
+    for (recipe, undo) in [(&stored, false), (&doc, true)] {
+        store(&mut core, recipe, &cup, undo, true);
+        assert_eq!(done_writes(&core, recipe), TWENTY, "undo: {undo}");
+        assert!(line(&core).is_some(), "undo: {undo}");
+    }
 }
 
 /// A value the step doesn't take changes nothing, and neither does milk with
