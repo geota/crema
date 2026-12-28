@@ -7988,7 +7988,7 @@ mod tests {
             preselected_firmware(Some(1358)).as_deref(),
             Some("de1-1358")
         );
-        assert_eq!(preselected_firmware(None).as_deref(), Some("de1-1358"));
+        assert_eq!(preselected_firmware(None), None);
         let check = validate_firmware_image(&[0u8; 8]);
         assert!(check.contains(r#""ok":false"#) && check.contains("TooShort"));
         let bridge = CremaBridge::new();

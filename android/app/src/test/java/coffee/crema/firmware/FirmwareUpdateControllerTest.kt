@@ -182,8 +182,8 @@ class FirmwareUpdateControllerTest {
         val builds = listOf(1238u, 1333u, 1337u, 1341u, 1342u, 1346u, 1352u, 1356u, 1358u, 1359u, 1363u, 1400u)
         for (installed in builds + null) {
             val c = controller(installed = installed); c.open(); runCurrent()
-            // Nothing selected on a build newer than all of Decent's.
-            val opensOn = if (installed == 1359u || installed == 1400u) null else 1358u
+            // Nothing selected on a build newer than all of Decent's, or not read yet.
+            val opensOn = if (installed == null || installed == 1359u || installed == 1400u) null else 1358u
             assertEquals(opensOn, c.ui.value.selected?.build, "$installed")
             assertTrue(decenza in c.ui.value.artifacts)
         }

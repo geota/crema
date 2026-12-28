@@ -336,8 +336,8 @@ pub fn firmware_artifact_for_channel(channel: FirmwareChannel) -> Option<Firmwar
 }
 
 /// The image the updater selects when it opens: the newest on Decent's own
-/// channels. `None` when the `installed` build is newer than all of those, so the
-/// updater never opens on a downgrade. Never an image from another channel: 1359
+/// channels. `None` when the `installed` build is newer than all of those, or not
+/// read yet, so the updater never opens on a downgrade. Never an image from another channel: 1359
 /// is only ever the user's own choice.
 #[must_use]
 pub fn preselected_firmware(installed: Option<u32>) -> Option<FirmwareArtifact> {
@@ -349,7 +349,7 @@ fn preselected_in<'a>(
     rows: &[KnownFirmwareBuild],
     installed: Option<u32>,
 ) -> Option<&'a PinnedImage> {
-    if installed.is_some_and(|build| newer_than_official_in(rows, build)) {
+    if installed.is_none_or(|build| newer_than_official_in(rows, build)) {
         return None;
     }
     images
@@ -614,13 +614,15 @@ pub(crate) mod tests {
     fn the_updater_opens_on_decents_newest_and_never_on_a_downgrade() {
         // The withdrawn 1363 is numbered higher, but it isn't newer.
         let on_1358 = [0, 1, 1238, 1332, 1333, 1352, 1356, 1357, 1358, 1363];
-        for installed in on_1358.map(Some).into_iter().chain([None]) {
+        for installed in on_1358 {
             assert_eq!(
-                preselected_firmware(installed).map(|a| a.build),
+                preselected_firmware(Some(installed)).map(|a| a.build),
                 Some(1358),
-                "installed {installed:?}"
+                "installed {installed}"
             );
         }
+        // Not read yet: it could be newer than all of Decent's.
+        assert_eq!(preselected_firmware(None), None);
         for installed in [1359, 1360, 1362, 1364, u32::MAX] {
             assert_eq!(preselected_firmware(Some(installed)), None, "{installed}");
         }
@@ -679,11 +681,11 @@ pub(crate) mod tests {
         use crate::firmware_builds::test_tables::moved;
         let images = images_with_nightly_on(1360);
         let rows = moved(FirmwareChannel::Nightly, 1360);
-        for installed in [None, Some(1333), Some(1358), Some(1359), Some(1363)] {
+        for installed in [1333, 1358, 1359, 1363] {
             assert_eq!(
-                preselected_in(&images, &rows, installed).map(|p| p.build),
+                preselected_in(&images, &rows, Some(installed)).map(|p| p.build),
                 Some(1360),
-                "installed {installed:?}"
+                "installed {installed}"
             );
         }
     }

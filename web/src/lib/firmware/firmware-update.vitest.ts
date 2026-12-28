@@ -142,8 +142,8 @@ describe('FirmwareUpdateController', () => {
 		for (const installed of [...builds, null]) {
 			const flow = new FirmwareUpdateController({ ...deps({}), installedBuild: () => installed });
 			await flow.open();
-			// Nothing selected on a build newer than all of Decent's.
-			const opensOn = installed === 1359 || installed === 1400 ? undefined : 1358;
+			// Nothing selected on a build newer than all of Decent's, or not read yet.
+			const opensOn = installed === null || installed === 1359 || installed === 1400 ? undefined : 1358;
 			expect(flow.selected?.build, `${installed}`).toBe(opensOn);
 			expect(flow.artifacts.map((a) => a.build)).toContain(1359);
 		}
