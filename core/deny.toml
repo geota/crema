@@ -46,9 +46,10 @@ deny = [
     # `?`, but stays off too: [[bans.features]] below); spake2's default
     # `getrandom` feature pulls in rand_core's OsRng.
     # Only these crates may depend on getrandom directly: the two bridges, which
-    # draw each relay seed from the OS (spec §2.11), and the existing uuid and
-    # tempfile. de1-relay itself never may.
-    { crate = "getrandom", wrappers = ["de1-ffi", "de1-wasm", "uuid", "tempfile"], reason = "de1-relay draws no ambient entropy; the bridges inject seeds" },
+    # draw each relay seed from the OS (spec §2.11), and the existing uuid (with
+    # its own uuid-rng-internal) and tempfile. de1-relay itself never may.
+    { crate = "getrandom", wrappers = ["de1-ffi", "de1-wasm", "uuid", "uuid-rng-internal", "tempfile"], reason = "de1-relay draws no ambient entropy; the bridges inject seeds" },
+    { crate = "uuid-rng-internal", wrappers = ["uuid"], reason = "uuid's own way to getrandom, for nothing else" },
     { crate = "ring", reason = "snow's ring-resolver/ring-accelerated features must stay off" },
     # Exact pins: any other resolved version needs the upstream diff read first.
     { crate = "snow:<0.10.3", reason = "pinned to =0.10.3 (spec §2.2; 0.10.3 fixes RUSTSEC-2026-0626)" },
