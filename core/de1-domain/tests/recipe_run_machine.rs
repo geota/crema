@@ -2286,7 +2286,8 @@ fn times_shot_follows_the_target_the_shot_ran_to() {
 fn the_kept_target_goes_with_its_shot() {
     let shot_words = |run: &RecipeRun, preview: f32| {
         let previews = BTreeMap::from([("s_shot0001".to_owned(), preview)]);
-        run.view_with_previews(now(90_000), &previews, &BTreeMap::new()).steps[0]
+        run.view_with_previews(now(90_000), &previews, &BTreeMap::new())
+            .steps[0]
             .primary
             .clone()
             .unwrap()

@@ -1018,6 +1018,8 @@ pub struct RecipeRun {
     reached_high: Option<f32>,
     last_progress_mono: u64,
     done: Option<DoneCard>,
+    /// The Steam steps that cup had set, for a Save from its Done card.
+    done_steam: Vec<SavedSteam>,
     done_fades_mono: Option<u64>,
     flow: Option<RunningFlow>,
     /// Each physical start has a fresh identity, even if the same step is
@@ -1098,6 +1100,7 @@ impl RecipeRun {
             reached_high: None,
             last_progress_mono: now.mono_ms,
             done: None,
+            done_steam: Vec::new(),
             done_fades_mono: None,
             flow: None,
             next_flow_claim: 0,
@@ -1398,6 +1401,21 @@ impl RecipeRun {
     pub fn steam_set(&self) -> impl Iterator<Item = (&str, SteamSetTo)> {
         (self.doc.steps.iter().zip(&self.steps))
             .filter_map(|(step, run)| Some((step.id.as_str(), run.steam_input.set_to()?)))
+    }
+
+    /// [`steam_set`](Self::steam_set), of the steps still to do.
+    pub fn steam_open(&self) -> impl Iterator<Item = (&str, SteamSetTo)> {
+        let open = |i: &usize| self.is_open(*i) && !self.flowing_on(*i);
+        (0..self.steps.len()).filter(open).filter_map(|i| {
+            let set = self.steps[i].steam_input.set_to()?;
+            Some((self.doc.steps[i].id.as_str(), set))
+        })
+    }
+
+    /// The Steam steps set for the cup that is Done, for its Save.
+    #[must_use]
+    pub fn done_steam(&self) -> &[SavedSteam] {
+        &self.done_steam
     }
 
     /// Exact current positive shot owners. A result held across Back or
@@ -3055,12 +3073,20 @@ impl RecipeRun {
         let weights = std::mem::take(&mut self.weights);
         let detach = self.detach.take();
         let shift = self.shift;
+        let steam: Vec<SavedSteam> = self
+            .steam_set()
+            .map(|(id, set)| SavedSteam {
+                step_id: id.to_owned(),
+                set,
+            })
+            .collect();
         let (doc, profiles) = self.next_recipe();
         *self = Self::armed_by(doc, arm, new_run_id(), now, ArmedBy::Done);
         self.taken_profiles = profiles;
         self.shift = shift;
         self.carry_weights(weights);
         self.done = Some(card);
+        self.done_steam = steam;
         self.done_fades_mono = Some(now.mono_ms + DONE_FADE_MS);
         // The Done card keeps the last machine step's "Not part of this
         // recipe" for the rest of its minute.

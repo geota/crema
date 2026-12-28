@@ -377,7 +377,9 @@ fn big(id: &str, dose_g: f32) -> RecipeDoc {
 
 fn pick(core: &mut CremaCore, doc: Option<&RecipeDoc>, at: u64) {
     let json = doc.map(|d| serde_json::to_string(d).unwrap());
-    let out = core.set_picked_recipe_json(json.as_deref(), at).unwrap();
+    let out = core
+        .set_picked_recipe_json(json.as_deref(), None, at)
+        .unwrap();
     assert!(out.commands.is_empty(), "a pick writes nothing: {out:?}");
 }
 
@@ -871,7 +873,9 @@ fn a_replaced_typed_dose_ends_unsaid() {
 
     let mut core = typed_then_weighed();
     let json = serde_json::to_string(&big("recipe:other", 30.0)).unwrap();
-    let out = core.set_picked_recipe_json(Some(&json), 3_000).unwrap();
+    let out = core
+        .set_picked_recipe_json(Some(&json), None, 3_000)
+        .unwrap();
     let ended = |e: &crate::Event| matches!(e, crate::Event::CupEnded { .. });
     assert!(!out.events.iter().any(ended), "{:?}", out.events);
 }
@@ -891,7 +895,9 @@ fn a_typed_dose_is_one_recipes_only() {
     }
     type_dose(&mut core, Some(20.0), None, 2_000).unwrap();
     let json = serde_json::to_string(&other).unwrap();
-    let out = core.set_picked_recipe_json(Some(&json), 3_000).unwrap();
+    let out = core
+        .set_picked_recipe_json(Some(&json), None, 3_000)
+        .unwrap();
     assert!(out.events.iter().any(|e| matches!(
         e,
         crate::Event::CupEnded { brew_g: Some(g), .. } if *g == 20.0

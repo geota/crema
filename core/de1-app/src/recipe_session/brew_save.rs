@@ -17,7 +17,8 @@ impl CremaCore {
     /// What Save writes to `stored`, the armed recipe as the library has it.
     /// `None` when that recipe isn't armed here, or none of this cup's values
     /// is one of its steps'. A dose typed for its hand brew needs no run: the
-    /// recipe only has to be picked.
+    /// recipe only has to be picked. Nor does the dose or yield of its one
+    /// Shot step (#1494).
     ///
     /// Nor does a built-in drink's Shot (#1488): this cup's values on the
     /// profile it would run go to a copy. With nothing for it, the answer is
@@ -33,26 +34,38 @@ impl CremaCore {
             .filter(|run| run.doc().id == stored.id);
         let brew = self.brew_dose_to_save(stored);
         let drink = self.built_in_drink_on_brew(stored);
-        if run.is_none() && brew.is_none() && !drink {
-            return None;
-        }
         let cup = &self.user_session.cup;
         let prepared = self.user_session.recipe_prepared.as_ref();
-        let shot = prepared
-            .filter(|p| cup.applies_to(Some(p.profile_id.as_str())))
-            .and_then(|p| {
-                // Weighed beans are this cup's only, and so is the typed dose
-                // a weigh leaves behind when its time is up.
-                let typed = cup.changes.dose.filter(|_| self.cup_weigh_dose().is_none());
-                Some(ShotOneOffs {
-                    step_id: &p.step_id,
-                    changes: CupChanges {
-                        dose: typed,
-                        ..cup.changes
-                    },
-                    profile: self.user_session.recipe_shot_profiles.get(&p.step_id)?,
+        let own = self.recipe_shot_to_save(stored);
+        let one = own.as_ref().map(|s| ShotOneOffs {
+            step_id: &s.step_id,
+            changes: s.changes,
+            profile: &s.profile,
+            as_ratio: s.as_ratio,
+        });
+        if run.is_none() && brew.is_none() && !drink && one.is_none() {
+            return None;
+        }
+        let shot = one.or_else(|| {
+            prepared
+                .filter(|p| {
+                    cup.recipe_shot.is_none() && cup.applies_to(Some(p.profile_id.as_str()))
                 })
-            });
+                .and_then(|p| {
+                    // Weighed beans are this cup's only, and so is the typed dose
+                    // a weigh leaves behind when its time is up.
+                    let typed = cup.changes.dose.filter(|_| self.cup_weigh_dose().is_none());
+                    Some(ShotOneOffs {
+                        step_id: &p.step_id,
+                        changes: CupChanges {
+                            dose: typed,
+                            ..cup.changes
+                        },
+                        profile: self.user_session.recipe_shot_profiles.get(&p.step_id)?,
+                        as_ratio: false,
+                    })
+                })
+        });
         if !drink {
             return recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref());
         }
@@ -108,6 +121,7 @@ impl CremaCore {
                 ..cup.changes
             },
             profile,
+            as_ratio: false,
         })
     }
 

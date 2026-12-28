@@ -25,6 +25,7 @@ use crate::recipe_run::RecipeRun;
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::ViewUnits;
 use crate::steam_input::SteamSetTo;
+use crate::yield_target::YieldTarget;
 
 /// The armed recipe as Save writes it.
 #[typeshare]
@@ -80,6 +81,9 @@ pub struct ShotOneOffs<'a> {
     pub step_id: &'a str,
     pub changes: CupChanges,
     pub profile: &'a CremaProfile,
+    /// The yield is a ratio recipe's own grams, kept with another dose
+    /// ("Keep 36 g"): it is stored as the ratio that gives them.
+    pub as_ratio: bool,
 }
 
 fn same_profile(a: &ShotStep, b: &ShotStep) -> bool {
@@ -92,15 +96,22 @@ fn same_profile(a: &ShotStep, b: &ShotStep) -> bool {
 }
 
 /// `changes` as a Shot step's fields.
-fn shot_fields(changes: &CupChanges, profile: &CremaProfile) -> Vec<StepField> {
+fn shot_fields(shot: &ShotOneOffs<'_>) -> Vec<StepField> {
+    let (changes, profile) = (&shot.changes, shot.profile);
+    let ratio = match (changes.yield_g, changes.dose) {
+        (Some(g), Some(d)) if shot.as_ratio && d > 0.0 => Some(YieldTarget::Ratio(g / d)),
+        _ => None,
+    };
     // The step keeps an offset; the dial's tenths, without what the
     // subtraction adds.
     let offset = |c: f32| ((c - brew_temp_anchor(profile)) * 100.0).round() / 100.0;
     [
         changes.dose.map(|g| StepField::ShotDoseG { g: Some(g) }),
-        changes.yield_target().map(|target| StepField::ShotYield {
-            yield_target: Some(target),
-        }),
+        ratio
+            .or(changes.yield_target())
+            .map(|target| StepField::ShotYield {
+                yield_target: Some(target),
+            }),
         changes
             .brew_temp
             .map(|c| StepField::TempOffsetC { c: Some(offset(c)) }),
@@ -148,13 +159,13 @@ pub fn recipe_quick_save(
         });
     };
     if let Some(shot) = shot
-        && let Some(ran) = run.map(RecipeRun::doc).or(copy.then_some(stored))
+        && let Some(ran) = run.map(RecipeRun::doc).or(Some(stored))
         && let Some(StepKind::Shot(had)) = step(ran, shot.step_id)
         && let Some(StepKind::Shot(now)) = step(stored, shot.step_id)
         && same_profile(&had, &now)
         && !shot.changes.is_empty()
     {
-        for field in shot_fields(&shot.changes, shot.profile) {
+        for field in shot_fields(shot) {
             put(shot.step_id, field);
         }
         cup.shot = Some((shot.step_id.to_owned(), shot.changes));

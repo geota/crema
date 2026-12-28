@@ -912,6 +912,11 @@ pub struct CremaCore {
     /// A recipe is picked on Brew, with a hand brew or not: a scale button
     /// starts no shot (#700).
     recipe_picked: Option<String>,
+    /// Its one Shot step, with the profile it would run (#1494).
+    picked_shot: Option<recipe_session::PickedShot>,
+    /// What it was before Brew's Save stored this cup's values in it, for
+    /// that Save's Undo.
+    picked_shot_saved: Option<recipe_session::PickedShot>,
     /// The user's container library, from the shell ([`set_containers`](Self::set_containers), #669).
     containers: Vec<de1_domain::Container>,
     /// When each container was last made active: recognition prefers the
@@ -1784,6 +1789,8 @@ impl CremaCore {
             dose_follow: dose_follow::DoseFollow::default(),
             picked_brew: None,
             recipe_picked: None,
+            picked_shot: None,
+            picked_shot_saved: None,
             containers: Vec::new(),
             container_last_used: std::collections::HashMap::new(),
             vessel_cup: vessel::VesselSlot::new(de1_domain::ScaleRole::Cup),
@@ -4918,6 +4925,7 @@ impl CremaCore {
         // changes (#1216).
         let picked_brew = self.picked_brew.take();
         let recipe_picked = self.recipe_picked.take();
+        let picked_shot = self.picked_shot.take();
         // The clock is the shells' monotonic time: a rebuilt core that went
         // back to zero stamped a request made before its next input from 0,
         // so the request's hold of machine writes had lapsed by then (#1090).
@@ -4927,6 +4935,7 @@ impl CremaCore {
         self.user_session = user_session;
         self.picked_brew = picked_brew;
         self.recipe_picked = recipe_picked;
+        self.picked_shot = picked_shot;
         self.pending_shot = pending_shot;
         self.pending_recipe_handoffs = pending_recipe_handoffs;
         self.recipe_capture_seq = recipe_capture_seq;
@@ -5279,7 +5288,7 @@ impl CremaCore {
             // And a dose weigh held for that shot (#664): after a reset or a
             // relaunch mid-pour it waits here, not for the pour still
             // running.
-            if self.shot_cup.is_none() {
+            if self.shot_cup.is_none() && !self.recipe_shot_starting() {
                 self.dose_shot_completed(now, out);
             }
             // A shot whose end was missed leaves the weight tile once.

@@ -157,8 +157,8 @@ pub mod recipe_save;
 pub mod recipe_share;
 
 pub mod recipe_rules;
-pub mod recipe_shot_cup;
 pub mod recipe_run;
+pub mod recipe_shot_cup;
 pub mod recipe_status;
 pub mod recipe_store;
 pub mod recipe_templates;
@@ -419,15 +419,10 @@ pub use cup_end::{
     BrewReading, BrewTyped, CUP_UNDO_WINDOW, CupEndInput, CupEndOutput, CupEndReason, CupEnded,
     CupEvent, CupField, CupState, EndedCup, RecipeShotCup, RecipeShotSet, cup_end_json,
 };
-pub use recipe_shot_cup::{
-    RecipeShotView, SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SHOT_DOSE_STEP_G, ShotDoseInput,
-    ShotWaterFollows, ShotYieldAction, one_shot_step, recipe_shot_view, settle_recipe_shot,
-    settle_recipe_shot_json, shot_cup_weighed, shot_dose_error, shot_to_save,
-};
 pub use cup_lines::{
     CUP_GRIND_RESET_NOTE, CUP_LINE_MAX_VALUES, CupBrewInput, CupBrewItem, CupClearedInput,
-    CupClearedLine, CupGrindInput, CupItem, CupLine, CupLineAction, CupLineKind, CupMilkItem, CupView,
-    CupViewInput, CupViewRequest, cup_cleared_line, cup_cleared_line_json, cup_values,
+    CupClearedLine, CupGrindInput, CupItem, CupLine, CupLineAction, CupLineKind, CupMilkItem,
+    CupView, CupViewInput, CupViewRequest, cup_cleared_line, cup_cleared_line_json, cup_values,
     cup_values_text, cup_view, cup_view_json,
 };
 pub use decent_applog::{
@@ -670,6 +665,11 @@ pub use recipe_save::{
 pub use recipe_share::{
     CREMA_RECIPE_FORMAT, CREMA_RECIPE_VERSION, ExportPlan, NEEDS_NEWER_CREMA, recipe_export_plan,
     recipe_export_plan_json,
+};
+pub use recipe_shot_cup::{
+    RecipeShotView, SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SHOT_DOSE_STEP_G, ShotDoseInput,
+    ShotWaterFollows, ShotYieldAction, one_shot_step, recipe_shot_view, settle_recipe_shot,
+    settle_recipe_shot_json, shot_cup_weighed, shot_dose_error, shot_to_save,
 };
 pub use recipe_status::{RecipeStatus, RecipeStatusRun, recipe_status};
 pub use recipe_store::{

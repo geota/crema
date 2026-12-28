@@ -222,7 +222,9 @@ fn undo_puts_the_cup_back_too() {
         assert_eq!(stop_g(&core), 40.0, "{running}");
         assert_eq!(lines(&core).0.as_deref(), Some("This cup \u{b7} 40 g"));
         let _ = core.set_cup_value(CupField::Yield, None, core.clock + ms(5), 0);
-        assert_eq!(stop_g(&core), 45.0, "{running}");
+        // Not once its shot was started (#1494).
+        let now = if running { 40.0 } else { 45.0 };
+        assert_eq!(stop_g(&core), now, "{running}");
         set(&mut core, CupField::Yield, 40.0);
     }
 }
@@ -554,7 +556,7 @@ fn the_done_line_never_offers_another_steps_change() {
     let (mut core, _) = one_shot();
     set(&mut core, CupField::Yield, 40.0);
     let _ = pull(&mut core, 5_000);
-    assert_eq!(lines(&core).1, ["Back to 45 g for next cup"]);
+    assert_eq!(lines(&core).1, ["Back to 20 g \u{2192} 45 g for next cup"]);
 }
 
 /// The recipe edited meanwhile: the edit stays, and a step that is gone or
@@ -635,15 +637,12 @@ fn a_save_leaves_a_big_brews_beans_as_they_were() {
         }
         let has = |core: &CremaCore| (dose(core), core.run_brew_dose(), core.dose_follow().status);
         let before = has(&core);
-        let beans = if typed_since {
-            (20.0, None, crate::DoseFollowStatus::Typed)
-        } else {
-            (
-                20.0,
-                Some(de1_domain::BrewDose::weighed(31.0)),
-                crate::DoseFollowStatus::Captured,
-            )
-        };
+        // Typed since or not: that dose is the shot's (#1494).
+        let beans = (
+            20.0,
+            Some(de1_domain::BrewDose::weighed(31.0)),
+            crate::DoseFollowStatus::Captured,
+        );
         assert_eq!(before, beans);
         let (recipe, plan, _) = save(&mut core, &stored);
         let wrote = recipe.steps.iter().find_map(|s| match &s.kind {
@@ -720,7 +719,9 @@ fn drink(profile_id: &str) -> RecipeDoc {
 fn save_with_a_built_in_drink_never_writes_the_profile() {
     let pick = |core: &mut CremaCore, stored: Option<&RecipeDoc>| {
         let json = stored.map(|d| serde_json::to_string(d).unwrap());
-        let _ = core.set_picked_recipe_json(json.as_deref(), 100).unwrap();
+        let _ = core
+            .set_picked_recipe_json(json.as_deref(), None, 100)
+            .unwrap();
     };
     let copies = |core: &CremaCore, stored: &RecipeDoc, profile_id: &str| {
         for to_profile in [None, Some(true)] {

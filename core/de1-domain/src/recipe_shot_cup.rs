@@ -73,8 +73,8 @@ fn scaled_yield(own: &CremaProfile, dose: f32) -> Option<f32> {
 /// This cup's dose is the scale's: an unspent weigh, or the typed dose it
 /// left behind when its time was up.
 #[must_use]
-pub fn shot_cup_weighed(cup: &CupState) -> bool {
-    let reading = cup.dose_reading.filter(|r| !r.spent);
+pub fn shot_cup_weighed(cup: &CupState, weigh: Option<DoseReading>) -> bool {
+    let reading = weigh.filter(|r| !r.spent);
     reading.is_some_and(|r| {
         cup_dose(cup.changes.dose, cup.dose_typed_seq, Some(&r))
             .is_some_and(|(g, weighed)| weighed || same(g, r.g))
@@ -84,12 +84,13 @@ pub fn shot_cup_weighed(cup: &CupState) -> bool {
 /// Put `cup`'s changes for a recipe's step in order after one of them, the
 /// weigh or the recipe changed: what a newer weigh replaced goes, what equals
 /// `own` (the step's body, with what Save made the recipe's) is no change, and
-/// the yield that follows the dose is filled in. A no-op for a profile's.
-pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState) {
+/// the yield that follows the dose is filled in. `weigh`: the dose scale's
+/// reading, when it is this shot's. A no-op for a profile's.
+pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState, weigh: Option<DoseReading>) {
     let Some(mut shot) = cup.recipe_shot.take() else {
         return;
     };
-    let reading: Option<DoseReading> = cup.dose_reading.filter(|r| !r.spent);
+    let reading = weigh.filter(|r| !r.spent);
     if reading.is_some_and(|r| r.seq > shot.seq) {
         cup.changes.dose = None;
         shot.keep_yield = None;
@@ -104,7 +105,7 @@ pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState) {
         cup.dose_typed_at_ms = None;
         cup.dose_typed_seq = None;
     }
-    let weighed = shot_cup_weighed(cup);
+    let weighed = shot_cup_weighed(cup, reading);
     let dose = cup_dose(cup.changes.dose, cup.dose_typed_seq, reading.as_ref());
     let dose = dose.map_or(own.dose, |(g, _)| g);
     let grams = own.yield_mode.is_grams();
@@ -154,9 +155,9 @@ pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState) {
 /// What Save writes of `cup`'s changes for the step: weighed beans are this
 /// cup's only, and so is a yield that follows them.
 #[must_use]
-pub fn shot_to_save(cup: &CupState) -> CupChanges {
+pub fn shot_to_save(cup: &CupState, weighed: bool) -> CupChanges {
     let mut changes = cup.changes;
-    if shot_cup_weighed(cup) {
+    if weighed {
         changes.dose = None;
         if cup.recipe_shot.as_ref().is_some_and(|s| !s.yield_set) {
             changes.yield_g = None;
@@ -350,7 +351,7 @@ pub fn recipe_shot_view(input: &ShotDoseInput<'_>) -> RecipeShotView {
         Some(r) => format!("{}{sep}{r}", w(out)),
         None => w(out),
     };
-    let line = (dose_changed || yield_changed || input.weighed).then(|| {
+    let line = (input.open && (dose_changed || yield_changed || input.weighed)).then(|| {
         let said = if set && yield_changed {
             format!("Yield {}", with_ratio(" \u{b7} "))
         } else if yield_changed {
@@ -437,7 +438,8 @@ pub fn settle_recipe_shot_json(input_json: &str) -> Result<String, String> {
     let mut input: SettleInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     for event in &input.events {
         input.state.apply(event);
-        settle_recipe_shot(&input.own, &mut input.state);
+        let weigh = input.state.dose_reading;
+        settle_recipe_shot(&input.own, &mut input.state, weigh);
     }
     serde_json::to_string(&input.state).map_err(|e| e.to_string())
 }

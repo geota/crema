@@ -25,11 +25,11 @@ use crate::recipe::{
     StepKind, StepKindInfo, StepKindName, Texture, WaterAmountKind, step_kind_info,
     step_kind_table,
 };
-use crate::recipe_shot_cup::RecipeShotView;
 use crate::recipe_rules::{
     EndRule, MachineSession, RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe,
     ResolvedStep, ResolvedTarget, StepEnd, resolve_steps,
 };
+use crate::recipe_shot_cup::RecipeShotView;
 use crate::recipe_validate::{
     IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
 };

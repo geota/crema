@@ -60,7 +60,9 @@ pub(crate) fn num(v: f32, decimals: usize) -> String {
     }
 }
 
-pub(crate) fn weight(g: f32, unit: &str) -> String {
+/// `g` in the weight unit `unit`: "18.5 g", "0.65 oz".
+#[must_use]
+pub fn weight(g: f32, unit: &str) -> String {
     if unit == "oz" {
         format!("{} oz", num(grams_to_oz(g), 2))
     } else {
@@ -635,6 +637,7 @@ mod view_tests {
             ..CupInputs::default()
         });
         cup_view(&CupViewInput {
+            milk: Vec::new(),
             brew: None,
             cup,
             changed_at_ms: changed_at,
@@ -718,6 +721,7 @@ mod view_tests {
             ..CupInputs::default()
         });
         input_view = cup_view(&CupViewInput {
+            milk: Vec::new(),
             brew: None,
             cup,
             changed_at_ms: Some(late),
@@ -870,6 +874,7 @@ mod view_tests {
             ..CupInputs::default()
         });
         let v = cup_view(&CupViewInput {
+            milk: Vec::new(),
             brew: None,
             cup,
             changed_at_ms: None,

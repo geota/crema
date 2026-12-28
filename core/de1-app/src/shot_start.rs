@@ -706,10 +706,16 @@ impl CremaCore {
     }
 
     fn end_start_saying(&mut self, end: StartEnd, message: Option<String>, out: &mut CoreOutput) {
+        let shot = matches!(end, StartEnd::Started | StartEnd::StoodDown);
+        let held = !shot && self.recipe_shot_starting() && self.shot_cup.is_none();
         self.report_left_start(out);
         self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
             out.events.push(Event::ShotStartEnded { end, message });
+        }
+        if held {
+            // No shot after all: a weigh since its Start is this cup's.
+            self.dose_shot_completed(self.clock, out);
         }
     }
 

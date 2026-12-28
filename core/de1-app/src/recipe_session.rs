@@ -12,6 +12,8 @@ mod cup_dose_tests;
 #[cfg(test)]
 mod hand_brew;
 mod origins;
+mod recipe_shot;
+pub(crate) use recipe_shot::PickedShot;
 mod relayed;
 mod rowless_flow;
 mod run_slot;
@@ -1696,8 +1698,10 @@ impl CremaCore {
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 flow_running: self.flow_lock().is_some(),
                 starting: self.flow_starting(),
-                ..r.view_with_previews(now, self.recipe_shot_previews())
+                ..r.view_with_previews(now, &self.recipe_shot_previews(), &self.recipe_shot_doses())
             };
+            let resolved = r.resolved_with(&self.recipe_shot_previews(), &self.recipe_shot_doses());
+            view.shot = self.recipe_shot_card(r.doc(), &resolved, r.units());
             if !self.recipe_close_waits() {
                 let flow = self.flow_on_machine();
                 r.put_lead(&mut view, |on| self.run_scale_reads(on), flow, now);

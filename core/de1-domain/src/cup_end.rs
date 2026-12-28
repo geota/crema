@@ -150,11 +150,7 @@ pub struct RecipeShotCup {
 
 /// What [`CupEvent::SetRecipeShot`] sets.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(
-    tag = "set",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
+#[serde(tag = "set", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RecipeShotSet {
     /// One value; `None` clears it (↺).
     Value {
@@ -732,6 +728,10 @@ impl CupState {
                 // It can't be typed while its brew runs, so it was this one's.
                 let brew = self.brew_typed.take().filter(|b| !b.saved);
                 let ended = self.end_as_were(CupEndReason::Done, *at_end);
+                if self.changes.is_empty() {
+                    // "Keep 36 g" was that cup's.
+                    self.recipe_shot = None;
+                }
                 self.with_brew(CupEndReason::Done, ended, brew)
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),
@@ -791,12 +791,12 @@ impl CupState {
         })
     }
 
-    /// Reset all also put `steam`, a recipe's Steam steps set for this cup,
-    /// back: with the values that ended, for one Undo.
-    pub fn steam_reset(&mut self, steam: Vec<SavedSteam>, ended: bool) {
+    /// `steam`, a recipe's Steam steps set for this cup, ended for `reason`
+    /// too: with the values that `ended` just now, for one Undo.
+    pub fn steam_ended(&mut self, reason: CupEndReason, steam: Vec<SavedSteam>, ended: bool) {
         let last = self.last_ended.take().filter(|_| ended);
         self.last_ended = Some(EndedCup {
-            reason: Some(CupEndReason::Reset),
+            reason: Some(reason),
             steam,
             ..last.unwrap_or_default()
         });
