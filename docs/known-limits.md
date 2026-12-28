@@ -205,6 +205,14 @@ that issue and in #965, #1015 and #1017.
 - **Web, MQTT in a tab the browser froze:** a recipe, profile or power command can
   run late, once the tab wakes (#1393).
 
+## DE1 firmware updates
+
+- **Reinstalling the build the DE1 already has, then restarting Crema at "Switch
+  the DE1 off and on":** after a reconnect Crema can report success without the
+  DE1 having been switched off, as the build number is the same either way.
+- **Crema closed or updated while it sends the firmware:** the update is lost and
+  nothing says so. The DE1 keeps its current firmware; start again.
+
 ## Backups, restores and imports
 
 - **A stored `containers` field that isn't a list** is dropped without keeping a

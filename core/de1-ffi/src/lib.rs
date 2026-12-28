@@ -5291,6 +5291,24 @@ pub fn classify_firmware_build(installed: Option<u32>) -> String {
     de1_domain::classify_firmware_build_json(installed)
 }
 
+/// Whether hot water asked for right after a shot starts at once on this DE1,
+/// from its raw `GhcInfo`, firmware build and model (`None` = not read). For
+/// the words on a DE1 that starts its flows at the group head. See
+/// [`de1_domain::water_follow::water_starts_after_shot`].
+#[uniffi::export]
+#[must_use]
+pub fn water_starts_after_shot(
+    ghc_info: Option<u32>,
+    firmware: Option<u32>,
+    model: Option<u32>,
+) -> bool {
+    de1_domain::water_follow::water_starts_after_shot(&de1_domain::water_follow::MachineFacts {
+        ghc_info,
+        firmware,
+        model,
+    })
+}
+
 /// The DE1 firmware images the updater lists, as a JSON array of
 /// `FirmwareArtifact`; the shells filter nothing themselves. See [`de1_domain::offered_firmware`].
 #[uniffi::export]
@@ -7668,17 +7686,18 @@ impl CremaBridge {
             .unwrap_or_else(|_| "[]".to_string())
     }
 
-    /// Validate `image` against the pinned manifest and the preconditions,
-    /// then start the flash.
+    /// Validate `image` against the pinned manifest, the id the user confirmed
+    /// and the preconditions, then start the flash.
     pub fn firmware_flash_start(
         &self,
         image: Vec<u8>,
+        confirmed_id: String,
         conditions_json: String,
         now_ms: u64,
     ) -> String {
         let conditions = parse_flash_conditions(&conditions_json);
         self.core()
-            .firmware_flash_start(image, conditions, now_ms)
+            .firmware_flash_start(image, &confirmed_id, conditions, now_ms)
             .to_json()
     }
 
@@ -8527,6 +8546,7 @@ mod tests {
         assert!(blockers.contains("NotConnected") && blockers.contains("LowPower"));
         let step = bridge.firmware_flash_start(
             vec![0x42; 4096],
+            "de1-1358".into(),
             r#"{"connected":false,"ready":false,"guidedBrewActive":false,"powerOk":true}"#.into(),
             1,
         );

@@ -170,7 +170,7 @@ describe('FlashDriver writes exactly the bytes the core emits (golden fixture)',
 			},
 			clearInterval: () => undefined
 		});
-		await driver.start(new Uint8Array(16), OK);
+		await driver.start(new Uint8Array(16), 'de1-1358', OK);
 		await settle();
 		tick(); // → erase
 		await settle();
@@ -218,7 +218,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 			keepAlive: { set: (a) => keep.push(a) },
 			...noTimer
 		});
-		expect(await driver.start(new Uint8Array(32), OK)).toBeNull();
+		expect(await driver.start(new Uint8Array(32), 'de1-1358', OK)).toBeNull();
 		await settle();
 		expect(f.writes.map((w) => w.data)).toEqual([[0], [16, 0, 0, 0], [16, 0, 0, 16]]);
 		expect(f.maxInFlight()).toBe(1);
@@ -244,7 +244,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		});
 		const statuses: (FlashStatus | null)[] = [];
 		const driver = new FlashDriver(core, f.io, { onStatus: (s) => statuses.push(s), ...noTimer });
-		await driver.start(new Uint8Array(32), OK);
+		await driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle();
 		expect(core.firmwareFlashOnWriteFailed).toHaveBeenCalledTimes(1);
 		expect(core.firmwareFlashOnWriteFailed.mock.calls[0][0]).toContain('GATT 133');
@@ -262,7 +262,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 			writeTimeoutMs: 30,
 			...noTimer
 		});
-		await driver.start(new Uint8Array(32), OK);
+		await driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle(80);
 		expect(core.firmwareFlashOnWriteFailed).toHaveBeenCalledTimes(1);
 		expect(core.firmwareFlashOnWriteFailed.mock.calls[0][0]).toContain('timed out');
@@ -289,7 +289,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 			clearInterval: () => undefined,
 			writeTimeoutMs: 10_000
 		});
-		await driver.start(new Uint8Array(32), OK);
+		await driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle(5);
 		tick();
 		tick(); // coalesced
@@ -320,7 +320,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 			}
 		});
 		const driver = new FlashDriver(core, f.io, { onStatus: () => undefined, ...noTimer });
-		await driver.start(new Uint8Array(32), OK);
+		await driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle(5);
 		const cancelled = driver.cancel();
 		release();
@@ -335,7 +335,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		});
 		const f = fakeIo();
 		const driver = new FlashDriver(core, f.io, { onStatus: () => undefined, ...noTimer });
-		await driver.start(new Uint8Array(32), OK);
+		await driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle();
 		expect(Array.from(core.firmwareFlashOnFwMap.mock.calls[0][0] as Uint8Array)).toEqual([
 			0, 0, 0, 1, 0xff, 0xff, 0xfd
@@ -357,7 +357,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 			readTimeoutMs: 20,
 			...noTimer
 		});
-		await driver.start(new Uint8Array(32), OK);
+		await driver.start(new Uint8Array(32), 'de1-1358', OK);
 		await settle(60);
 		expect(core.firmwareFlashOnReadFailed).toHaveBeenCalledTimes(1);
 	});
@@ -375,7 +375,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 			setInterval: (fn) => ((tick = fn), 1),
 			clearInterval: () => undefined
 		});
-		await driver.start(new Uint8Array(16), OK);
+		await driver.start(new Uint8Array(16), 'de1-1358', OK);
 		await settle();
 		expect(sent).toHaveBeenCalledOnce();
 		// A frame waits behind the write as the link drops.
@@ -404,7 +404,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		let fail!: () => void;
 		const f = fakeIo({ write: () => new Promise((_, reject) => (fail = () => reject(new Error('timed out')))) });
 		const driver = new FlashDriver(core, f.io, { onStatus: () => undefined, ...noTimer });
-		await driver.start(new Uint8Array(16), OK);
+		await driver.start(new Uint8Array(16), 'de1-1358', OK);
 		await settle();
 		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
 		fail();
@@ -412,10 +412,10 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		expect(core.firmwareFlashOnWriteFailed).toHaveBeenCalledOnce();
 		expect(core.firmwareFlashOnFwMap).toHaveBeenCalledOnce();
 
-		await driver.start(new Uint8Array(16), OK);
+		await driver.start(new Uint8Array(16), 'de1-1358', OK);
 		await settle();
 		f.notify([0, 0, 0, 1, 0xff, 0xff, 0xfd]);
-		await driver.start(new Uint8Array(16), OK);
+		await driver.start(new Uint8Array(16), 'de1-1358', OK);
 		fail();
 		await settle();
 		expect(core.firmwareFlashOnFwMap).toHaveBeenCalledOnce();
@@ -432,7 +432,7 @@ describe('FlashDriver mechanics (scripted core)', () => {
 		});
 		const f = fakeIo();
 		const driver = new FlashDriver(core, f.io, { onStatus: () => undefined });
-		const err = await driver.start(new Uint8Array(1), OK);
+		const err = await driver.start(new Uint8Array(1), 'de1-1358', OK);
 		expect(err).toEqual({ type: 'Blocked', content: { blockers: [{ type: 'LowPower' }] } });
 		expect(f.link()).toBeNull();
 	});
@@ -446,8 +446,8 @@ describe('FlashDriver mechanics (scripted core)', () => {
 function realCore(bridge: CremaBridge): FlashCore {
 	const p = (raw: string) => JSON.parse(raw) as FlashStep;
 	return {
-		firmwareFlashStart: async (image, c, now) =>
-			p(bridge.firmware_flash_start(image, JSON.stringify(c), now)),
+		firmwareFlashStart: async (image, id, c, now) =>
+			p(bridge.firmware_flash_start(image, id, JSON.stringify(c), now)),
 		firmwareFlashOnWriteAck: async (now) => p(bridge.firmware_flash_on_write_ack(now)),
 		firmwareFlashOnWriteFailed: async (m, now) => p(bridge.firmware_flash_on_write_failed(m, now)),
 		firmwareFlashOnFwMap: async (d, now) => p(bridge.firmware_flash_on_fw_map(d, now)),
@@ -494,7 +494,7 @@ describe('FlashDriver with the real core', () => {
 	it('the core refuses a file that is not a pinned official image', async () => {
 		const f = fakeIo();
 		const driver = new FlashDriver(realCore(readyBridge()), f.io, { onStatus: () => undefined });
-		const err = await driver.start(new Uint8Array(4096).fill(0x42), OK);
+		const err = await driver.start(new Uint8Array(4096).fill(0x42), 'de1-1358', OK);
 		expect(err?.type).toBe('InvalidImage');
 		expect(f.writes).toEqual([]);
 	});
@@ -503,7 +503,7 @@ describe('FlashDriver with the real core', () => {
 		const driver = new FlashDriver(realCore(new CremaBridge()), fakeIo().io, {
 			onStatus: () => undefined
 		});
-		const err = await driver.start(new Uint8Array(64), { ...OK, connected: false });
+		const err = await driver.start(new Uint8Array(64), 'de1-1358', { ...OK, connected: false });
 		expect(err?.type).toBe('Blocked');
 	});
 
@@ -706,7 +706,7 @@ describe('FlashDriver with the real core', () => {
 				},
 				clearInterval: () => undefined
 			});
-			expect(await driver.start(image, OK)).toBeNull();
+			expect(await driver.start(image, `de1-${build}`, OK)).toBeNull();
 			for (let i = 0; i < 10_000 && driver.current?.phase !== FlashPhase.Succeeded; i++) {
 				clock += 250;
 				tick();

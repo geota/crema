@@ -6520,6 +6520,13 @@ data class FlashStartErrorInvalidImageInner (
 	val error: FirmwareImageError
 )
 
+/// Generated type representing the anonymous struct variant `NotConfirmed` of the `FlashStartError` Rust enum
+@Serializable
+data class FlashStartErrorNotConfirmedInner (
+	/// The build it is.
+	val build: UInt
+)
+
 /// Why [`CremaCore::firmware_flash_start`] refused.
 @Serializable
 sealed class FlashStartError {
@@ -6531,6 +6538,10 @@ sealed class FlashStartError {
 	@Serializable
 	@SerialName("InvalidImage")
 	data class InvalidImage(val content: FlashStartErrorInvalidImageInner): FlashStartError()
+	/// The image is a pinned one, but not the one the user confirmed.
+	@Serializable
+	@SerialName("NotConfirmed")
+	data class NotConfirmed(val content: FlashStartErrorNotConfirmedInner): FlashStartError()
 }
 
 /// What one call into the flash returns.

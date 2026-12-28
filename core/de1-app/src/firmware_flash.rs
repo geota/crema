@@ -362,6 +362,11 @@ pub enum FlashStartError {
         /// Why.
         error: FirmwareImageError,
     },
+    /// The image is a pinned one, but not the one the user confirmed.
+    NotConfirmed {
+        /// The build it is.
+        build: u32,
+    },
 }
 
 /// What one call into the flash returns.
@@ -726,6 +731,17 @@ impl FirmwareFlash {
             secs % 60,
             line.as_ref()
         ));
+    }
+
+    /// This flash, or why not: its image isn't the one with id `confirmed`.
+    pub(crate) fn confirmed_as(self, confirmed: &str) -> Result<Self, FlashStartError> {
+        if self.artifact.id == confirmed {
+            Ok(self)
+        } else {
+            Err(FlashStartError::NotConfirmed {
+                build: self.artifact.build,
+            })
+        }
     }
 
     fn note_start(&mut self, now_ms: u64) {
@@ -2956,6 +2972,7 @@ mod core_tests {
         let mut core = ready_core();
         let step = core.firmware_flash_start(
             vec![0; 64],
+            "de1-1358",
             FlashShellConditions {
                 power_ok: false,
                 ..OK
@@ -2964,7 +2981,7 @@ mod core_tests {
         );
         assert!(matches!(step.error, Some(FlashStartError::Blocked { .. })));
         assert!(step.actions.is_empty());
-        let step = core.firmware_flash_start(vec![0x42; 4096], OK, 100);
+        let step = core.firmware_flash_start(vec![0x42; 4096], "de1-1358", OK, 100);
         assert!(matches!(
             step.error,
             Some(FlashStartError::InvalidImage { .. })
@@ -3373,6 +3390,48 @@ mod core_tests {
         }
     }
 
+    /// A Crema update during the wait for the power-cycle can bring a table in
+    /// which 1359 is no longer offered. The flash to it still finishes.
+    #[test]
+    fn a_restored_flash_to_1359_finishes_when_1359_is_no_longer_offered() {
+        use de1_domain::{FirmwareChannel, firmware_build_test_tables::with_moved};
+        with_moved(FirmwareChannel::Nightly, 1360, || {
+            let offered = de1_domain::offered_firmware();
+            assert!(offered.iter().all(|a| a.build != 1359));
+            let mut de1 = SimDe1 {
+                build: 1358,
+                bank: Vec::new(),
+            };
+            let mut core = CremaCore::new();
+            connect(&mut core, de1.build);
+            let (flash, first) = tests::synthetic_flash_of(1359, 64, 100);
+            let image = flash.image.clone();
+            core.firmware_flash = Some(flash);
+            let status = drive(&mut core, first, &mut de1, (1359, &image), true);
+            assert_eq!(status.phase, FlashPhase::Succeeded, "{status:?}");
+            assert!(!core.firmware_locks_writes());
+            let report = core.firmware_build_report();
+            assert_eq!(report.installed, Some(1359));
+            assert!(report.official_update, "1360 is there for it");
+        });
+    }
+
+    /// The core refuses bytes that aren't the confirmed image, though they are
+    /// a pinned one. The real images are not in the repo, so this goes through
+    /// the check itself.
+    #[test]
+    fn a_verified_image_that_was_not_confirmed_is_refused_in_both_directions() {
+        for (is, confirmed) in [(1359, "de1-1358"), (1358, "de1-1359")] {
+            let (flash, _) = tests::synthetic_flash_of(is, 8, 100);
+            assert_eq!(
+                flash.confirmed_as(confirmed).err(),
+                Some(FlashStartError::NotConfirmed { build: is })
+            );
+            let (flash, _) = tests::synthetic_flash_of(is, 8, 100);
+            assert!(flash.confirmed_as(&format!("de1-{is}")).is_ok());
+        }
+    }
+
     #[test]
     fn a_simulated_flash_runs_end_to_end_through_the_core() {
         let mut core = ready_core();
@@ -3410,7 +3469,16 @@ mod core_tests {
             assert!(check.ok, "{file}: {:?}", check.error);
             assert_eq!(check.artifact.as_ref().unwrap().build, build);
             let mut core = ready_core();
-            let step = core.firmware_flash_start(image.clone(), OK, 100);
+            // Not the one the user confirmed: refused, in either direction.
+            let other = if build == 1358 {
+                "de1-1359"
+            } else {
+                "de1-1358"
+            };
+            let step = core.firmware_flash_start(image.clone(), other, OK, 100);
+            assert_eq!(step.error, Some(FlashStartError::NotConfirmed { build }));
+            assert!(step.actions.is_empty() && !core.firmware_locks_writes());
+            let step = core.firmware_flash_start(image.clone(), &format!("de1-{build}"), OK, 100);
             assert!(step.error.is_none(), "{:?}", step.error);
             assert_eq!(step.status.as_ref().unwrap().chunks_total, chunks);
             let mut de1 = SimDe1 {

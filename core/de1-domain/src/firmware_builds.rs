@@ -254,17 +254,83 @@ pub struct FirmwareBuildReport {
     pub table_verified: String,
 }
 
+/// The table everything here goes by: [`KNOWN_FIRMWARE_BUILDS`], or the one a
+/// test set with [`test_tables`].
+pub(crate) fn known_builds() -> &'static [KnownFirmwareBuild] {
+    #[cfg(any(test, feature = "test-tables"))]
+    if let Some(rows) = test_tables::current() {
+        return rows;
+    }
+    KNOWN_FIRMWARE_BUILDS
+}
+
+/// The table as it would be after Decent moves a channel, for tests.
+#[cfg(any(test, feature = "test-tables"))]
+pub mod test_tables {
+    use std::cell::Cell;
+
+    use super::{FirmwareChannel, KNOWN_FIRMWARE_BUILDS, KnownBuildState, KnownFirmwareBuild};
+
+    thread_local! {
+        static ROWS: Cell<Option<&'static [KnownFirmwareBuild]>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn current() -> Option<&'static [KnownFirmwareBuild]> {
+        ROWS.get()
+    }
+
+    /// The table with Decent's `channel` on `build` and everything else as it is.
+    #[must_use]
+    pub fn moved(channel: FirmwareChannel, build: u32) -> Vec<KnownFirmwareBuild> {
+        let on = |row: &KnownFirmwareBuild| -> &'static [FirmwareChannel] {
+            let left = row.channels.iter().copied().filter(|&c| c != channel);
+            let added = (row.build == build).then_some(channel);
+            Vec::leak(left.chain(added).collect())
+        };
+        let mut rows = KNOWN_FIRMWARE_BUILDS.to_vec();
+        if !rows.iter().any(|row| row.build == build) {
+            rows.push(KnownFirmwareBuild {
+                build,
+                released: "2027-01-15",
+                de1app_commit: "0000000a",
+                channels: &[],
+                state: KnownBuildState::Released,
+            });
+        }
+        for row in &mut rows {
+            row.channels = on(row);
+            if row.build == build {
+                row.state = KnownBuildState::Released;
+            }
+        }
+        rows
+    }
+
+    /// Run `f` with [`moved`] as the table, on this thread.
+    pub fn with_moved<R>(channel: FirmwareChannel, build: u32, f: impl FnOnce() -> R) -> R {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                ROWS.set(None);
+            }
+        }
+        let _reset = Reset;
+        ROWS.set(Some(Vec::leak(moved(channel, build))));
+        f()
+    }
+}
+
 /// The table row for `build`, if it has one.
 #[must_use]
 pub fn known_firmware_build(build: u32) -> Option<&'static KnownFirmwareBuild> {
-    KNOWN_FIRMWARE_BUILDS.iter().find(|row| row.build == build)
+    known_builds().iter().find(|row| row.build == build)
 }
 
 /// Decent's newest: the newest released build in the table, never a rolled-back
 /// one or a pre-release from another channel.
 #[must_use]
 pub fn newest_known_firmware_build() -> u32 {
-    newest_official_in(KNOWN_FIRMWARE_BUILDS)
+    newest_official_in(known_builds())
 }
 
 /// [`newest_known_firmware_build`] over `rows`.
@@ -300,7 +366,7 @@ pub(crate) fn newer_than_official_in(rows: &[KnownFirmwareBuild], build: u32) ->
 /// The build `channel` serves, per the table.
 #[must_use]
 pub fn channel_build(channel: FirmwareChannel) -> u32 {
-    channel_build_in(KNOWN_FIRMWARE_BUILDS, channel)
+    channel_build_in(known_builds(), channel)
 }
 
 fn channel_build_in(rows: &[KnownFirmwareBuild], channel: FirmwareChannel) -> u32 {
@@ -317,7 +383,7 @@ fn channel_build_in(rows: &[KnownFirmwareBuild], channel: FirmwareChannel) -> u3
 /// build, and the ranges either side of them.
 #[must_use]
 pub fn classify_firmware_build(installed: Option<u32>) -> FirmwareBuildReport {
-    classify_in(KNOWN_FIRMWARE_BUILDS, installed)
+    classify_in(known_builds(), installed)
 }
 
 /// [`classify_firmware_build`] against `rows`.
@@ -375,7 +441,8 @@ pub fn classify_firmware_build_json(installed: Option<u32>) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
+    use super::test_tables::moved;
     use super::*;
 
     fn status(build: u32) -> FirmwareBuildStatus {
@@ -534,38 +601,11 @@ pub(crate) mod tests {
         );
     }
 
-    /// The table as it would be with Decent's nightly on `build`.
-    pub(crate) fn with_nightly_on(build: u32) -> Vec<KnownFirmwareBuild> {
-        let mut rows: Vec<_> = KNOWN_FIRMWARE_BUILDS
-            .iter()
-            .filter(|row| row.build != build)
-            .copied()
-            .collect();
-        for row in &mut rows {
-            if row.channels == [FirmwareChannel::Nightly] {
-                row.channels = &[];
-            }
-        }
-        let also_decenzas = known_firmware_build(build).is_some_and(|r| !r.channels.is_empty());
-        rows.push(KnownFirmwareBuild {
-            build,
-            released: "2027-01-15",
-            de1app_commit: "0000000a",
-            channels: if also_decenzas {
-                &[FirmwareChannel::Nightly, FirmwareChannel::NightlyDecenza]
-            } else {
-                &[FirmwareChannel::Nightly]
-            },
-            state: KnownBuildState::Released,
-        });
-        rows
-    }
-
     #[test]
     fn a_pre_release_counts_only_while_it_is_newer_than_decents_newest() {
         assert_eq!(newest_pre_release_in(KNOWN_FIRMWARE_BUILDS), Some(1359));
         for build in [1359, 1360] {
-            let rows = with_nightly_on(build);
+            let rows = moved(FirmwareChannel::Nightly, build);
             assert_eq!(newest_official_in(&rows), build);
             assert_eq!(newest_pre_release_in(&rows), None, "{build}");
         }
@@ -579,9 +619,15 @@ pub(crate) mod tests {
         };
         let vendor = FirmwareBuildStatus::VendorBuild;
         assert_eq!(on(KNOWN_FIRMWARE_BUILDS), (vendor, 1358, false));
-        assert_eq!(on(&with_nightly_on(1360)), (vendor, 1360, true));
+        assert_eq!(
+            on(&moved(FirmwareChannel::Nightly, 1360)),
+            (vendor, 1360, true)
+        );
         let newest = FirmwareBuildStatus::Newest;
-        assert_eq!(on(&with_nightly_on(1359)), (newest, 1359, false));
+        assert_eq!(
+            on(&moved(FirmwareChannel::Nightly, 1359)),
+            (newest, 1359, false)
+        );
     }
 
     #[test]

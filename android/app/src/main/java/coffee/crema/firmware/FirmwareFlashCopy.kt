@@ -75,7 +75,7 @@ fun channelLabel(channel: FirmwareChannel): String = when (channel) {
     FirmwareChannel.Stable -> "Stable"
     FirmwareChannel.Beta -> "Beta"
     FirmwareChannel.Nightly -> "Nightly (early access)"
-    FirmwareChannel.NightlyDecenza -> "Nightly (Decenza) · Pre-release"
+    FirmwareChannel.NightlyDecenza -> "Nightly (Decenza)"
 }
 
 /** Who serves a channel's file. */
@@ -83,6 +83,10 @@ fun serverName(channel: FirmwareChannel): String = when (channel) {
     FirmwareChannel.Stable, FirmwareChannel.Beta, FirmwareChannel.Nightly -> "Decent"
     FirmwareChannel.NightlyDecenza -> "Decenza’s GitHub"
 }
+
+/** The start was refused: the file isn't the build the confirm step showed. */
+fun notConfirmed(build: UInt): String =
+    "The file is build $build, not the build you confirmed. Nothing was written to your DE1."
 
 /** Why the file didn't arrive. Nothing goes to the DE1 before it is verified. */
 fun downloadProblem(artifact: FirmwareArtifact, error: Exception): String {

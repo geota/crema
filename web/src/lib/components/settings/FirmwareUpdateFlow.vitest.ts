@@ -38,7 +38,7 @@ function choices(installedBuild: number | null): Map<string, string> {
 
 describe('the firmware picker', () => {
 	it('says how 1359 relates to the installed build, like any other', () => {
-		const line = (installed: number) => choices(installed).get('Build 1359 · Nightly (Decenza) · Pre-release');
+		const line = (installed: number) => choices(installed).get('Build 1359 · Nightly (Decenza)');
 		for (const installed of [1238, 1333, 1352, 1358]) expect(line(installed), `${installed}`).toBe('Newer than installed');
 		expect(line(1359)).toBe('Reinstalls the installed build');
 		expect(line(1363)).toBe('Replaces the withdrawn installed build');
@@ -62,7 +62,7 @@ describe('the firmware picker', () => {
 	it('says what 1359 is and where it comes from before it is chosen', () => {
 		choices(1358);
 		const text = document.body.textContent ?? '';
-		for (const words of ['start hot water within 5 seconds after a shot', 'early build Decent made for the Decenza app', "isn't on Decent's channels", "downloads it from Decenza's GitHub"]) {
+		for (const words of ['Pre-release.', 'start hot water within 5 seconds after a shot', 'early build Decent made for the Decenza app', "isn't on Decent's channels", "downloads it from Decenza's GitHub"]) {
 			expect(text).toContain(words);
 		}
 	});

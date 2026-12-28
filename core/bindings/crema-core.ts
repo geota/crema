@@ -6354,6 +6354,11 @@ export type FlashStartError =
 	| { type: "InvalidImage", content: {
 	/** Why. */
 	error: FirmwareImageError;
+}}
+	/** The image is a pinned one, but not the one the user confirmed. */
+	| { type: "NotConfirmed", content: {
+	/** The build it is. */
+	build: number;
 }};
 
 /** What one call into the flash returns. */

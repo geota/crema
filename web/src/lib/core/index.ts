@@ -474,6 +474,7 @@ export interface CremaCore {
 	firmwareFlashBlockers(conditions: FlashShellConditions): Promise<FlashBlocker[]>;
 	firmwareFlashStart(
 		image: Uint8Array,
+		confirmedId: string,
 		conditions: FlashShellConditions,
 		nowMs: number
 	): Promise<FlashStep>;
@@ -1674,8 +1675,8 @@ async function createCore(): Promise<CremaCore> {
 		async firmwareFlashBlockers(conditions) {
 			return JSON.parse(bridge.firmware_flash_blockers(JSON.stringify(conditions))) as FlashBlocker[];
 		},
-		async firmwareFlashStart(image, conditions, nowMs) {
-			return parseStep(bridge.firmware_flash_start(image, JSON.stringify(conditions), nowMs));
+		async firmwareFlashStart(image, confirmedId, conditions, nowMs) {
+			return parseStep(bridge.firmware_flash_start(image, confirmedId, JSON.stringify(conditions), nowMs));
 		},
 		async firmwareFlashOnWriteAck(nowMs) {
 			return parseStep(bridge.firmware_flash_on_write_ack(nowMs));

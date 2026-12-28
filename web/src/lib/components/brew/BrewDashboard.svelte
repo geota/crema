@@ -2931,7 +2931,7 @@
 		onStart: tapSteam
 	});
 	/** The hot water running, for a recipe's lead card. */
-	const runnerWater = $derived({ pour: waterView, elapsedSec: modeElapsedSec, tempC: modeTargets.hotWaterTempC });
+	const runnerWater = $derived({ pour: waterView, elapsedSec: modeElapsedSec, tempC: modeTargets.hotWaterTempC, startsAfterShot: machine.waterStartsAfterShot });
 	/** The DE1's own readings, for a recipe's tiles. */
 	const runnerMachine = $derived({
 		group: { ...liveHeadM, value: liveTel ? liveHeadM.value : UNKNOWN_VALUE, unit: liveTel ? liveHeadM.unit : '', ok: modeReady && !!liveTel && groupHot },

@@ -52,13 +52,16 @@ fun firmwareCardCopy(r: FirmwareBuildReport, connected: Boolean): FirmwareCardCo
     }
     val newest = "build ${r.newestBuild}" +
         if (r.nightlyBuild == r.newestBuild && r.stableBuild != r.newestBuild) " (nightly)" else ""
+    // Decent's newest and the newest pre-release are two answers: say which.
+    val preRelease = r.newestPreRelease?.takeIf { it != b }
+        ?.let { "A newer pre-release, build $it (Decenza), is available." }
     fun card(title: String, vararg note: String?) =
         FirmwareCardCopy("Build $b · $title", note.filterNotNull().joinToString(" "), r.officialUpdate)
     return when (r.status) {
         FirmwareBuildStatus.Newest -> card(
             "Decent’s newest",
-            "Decent has no newer build.",
-            if (r.stableBuild == b) null else "Its stable channel is on build ${r.stableBuild}.",
+            if (r.stableBuild == b) null else "Decent’s stable channel is on build ${r.stableBuild}.",
+            preRelease ?: "There is no newer build.",
         )
         FirmwareBuildStatus.Stable -> card("stable", "Decent’s stable build. Newer: $newest.")
         FirmwareBuildStatus.BetweenStableAndNewest ->
@@ -71,9 +74,10 @@ fun firmwareCardCopy(r: FirmwareBuildReport, connected: Boolean): FirmwareCardCo
             if (b > r.newestBuild) "Its number is higher, but it isn’t newer than build ${r.newestBuild}." else null,
         )
         FirmwareBuildStatus.VendorBuild -> card(
-            if (r.newestPreRelease == b) "newest pre-release" else "pre-release",
+            if (r.newestPreRelease == b) "newest, pre-release" else "pre-release",
             "Nightly (Decenza): a build Decent made for the Decenza app.",
             if (r.officialUpdate) "Newer: $newest." else "Newest on Decent’s own channels: $newest.",
+            preRelease,
         )
         FirmwareBuildStatus.NewerThanKnown -> card(
             "newer than Crema knows",

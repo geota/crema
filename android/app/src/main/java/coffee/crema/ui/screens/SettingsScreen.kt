@@ -127,6 +127,7 @@ import coffee.crema.ui.components.CatchUpRow
 import coffee.crema.ui.components.DecentSignInForm
 import coffee.crema.ui.components.DecentUploadRows
 import coffee.crema.ui.components.decentAccountSummary
+import coffee.crema.ui.waterStartsAfterShot
 
 /*
  * Settings — a port of tablet/settings-screen.jsx: a two-pane shell (248dp
@@ -2149,7 +2150,8 @@ internal fun ghcStatus(ui: coffee.crema.ui.MainUiState): Pair<String, String> {
         coffee.crema.core.StartPolicy.Unknown ->
             "Not read" to "Reading the group head controller…"
         coffee.crema.core.StartPolicy.GroupHeadOnly ->
-            "Required" to "Shots, steam, water and flush start at the group head: a tap in Crema lights the button there, then press it (a UL safety limit, set by the firmware)."
+            "Required" to "Shots, steam, water and flush start at the group head: a tap in Crema lights the button there, then press it (a UL safety limit, set by the firmware)." +
+                if (ui.waterStartsAfterShot()) " Hot water is the exception: for 5 seconds after a shot, a tap in Crema starts it at once." else ""
         coffee.crema.core.StartPolicy.AppStart ->
             if (installed) "Installed" to "A group head controller is fitted. Crema can still start shots directly."
             else "Not installed" to "No group head controller is fitted to this machine."

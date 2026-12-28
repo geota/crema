@@ -53,7 +53,7 @@ describe('verifyImageFor', () => {
 		const img = new Uint8Array(1024);
 		new DataView(img.buffer).setUint32(4, 0xbe1c0001, true);
 		const v = verifyImageFor(nightly(), img);
-		if (!v.ok) expect(v.problem).toContain('Bengle');
+		expect(v).toMatchObject({ ok: false, problem: 'This is Bengle firmware. Crema only updates classic DE1 machines.' });
 	});
 
 	it('maps every error type to copy', () => {

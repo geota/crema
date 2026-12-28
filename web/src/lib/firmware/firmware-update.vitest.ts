@@ -158,7 +158,7 @@ describe('FirmwareUpdateController', () => {
 		expect(flow.step).toBe('source');
 		expect(flow.manualNeeded).toBe(false);
 		expect(flow.sourceProblem).toContain("Decenza's GitHub no longer has the file");
-		await flow.startFlash();
+		await flow.startFlash('de1-1358');
 		expect(d.core.firmwareFlashStart).not.toHaveBeenCalled();
 	});
 
@@ -171,7 +171,7 @@ describe('FirmwareUpdateController', () => {
 		await flow.useFile(new Blob([new Uint8Array(4096).fill(7)]));
 		expect(flow.sourceProblem).toContain("isn't DE1 firmware");
 		expect(flow.step).toBe('source');
-		expect(flow.image).toBeNull();
+		expect(flow.verified).toBeNull();
 	});
 
 	it('Back during a download wins over the late result (audit L5)', async () => {
@@ -196,8 +196,8 @@ describe('FirmwareUpdateController', () => {
 		const d = { ...deps({}), machineBusy: new MachineBusy(locks) };
 		const flow = new FirmwareUpdateController(d);
 		await flow.open();
-		flow.image = new Uint8Array(16);
-		await flow.startFlash();
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+		await flow.startFlash('de1-1358');
 		expect(flow.startProblem).toBe(FLASH_REFUSED_FOR_RESTORE);
 		expect(flow.step).toBe('confirm');
 		expect(d.core.firmwareFlashStart).not.toHaveBeenCalled();
@@ -209,8 +209,8 @@ describe('FirmwareUpdateController', () => {
 		const busy = new MachineBusy(locks);
 		const flow = new FirmwareUpdateController({ ...deps({}), machineBusy: busy });
 		await flow.open();
-		flow.image = new Uint8Array(16);
-		await flow.startFlash();
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+		await flow.startFlash('de1-1358');
 		expect(flow.step).toBe('flash');
 		expect(busy.held).toBe(true);
 		let refused = false;
@@ -225,8 +225,8 @@ describe('FirmwareUpdateController', () => {
 		const busy = new MachineBusy(locks);
 		const flow = new FirmwareUpdateController({ ...deps({}), machineBusy: busy });
 		await flow.open();
-		flow.image = new Uint8Array(16);
-		await flow.startFlash();
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+		await flow.startFlash('de1-1358');
 		// The layout's effect, in the gap before `running` turns true.
 		busy.set(FLASH_RUNNING, false);
 		await new Promise((r) => setTimeout(r, 0));
@@ -239,8 +239,8 @@ describe('FirmwareUpdateController', () => {
 			const busy = new MachineBusy(locks);
 			const flow = new FirmwareUpdateController({ ...deps({}), machineBusy: busy });
 			await flow.open();
-			flow.image = new Uint8Array(16);
-			await flow.startFlash();
+			flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+			await flow.startFlash('de1-1358');
 			const driver = flow['driver'] as unknown as { opts: { onStatus(s: FlashStatus | null): void } };
 			// An erase still settling: writes stay locked, the flash itself is over.
 			driver.opts.onStatus(status(phase, { locksWrites: true, eraseSettling: true }));
@@ -255,8 +255,8 @@ describe('FirmwareUpdateController', () => {
 		const flow = new FirmwareUpdateController({ ...deps({ blockers: [] }), machineBusy: busy });
 		flow['driver'].start = async () => ({ type: 'Blocked', content: { blockers: [{ type: 'LowPower' }] } }) as never;
 		await flow.open();
-		flow.image = new Uint8Array(16);
-		await flow.startFlash();
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+		await flow.startFlash('de1-1358');
 		await new Promise((r) => setTimeout(r, 0));
 		expect(busy.held).toBe(false);
 	});
@@ -265,8 +265,8 @@ describe('FirmwareUpdateController', () => {
 		const d = deps({ blockers: [{ type: 'LowPower' }] });
 		const flow = new FirmwareUpdateController(d);
 		await flow.open();
-		flow.image = new Uint8Array(16);
-		await flow.startFlash();
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+		await flow.startFlash('de1-1358');
 		expect(flow.step).toBe('confirm');
 		expect(flow.blockers).toEqual([{ type: 'LowPower' }]);
 		expect(d.core.firmwareFlashStart).not.toHaveBeenCalled();
@@ -280,8 +280,8 @@ describe('FirmwareUpdateController', () => {
 		flow.acknowledged = true;
 		flow.acceptWarning();
 		expect(flow.step).toBe('warning');
-		flow.image = new Uint8Array(16);
-		await flow.startFlash();
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
+		await flow.startFlash('de1-1358');
 		expect(flow.startProblem).toBe('Not on iPhone.');
 		expect(d.core.firmwareFlashStart).not.toHaveBeenCalled();
 	});
@@ -580,7 +580,7 @@ describe('FirmwareUpdateController', () => {
 			})
 		);
 		await flow.open();
-		flow.image = new Uint8Array(16);
+		flow.verified = { artifact: flow.artifacts[1], image: new Uint8Array(16) };
 		await flow.retry();
 		expect(flow.step).toBe('flash');
 		flow.dispose();

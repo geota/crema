@@ -462,6 +462,8 @@ pub use effective_profile::{
     with_derived_brew_temp, with_derived_brew_temp_json,
 };
 pub use error::{DomainError, ImportError};
+#[cfg(any(test, feature = "test-tables"))]
+pub use firmware_builds::test_tables as firmware_build_test_tables;
 pub use firmware_builds::{
     FirmwareBuildReport, FirmwareBuildStatus, FirmwareChannel, KNOWN_FIRMWARE_BUILDS,
     KNOWN_FIRMWARE_BUILDS_REVISION, KNOWN_FIRMWARE_BUILDS_VERIFIED, classify_firmware_build,

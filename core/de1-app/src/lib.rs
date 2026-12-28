@@ -6666,11 +6666,13 @@ impl CremaCore {
     /// Start flashing `image`: refuse unless every
     /// [`firmware_flash_blockers`](Self::firmware_flash_blockers) check passes
     /// and the image is a pinned official image
-    /// ([`de1_domain::validate_firmware_image`]); otherwise replace any
+    /// ([`de1_domain::validate_firmware_image`]), the one with the id
+    /// `confirmed` that the user confirmed; otherwise replace any
     /// finished flash and return the first action (the Sleep request).
     pub fn firmware_flash_start(
         &mut self,
         image: Vec<u8>,
+        confirmed: &str,
         shell: FlashShellConditions,
         now_ms: u64,
     ) -> FlashStep {
@@ -6684,7 +6686,10 @@ impl CremaCore {
                 error: Some(FlashStartError::Blocked { blockers }),
             };
         }
-        match FirmwareFlash::begin(image, now_ms) {
+        let begun = FirmwareFlash::begin(image, now_ms)
+            .map_err(|error| FlashStartError::InvalidImage { error })
+            .and_then(|(flash, actions)| Ok((flash.confirmed_as(confirmed)?, actions)));
+        match begun {
             Ok((mut flash, actions)) => {
                 let meta = self.capture.meta_snapshot();
                 let hex =
@@ -6706,8 +6711,8 @@ impl CremaCore {
             Err(error) => FlashStep {
                 actions: Vec::new(),
                 status: self.firmware_flash.as_ref().map(|f| f.status(now_ms)),
-                log: vec![format!("start refused: invalid image {error:?}")],
-                error: Some(FlashStartError::InvalidImage { error }),
+                log: vec![format!("start refused: {error:?}")],
+                error: Some(error),
             },
         }
     }

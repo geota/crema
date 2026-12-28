@@ -93,6 +93,16 @@ pub fn follow_class(facts: &MachineFacts) -> Option<FollowClass> {
     }
 }
 
+/// Whether hot water asked for right after a shot starts at once on this DE1,
+/// though its flows otherwise wait for a press at the group head: for about 5
+/// seconds after a shot, firmware 1359 or newer takes the app's request without
+/// one. For the words only; it changes nothing that is sent. False while any
+/// fact is unread.
+#[must_use]
+pub fn water_starts_after_shot(facts: &MachineFacts) -> bool {
+    follow_class(facts) == Some(FollowClass::GroupHead)
+}
+
 /// Whether this build of Crema offers the water on `class`. `may_try`: the
 /// build may try a class that hasn't passed yet (a nightly).
 #[must_use]
@@ -178,7 +188,7 @@ pub fn follow_setting(facts: &MachineFacts, may_try: bool) -> WaterFollowSetting
             };
             format!(
                 "This DE1 starts hot water only from its group head, {has}. This needs firmware \
-                 {GROUP_HEAD_FOLLOW_BUILD} or later: Settings › Machine › Update firmware."
+                 {GROUP_HEAD_FOLLOW_BUILD} or newer: Settings › Machine › Update firmware."
             )
         },
         ..hidden
@@ -379,6 +389,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_a_group_head_with_the_window_starts_water_after_a_shot() {
+        for (f, starts) in [
+            (facts(3, 1358, 1), false),
+            (facts(3, 1359, 1), true),
+            (facts(3, 1360, 1), true),
+            (facts(3, 1363, 1), false),
+            (facts(0, 1359, 1), false),
+            (facts(3, 1359, 128), false),
+            (MachineFacts::default(), false),
+        ] {
+            assert_eq!(water_starts_after_shot(&f), starts, "{f:?}");
+        }
+    }
+
     /// No class has passed yet, so only a build that may try one offers it.
     #[test]
     fn only_a_build_that_may_try_offers_a_class_that_has_not_passed() {
@@ -418,7 +443,7 @@ mod tests {
                 old.note,
                 format!(
                     "This DE1 starts hot water only from its group head, {has} This needs \
-                     firmware 1359 or later: Settings › Machine › Update firmware."
+                     firmware 1359 or newer: Settings › Machine › Update firmware."
                 )
             );
         }

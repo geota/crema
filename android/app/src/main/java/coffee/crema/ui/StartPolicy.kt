@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import coffee.crema.core.MachineState
+import coffee.crema.core.MmrRegister
 
 /*
  * The start policy on Android (#653, #808, #811). Every tap sends its
@@ -15,3 +16,12 @@ import coffee.crema.core.MachineState
 fun MachineState.isAppStartedFlow(): Boolean =
     this == MachineState.Espresso || this == MachineState.Steam ||
         this == MachineState.HotWater || this == MachineState.HotWaterRinse
+
+/**
+ * Hot water asked for right after a shot starts at once, though this DE1's flows
+ * wait for a press at the group head: firmware 1359 or newer. The core's rule,
+ * for the words.
+ */
+fun MainUiState.waterStartsAfterShot(): Boolean = coffee.crema.core.waterStartsAfterShot(
+    de1MachineInfo[MmrRegister.GhcInfo], de1MachineInfo[MmrRegister.FirmwareVersion], de1MachineInfo[MmrRegister.MachineModel],
+)

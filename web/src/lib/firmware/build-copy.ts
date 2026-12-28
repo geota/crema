@@ -50,6 +50,11 @@ export function firmwareCardCopy(r: FirmwareBuildReport, connected: boolean): Fi
 		};
 	}
 	const newest = `build ${r.newestBuild}${r.nightlyBuild === r.newestBuild && r.stableBuild !== r.newestBuild ? ' (nightly)' : ''}`;
+	// Decent's newest and the newest pre-release are two answers: say which.
+	const preRelease =
+		r.newestPreRelease != null && r.newestPreRelease !== b
+			? `A newer pre-release, build ${r.newestPreRelease} (Decenza), is available.`
+			: null;
 	const card = (title: string, ...note: (string | null)[]): FirmwareCardCopy => ({
 		title: `Build ${b} · ${title}`,
 		note: note.filter((n) => n !== null).join(' '),
@@ -59,8 +64,8 @@ export function firmwareCardCopy(r: FirmwareBuildReport, connected: boolean): Fi
 		case FirmwareBuildStatus.Newest:
 			return card(
 				"Decent's newest",
-				'Decent has no newer build.',
-				r.stableBuild === b ? null : `Its stable channel is on build ${r.stableBuild}.`
+				r.stableBuild === b ? null : `Decent's stable channel is on build ${r.stableBuild}.`,
+				preRelease ?? 'There is no newer build.'
 			);
 		case FirmwareBuildStatus.Stable:
 			return card('stable', `Decent's stable build. Newer: ${newest}.`);
@@ -76,9 +81,10 @@ export function firmwareCardCopy(r: FirmwareBuildReport, connected: boolean): Fi
 			);
 		case FirmwareBuildStatus.VendorBuild:
 			return card(
-				r.newestPreRelease === b ? 'newest pre-release' : 'pre-release',
+				r.newestPreRelease === b ? 'newest, pre-release' : 'pre-release',
 				'Nightly (Decenza): a build Decent made for the Decenza app.',
-				r.officialUpdate ? `Newer: ${newest}.` : `Newest on Decent's own channels: ${newest}.`
+				r.officialUpdate ? `Newer: ${newest}.` : `Newest on Decent's own channels: ${newest}.`,
+				preRelease
 			);
 		case FirmwareBuildStatus.NewerThanKnown:
 			return card(

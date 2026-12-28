@@ -261,7 +261,8 @@ private fun ColumnScope.SourceStep(ui: FirmwareFlowUi, flow: FirmwareUpdateContr
 
 @Composable
 private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateController, installed: UInt?) {
-    val a = ui.selected ?: return
+    // The image the verified bytes are, whatever is selected: what is shown is what starts.
+    val a = ui.verified?.artifact ?: return
     var typed by remember { mutableStateOf("") }
     Column(
         Modifier.fillMaxWidth()
@@ -295,7 +296,7 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
                 CremaButton(onClick = { flow.refreshBlockers() }, variant = CremaButtonVariant.Text, label = "Check again")
             }
             CremaButton(
-                onClick = { flow.start() },
+                onClick = { flow.start(a.id) },
                 enabled = typedMatches(gate, typed) && ui.blockers.isEmpty(),
                 // Red only when the core says the flash is dangerous (X44).
                 danger = gate.danger,

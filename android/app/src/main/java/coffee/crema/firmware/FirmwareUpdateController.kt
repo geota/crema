@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 /*
@@ -44,7 +45,13 @@ data class FirmwareFlowUi(
     val downloading: Boolean = false,
     val downloadProgress: Float = 0f,
     val sourceProblem: String? = null,
-    val imageReady: Boolean = false,
+    /** The bytes that passed verification, with the image they are: what the confirm step shows and starts. */
+    val verified: VerifiedImage? = null,
+    /**
+     * The request the flow is on. A download writes only while it is still
+     * this one, so one that was closed or left behind touches nothing.
+     */
+    val request: Int = 0,
     val blockers: List<FlashBlocker> = emptyList(),
     val status: FlashStatus? = null,
     val startProblem: String? = null,
@@ -59,6 +66,12 @@ data class FirmwareFlowUi(
     /** The flash holds the DE1 link: the shell skips its reconnect sweeps. */
     val holdsLink: Boolean get() = status?.locksWrites == true
 }
+
+/** [bytes] that the core verified to be [artifact]. */
+class VerifiedImage(val artifact: FirmwareArtifact, val bytes: ByteArray)
+
+/** Move on to a new request: the one before, and what it verified, are dropped. */
+private fun FirmwareFlowUi.superseded() = copy(request = request + 1, verified = null, downloading = false)
 
 /** The server answered, but not with the file. */
 class FirmwareHttpException(val status: Int) : Exception("HTTP $status")
@@ -140,7 +153,6 @@ class FirmwareUpdateController(
     val ui: StateFlow<FirmwareFlowUi> = _ui.asStateFlow()
 
     private val driver: FirmwareFlashDriver = driverFactory(::onStatus)
-    private var image: ByteArray? = null
     private var downloadJob: Job? = null
 
     /** The DE1 this flash is for (set at start, or from a restored marker). */
@@ -206,12 +218,9 @@ class FirmwareUpdateController(
             return@launch
         }
         val artifacts = runCatching { catalog.offered() }.getOrDefault(emptyList())
-        image = null
-        _ui.value = FirmwareFlowUi(
-            step = FlowStep.Warning,
-            artifacts = artifacts,
-            selectedId = runCatching { catalog.preselected(installedBuild()) }.getOrNull(),
-        )
+        val selectedId = runCatching { catalog.preselected(installedBuild()) }.getOrNull()
+        downloadJob?.cancel()
+        _ui.update { FirmwareFlowUi(step = FlowStep.Warning, artifacts = artifacts, selectedId = selectedId, request = it.request + 1) }
     }
 
     /**
@@ -223,6 +232,8 @@ class FirmwareUpdateController(
     fun close() = scope.launch {
         val s = _ui.value
         if (s.running || s.holdsLink) return@launch
+        downloadJob?.cancel()
+        _ui.update { it.superseded() }
         if (s.status != null && !s.holdsLink) driver.dismiss()
         _ui.update { it.copy(step = FlowStep.Closed, confirmingCancel = false, confirmingExit = false) }
     }
@@ -231,16 +242,13 @@ class FirmwareUpdateController(
 
     fun acceptWarning() = _ui.update { if (it.acknowledged) it.copy(step = FlowStep.Choose) else it }
 
-    fun select(id: String) {
-        image = null
-        _ui.update { it.copy(selectedId = id, imageReady = false) }
-    }
+    fun select(id: String) = _ui.update { it.superseded().copy(selectedId = id) }
 
     fun back() {
         downloadJob?.cancel()
         _ui.update {
             when (it.step) {
-                FlowStep.Source, FlowStep.Confirm -> it.copy(step = FlowStep.Choose, sourceProblem = null, downloading = false)
+                FlowStep.Source, FlowStep.Confirm -> it.superseded().copy(step = FlowStep.Choose, sourceProblem = null)
                 FlowStep.Choose -> it.copy(step = FlowStep.Warning)
                 else -> it
             }
@@ -250,16 +258,23 @@ class FirmwareUpdateController(
     /** Download the chosen build and verify it. */
     fun download() {
         downloadJob?.cancel()
-        downloadJob = scope.launch { downloadNow() }
+        val now = _ui.updateAndGet {
+            if (it.selected == null) it
+            else it.superseded().copy(step = FlowStep.Source, downloading = true, downloadProgress = 0f, sourceProblem = null)
+        }
+        val artifact = now.selected ?: return
+        downloadJob = scope.launch { downloadNow(artifact, now.request) }
     }
 
-    private suspend fun downloadNow() {
-        val artifact = _ui.value.selected ?: return
-        _ui.update { it.copy(step = FlowStep.Source, downloading = true, downloadProgress = 0f, sourceProblem = null) }
+    /** Change the UI for [request], or not at all once the flow has moved on. */
+    private fun updateFor(request: Int, change: (FirmwareFlowUi) -> FirmwareFlowUi) =
+        _ui.update { if (it.request == request) change(it) else it }
+
+    private suspend fun downloadNow(artifact: FirmwareArtifact, request: Int) {
         var problem: String? = "No download URL."
         for (url in artifact.urls) {
             val bytes = try {
-                fetcher.fetch(url, artifact.byteLength.toLong()) { p -> _ui.update { it.copy(downloadProgress = p) } }
+                fetcher.fetch(url, artifact.byteLength.toLong()) { p -> updateFor(request) { it.copy(downloadProgress = p) } }
             } catch (c: CancellationException) {
                 throw c
             } catch (e: Exception) {
@@ -269,13 +284,12 @@ class FirmwareUpdateController(
             }
             problem = verify(artifact, bytes)
             if (problem == null) {
-                image = bytes
-                toConfirm()
+                toConfirm(request, VerifiedImage(artifact, bytes))
                 return
             }
             break
         }
-        _ui.update { it.copy(downloading = false, sourceProblem = problem) }
+        updateFor(request) { it.copy(downloading = false, sourceProblem = problem) }
     }
 
     /** null when [bytes] is the chosen image, else why not. */
@@ -293,35 +307,44 @@ class FirmwareUpdateController(
         }
     }
 
-    private fun toConfirm() {
+    private fun toConfirm(request: Int, verified: VerifiedImage) {
         val blockers = core.blockers(conditions())
-        _ui.update { it.copy(step = FlowStep.Confirm, downloading = false, imageReady = true, blockers = blockers) }
+        updateFor(request) { it.copy(step = FlowStep.Confirm, downloading = false, verified = verified, blockers = blockers) }
     }
 
     fun refreshBlockers() = _ui.update { it.copy(blockers = core.blockers(conditions())) }
 
-    /** Start (or retry) with the verified image. */
-    fun start() = scope.launch {
-        val img = image ?: return@launch
+    /**
+     * Start the flash the user confirmed: the image with the id the confirm
+     * step showed. The core refuses any other bytes.
+     */
+    fun start(confirmedId: String) = scope.launch {
+        val ui = _ui.value
+        val request = ui.request
+        val image = ui.verified ?: return@launch
         if (restoreRunning()) {
-            _ui.update { it.copy(step = FlowStep.Confirm, startProblem = "A restore is running. Try again when it's done.") }
+            updateFor(request) { it.copy(step = FlowStep.Confirm, startProblem = "A restore is running. Try again when it's done.") }
             return@launch
         }
         val blockers = core.blockers(conditions())
         if (blockers.isNotEmpty()) {
-            _ui.update { it.copy(step = FlowStep.Confirm, blockers = blockers) }
+            updateFor(request) { it.copy(step = FlowStep.Confirm, blockers = blockers) }
             return@launch
         }
+        val shell = conditions()
+        if (_ui.value.request != request) return@launch
         machine = machineId()
-        when (val err = driver.start(img, conditions())) {
+        when (val err = driver.start(image.bytes, confirmedId, shell)) {
             null -> {
                 driver.bindMachine(0u, machine)
                 _ui.update { it.copy(step = FlowStep.Flash, startProblem = null) }
             }
             is FlashStartError.Blocked ->
-                _ui.update { it.copy(step = FlowStep.Confirm, blockers = err.content.blockers) }
+                updateFor(request) { it.copy(step = FlowStep.Confirm, blockers = err.content.blockers) }
             is FlashStartError.InvalidImage ->
-                _ui.update { it.copy(step = FlowStep.Confirm, startProblem = "The firmware file failed verification.") }
+                updateFor(request) { it.copy(step = FlowStep.Confirm, startProblem = "The firmware file failed verification.") }
+            is FlashStartError.NotConfirmed ->
+                updateFor(request) { it.copy(step = FlowStep.Confirm, startProblem = notConfirmed(err.content.build)) }
         }
     }
 
@@ -348,11 +371,13 @@ class FirmwareUpdateController(
     /** After a failure: back to confirm with the same image (once the link is free). */
     fun retry() = scope.launch {
         if (_ui.value.holdsLink) return@launch
+        val request = _ui.value.request
         driver.dismiss()
-        if (image == null) {
-            _ui.update { it.copy(step = FlowStep.Choose) }
+        val verified = _ui.value.verified
+        if (verified == null) {
+            updateFor(request) { it.copy(step = FlowStep.Choose) }
         } else {
-            toConfirm()
+            toConfirm(request, verified)
         }
     }
 

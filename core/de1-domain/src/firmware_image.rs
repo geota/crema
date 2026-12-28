@@ -63,7 +63,7 @@ use sha2::{Digest, Sha256};
 use typeshare::typeshare;
 
 use crate::firmware_builds::{
-    FirmwareChannel, KNOWN_FIRMWARE_BUILDS, KnownFirmwareBuild, newer_than_official_in,
+    FirmwareChannel, KnownFirmwareBuild, known_builds, newer_than_official_in,
     newest_pre_release_in,
 };
 
@@ -267,7 +267,7 @@ const PINNED: &[PinnedImage] = &[
         sha256: "4b9ed1c16ee4c015052765505404a4c5fb54a6c4e20063faf44b4b06dbd1cc81",
         body_byte_count: 462_848,
         cpu_byte_count: 299_584,
-        release_notes: "Lets Crema start hot water within 5 seconds after a shot, on a DE1 that \
+        release_notes: "Pre-release. Lets Crema start hot water within 5 seconds after a shot, on a DE1 that \
                         otherwise needs a press at the group head. An early build Decent made for \
                         the Decenza app. It isn't on Decent's channels, so Crema downloads it \
                         from Decenza's GitHub.",
@@ -307,9 +307,7 @@ pub fn firmware_manifest() -> Vec<FirmwareArtifact> {
 /// Decent's own.
 #[must_use]
 pub fn offered_firmware() -> Vec<FirmwareArtifact> {
-    offered_in(PINNED, KNOWN_FIRMWARE_BUILDS)
-        .map(artifact)
-        .collect()
+    offered_in(PINNED, known_builds()).map(artifact).collect()
 }
 
 fn offered_in<'a>(
@@ -343,7 +341,7 @@ pub fn firmware_artifact_for_channel(channel: FirmwareChannel) -> Option<Firmwar
 /// is only ever the user's own choice.
 #[must_use]
 pub fn preselected_firmware(installed: Option<u32>) -> Option<FirmwareArtifact> {
-    preselected_in(PINNED, KNOWN_FIRMWARE_BUILDS, installed).map(artifact)
+    preselected_in(PINNED, known_builds(), installed).map(artifact)
 }
 
 fn preselected_in<'a>(
@@ -643,7 +641,7 @@ pub(crate) mod tests {
 
     #[test]
     fn an_image_from_another_channel_is_offered_only_while_it_is_the_newest() {
-        use crate::firmware_builds::tests::with_nightly_on;
+        use crate::firmware_builds::test_tables::moved;
         use FirmwareChannel::{Nightly, NightlyDecenza, Stable};
         // Decent's own are all older: offered.
         let today: Vec<_> = offered_firmware()
@@ -657,27 +655,30 @@ pub(crate) mod tests {
         // Decent serves the same build, or skips past it: only Decent's.
         for build in [1359, 1360] {
             let images = images_with_nightly_on(build);
-            let offered: Vec<_> = offered_in(&images, &with_nightly_on(build))
+            let offered: Vec<_> = offered_in(&images, &moved(FirmwareChannel::Nightly, build))
                 .map(|p| (p.build, p.channel))
                 .collect();
             assert_eq!(offered, [(1333, Stable), (build, Nightly)]);
         }
-        // Validation and a restored flash go by the manifest, whatever is offered.
-        assert!(firmware_manifest().iter().any(|a| a.build == 1359));
+        // Beta alone moves past it, with Nightly still on 1358: not offered.
+        let offered: Vec<_> = offered_in(PINNED, &moved(FirmwareChannel::Beta, 1360))
+            .map(|p| p.build)
+            .collect();
+        assert_eq!(offered, [1333, 1358]);
     }
 
     #[test]
     fn a_withdrawn_build_never_hides_the_pre_release() {
         // 1363 is numbered above 1359, but Decent withdrew it.
-        assert!(KNOWN_FIRMWARE_BUILDS.iter().any(|row| row.build == 1363));
+        assert!(known_builds().iter().any(|row| row.build == 1363));
         assert!(offered_firmware().iter().any(|a| a.build == 1359));
     }
 
     #[test]
     fn a_de1_on_1359_gets_decents_newer_build_preselected() {
-        use crate::firmware_builds::tests::with_nightly_on;
+        use crate::firmware_builds::test_tables::moved;
         let images = images_with_nightly_on(1360);
-        let rows = with_nightly_on(1360);
+        let rows = moved(FirmwareChannel::Nightly, 1360);
         for installed in [None, Some(1333), Some(1358), Some(1359), Some(1363)] {
             assert_eq!(
                 preselected_in(&images, &rows, installed).map(|p| p.build),
