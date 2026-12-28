@@ -15,7 +15,7 @@ fn tap(core: &mut CremaCore, step: &str, action: RunActionKind) {
     stored_all(core);
     let action = RunAction {
         run_id: run_id(core),
-        step_id: Some(step.into()).filter(|_| action != RunActionKind::Start),
+        step_id: (action != RunActionKind::Start).then(|| step.into()),
         action,
     };
     let t = now(crate::duration_to_ms(core.clock) + 1);
