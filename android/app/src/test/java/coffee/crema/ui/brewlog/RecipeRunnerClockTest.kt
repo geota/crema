@@ -20,16 +20,4 @@ class RecipeRunnerClockTest {
         assertEquals(0, stepClockAt(step, 60_000))
         assertEquals(1_600, runClockAt(run.copy(running = false), 60_000))
     }
-
-    @Test fun `the step card shows the whole seconds left, or the target when the step has no time`() {
-        val forty = step.copy(remainingMs = 40_000)
-        assertEquals("0:40 left", stepFigure(forty, "to 220 g", 10_000))
-        assertEquals("0:40 left", stepFigure(forty, null, 10_400), "rounded up")
-        assertEquals("0:39 left", stepFigure(forty, null, 11_000))
-        assertEquals("0:00 left", stepFigure(forty, null, 99_000))
-        // A step with no time: its target, never a second elapsed clock.
-        assertEquals("to 220 g", stepFigure(step.copy(counts = ClockCounts.Up, remainingMs = 4_000), "to 220 g", 11_000))
-        assertEquals("to 220 g", stepFigure(null, "to 220 g", 11_000))
-        assertEquals(null, stepFigure(step.copy(counts = ClockCounts.Up), null, 11_000))
-    }
 }

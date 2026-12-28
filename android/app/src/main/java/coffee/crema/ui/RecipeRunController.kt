@@ -69,6 +69,12 @@ data class RecipeRunUi(
     val shotCup: coffee.crema.core.ResolvedCup? = null,
     /** The run whose shot the live chart's samples are from; null when no run's. */
     val shotRunId: String? = null,
+    /** The Shot step it was pulled for, when it was the run's own at the time. */
+    val shotStepId: String? = null,
+    /** [shotRunId] of a shot since discarded as aborted: its Undo brings the curve back. */
+    val discardedShotRunId: String? = null,
+    /** Counts the picks the core has taken: an armed shot that follows Brew's profile (#1488) has its new one from then. */
+    val pickRev: Int = 0,
     /** Why the core's gate refuses every pick now ([gatePickLock]), or null. */
     val pickLock: coffee.crema.core.BrewPickLock? = null,
     /** The armed recipe Brew's Save writes to (#1390), read with `resolvedCup`. */
@@ -98,7 +104,10 @@ internal class HeadlessArm(val source: coffee.crema.core.HeadlessSource, val ref
  * here), the recipe's name, and the run's total time when this session saw
  * it run (null: the History row's duration stands in).
  */
-data class FinishedRun(val card: DoneCard, val recipeName: String?, val totalMs: Long?)
+data class FinishedRun(val card: DoneCard, val recipeName: String?, val totalMs: Long?, val recipeId: String? = null)
+
+/** The Done card to show with [recipeId] picked: its own, not the last recipe's. */
+internal fun RecipeRunUi.finishedOf(recipeId: String): FinishedRun? = finished?.takeIf { it.recipeId == null || it.recipeId == recipeId }
 
 /**
  * The Done card after [view]: a run moving, or one a hub armed (#865), clears it; the core's new card
@@ -116,6 +125,7 @@ internal fun finishedAfter(shown: FinishedRun?, lastLive: RecipeRunView?, view: 
         card = card,
         recipeName = same?.recipeName ?: view.recipeName,
         totalMs = same?.clock?.let { coffee.crema.ui.brewlog.runClockAt(it, nowWall) },
+        recipeId = same?.recipeId ?: view.recipeId,
     )
 }
 
@@ -139,6 +149,9 @@ fun runLive(view: RecipeRunView?): Boolean =
 fun runArmedOrLive(view: RecipeRunView?): Boolean =
     view?.runId != null && (view.phase == RunPhase.Armed || runLive(view))
 
+/** A recipe's next shot before it runs: its step, the profile it pulls and this cup's values. */
+data class RecipeShot(val stepId: String, val profile: coffee.crema.profiles.CremaProfile, val cup: coffee.crema.core.ResolvedCup)
+
 /** A recipe's steps beside its shot; [current] is null with no run. [follows]:
  *  the step whose water comes by itself after it (#864). */
 internal data class ShotSteps(val steps: List<StepView>, val current: String?, val follows: String? = null)
@@ -156,9 +169,9 @@ internal inline fun MainUiState.recipeShot(preview: () -> List<StepView>?): Shot
     return steps.takeIf { s -> s.steps.any { it.kind == StepKindName.Shot } }
 }
 
-/** The live run has pulled a shot, and the chart still holds its curve. */
+/** The live run, or the one whose Done card is up, has pulled a shot, and the chart still holds its curve. */
 internal fun MainUiState.recipeCurve(): Boolean =
-    recipeRun.live && recipeRun.pullsShot && recipeRun.view?.runId == recipeRun.shotRunId
+    recipeRun.pullsShot && recipeRun.shotRunId.let { it != null && it == if (recipeRun.live) recipeRun.view?.runId else recipeRun.finished?.card?.runId }
 
 /** The state the espresso cards show a recipe's shot from: its own cup's
  *  targets. With no run the DE1 pulls the picked profile, so they stay its. */
@@ -564,7 +577,9 @@ internal class RecipeRunController(
     suspend fun armAndStart(recipeId: String): Boolean {
         if (!arm(recipeId)) return false
         refresh()
-        return act(RunActionKind.Start)
+        // Another recipe may have been picked, or the run begun, while it armed.
+        val armed = state().view?.takeIf { it.recipeId == recipeId && it.phase == RunPhase.Armed } ?: return false
+        return act(RunActionKind.Start, pressed = armed.press)
     }
 
     /**
@@ -612,6 +627,27 @@ internal class RecipeRunController(
             }
             coreJson.decodeFromString(RecipeRunView.serializer(), bridge.recipeReadyViewJson(request.toString()))
         }.getOrElse { e -> log("Recipe unreadable: ${e.message}"); null }
+    }
+
+    /**
+     * What the next Shot step of [recipeId] would start with now: its own
+     * profile and this cup's values, not the profile picked on Brew. Null with
+     * no shot to come, on a remote, and when the core can't say: then no curve
+     * shows. A pure read.
+     */
+    fun shotPreview(recipeId: String): RecipeShot? {
+        val s = uiFlow.value
+        if (s.mirror != null) return null
+        return runCatching {
+            val doc = recipeDocJson(recipeId) ?: return null
+            val request = buildJsonObject {
+                put("doc", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                put("shotProfiles", shotProfiles(doc))
+                put("defaults", coreJson.encodeToJsonElement(coffee.crema.core.BrewDefaults.serializer(), s.brewDefaults()))
+            }
+            val answer = coreJson.decodeFromString<coffee.crema.core.RecipeShotPreview?>(bridge.recipeShotPreviewJson(request.toString())) ?: return null
+            RecipeShot(answer.stepId, coreJson.decodeFromJsonElement(coffee.crema.profiles.CremaProfile.serializer(), answer.profile), answer.cup)
+        }.getOrElse { e -> log("Recipe shot unreadable: ${e.message}"); null }
     }
 
     /** This cup's dose for the hand brew on Brew: the run's, else the picked recipe's. */
@@ -790,6 +826,8 @@ internal class RecipeRunController(
         }?.id ?: return@userOp refuse("Couldn't find that shot")
         val result = library.recipeDetach(offer.runId, offer.stepId, shotId, mono(), wallClock())
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
+        // Its curve is no longer this drink's.
+        updateUi { if (it.recipeRun.shotRunId == offer.runId) it.copy(recipeRun = it.recipeRun.copy(shotRunId = null)) else it }
         notify("Taken out of this recipe")
         true
     }

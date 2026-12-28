@@ -249,10 +249,11 @@ fun MainUiState.vesselReadout(live: LiveTelemetry, role: ScaleRole): VesselReado
     vesselInput(live, role)?.let(::vesselReadout) ?: relayedVesselInput(live, role)?.let(::vesselReadout)
 
 /** [vesselReadout], asked again only when something it draws from changed (a screen's
- *  readouts recompose at the DE1's sample rate). */
+ *  readouts recompose at the DE1's sample rate). [readOnly]: a
+ *  recipe's readouts neither tare nor pick, so they don't say to. */
 @Composable
-fun rememberVessel(ui: MainUiState, live: LiveTelemetry, role: ScaleRole): VesselReadout? {
-    val own = ui.vesselInput(live, role)
+fun rememberVessel(ui: MainUiState, live: LiveTelemetry, role: ScaleRole, readOnly: Boolean = false): VesselReadout? {
+    val own = ui.vesselInput(live, role)?.let { if (readOnly) it.copy(busy = true) else it }
     val hubs = ui.relayedVesselInput(live, role)
     return remember(own, hubs) { own?.let(::vesselReadout) ?: hubs?.let(::vesselReadout) }
 }

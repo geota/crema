@@ -1262,7 +1262,11 @@ class LibraryController internal constructor(
         }
         if (ground != null && receipt.abortProof != null && recipeFifo.canKeepDiscard) {
             discardedShot = null
-            updateUi { it.copy(lastShot = null, discardToastMessage = "Aborted recipe shot discarded") }
+            // Nor is its curve the drink's, unless Undo keeps it.
+            updateUi { it.copy(
+                lastShot = null, discardToastMessage = "Aborted recipe shot discarded",
+                recipeRun = if (it.shotInProgress) it.recipeRun else it.recipeRun.copy(shotRunId = null, discardedShotRunId = it.recipeRun.shotRunId),
+            ) }
         } else if (shot != null) {
             val row = findShot(shot.id) ?: return
             updateUi { it.copy(lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
@@ -6470,6 +6474,7 @@ class LibraryController internal constructor(
                     val row = id?.let(::findShot)
                     if (row != null) {
                         updateUi { it.copy(discardToastMessage = null,
+                            recipeRun = it.recipeRun.discardedShotRunId?.let { id -> it.recipeRun.copy(shotRunId = id, discardedShotRunId = null) } ?: it.recipeRun,
                             lastShot = LastShot(row.durationMs, row.yieldG, row.peakPressure, row.peakTemp, row.completedAtMs, row.id)) }
                         kept(row, shotEffects(ShotDisposition.Record, recordedHere = true, replay = false))
                     }
@@ -6516,7 +6521,7 @@ class LibraryController internal constructor(
             if (recipeCutRunning) expireRecipeDiscard = true else recipeFifo.expireDiscard()
         }
         discardedShot = null
-        updateUi { it.copy(discardToastMessage = null) }
+        updateUi { it.copy(discardToastMessage = null, recipeRun = it.recipeRun.copy(discardedShotRunId = null)) }
     }
 }
 

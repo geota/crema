@@ -1,6 +1,8 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -162,6 +164,35 @@ class BuiltinDrinksVmTest {
         VmHarness.idle()
         compose.waitForIdle()
         compose.onNode(hasText(second.name) and hasAnyAncestor(hasTestTag("recipe-run-ready")), useUnmergedTree = true).assertExists()
+    }
+
+    /** The curve and tiles of a drink's shot: Brew's profile as it is picked or edited, the armed run's too. */
+    @Test
+    fun `the ready card's shot follows the profile, armed too`() {
+        val vm = session()
+        val (first, second) = own(vm).profiles
+        vm.setActiveProfile(first.id)
+        VmHarness.idle()
+        assertTrue(vm.pickRecipe(AMERICANO))
+        VmHarness.settleCup(vm)
+        var shown: RecipeShot? = null
+        compose.setContent {
+            val ui by vm.ui.collectAsState()
+            shown = coffee.crema.ui.brewlog.rememberRecipeShotPreview(vm, ui, ui.selectedDocRecipe()!!)
+        }
+        fun shows(name: String) {
+            VmHarness.settleCup(vm)
+            compose.waitForIdle()
+            assertEquals(name, shown?.profile?.name)
+            assertEquals(vm.recipeShotPreview(AMERICANO), shown)
+        }
+        shows(first.name)
+        vm.updateBean("a", "") { it.copy(linkedProfileId = second.id) }
+        shows(second.name)
+        assertTrue(VmHarness.onMain("arm") { vm.recipeRun.arm(AMERICANO, startOnPour = false) })
+        shows(second.name)
+        vm.updateBean("a", "") { it.copy(linkedProfileId = first.id) }
+        shows(first.name)
     }
 
     @Test

@@ -1983,8 +1983,10 @@
 		return !recipeRun.enabled || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe);
 	});
 
+	/** This step's start was asked for: the DE1 begins it, or a press on its group head does. */
+	const startAsked = $derived((recipeRun.foot === 'startMachine' || recipeRun.foot === 'startSteam') && recipeRun.view?.starting != null);
 	/** The last press is still on its way: another does nothing. A Stop never waits. */
-	const footWaits = $derived(recipeRun.busy && !footStops && recipeRun.foot !== 'wake');
+	const footWaits = $derived((recipeRun.busy || startAsked) && !footStops && recipeRun.foot !== 'wake');
 
 	async function manualAction(press: FootPress): Promise<void> {
 		try {

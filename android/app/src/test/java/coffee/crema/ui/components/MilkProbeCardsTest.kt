@@ -25,7 +25,6 @@ import coffee.crema.ui.ProbeDone
 import coffee.crema.ui.ProbePlan
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamNote
-import coffee.crema.ui.SteamStepCard
 import coffee.crema.ui.ThermometerProblem
 import coffee.crema.ui.ThermometerUi
 import coffee.crema.ui.probeRun
@@ -147,17 +146,6 @@ class MilkProbeCardsTest {
         }
         note = note.copy(notSet = coffee.crema.core.SteamNotSet.TooLittle)
         shown("Steam time not set")
-    }
-
-    @Test
-    fun `a recipe's step names the probe's stop once the milk is in`() {
-        var card by mutableStateOf(SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk"))
-        show { SteamStepBody(card, 0.5f, groupHead = false, onCalibrate = null, probe = plan) }
-        shown("Add 130 g milk"); gone("Steam stops at 60 °C")
-        card = SteamStepCard(SteamStepCard.Kind.Set, "Steam set · 28 s", "128 g milk in Small jug", ready = true)
-        shown("Steam stops at 60 °C"); shown("Milk 5 °C · timer backstop at 44 s"); gone("Steam set · 28 s")
-        card = SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "This DE1 isn't calibrated.", ready = true)
-        shown("Steam time not set"); shown("Milk 5 °C · the probe stops it at 60 °C")
     }
 
     @Test

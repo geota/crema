@@ -36,7 +36,6 @@ import coffee.crema.ui.SteamCalibrationDraft
 import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
-import coffee.crema.ui.SteamStepCard
 import coffee.crema.ui.theme.CremaTheme
 import kotlin.test.assertEquals
 import org.junit.Rule
@@ -60,34 +59,18 @@ class SteamMilkCardsTest {
     private var run by mutableStateOf(running)
     private var wide by mutableStateOf(false)
 
-    /** #856: the runner's Steam card, before it steams and in the minute after. */
+    /** #856: the minute after a recipe's steam. What the step says before it is in `RecipeLeadTest`. */
     @Test
-    fun `a recipe's Steam step shows the milk, then the time and the wand, then Top up`() {
-        var card by mutableStateOf(SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk", "Small jug"))
-        var groupHead by mutableStateOf(false)
+    fun `after a recipe's steam, Top up`() {
         var done by mutableStateOf<SteamDone?>(null)
-        show {
-            Column {
-                SteamStepBody(card, 0.7f, groupHead, onCalibrate = { taps += "calibrate" })
-                done?.let { SteamAfter(it, onTopUp = { taps += "topUp" }, onStart = { taps += "start" }) }
-            }
-        }
-        shown("Add 130 g milk")
-        compose.onNode(hasContentDescription("Milk in the jug")).assertIsDisplayed()
-        gone("Wand in the milk, then start steam.")
-        card = SteamStepCard(SteamStepCard.Kind.Set, "Steam set · 28 s", "128 g milk in Small jug", ready = true)
-        shown("Wand in the milk, then start steam.")
-        groupHead = true
-        shown("Press Steam on the group head.")
-        card = SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "1.2 ml/s isn’t calibrated.", calibrate = true, ready = true)
-        compose.onNodeWithText("Calibrate").performClick()
+        show { done?.let { SteamAfter(it, onTopUp = { taps += "topUp" }, onStart = { taps += "start" }) } }
         done = SteamDone(steamedS = 28.4f)
         shown("Steamed 28 s")
         compose.onNodeWithText("Top up 5 s").performClick()
         done = SteamDone(steamedS = 28.4f, topUp = SteamTopUp.Set)
         gone("Top up 5 s")
         compose.onNodeWithText("Start steam").performClick()
-        assertEquals(listOf("calibrate", "topUp", "start"), taps)
+        assertEquals(listOf("topUp", "start"), taps)
     }
 
     @Test

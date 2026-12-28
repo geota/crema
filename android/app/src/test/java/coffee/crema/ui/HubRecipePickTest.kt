@@ -162,6 +162,62 @@ class HubRecipePickTest {
         }
     }
 
+    /** Hot water with no recipe picked: a remote gets its amount about each second while it pours, once more when it ends, then nothing. */
+    @Test
+    fun `hot water's amount reaches the remotes while it pours, with no recipe picked`() {
+        val vm = hub()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        val got = CopyOnWriteArrayList<Pair<Long, coffee.crema.core.WaterPourView?>>()
+        var ticks = 0
+        fun de1(source: NotificationSource, bytes: ByteArray) {
+            VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, SystemClock.elapsedRealtime().toULong()))
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        // 2 ml/s, every quarter second: the DE1's own clock counts half mains cycles.
+        fun pourFor(quarters: Int) = repeat(quarters) {
+            ticks += 30
+            val b = ByteArray(19)
+            b[0] = (ticks shr 8).toByte(); b[1] = ticks.toByte()
+            b[2] = 0x10
+            b[4] = 0x20
+            de1(NotificationSource.DE1_SHOT_SAMPLE, b)
+            VmHarness.advance(250)
+        }
+        try {
+            val (client, server) = CodecFrameLink.pair(scope)
+            val relay = assertNotNull(VmHarness.proxyController(vm).relayHub)
+            scope.launch { relay.serve(server, TEST_PEER) }
+            scope.launch {
+                client.incoming().collect { f ->
+                    if (f is Frame.Config) got += SystemClock.elapsedRealtime() to readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), f.json))?.waterPour
+                }
+            }
+            VmHarness.idleUntil("the remote") { relay.remotes().isNotEmpty() }
+            repeat(8) { VmHarness.advance(250) }
+            assertNull(VmHarness.ownState(vm).activeRecipeId)
+            got.clear()
+            de1(NotificationSource.DE1_STATE, byteArrayOf(6, 5))
+            pourFor(40)
+            VmHarness.idleUntil("the pushes") { got.size >= 8 }
+            assertTrue(got.size in 8..12, "about one a second: ${got.size} in 10 s")
+            val amounts = got.mapNotNull { it.second?.addedG }
+            assertEquals(amounts.sorted(), amounts)
+            assertTrue(amounts.distinct().size >= 6, "the amount moves: $amounts")
+            assertTrue(amounts.last() > 12f, "$amounts")
+            // It ends: once more, with none, and then nothing is sent.
+            got.clear()
+            de1(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
+            VmHarness.idleUntil("the end") { VmHarness.advance(50); got.isNotEmpty() && got.last().second == null }
+            repeat(4) { VmHarness.advance(250) }
+            val settled = got.size
+            repeat(40) { VmHarness.advance(250) }
+            assertEquals(settled, got.size, "nothing pours")
+        } finally {
+            scope.cancel()
+        }
+    }
+
     /** A paired remote gets a snapshot for each change it shows, and none for a run that only goes on. */
     @Test
     fun `a change to the run or the lock is pushed to the remotes`() {

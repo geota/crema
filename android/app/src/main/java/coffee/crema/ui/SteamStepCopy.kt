@@ -76,6 +76,8 @@ data class SteamStepCard(
     val calibrate: Boolean = false,
     /** The milk is in: the wand next. */
     val ready: Boolean = false,
+    /** Why the milk set no time, without what happens instead. */
+    val reason: String? = null,
 ) {
     /** Pouring the milk, its time set, none set from the milk, or a step for a time. */
     enum class Kind { Weigh, Set, NotSet, Time }
@@ -130,7 +132,7 @@ fun steamStepCard(step: SteamStepView, d: StepDetailSteamInner, f: SteamStepFact
     if (time.notSet != null) {
         val note = SteamNote(step.milkG ?: stepMilkG(step, d) ?: 0f, f.jug, notSet = time.notSet, flowMlS = f.flowMlS)
         val stops = seconds?.takeIf { time.notSet != SteamNotSet.SteamOff }?.let { "It stops at $it, $whose." }
-        return SteamStepCard(SteamStepCard.Kind.NotSet, note.title, listOfNotNull(note.reason(f.unit), stops).joinToString(" "), note.calibrate, ready = note.calibrate)
+        return SteamStepCard(SteamStepCard.Kind.NotSet, note.title, listOfNotNull(note.reason(f.unit), stops).joinToString(" "), note.calibrate, ready = note.calibrate, reason = note.reason(f.unit))
     }
     if (!time.byMilk) {
         val sub = if (typed) "Set for this cup." else if (d.milkG == null && time.source == SteamTimeSource.Step) "The recipe’s time." else "${whose.replaceFirstChar(Char::uppercase)}."

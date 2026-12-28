@@ -106,3 +106,7 @@ fun MainUiState.cupChanges(): coffee.crema.core.CupChanges {
         ratio = ratio.takeIf { yieldFromCup },
     )
 }
+
+/** Settings › Brew defaults, as the core's `BrewDefaults`. */
+internal fun MainUiState.brewDefaults(): coffee.crema.core.BrewDefaults =
+    coffee.crema.core.BrewDefaults(doseG = defaultDoseG, ratio = defaultRatio, brewTempC = defaultBrewTempC, preinfusionS = defaultPreinfuseS)

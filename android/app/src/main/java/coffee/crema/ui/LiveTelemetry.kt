@@ -97,6 +97,9 @@ data class LiveTelemetry(
     /** Milliseconds since the current service mode began — ticked at 4 Hz
      *  while a mode runs (the steam / hot-water / flush timers); 0 when idle. */
     val modeElapsedMs: Long = 0,
+    /** The hot-water pour now running, as the core has it (`WaterPourView`); null
+     *  with none, and on a remote ([waterPour] reads the hub's). */
+    val waterPour: coffee.crema.core.WaterPourView? = null,
     /** A rolling event log, newest first. */
     val eventLog: List<String> = emptyList(),
 )

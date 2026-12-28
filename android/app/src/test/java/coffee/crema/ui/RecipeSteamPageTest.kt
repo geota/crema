@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -94,6 +95,12 @@ class RecipeSteamPageTest {
         settle()
     }
 
+    /** A start in another recipe button's place takes a new press, a second later ([coffee.crema.ui.brewlog.PressGuard]). */
+    private fun tapBig() {
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+    }
+
     private fun now() = SystemClock.elapsedRealtime().toULong()
 
     /** The screen is up. Before that `compose.waitForIdle()` has nothing to wait for, and takes two real seconds to say so (#881). */
@@ -174,15 +181,19 @@ class RecipeSteamPageTest {
         scale.hold(0.0)
         repeat(2) { scale.hold(JUG_G) }
         settle()
-        seen("Add 130 g milk")
+        seen("Add milk to the jug")
+        seen("of 130 g milk")
         seen("Oat")
         compose.onNodeWithTag("recipe-act-skip").assertExists()
         repeat(2) { scale.hold(JUG_G + 128) }
         settle()
-        seen("Steam set · 28 s")
-        seen("128 g milk in Example jug")
+        seen("28\u00a0s  for 128 g milk")
+        seen("Set on the DE1 from the milk weight.")
+        // One milk everywhere: the row's is what was weighed too.
+        val row = { compose.onAllNodes(hasText("128 g") and hasAnyAncestor(hasTestTag("recipe-run-step-current")), useUnmergedTree = true).fetchSemanticsNodes().size }
+        assertEquals(1, row())
         assertEquals(28f, ui.steamMilk.view?.step?.time?.seconds)
-        compose.onNodeWithText("Wand in the milk, then start steam.").performScrollToIfPhone(phone).assertIsDisplayed()
+        compose.onNodeWithText("Wand in the milk, then start steam").performScrollToIfPhone(phone).assertIsDisplayed()
 
         VmHarness.advance(8_000)
         compose.onNodeWithTag("recipe-main").assertTextContains("Start steam").performClick()
@@ -190,15 +201,30 @@ class RecipeSteamPageTest {
         VmHarness.idleUntil("steam asked for") { STEAM_STATE in asked }
         assertEquals(1, asked.count { it == STEAM_STATE })
         de1(5, 7)
-        assertEquals(1, compose.onAllNodesWithTag("steam-run").fetchSemanticsNodes().size, "one steam card")
-        seen("128 g milk · stops at 28 s")
+        assertTrue(!there("steam-run") && there("recipe-lead"), "one steam card")
+        seen("of 28 s")
+        seen("128 g milk")
+        assertEquals(1, row(), "while it steams")
+        compose.onNodeWithTag("recipe-sooner").assertExists()
         compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
         assertTrue(!there("recipe-act-skip"))
         VmHarness.advance(28_000)
+        if (!phone) hotWaterStaysPut()
         de1(2, 0)
         VmHarness.idleUntil("the recipe ended") { run.finished != null }
         settle()
         topUpOnlyAtRest()
+    }
+
+    /** The wand puffs: -5 s, off, keeps its place, so a tap meant for it never lands on Hot water. */
+    private fun hotWaterStaysPut() {
+        val at = { tag: String -> compose.onNodeWithTag(tag).getUnclippedBoundsInRoot() }
+        val tags = listOf("brew-water", "recipe-sooner", "recipe-stop")
+        val before = tags.map(at)
+        de1(5, 20)
+        compose.onNodeWithTag("recipe-stop").assertTextContains("Purge")
+        assertEquals(before, tags.map(at))
+        compose.onNodeWithTag("recipe-sooner").assertIsNotEnabled()
     }
 
     private fun androidx.compose.ui.test.SemanticsNodeInteraction.performScrollToIfPhone(phone: Boolean) = if (phone) performScrollTo() else this
@@ -227,8 +253,27 @@ class RecipeSteamPageTest {
         settle()
         assertEquals(1, asked.count { it == STEAM_STATE })
         de1(2, 0)
+        // It took Top up's place: a press begun too soon starts nothing, however long it is held.
+        VmHarness.advance(700)
+        compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performTouchInput { down(center) }
+        VmHarness.advance(400)
+        compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performTouchInput { up() }
+        settle()
+        assertEquals(1, asked.count { it == STEAM_STATE })
+        VmHarness.advance(1_100)
         compose.onNode(hasText("Start steam") and hasAnyAncestor(hasTestTag("steam-after"))).performScrollTo().performClick()
         VmHarness.idleUntil("steam asked for again") { asked.count { it == STEAM_STATE } == 2 }
+        // The top up steams with no recipe under way: how it goes, and one Stop.
+        de1(5, 7)
+        assertTrue(there("recipe-run-done") && there("recipe-lead") && !there("steam-run"), "one steam card")
+        seen("Steaming")
+        compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
+        // As does water from the group head, with what is known of it.
+        de1(6, 5)
+        assertTrue(there("recipe-lead"))
+        seen("Hot water")
+        de1(2, 0)
+        assertTrue(!there("recipe-lead"))
     }
 
     @Test
@@ -246,7 +291,7 @@ class RecipeSteamPageTest {
         patch { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY))) }
         assertTrue(there("recipe-run-dose"), "the only scale")
         patch { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
-        assertTrue(there("recipe-run-weight"), "no jug on either")
+        assertTrue(!there("recipe-run-dose"), "no jug on either: the channel cards have the brew scale")
         val dose = LiveTelemetry().withVessel(ScaleRole.Dose, VesselView(jug, VesselSource.Recognised))
         assertTrue(ui.milkOnDose(dose, cup = null))
         val both = dose.withVessel(ScaleRole.Cup, VesselView(jug, VesselSource.Recognised))
@@ -262,7 +307,9 @@ class RecipeSteamPageTest {
         mmr(0x381C, 3)
         de1(5, 7)
         assertEquals(false, ui.steamRun()?.appStop)
-        compose.onNodeWithTag("recipe-main").assertTextContains("End")
+        seen("Stop at the group head.")
+        for (tag in listOf("recipe-main", "recipe-stop", "recipe-sooner")) assertTrue(!there(tag), tag)
+        compose.onNodeWithTag("recipe-act-end").assertExists()
     }
 
     @Test
@@ -290,7 +337,7 @@ class RecipeSteamPageTest {
         assertEquals("s_steam002", run.view?.current)
         // The step's own press goes, once its time is on the DE1.
         repeat(3) { VmHarness.advance(1_000); settle() }
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("steam asked for") { STEAM_STATE in asked || ui.userMessages.size > 1 }
         assertTrue(STEAM_STATE in asked, "${ui.userMessages}")
     }
@@ -305,7 +352,7 @@ class RecipeSteamPageTest {
         settle()
         compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
         de1(5, 7)
-        compose.onNodeWithTag("recipe-act-skip").assertIsNotEnabled()
+        assertTrue(!there("recipe-act-skip"), "Stop is what there is to do")
         de1(2, 0)
         compose.onNodeWithTag("recipe-act-skip").assertIsEnabled()
     }
@@ -351,10 +398,10 @@ class RecipeSteamPageTest {
         scale.hold(0.0)
         repeat(2) { scale.hold(JUG_G) }
         settle()
-        seen("Add 250 g milk")
+        seen("of 250 g milk")
         repeat(2) { scale.hold(JUG_G + 128) }
         settle()
-        seen("128 g milk in Example jug")
+        seen("for 128 g milk")
         val weigh = storedSteam().getValue("weigh").jsonObject
         assertEquals(128.0, weigh.getValue("milkG").jsonPrimitive.double, 0.5, "the weigh is stored with no tap")
         line("250 g milk for this cup · Example drink’s 130 g milk")
@@ -362,7 +409,7 @@ class RecipeSteamPageTest {
         tapOn("TIME")
         tapOn("15")
         assertEquals(15f, step().setS)
-        seen("Steam for 15 s")
+        seen("15\u00a0s  the time set for this cup")
         compose.onNodeWithContentDescription("Back to Example drink’s 130 g milk").performClick()
         VmHarness.idleUntil("back") { !run.busy && step().setS == null }
         settle()
