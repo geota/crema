@@ -5727,16 +5727,19 @@ impl CremaBridge {
     }
     /// The recipe picked on Brew, a `RecipeDoc` JSON, or `None` for a profile
     /// (#1216): its hand brew sets how much the dose scale takes. Call it when
-    /// the pick or the recipe changes, and once both are known at start. A
-    /// JSON [`CoreOutput`].
+    /// the pick or the recipe changes, and once both are known at start.
+    /// `shot_profiles_json`, `{ stepId: profile }` as an arm takes them, lets
+    /// this cup's dose and yield be set before Start (#1494): call it again
+    /// when one of those profiles changes. A JSON [`CoreOutput`].
     pub fn set_picked_recipe(
         &self,
         doc_json: Option<String>,
+        shot_profiles_json: Option<String>,
         now_ms: u64,
     ) -> Result<String, CremaError> {
         let out = self
             .core()
-            .set_picked_recipe_json(doc_json.as_deref(), now_ms)
+            .set_picked_recipe_json(doc_json.as_deref(), shot_profiles_json.as_deref(), now_ms)
             .map_err(crema_err)?;
         Ok(self.emit(out))
     }
@@ -6798,6 +6801,39 @@ impl CremaBridge {
             .set_brew_dose_json(&request, now_ms, wall_ms)
             .map_err(crema_err)?;
         Ok(self.emit(out))
+    }
+
+    /// Set the dose or yield of the one Shot step of the recipe on Brew for
+    /// this cup (#1494), armed or only picked: `{ recipeId, stepId, field,
+    /// value }` JSON (no `value`: ↺), or `{ recipeId, stepId, keepYield }`.
+    /// Returns a `CoreOutput` JSON, or the words why it can't.
+    pub fn set_recipe_shot(
+        &self,
+        request: String,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .set_recipe_shot_json(&request, now_ms, wall_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
+    /// Why `set_cup_value`, `adjust_cup` and `reset_cup` leave this cup's shot
+    /// as it is now (a recipe's shot was started), in words; `None` when they
+    /// change it. Ask before a relayed one, to answer its remote.
+    pub fn cup_change_refusal(&self) -> Option<String> {
+        self.core().cup_change_refusal()
+    }
+
+    /// An editor of the recipe's values was opened (#1494): hot water that
+    /// would start by itself now waits for a Start. A `CoreOutput` JSON.
+    pub fn recipe_editor_opened(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .recipe_editor_opened(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
     }
 
     /// The dose scale weighed `g` grams for this cup (#664 calls it).

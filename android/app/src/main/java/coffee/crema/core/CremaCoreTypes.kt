@@ -5017,6 +5017,39 @@ data class CupLine (
 	val action: CupLineAction
 )
 
+/// A recipe's Steam step set for this cup, in the chip's list; ↺ sets the step
+/// back (`recipe_set_steam_step` with none).
+@Serializable
+data class CupMilkItem (
+	/// The Steam step.
+	val stepId: String,
+	/// "Milk", or "Steam" for one by time.
+	val label: String,
+	/// "150 g", "25 s".
+	val value: String
+)
+
+/// The recipe's Shot step [`CupState::changes`] are for (#1494), and how their
+/// yield follows the dose ([`crate::recipe_shot_cup`]). Set on the picked recipe
+/// before it is armed, they are its run's once it is, until Done.
+@Serializable
+data class RecipeShotCup (
+	/// The recipe.
+	val recipeId: String,
+	/// Its Shot step.
+	val stepId: String,
+	/// "Keep 36 g" (`true`) or "Scale to 40 g" (`false`), as the person chose;
+	/// `None`: a typed dose scales the yield, a weighed one goes by the
+	/// recipe's own mode.
+	val keepYield: Boolean? = null,
+	/// The person set the yield or ratio itself. Else what `changes` has
+	/// follows from the dose.
+	val yieldSet: Boolean,
+	/// The place of the last typed dose or choice in the dose order
+	/// ([`CupState::seq`]): a newer weigh replaces both.
+	val seq: Long
+)
+
 /// An ended set, kept for Undo.
 @Serializable
 data class EndedCup (
@@ -5034,7 +5067,11 @@ data class EndedCup (
 	/// on a set saved before #662.
 	val reason: CupEndReason? = null,
 	/// The dose typed for a hand brew.
-	val brew: BrewTyped? = null
+	val brew: BrewTyped? = null,
+	/// The recipe's Shot step the changes were for; `None` = a profile's.
+	val recipeShot: RecipeShotCup? = null,
+	/// The Steam steps Reset all put back to the recipe, with what they had.
+	val steam: kotlinx.serialization.json.JsonElement
 )
 
 /// This cup: its one-off changes, the profile they were set on, the dose
@@ -5068,6 +5105,9 @@ data class CupState (
 	val brewReading: BrewReading? = null,
 	/// The dose typed for a recipe's hand brew (#1215).
 	val brewTyped: BrewTyped? = null,
+	/// The recipe's Shot step the changes are for; `None` = the profile
+	/// [`profile_id`](Self::profile_id) on its own.
+	val recipeShot: RecipeShotCup? = null,
 	/// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
 	val changedAtMs: Long? = null,
 	/// The last ended set, for Undo, until the next end or shot start.
@@ -5084,6 +5124,8 @@ data class CupView (
 	val items: List<CupItem>,
 	/// The hand brew's typed dose, listed first; ↺ ends it.
 	val brewItem: CupBrewItem? = null,
+	/// The recipe's Steam steps set for this cup, listed last.
+	val milkItems: List<CupMilkItem>? = null,
 	/// The unsaved grind, for the list ("Reset leaves it"); `None` = saved.
 	val grindItem: String? = null,
 	/// The ready card's lines.
@@ -5191,6 +5233,8 @@ data class CupViewInput (
 	val grind: CupGrindInput? = null,
 	/// The hand brew on Brew (#1215); `None` = none.
 	val brew: CupBrewInput? = null,
+	/// The recipe's Steam steps set for this cup (#1494).
+	val milk: List<CupMilkItem>? = null,
 	/// Now, Unix ms.
 	val nowMs: Long,
 	/// The device's offset from UTC, minutes (for "Set yesterday").
@@ -10635,6 +10679,65 @@ enum class MachineSession(val string: String) {
 	Water("water"),
 }
 
+/// The line's button that keeps or scales the yield.
+@Serializable
+data class ShotYieldAction (
+	/// "Keep 36 g", or "Scale to 40 g".
+	val label: String,
+	/// What it sets.
+	val keepYield: Boolean
+)
+
+/// The hot water that follows the shot.
+@Serializable
+data class ShotWaterFollows (
+	/// "Hot water 120 g · 160 g in the cup".
+	val line: String,
+	/// "3 × the shot is 270 g · limited to 250 g".
+	val limit: String? = null
+)
+
+/// A recipe's one shot on its card, for this cup.
+@Serializable
+data class RecipeShotView (
+	/// The Shot step: what a change names.
+	val stepId: String,
+	/// This cup's dose, grams.
+	val doseG: Float,
+	/// This cup's yield, grams.
+	val yieldG: Float,
+	/// The yield as it is set, for the sheet's `g | 1:x`.
+	val yieldTarget: YieldTarget,
+	/// "→ 40 g 1:2", beside the stepper.
+	val result: String,
+	/// The badge.
+	val from: CupDoseFrom,
+	/// The dose, and the yield, differ from the recipe's: draw them changed.
+	val doseChanged: Boolean,
+	val yieldChanged: Boolean,
+	/// It can still change. Else show [`Self::locked_line`].
+	val open: Boolean,
+	/// The dose stepper's range and step, grams.
+	val minG: Float,
+	val maxG: Float,
+	val stepG: Float,
+	/// "Yield follows: 40 g · 1:2", "Yield stays 36 g", "Weighed · Yield stays
+	/// 36 g"; `None` with the recipe's own.
+	val line: String? = null,
+	/// Keep or scale the yield, while a changed dose makes them differ.
+	val yieldAction: ShotYieldAction? = null,
+	/// "Back to 18 g", "Back to 17.8 g weighed": clears the typed dose.
+	val backLabel: String? = null,
+	/// The hot water that follows this shot.
+	val water: ShotWaterFollows? = null,
+	/// "20 g → 40 g for this cup", once a changed one can't change.
+	val lockedLine: String? = null,
+	/// The dose, and the row that opens the yield, for a screen reader:
+	/// "Change shot dose, 18 grams", "Change shot yield, 36 grams".
+	val doseLabel: String,
+	val yieldLabel: String
+)
+
 /// Where the hot water after a shot is (#864).
 @Serializable
 enum class WaterFollowKind(val string: String) {
@@ -10749,6 +10852,10 @@ data class RecipeRunView (
 	/// what to tap. `None` once it runs or the start is given up, and from an
 	/// older hub.
 	val starting: MachineSession? = null,
+	/// The one shot of the recipe for this cup, and what can be done to it
+	/// (#1494). `None` for a recipe with none or several, one whose profile
+	/// isn't known here, and from an older hub.
+	val shot: RecipeShotView? = null,
 	/// The hot water that follows the shot by itself (#864): that it will,
 	/// its countdown, or why it waits for a tap. `None` otherwise, and from
 	/// an older hub: the step then shows with Start.
@@ -11410,6 +11517,9 @@ data class ResolvedStep (
 	/// its dose (or this cup's); `None` = the profile's. Its measured yield
 	/// instead feeds subsequent × shot Water steps.
 	val shotOutG: Float? = null,
+	/// A Shot step's dose for this cup, grams ([`ResolveCup::shot_doses`]);
+	/// `None` = the step's own.
+	val shotDoseG: Float? = null,
 	val durationS: UInt? = null,
 	/// How it ends, with this cup's target.
 	val end: StepEnd

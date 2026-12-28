@@ -119,6 +119,14 @@ pub enum RelayCommand {
         /// The dose; `None` goes back to the weighed one or the recipe's.
         set: Option<BrewDoseSet>,
     },
+    /// Set the dose or yield of the hub's run's one Shot step for this cup
+    /// (#1494), applied as a [`Self::RecipeStep`] is.
+    SetShotStep {
+        /// The run shown and its Shot step, and when it was tapped.
+        tap: RecipeTap,
+        /// What it sets.
+        set: ShotStepSet,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id; `None` for no bean.
@@ -212,6 +220,19 @@ pub struct BrewDoseSet {
     pub keep_water: Option<bool>,
 }
 
+/// What a [`RelayCommand::SetShotStep`] sets. The hub's core checks the range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShotStepSet {
+    /// The dose, in tenths of a gram; `None` goes back (↺).
+    Dose(Option<u16>),
+    /// The yield, in tenths of a gram; `None` goes back (↺).
+    Yield(Option<u16>),
+    /// The yield as a ratio, in hundredths: `225` is 1:2.25.
+    Ratio(u16),
+    /// Keep the recipe's yield (`true`), or scale it with the dose.
+    KeepYield(bool),
+}
+
 /// What a [`RelayCommand::RecipeStep`] asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecipeStepAction {
@@ -230,10 +251,13 @@ pub enum RecipeStepAction {
     /// Start the current machine step's flow on the DE1. Its own word, so
     /// that a second Start on a recipe that begins with steam never steams.
     StartMachine,
+    /// An editor of the step's values was opened on the remote (#1494): hot
+    /// water that would start by itself waits for a Start.
+    Edit,
 }
 
 /// The actions' wire names.
-const RECIPE_STEP_ACTIONS: [(&str, RecipeStepAction); 7] = [
+const RECIPE_STEP_ACTIONS: [(&str, RecipeStepAction); 8] = [
     ("next", RecipeStepAction::Next),
     ("skip", RecipeStepAction::Skip),
     ("back", RecipeStepAction::Back),
@@ -241,6 +265,7 @@ const RECIPE_STEP_ACTIONS: [(&str, RecipeStepAction); 7] = [
     ("done", RecipeStepAction::Done),
     ("start", RecipeStepAction::Start),
     ("startMachine", RecipeStepAction::StartMachine),
+    ("edit", RecipeStepAction::Edit),
 ];
 
 impl RecipeStepAction {
@@ -253,6 +278,7 @@ impl RecipeStepAction {
             Self::Done => "done",
             Self::Start => "start",
             Self::StartMachine => "startMachine",
+            Self::Edit => "edit",
         }
     }
 }
@@ -312,6 +338,14 @@ const SET_BREW_DOSE: &str = "setBrewDose";
 /// A `setBrewDose` that keeps the recipe's water, and one that scales it.
 const BREW_WATER_KEEP: &str = "keep";
 const BREW_WATER_SCALE: &str = "scale";
+const SET_SHOT_STEP: &str = "setShotStep";
+/// What a `setShotStep` sets: each before its number or `reset`.
+const SHOT_DOSE: &str = "dose:";
+const SHOT_YIELD: &str = "yield:";
+const SHOT_RATIO: &str = "ratio:";
+/// A `setShotStep` that keeps the recipe's yield, and one that scales it.
+const SHOT_KEEP: &str = "keep";
+const SHOT_SCALE: &str = "scale";
 /// Splits a recipe tap's arguments. A run id holds none; a step id may.
 const TAP_FIELD: char = ',';
 const SET_ACTIVE_BEAN: &str = "setActiveBean";
@@ -330,7 +364,7 @@ const SAVE_AS_NEW: &str = "new:";
 const SAVE_TO_PROFILE: &str = "profile";
 
 /// Every method a hub accepts.
-pub const METHODS: [&str; 21] = [
+pub const METHODS: [&str; 22] = [
     START_SHOT,
     MACHINE_STATE,
     WAKE,
@@ -344,6 +378,7 @@ pub const METHODS: [&str; 21] = [
     END_RECIPE,
     SET_STEAM_STEP,
     SET_BREW_DOSE,
+    SET_SHOT_STEP,
     SET_ACTIVE_BEAN,
     SET_STOP_ON_WEIGHT,
     SET_AUTO_TARE,
@@ -486,6 +521,25 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
                 format!("{},{},{value},{}", tap.run, tap.step, tap.tapped_ms),
             )
         }
+        // `<run>,<step>,<value>,<tapped ms>`: `dose:205` (20.5 g),
+        // `yield:400`, `ratio:225` (1:2.25), `dose:reset`, `keep` or `scale`.
+        RelayCommand::SetShotStep { tap, set } => {
+            let grams = |g: &Option<u16>| match g {
+                Some(g) => g.to_string(),
+                None => STEAM_STEP_RESET.to_owned(),
+            };
+            let value = match set {
+                ShotStepSet::Dose(g) => format!("{SHOT_DOSE}{}", grams(g)),
+                ShotStepSet::Yield(g) => format!("{SHOT_YIELD}{}", grams(g)),
+                ShotStepSet::Ratio(r) => format!("{SHOT_RATIO}{r}"),
+                ShotStepSet::KeepYield(true) => SHOT_KEEP.to_owned(),
+                ShotStepSet::KeepYield(false) => SHOT_SCALE.to_owned(),
+            };
+            wire(
+                SET_SHOT_STEP,
+                format!("{},{},{value},{}", tap.run, tap.step, tap.tapped_ms),
+            )
+        }
         // No bean travels as an empty argument.
         RelayCommand::SetActiveBean { id } => wire(SET_ACTIVE_BEAN, id.clone().unwrap_or_default()),
         // `<id>\n<name>`: the hub checks it is the same record (follow-up 19).
@@ -571,6 +625,7 @@ fn parse(method: &str, args: &str) -> Option<RelayCommand> {
         END_RECIPE => recipe_tap(args).map(|tap| RelayCommand::EndRecipe { tap }),
         SET_STEAM_STEP => set_steam_step(args),
         SET_BREW_DOSE => set_brew_dose(args),
+        SET_SHOT_STEP => set_shot_step(args),
         SET_ACTIVE_BEAN => Some(RelayCommand::SetActiveBean {
             id: (!args.is_empty()).then(|| args.to_owned()),
         }),
@@ -604,6 +659,11 @@ fn parse_refusal(method: &str, args: &str) -> String {
         }
         SET_BREW_DOSE => {
             "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>"
+                .to_owned()
+        }
+        SET_SHOT_STEP => {
+            "setShotStep takes <run>,<step>,dose:<tenths of a gram>|yield:<tenths of a \
+             gram>|ratio:<hundredths>|dose:reset|yield:reset|keep|scale,<tapped ms>"
                 .to_owned()
         }
         QUICK_SAVE => {
@@ -674,6 +734,33 @@ fn set_brew_dose(args: &str) -> Option<RelayCommand> {
         })
     };
     Some(RelayCommand::SetBrewDose {
+        tap: tap_at(place, tapped)?,
+        set,
+    })
+}
+
+/// `<run>,<step>,<value>,<tapped ms>`; a value names what it sets.
+fn set_shot_step(args: &str) -> Option<RelayCommand> {
+    let (rest, tapped) = args.rsplit_once(TAP_FIELD)?;
+    let (place, value) = rest.rsplit_once(TAP_FIELD)?;
+    let grams = |g: &str| match g {
+        STEAM_STEP_RESET => Some(None),
+        g => whole(g).map(Some),
+    };
+    let set = if let Some(g) = value.strip_prefix(SHOT_DOSE) {
+        ShotStepSet::Dose(grams(g)?)
+    } else if let Some(g) = value.strip_prefix(SHOT_YIELD) {
+        ShotStepSet::Yield(grams(g)?)
+    } else if let Some(r) = value.strip_prefix(SHOT_RATIO) {
+        ShotStepSet::Ratio(whole(r)?)
+    } else {
+        ShotStepSet::KeepYield(match value {
+            SHOT_KEEP => true,
+            SHOT_SCALE => false,
+            _ => return None,
+        })
+    };
+    Some(RelayCommand::SetShotStep {
         tap: tap_at(place, tapped)?,
         set,
     })
@@ -835,7 +922,8 @@ pub fn refusal(cmd: &RelayCommand) -> Option<String> {
         RelayCommand::RecipeStep { tap, .. }
         | RelayCommand::EndRecipe { tap }
         | RelayCommand::SetSteamStep { tap, .. }
-        | RelayCommand::SetBrewDose { tap, .. } => tap_refusal(tap),
+        | RelayCommand::SetBrewDose { tap, .. }
+        | RelayCommand::SetShotStep { tap, .. } => tap_refusal(tap),
         RelayCommand::SetActiveBean { id } | RelayCommand::PickContainer { id, .. } => {
             id.as_deref().and_then(id_refusal)
         }

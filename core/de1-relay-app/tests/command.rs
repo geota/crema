@@ -4,8 +4,8 @@
 
 use de1_domain::CupChanges;
 use de1_relay_app::{
-    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet,
-    Wire, decode_command, encode_command, refusal,
+    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, ShotStepSet,
+    SteamStepSet, Wire, decode_command, encode_command, refusal,
 };
 
 fn ok(method: &str, args: &str) -> C {
@@ -633,6 +633,44 @@ fn a_brew_dose_travels_in_tenths_with_what_the_water_does() {
             refused("setBrewDose", &format!("run:r,s_a,{bad},42")),
             "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>",
             "{bad:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shots_change_names_what_it_sets() {
+    for (word, set) in [
+        ("dose:205", ShotStepSet::Dose(Some(205))),
+        ("dose:reset", ShotStepSet::Dose(None)),
+        ("yield:400", ShotStepSet::Yield(Some(400))),
+        ("yield:reset", ShotStepSet::Yield(None)),
+        ("ratio:225", ShotStepSet::Ratio(225)),
+        ("keep", ShotStepSet::KeepYield(true)),
+        ("scale", ShotStepSet::KeepYield(false)),
+    ] {
+        let cmd = C::SetShotStep {
+            tap: tap("run:r", "s_a", 42),
+            set,
+        };
+        let args = format!("run:r,s_a,{word},42");
+        assert_eq!(ok("setShotStep", &args), cmd);
+        assert_eq!(encode_command(&cmd), w("setShotStep", &args));
+    }
+    for bad in [
+        "",
+        "reset",
+        "205",
+        "dose:",
+        "dose:20.5",
+        "dose:-1",
+        "yield:65536",
+        "ratio:reset",
+        "Keep",
+    ] {
+        let why = refused("setShotStep", &format!("run:r,s_a,{bad},42"));
+        assert!(
+            why.starts_with("setShotStep takes <run>,<step>,dose:"),
+            "{bad:?}: {why}"
         );
     }
 }

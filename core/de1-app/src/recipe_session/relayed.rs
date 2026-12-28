@@ -1,6 +1,6 @@
 //! A remote's taps on this hub's recipe run (`recipes-unified.md` §3.8,
-//! §7.1; M6): `recipeStep`, `endRecipe`, `setSteamStep` (#1207) and
-//! `setBrewDose` (#1215), decoded and applied here and nowhere else.
+//! §7.1; M6): `recipeStep`, `endRecipe`, `setSteamStep` (#1207),
+//! `setBrewDose` (#1215) and `setShotStep` (#1494), decoded and applied here and nowhere else.
 //!
 //! The hub's shell hands over the `control` frame as it came. This is the
 //! only place that mints a [`RelayToken`], so no shell can pass off a tap of
@@ -39,10 +39,10 @@
 //! button names its step, and when as late as a tap would be. Every other
 //! command, and every start made on the hub, is as before.
 use de1_domain::{
-    BrewDebitBag, MOVED_ON, RecipeRun, RunAction, RunActionKind, RunNow, RunPhase, SteamSetTo,
-    needs_de1,
+    BrewDebitBag, CupField, MOVED_ON, RecipeRun, RecipeShotSet, RunAction, RunActionKind, RunNow,
+    RunPhase, SteamSetTo, needs_de1,
 };
-use de1_relay_app::command::{BrewDoseSet, RecipeStepAction, RecipeTap, SteamStepSet};
+use de1_relay_app::command::{BrewDoseSet, RecipeStepAction, RecipeTap, ShotStepSet, SteamStepSet};
 use de1_relay_app::{Decoded, RelayCommand, decode_command};
 
 use super::{ActionOrigin, RecipeActionError, RecipeHandChange, RelayToken};
@@ -71,9 +71,9 @@ fn tap_too_late(tapped_ms: u64, now_ms: u64) -> bool {
 }
 
 impl CremaCore {
-    /// Decode a remote's `recipeStep`, `endRecipe`, `setSteamStep` or
-    /// `setBrewDose` and apply it to this hub's run at `at`, as the same tap on the hub's own
-    /// screens. See the module docs.
+    /// Decode a remote's `recipeStep`, `endRecipe`, `setSteamStep`,
+    /// `setBrewDose` or `setShotStep` and apply it to this hub's run at `at`,
+    /// as the same tap on the hub's own screens. See the module docs.
     ///
     /// # Errors
     /// [`RecipeActionError::Refused`] with the message for the remote's
@@ -92,16 +92,19 @@ impl CremaCore {
             Act(RunActionKind),
             Steam(Option<SteamSetTo>),
             Dose(Option<BrewDoseSet>),
+            Shot(ShotStepSet),
+            Edit,
         }
         let (tap, ask) = match decode_command(method, args) {
             Decoded::Valid(RelayCommand::RecipeStep { tap, action }) => {
-                (tap, Ask::Act(run_action(action)))
+                (tap, run_action(action).map_or(Ask::Edit, Ask::Act))
             }
             Decoded::Valid(RelayCommand::EndRecipe { tap }) => (tap, Ask::Act(RunActionKind::End)),
             Decoded::Valid(RelayCommand::SetSteamStep { tap, set }) => {
                 (tap, Ask::Steam(set.map(steam_set)))
             }
             Decoded::Valid(RelayCommand::SetBrewDose { tap, set }) => (tap, Ask::Dose(set)),
+            Decoded::Valid(RelayCommand::SetShotStep { tap, set }) => (tap, Ask::Shot(set)),
             Decoded::Valid(_) => return Err("Not a recipe step command".into()),
             Decoded::Invalid(reason) => return Err(RecipeActionError::refused(reason)),
         };
@@ -129,6 +132,15 @@ impl CremaCore {
             Ask::Dose(set) => {
                 let recipe_id = self.relay_tap_run(&tap)?.doc().id.clone();
                 return self.recipe_set_brew_dose(&recipe_id, set, now);
+            }
+            Ask::Shot(set) => {
+                let recipe_id = self.relay_tap_run(&tap)?.doc().id.clone();
+                return self.recipe_set_shot_step(&recipe_id, &tap.step, set, now);
+            }
+            Ask::Edit => {
+                self.relay_tap_run(&tap)?;
+                let out = self.recipe_editor_opened(ms_to_duration(now.mono_ms));
+                return Ok(RecipeHandChange::Machine(out));
             }
         };
         self.relay_tap_is_current(&tap, kind)?;
@@ -190,6 +202,33 @@ impl CremaCore {
         })
     }
 
+    /// [`Self::set_recipe_shot`] from a remote, with the run's checkpoint.
+    fn recipe_set_shot_step(
+        &mut self,
+        recipe_id: &str,
+        step_id: &str,
+        set: ShotStepSet,
+        at: RunNow,
+    ) -> Result<RecipeHandChange, RecipeActionError> {
+        self.recipe_input_is_local()?;
+        let grams = |tenths: Option<u16>| tenths.map(|t| f32::from(t) / 10.0);
+        let value = |field, value| RecipeShotSet::Value { field, value };
+        let set = match set {
+            ShotStepSet::Dose(g) => value(CupField::Dose, grams(g)),
+            ShotStepSet::Yield(g) => value(CupField::Yield, grams(g)),
+            ShotStepSet::Ratio(r) => value(CupField::Ratio, Some(f32::from(r) / 100.0)),
+            ShotStepSet::KeepYield(keep) => RecipeShotSet::KeepYield { keep },
+        };
+        let now = ms_to_duration(at.mono_ms);
+        let output = self
+            .set_recipe_shot(recipe_id, step_id, set, now, at.wall_ms)
+            .map_err(RecipeActionError::refused)?;
+        Ok(RecipeHandChange::Checkpoint {
+            change: Box::new(self.recipe_local_checkpoint(at)?),
+            output,
+        })
+    }
+
     /// The run the tap names, while it is the one this hub relays.
     fn relay_tap_run(&self, tap: &RecipeTap) -> Result<&RecipeRun, RecipeActionError> {
         self.user_session
@@ -237,8 +276,9 @@ fn steam_set(set: SteamStepSet) -> SteamSetTo {
     }
 }
 
-fn run_action(action: RecipeStepAction) -> RunActionKind {
-    match action {
+/// `None` for an editor that opened: no action of the run's.
+fn run_action(action: RecipeStepAction) -> Option<RunActionKind> {
+    Some(match action {
         RecipeStepAction::Next => RunActionKind::Next,
         RecipeStepAction::Skip => RunActionKind::Skip,
         RecipeStepAction::Back => RunActionKind::Back,
@@ -246,5 +286,6 @@ fn run_action(action: RecipeStepAction) -> RunActionKind {
         RecipeStepAction::Done => RunActionKind::MarkDone,
         RecipeStepAction::Start => RunActionKind::Start,
         RecipeStepAction::StartMachine => RunActionKind::StartMachine,
-    }
+        RecipeStepAction::Edit => return None,
+    })
 }

@@ -4860,6 +4860,47 @@ export interface CupLine {
 	action: CupLineAction;
 }
 
+/**
+ * A recipe's Steam step set for this cup, in the chip's list; ↺ sets the step
+ * back (`recipe_set_steam_step` with none).
+ */
+export interface CupMilkItem {
+	/** The Steam step. */
+	stepId: string;
+	/** "Milk", or "Steam" for one by time. */
+	label: string;
+	/** "150 g", "25 s". */
+	value: string;
+}
+
+/**
+ * The recipe's Shot step [`CupState::changes`] are for (#1494), and how their
+ * yield follows the dose ([`crate::recipe_shot_cup`]). Set on the picked recipe
+ * before it is armed, they are its run's once it is, until Done.
+ */
+export interface RecipeShotCup {
+	/** The recipe. */
+	recipeId: string;
+	/** Its Shot step. */
+	stepId: string;
+	/**
+	 * "Keep 36 g" (`true`) or "Scale to 40 g" (`false`), as the person chose;
+	 * `None`: a typed dose scales the yield, a weighed one goes by the
+	 * recipe's own mode.
+	 */
+	keepYield?: boolean;
+	/**
+	 * The person set the yield or ratio itself. Else what `changes` has
+	 * follows from the dose.
+	 */
+	yieldSet: boolean;
+	/**
+	 * The place of the last typed dose or choice in the dose order
+	 * ([`CupState::seq`]): a newer weigh replaces both.
+	 */
+	seq: number;
+}
+
 /** An ended set, kept for Undo. */
 export interface EndedCup {
 	/** The changes. */
@@ -4879,6 +4920,10 @@ export interface EndedCup {
 	reason?: CupEndReason;
 	/** The dose typed for a hand brew. */
 	brew?: BrewTyped;
+	/** The recipe's Shot step the changes were for; `None` = a profile's. */
+	recipeShot?: RecipeShotCup;
+	/** The Steam steps Reset all put back to the recipe, with what they had. */
+	steam: unknown;
 }
 
 /**
@@ -4923,6 +4968,11 @@ export interface CupState {
 	brewReading?: BrewReading;
 	/** The dose typed for a recipe's hand brew (#1215). */
 	brewTyped?: BrewTyped;
+	/**
+	 * The recipe's Shot step the changes are for; `None` = the profile
+	 * [`profile_id`](Self::profile_id) on its own.
+	 */
+	recipeShot?: RecipeShotCup;
 	/** When a value last changed, Unix ms (the "Set yesterday" chip, L4-2). */
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
@@ -4940,6 +4990,8 @@ export interface CupView {
 	items: CupItem[];
 	/** The hand brew's typed dose, listed first; ↺ ends it. */
 	brewItem?: CupBrewItem;
+	/** The recipe's Steam steps set for this cup, listed last. */
+	milkItems?: CupMilkItem[];
 	/** The unsaved grind, for the list ("Reset leaves it"); `None` = saved. */
 	grindItem?: string;
 	/** The ready card's lines. */
@@ -5034,6 +5086,8 @@ export interface CupViewInput {
 	grind?: CupGrindInput;
 	/** The hand brew on Brew (#1215); `None` = none. */
 	brew?: CupBrewInput;
+	/** The recipe's Steam steps set for this cup (#1494). */
+	milk?: CupMilkItem[];
 	/** Now, Unix ms. */
 	nowMs: number;
 	/** The device's offset from UTC, minutes (for "Set yesterday"). */
@@ -10233,6 +10287,66 @@ export enum MachineSession {
 	Water = "water",
 }
 
+/** The line's button that keeps or scales the yield. */
+export interface ShotYieldAction {
+	/** "Keep 36 g", or "Scale to 40 g". */
+	label: string;
+	/** What it sets. */
+	keepYield: boolean;
+}
+
+/** The hot water that follows the shot. */
+export interface ShotWaterFollows {
+	/** "Hot water 120 g · 160 g in the cup". */
+	line: string;
+	/** "3 × the shot is 270 g · limited to 250 g". */
+	limit?: string;
+}
+
+/** A recipe's one shot on its card, for this cup. */
+export interface RecipeShotView {
+	/** The Shot step: what a change names. */
+	stepId: string;
+	/** This cup's dose, grams. */
+	doseG: number;
+	/** This cup's yield, grams. */
+	yieldG: number;
+	/** The yield as it is set, for the sheet's `g | 1:x`. */
+	yieldTarget: YieldTarget;
+	/** "→ 40 g 1:2", beside the stepper. */
+	result: string;
+	/** The badge. */
+	from: CupDoseFrom;
+	/** The dose, and the yield, differ from the recipe's: draw them changed. */
+	doseChanged: boolean;
+	yieldChanged: boolean;
+	/** It can still change. Else show [`Self::locked_line`]. */
+	open: boolean;
+	/** The dose stepper's range and step, grams. */
+	minG: number;
+	maxG: number;
+	stepG: number;
+	/**
+	 * "Yield follows: 40 g · 1:2", "Yield stays 36 g", "Weighed · Yield stays
+	 * 36 g"; `None` with the recipe's own.
+	 */
+	line?: string;
+	/** Keep or scale the yield, while a changed dose makes them differ. */
+	yieldAction?: ShotYieldAction;
+	/** "Back to 18 g", "Back to 17.8 g weighed": clears the typed dose. */
+	backLabel?: string;
+	/** The hot water that follows this shot. */
+	water?: ShotWaterFollows;
+	/** "20 g → 40 g for this cup", once a changed one can't change. */
+	lockedLine?: string;
+	/**
+	 * The dose, and the row that opens the yield, for a screen reader:
+	 * "Change shot dose, 18 grams", "Change shot yield, 36 grams".
+	 */
+	doseLabel: string;
+	yieldLabel: string;
+}
+
 /** Where the hot water after a shot is (#864). */
 export enum WaterFollowKind {
 	/**
@@ -10358,6 +10472,12 @@ export interface RecipeRunView {
 	 * older hub.
 	 */
 	starting?: MachineSession;
+	/**
+	 * The one shot of the recipe for this cup, and what can be done to it
+	 * (#1494). `None` for a recipe with none or several, one whose profile
+	 * isn't known here, and from an older hub.
+	 */
+	shot?: RecipeShotView;
 	/**
 	 * The hot water that follows the shot by itself (#864): that it will,
 	 * its countdown, or why it waits for a tap. `None` otherwise, and from
@@ -10971,6 +11091,11 @@ export interface ResolvedStep {
 	 * instead feeds subsequent × shot Water steps.
 	 */
 	shotOutG?: number;
+	/**
+	 * A Shot step's dose for this cup, grams ([`ResolveCup::shot_doses`]);
+	 * `None` = the step's own.
+	 */
+	shotDoseG?: number;
 	durationS?: number;
 	/** How it ends, with this cup's target. */
 	end: StepEnd;

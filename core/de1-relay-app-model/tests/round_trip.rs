@@ -1,7 +1,7 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, SteamStepSet,
+    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, ShotStepSet, SteamStepSet,
     decode_command, encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
@@ -113,6 +113,16 @@ fn command() -> impl Strategy<Value = C> {
                     keep_water
                 }),
             }),
+        (
+            recipe_tap(),
+            prop_oneof![
+                any::<Option<u16>>().prop_map(ShotStepSet::Dose),
+                any::<Option<u16>>().prop_map(ShotStepSet::Yield),
+                any::<u16>().prop_map(ShotStepSet::Ratio),
+                any::<bool>().prop_map(ShotStepSet::KeepYield),
+            ]
+        )
+            .prop_map(|(tap, set)| C::SetShotStep { tap, set }),
         opt_text().prop_map(|id| C::SetActiveBean { id }),
         (any::<bool>(), opt_text()).prop_map(|(dose, id)| C::PickContainer {
             role: if dose {
