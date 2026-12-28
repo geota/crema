@@ -703,12 +703,14 @@ class LibraryController internal constructor(
      * A hand input on the run ([input]: an action, a reading or a tick, the
      * core's `HandInput`). The core's expected refusal ("Finish steaming
      * first") comes back as `{"refused": message}`: it changed nothing, and
-     * the route goes on (#1064).
+     * the route goes on (#1064). A Start brings what the selection gives the
+     * run now ([picked], [RecipeRunController.startProfiles]).
      */
-    internal suspend fun recipeHandInput(input: JsonObject, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+    internal suspend fun recipeHandInput(input: JsonObject, monoMs: Long, atMs: Long, picked: () -> JsonObject? = { null }): JsonObject = recipeTransition {
         bridge.recipeHandInputOutcomeJson(buildJsonObject {
             put("at", at(monoMs, atMs))
             put("input", input)
+            picked()?.let { put("picked", it) }
         }.toString())
     }
 
@@ -753,27 +755,30 @@ class LibraryController internal constructor(
      * caller delivers it on the core lane. Start changes no checkpoint (the
      * run moves when the machine reports the flow): a refusal ("Finish the
      * current shot first") is only a message, and has what waits tried
-     * again: it may be why.
+     * again: it may be why. [picked]: what the selection gives the run now.
      */
-    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long): JsonObject = recipeTransition {
+    internal suspend fun recipeStartMachine(runId: String, stepId: String, monoMs: Long, atMs: Long, picked: () -> JsonObject?): JsonObject = recipeTransition {
         bridge.recipeActionOutcomeJson(buildJsonObject {
             put("at", at(monoMs, atMs))
             put("action", buildJsonObject { put("runId", runId); put("stepId", stepId); put("action", "startMachine") })
+            picked()?.let { put("picked", it) }
         }.toString())
     }.also { if ("refused" in it) retryRecipeDrain() }
 
     /**
      * A remote's tap on the run (`hub_apply_relay_command`, §7.1): its frame,
      * for the core to decode, check and apply. [now] is read as the core
-     * gets it, so the tap's age is the core's to judge.
+     * gets it, so the tap's age is the core's to judge. A Start runs what
+     * this hub's selection gives the run now ([picked]).
      */
-    internal suspend fun recipeRelayedTap(method: String, args: String, now: () -> Pair<Long, Long>): JsonObject =
+    internal suspend fun recipeRelayedTap(method: String, args: String, picked: () -> JsonObject?, now: () -> Pair<Long, Long>): JsonObject =
         recipeTransition {
             val (monoMs, wallMs) = now()
             bridge.hubApplyRelayCommandJson(buildJsonObject {
                 put("at", at(monoMs, wallMs))
                 put("method", method)
                 put("args", args)
+                picked()?.let { put("picked", it) }
             }.toString())
         }
 
@@ -1398,6 +1403,9 @@ class LibraryController internal constructor(
 
     /** Whether [id] was deleted: not in the library, once the customs are in. */
     fun profileGone(id: String): Boolean = customProfilesLoaded && !hasProfile(id)
+
+    /** Whether every profile is read, so one missing is gone. */
+    fun profilesKnown(): Boolean = customProfilesLoaded && builtinProfileJson.isNotEmpty()
 
     /** Whether [id] is a BUILT-IN profile (the config snapshot ships only customs). */
     fun isBuiltinProfile(id: String): Boolean = builtinProfileJson.containsKey(id)

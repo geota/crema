@@ -384,6 +384,7 @@ class MainViewModel @JvmOverloads constructor(
         bridge = bridge,
         json = json,
         profileJson = { library.profileJson(it) },
+        startProfiles = { recipeRun.startProfiles()?.toString() },
         refreshHotWaterTarget = { machineConfig.refreshHotWaterTarget() },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         firmwareHolds = { firmwareHolds() },
@@ -963,7 +964,7 @@ class MainViewModel @JvmOverloads constructor(
                     session.brewDoseSavedAway(from)
                     selectRecipe(id, guidedRecipe(id))
                 }
-                return recipePicks.tryPick(recipeRequest(id, coffee.crema.core.PickOrigin.Picker), name, make)
+                return recipePicks.tryPick(recipeRequest(id, coffee.crema.core.PickOrigin.SaveAsNew), name, make)
             }
         },
         undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
@@ -2592,7 +2593,7 @@ class MainViewModel @JvmOverloads constructor(
                     val known = st.builtinRecipes.isNotEmpty() && st.recipeRun.booted
                     val id = if (known) st.selectedRecipeId() else st.activeRecipeId
                     val doc = id?.let(guided::recipeDocJson)
-                    Triple(id, doc, doc?.let { recipeRun.shotProfiles(it).toString() })
+                    Triple(id, doc, doc?.let { recipeRun.pickedProfiles(it)?.toString() })
                 }
                 .distinctUntilChanged()
                 .collect { (id, doc, shotProfiles) ->

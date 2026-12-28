@@ -1846,7 +1846,7 @@ impl CremaCore {
         self.attribute_locally();
         // What the arm brings is newer than what was last picked.
         if let Some(picked) = &mut self.recipe_picked {
-            picked.shot_profiles.clear();
+            picked.shot_profiles = None;
         }
         self.user_session.recipe_reading_seq = None;
         self.user_session.recipe_brew_selections = doc

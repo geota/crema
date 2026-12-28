@@ -85,8 +85,9 @@ impl CremaCore {
     ///
     /// `shot_profiles` is each Shot step's profile by step id, as an arm of
     /// the recipe now would take them. Shells send it again when one changes
-    /// (the bag, its link, Brew's profile): a run that hasn't started follows
-    /// ([`CremaCore::recipe_follow_picked`]). `None` changes no run.
+    /// (the bag, its link, Brew's profile, an edit of one): a run that hasn't
+    /// started follows ([`CremaCore::recipe_follow_picked`]). A step missing
+    /// from it has none to use. `None` (not known yet) changes no run.
     ///
     /// # Errors
     /// On malformed input, or a recipe that needs a newer Crema.
@@ -104,8 +105,7 @@ impl CremaCore {
             .transpose()?;
         let shot_profiles = shot_profiles
             .map(|p| serde_json::from_str(p).map_err(|e| e.to_string()))
-            .transpose()?
-            .unwrap_or_default();
+            .transpose()?;
         self.drop_replaced_brew_dose();
         self.picked_brew = doc.as_ref().and_then(any_brew_of);
         self.recipe_picked = doc

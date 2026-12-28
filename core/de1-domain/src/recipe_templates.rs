@@ -67,11 +67,19 @@ const DRINK: &str = "drink-";
 /// The shot's profile name while there is none to use.
 pub(crate) const NO_PROFILE: &str = "No profile";
 
+/// Why a Shot that takes Brew's profile can't run while there is none.
+pub const NO_PROFILE_ISSUE: &str = "Pick a profile first: the shot needs one";
+
+/// The id and name a Shot step has while there is no profile to use.
+#[must_use]
+pub fn no_profile() -> (String, String) {
+    (UNRESOLVED_PROFILE_ID.to_owned(), NO_PROFILE.to_owned())
+}
+
 /// Why a Shot pinned to `id` and `name` can't run, if it is a built-in
 /// drink's that found no profile.
 pub(crate) fn no_profile_issue(id: &str, name: &str) -> Option<&'static str> {
-    (id == UNRESOLVED_PROFILE_ID && name == NO_PROFILE)
-        .then_some("Pick a profile first: the shot needs one")
+    (id == UNRESOLVED_PROFILE_ID && name == NO_PROFILE).then_some(NO_PROFILE_ISSUE)
 }
 
 /// Whether `id` is a built-in drink's.

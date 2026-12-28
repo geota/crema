@@ -7546,13 +7546,23 @@ impl CremaBridge {
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// `CremaCore::start_shot`. Returns a JSON `StartShotResult`.
     /// `tapped_here`: false for a remote's start, which never leads to the
-    /// water after a shot (#864).
-    pub fn start_shot(&self, profile_json: &str, now_ms: f64, tapped_here: bool) -> String {
+    /// water after a shot (#864). `picked_json`: what an armed run that
+    /// follows Brew takes first, `{recipeId, shotProfiles}` (#1488).
+    pub fn start_shot(
+        &self,
+        profile_json: &str,
+        now_ms: f64,
+        tapped_here: bool,
+        picked_json: Option<String>,
+    ) -> String {
         let origin = StartOrigin::tapped_here(tapped_here);
-        let result = self
-            .state()
-            .core
-            .start_shot_json(profile_json, None, now_ms as u64, origin);
+        let result = self.state().core.start_shot_json(
+            profile_json,
+            None,
+            picked_json.as_deref(),
+            now_ms as u64,
+            origin,
+        );
         serde_json::to_string(&result).unwrap_or_else(|_| {
             r#"{"accepted":false,"refusal":null,"message":null,"output":{"events":[],"commands":[]}}"#.to_string()
         })

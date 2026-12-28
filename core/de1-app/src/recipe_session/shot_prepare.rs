@@ -35,8 +35,10 @@
 //!   a built-in drink's Shot are the bag's linked profile, else Brew's: while
 //!   the run is only armed, for the next cup and after a restart too, a change
 //!   the shell sends with the pick replaces the frozen profile
-//!   ([`CremaCore::recipe_follow_picked`]), and is prepared as any other.
-//!   From the first accepted start it stays.
+//!   ([`CremaCore::recipe_follow_picked`]), and is prepared as any other:
+//!   another profile, the same one edited, or none ("No profile", no start).
+//!   A start brings them too ([`StartProfiles`]), so it never runs an older
+//!   pick's. From the first accepted start it stays.
 //! - **Nothing is uploaded unattended (M10).** A step is prepared once. A
 //!   resume restores the owner record from the snapshot (a step whose shot
 //!   is done included) and puts the layered body back as state alone: the
@@ -54,11 +56,22 @@ pub(crate) struct PreparedShot {
 }
 
 /// The recipe picked on Brew, with the profile an arm would give each of its
-/// Shot steps now, by step id (none: not known, or none to use).
+/// Shot steps now, by step id: a step missing has none to use. `None`: the
+/// shell hasn't said, or the run has newer ones.
 #[derive(Debug, Clone)]
 pub(crate) struct PickedRecipe {
     pub(crate) doc: RecipeDoc,
-    pub(crate) shot_profiles: BTreeMap<String, CremaProfile>,
+    pub(crate) shot_profiles: Option<BTreeMap<String, CremaProfile>>,
+}
+
+/// What the shell's selection gives the Shot steps of recipe `recipe_id` as a
+/// start is tapped, as [`CremaCore::set_picked_recipe_json`] takes them. The
+/// pick itself may still be on its way to the core.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct StartProfiles {
+    recipe_id: String,
+    shot_profiles: BTreeMap<String, CremaProfile>,
 }
 
 /// How long a run that follows Brew waits for the shell's word on a profile
@@ -72,6 +85,13 @@ pub(super) fn profile_names(
     let named =
         |(step, p): (&String, &CremaProfile)| (step.clone(), (p.id.clone(), p.name.clone()));
     profiles.iter().map(named).collect()
+}
+
+/// Whether `doc`'s Shot step `step` runs the bag's linked profile, else
+/// Brew's: it is "the bean's profile", or a built-in drink's.
+pub(super) fn takes_brews_profile(doc: &RecipeDoc, step: &de1_domain::ShotStep) -> bool {
+    matches!(step.profile, ProfileChoice::BeanProfile { .. })
+        || de1_domain::is_builtin_drink(&doc.id)
 }
 
 /// Every frozen profile is for a Shot step of `doc`, and the one it names.
@@ -142,15 +162,15 @@ impl CremaCore {
     pub(crate) fn recipe_shot_follows(&self, step: &de1_domain::ShotStep) -> bool {
         self.recipe_selected_run().is_some_and(|run| {
             matches!(run.phase(), RunPhase::Armed | RunPhase::Parked)
-                && (matches!(step.profile, ProfileChoice::BeanProfile { .. })
-                    || de1_domain::is_builtin_drink(&run.doc().id))
+                && takes_brews_profile(run.doc(), step)
         })
     }
 
     /// The run takes the profiles the picked recipe's Shot steps have now,
-    /// where it follows them. A step with none to use keeps its own. Not
-    /// while anything runs or starts on the DE1: the next drive does it then.
-    /// State alone; what the DE1 hears follows on the drive.
+    /// where it follows them, an edited body too. A step with none to use is
+    /// left without. Not while anything runs or starts on the DE1: the next
+    /// drive does it then. State alone; what the DE1 hears follows on the
+    /// drive.
     pub(super) fn recipe_follow_picked(&mut self) {
         let (Some(picked), Some(run)) = (&self.recipe_picked, self.recipe_selected_run()) else {
             return;
@@ -158,26 +178,70 @@ impl CremaCore {
         if self.read_only || picked.doc.id != run.doc().id {
             return;
         }
+        let Some(to) = &picked.shot_profiles else {
+            return;
+        };
+        let changed = self.recipe_follow_changes(run, to);
+        self.recipe_follow(changed);
+    }
+
+    /// A start came with what the shell's selection gives the run now: it is
+    /// the newest word, so the run follows it before the start is judged.
+    pub(crate) fn recipe_follow_start(&mut self, now: StartProfiles) {
+        let Some(run) = self.recipe_selected_run().filter(|_| !self.read_only) else {
+            return;
+        };
+        if run.doc().id != now.recipe_id {
+            return;
+        }
+        let changed = self.recipe_follow_changes(run, &now.shot_profiles);
+        if let Some(picked) = &mut self.recipe_picked
+            && picked.doc.id == now.recipe_id
+        {
+            picked.shot_profiles = Some(now.shot_profiles);
+        }
+        self.recipe_follow(changed);
+    }
+
+    /// The Shot steps of `run` that follow Brew and have another profile, or
+    /// another body of it, in `to` than their frozen one; `None` for a step
+    /// with none there.
+    fn recipe_follow_changes(
+        &self,
+        run: &RecipeRun,
+        to: &BTreeMap<String, CremaProfile>,
+    ) -> BTreeMap<String, Option<CremaProfile>> {
         let frozen = &self.user_session.recipe_shot_profiles;
-        let changed: BTreeMap<_, _> = run
-            .doc()
-            .steps
-            .iter()
+        let steps = run.doc().steps.iter();
+        steps
             .filter_map(|step| {
                 let StepKind::Shot(shot) = &step.kind else {
                     return None;
                 };
-                let to = picked.shot_profiles.get(&step.id)?;
-                let moved = frozen.get(&step.id).map(|p| &p.id) != Some(&to.id);
-                (moved && self.recipe_shot_follows(shot)).then(|| (step.id.clone(), to.clone()))
+                let to = to.get(&step.id);
+                (to != frozen.get(&step.id) && self.recipe_shot_follows(shot))
+                    .then(|| (step.id.clone(), to.cloned()))
             })
-            .collect();
+            .collect()
+    }
+
+    fn recipe_follow(&mut self, changed: BTreeMap<String, Option<CremaProfile>>) {
         if changed.is_empty() || self.pick_facts().making.is_some() {
             return;
         }
-        let names = profile_names(&changed);
-        let mut profiles = frozen.clone();
-        profiles.extend(changed);
+        let mut profiles = self.user_session.recipe_shot_profiles.clone();
+        let mut names = BTreeMap::new();
+        for (step, to) in changed {
+            let name = match &to {
+                Some(p) => (p.id.clone(), p.name.clone()),
+                None => de1_domain::no_profile(),
+            };
+            names.insert(step.clone(), name);
+            match to {
+                Some(p) => profiles.insert(step, p),
+                None => profiles.remove(&step),
+            };
+        }
         if let Some(run) = self.user_session.recipe_run.following() {
             run.name_shot_profiles(&names);
         }

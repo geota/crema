@@ -586,6 +586,20 @@ internal class RecipeRunController(
         }
     }
 
+    /** [shotProfiles] of [doc] for the picked recipe; null until every profile is read. */
+    internal fun pickedProfiles(doc: String): JsonObject? = if (library.profilesKnown()) shotProfiles(doc) else null
+
+    /**
+     * What the selection gives the run's Shot steps now, which every Start
+     * brings: a pick just made may still wait for the lane, and the Start must
+     * not run the one before it (#1488).
+     */
+    internal fun startProfiles(): JsonObject? {
+        val recipeId = state().view?.recipeId ?: return null
+        val profiles = recipeDocJson(recipeId)?.let(::pickedProfiles) ?: return null
+        return buildJsonObject { put("recipeId", recipeId); put("shotProfiles", profiles) }
+    }
+
     /** Recipe [recipeId] as it would start now, with this cup's dose; null when the core can't say. */
     fun readyView(recipeId: String): RecipeRunView? {
         val s = uiFlow.value
@@ -673,7 +687,7 @@ internal class RecipeRunController(
             put("action", kind.string)
         }
         val input = buildJsonObject { put("kind", "action"); put("action", action) }
-        return applyOrRefuse(library.recipeHandInput(input, mono(), wallClock()))
+        return applyOrRefuse(library.recipeHandInput(input, mono(), wallClock()) { if (kind == RunActionKind.Start) startProfiles() else null })
     }
 
     /**
@@ -681,7 +695,7 @@ internal class RecipeRunController(
      * its run, step and age, and applies it. [tell] gets why not.
      */
     suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit): Boolean = userOp(tell) {
-        val result = library.recipeRelayedTap(method, args) { mono() to wallClock() }
+        val result = library.recipeRelayedTap(method, args, ::startProfiles) { mono() to wallClock() }
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
         applyResult(result)
         true
@@ -754,7 +768,7 @@ internal class RecipeRunController(
         }
         // A flow on the DE1 or a shot starting: the core refuses it ("Finish
         // steaming first", "A shot is already starting"), a message only.
-        val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())
+        val result = library.recipeStartMachine(runId, step.id, mono(), wallClock(), ::startProfiles)
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
         applyResult(result)
         true

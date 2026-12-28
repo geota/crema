@@ -93,7 +93,7 @@ test('with a slow snapshot holding the lock, End ends the run at once, and a Sta
 		const one = await lockedFor(6_000, () => [run.act(RunActionKind.End), run.startMachine()]);
 		// No tap waits for the lock (X66): the End is taken, so nothing pours
 		// from the recipe being left.
-		expect(one).toEqual([{ v: undefined }, { v: false }]);
+		expect(one).toEqual([{ v: true }, { v: false }]);
 		expect(started()).toBe(false);
 		expect(app.localRecipeView?.phase).not.toBe('running');
 	} finally {

@@ -754,9 +754,10 @@ export interface CremaCore {
 	 * cup's changes: the core runs the whole start (sync, guard, pre-flush,
 	 * Espresso) and reports it as `ShotStartProgress` / `ShotStartEnded`
 	 * events. Resolves to whether it was accepted (or why not) and the first
-	 * output.
+	 * output. `picked`: what an armed recipe that follows Brew takes first
+	 * (`{recipeId, shotProfiles}`, #1488).
 	 */
-	startShot(profile: unknown, nowMs: number, tappedHere: boolean): Promise<StartShotResult>;
+	startShot(profile: unknown, nowMs: number, tappedHere: boolean, picked?: unknown): Promise<StartShotResult>;
 	/**
 	 * Set (`value`) or clear (`null`, ↺) one of this cup's values (#659,
 	 * #662): one value at a time, never all of them. `wallMs` is the wall
@@ -1875,8 +1876,8 @@ async function createCore(): Promise<CremaCore> {
 			) as ProfileSyncOutput;
 			return { output: sync.output, status: sync.status };
 		},
-		async startShot(profile, nowMs, tappedHere) {
-			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs, tappedHere)) as StartShotResult;
+		async startShot(profile, nowMs, tappedHere, picked) {
+			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs, tappedHere, picked == null ? undefined : JSON.stringify(picked))) as StartShotResult;
 		},
 		async setCupValue(field, value, nowMs, wallMs) {
 			return JSON.parse(

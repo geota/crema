@@ -108,6 +108,8 @@ internal class MachineSessionController(
     private val json: Json,
     /** The library's raw profile JSON by id. */
     private val profileJson: (String) -> String?,
+    /** What the selection gives an armed recipe's Shots now ([RecipeRunController.startProfiles]). */
+    private val startProfiles: () -> String? = { null },
     /** Re-read the core's hot-water target (its ratio follows the target yield). */
     private val refreshHotWaterTarget: () -> Unit,
     /** Presence: the next Sleep report is the app's own request. */
@@ -1006,7 +1008,8 @@ internal class MachineSessionController(
     /**
      * Hand the core Brew's recipe [id], called [name], as [doc]; null for a
      * profile or none. [shotProfiles] is what an arm would freeze for its
-     * Shot steps now: a run that hasn't started follows them (#1488).
+     * Shot steps now: a run that hasn't started follows them (#1488). Null
+     * before they are known.
      */
     fun pushPickedRecipe(id: String?, name: String, doc: String?, shotProfiles: String? = null) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
         val before = pickedRecipe.takeIf { it != id }
@@ -1319,7 +1322,7 @@ internal class MachineSessionController(
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
-                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong(), tappedHere),
+                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong(), tappedHere, startProfiles()),
             )
         }.getOrElse {
             appendLog("Start shot failed: ${it.message}")

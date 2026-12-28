@@ -850,7 +850,7 @@
 			let held: string | null = null;
 			// The copy has the dose now: leaving `from` loses nothing.
 			app?.brewDoseSavedAway(from);
-			if (!pickSavedRecipe(id, (message) => (held = message))) {
+			if (!pickSavedRecipe(id, (message) => (held = message), true)) {
 				app?.brewDoseSavedAway(null);
 				return held ?? '';
 			}

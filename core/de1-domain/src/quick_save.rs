@@ -186,7 +186,7 @@ pub struct QuickSavePlan {
 }
 
 /// What a copy saved from an unfinished drink says after "Saved ‹name›".
-const COPY_KEEPS_RUN: &str = "This drink goes on as it was";
+pub(crate) const COPY_KEEPS_RUN: &str = "This drink goes on as it was";
 
 /// The Quick Controls Save plan (REVIEW-CORE M2): see the module docs.
 #[must_use]

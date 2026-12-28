@@ -8039,12 +8039,24 @@ impl CremaBridge {
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
     /// JSON `StartShotResult`. `tapped_here`: false for a remote's start,
-    /// which never leads to the water after a shot (#864).
-    pub fn start_shot(&self, profile_json: String, now_ms: u64, tapped_here: bool) -> String {
+    /// which never leads to the water after a shot (#864). `picked_json`:
+    /// what an armed run that follows Brew takes first, `{recipeId,
+    /// shotProfiles}` (#1488); null with no recipe picked.
+    pub fn start_shot(
+        &self,
+        profile_json: String,
+        now_ms: u64,
+        tapped_here: bool,
+        picked_json: Option<String>,
+    ) -> String {
         let origin = StartOrigin::tapped_here(tapped_here);
-        let mut result = self
-            .core()
-            .start_shot_json(&profile_json, None, now_ms, origin);
+        let mut result = self.core().start_shot_json(
+            &profile_json,
+            None,
+            picked_json.as_deref(),
+            now_ms,
+            origin,
+        );
         if self.read_only.load(Ordering::Relaxed) {
             result.output.commands.clear();
         }
