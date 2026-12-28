@@ -72,7 +72,7 @@
 <div class="crema-target crema-stopcond">
 	<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span>{#if alpha}<BetaChip label="Alpha" small />{/if}</div>
 	<div class="crema-stopcond-row">
-		<div class="crema-stopcond-top">
+		<div class={['crema-stopcond-top', { 'is-pour': pour }]}>
 			<span class="crema-stopcond-label">
 				<Icon cls={'ph ph-' + icon} style="color:{color}" aria-hidden="true" />
 				{#if cue}<b class="cue">{cue}</b>{:else}{label}{/if}
@@ -128,6 +128,16 @@
 		flex: none;
 		margin-top: 2px;
 		font-size: 15px;
+	}
+	/* In a narrow column the amount goes under the label. */
+	.is-pour {
+		flex-wrap: wrap;
+	}
+	.is-pour .crema-stopcond-label {
+		white-space: nowrap;
+	}
+	.is-pour .big {
+		margin-left: auto;
 	}
 	/* `.crema-stopcond-top` is `space-between` for its label/value pair; with
 	   the label gone the lone value would sit left. */

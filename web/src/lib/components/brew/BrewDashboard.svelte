@@ -3232,7 +3232,7 @@
 				activeGrinderId={beanLibrary.activeGrinder?.id ?? null}
 				onSelectGrinder={pickGrinder}
 				onManageGrinders={openDevicesGrinder}
-				freshLabel={headerFreshLabel}
+				freshLabel={noBeans ? null : headerFreshLabel}
 				freshColor={headerFreshColor}
 				syncLabel={profileSyncLabel}
 				profiles={stripProfiles}
