@@ -540,6 +540,9 @@ pub struct World {
     /// A raced packet changed the DE1's steam timeout behind the core's
     /// back: I31's landing check waits for an idle-only packet or a read.
     settings_desync: bool,
+    /// The output being taken answers an idle-only packet refused while the
+    /// core heard Hot Water: a packet in it is the running pour's (#1508).
+    refused_in_pour: bool,
     /// Shot samples the core has received.
     samples_heard: u32,
     /// Scale readings the core has received.
@@ -922,6 +925,7 @@ impl World {
             heard: None,
             user_steam_timeout: 60.0,
             settings_desync: false,
+            refused_in_pour: false,
             samples_heard: 0,
             weights_heard: 0,
             steam_target_c: 148.0,
@@ -2896,7 +2900,9 @@ impl World {
             self.coverage.idle_writes_held += 1;
             if let Some(token) = write.token {
                 let out = self.core.shot_settings_write_result(&token, false);
+                self.refused_in_pour = self.heard == Some(MachineState::HotWater);
                 self.ingest(out, Who::Core);
+                self.refused_in_pour = false;
             }
         }
         let down = self.link.down(self.now);
@@ -3976,9 +3982,13 @@ impl World {
                                 // The core holds an ordinary packet while an
                                 // idle-only one is unreported (#1095), but a
                                 // hot-water pour's goes anyway, for its dose:
-                                // the core marks the two raced and settles
-                                // the timeout on the next Idle (#1192).
-                                raced: pours_water && self.lane.holds_idle_only(),
+                                // before the app's request (#1192), or once
+                                // an idle-only one was refused in Hot Water
+                                // with another still queued (#1508). The core
+                                // marks the two raced and settles the timeout
+                                // on the next Idle.
+                                raced: (pours_water || self.refused_in_pour)
+                                    && self.lane.holds_idle_only(),
                                 requested: None,
                                 settings: Some(data),
                                 profile: None,
