@@ -452,6 +452,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         armed_by: soft(v, "armedBy"),
         flow_running: soft(v, "flowRunning").unwrap_or_default(),
         starting: soft(v, "starting"),
+        shot: soft(v, "shot"),
         water_follow: soft(v, "waterFollow"),
         lead: soft(v, "lead"),
         waits_for_next: soft(v, "waitsForNext").unwrap_or_default(),

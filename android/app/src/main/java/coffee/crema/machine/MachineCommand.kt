@@ -4,6 +4,7 @@ import coffee.crema.core.HotWaterDose
 import coffee.crema.core.MachineRequest
 import coffee.crema.core.RelayRecipeStepAction
 import coffee.crema.core.RelayBrewDoseSet
+import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.ScaleRole
 import coffee.crema.profiles.ProfileBounds
@@ -145,6 +146,10 @@ sealed interface MachineCommand {
     /** Type the hand brew's dose of the hub's run for this cup, null for the
      *  weighed one or the recipe's own (#1215): as [RecipeStep]. */
     data class SetBrewDose(val run: String, val step: String, val set: RelayBrewDoseSet?, val tappedMs: ULong) : Control
+
+    /** Change Shot step [step] of the hub's run for this cup (#1494): its
+     *  dose, its yield, or whether the yield follows the dose. As [RecipeStep]. */
+    data class SetShotStep(val run: String, val step: String, val set: RelayShotStepSet, val tappedMs: ULong) : Control
 
     /** Select the active profile. A primary refuses an id its library lacks. */
     data class SetActiveProfile(val id: String) : Config

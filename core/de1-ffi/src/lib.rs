@@ -5729,7 +5729,8 @@ impl CremaBridge {
     /// (#1216): its hand brew sets how much the dose scale takes. Call it when
     /// the pick or the recipe changes, and once both are known at start.
     /// `shot_profiles` is `{ stepId: CremaProfile }`, what an arm would take
-    /// now, sent again when one changes: a run not started follows. A JSON
+    /// now, sent again when one changes: a run not started follows, and this
+    /// cup's dose and yield can be set before Start (#1494). A JSON
     /// [`CoreOutput`].
     pub fn set_picked_recipe(
         &self,
@@ -5962,6 +5963,12 @@ impl CremaBridge {
     /// stored: a `QuickSaveRecipe` or `null`, the Save plan's `recipe`.
     pub fn recipe_quick_save_json(&self, request: String) -> Result<String, CremaError> {
         self.local_recipe(|c| c.recipe_quick_save_json(&request))
+    }
+    /// The Done card's Save (#1494), `{recipe}` as stored: a
+    /// `QuickSaveRecipe` with what the cup that is Done was made with, stored
+    /// and told as any (`recipe_saved_json`); or `null` for nothing to save.
+    pub fn recipe_done_save_json(&self, request: String) -> Result<String, CremaError> {
+        self.local_recipe(|c| c.recipe_done_save_json(&request))
     }
     /// That recipe is stored, or with `undo` the one before it is again:
     /// `{facts?, at, recipe, validation, shotProfiles, cup, undo?}`; the
@@ -6801,6 +6808,58 @@ impl CremaBridge {
             .set_brew_dose_json(&request, now_ms, wall_ms)
             .map_err(crema_err)?;
         Ok(self.emit(out))
+    }
+
+    /// Set the dose or yield of the one Shot step of the recipe on Brew for
+    /// this cup (#1494), armed or only picked: `{ recipeId, stepId, field,
+    /// value }` JSON (no `value`: ↺), or `{ recipeId, stepId, keepYield }`.
+    /// Returns a `CoreOutput` JSON, or the words why it can't.
+    pub fn set_recipe_shot(
+        &self,
+        request: String,
+        now_ms: u64,
+        wall_ms: u64,
+    ) -> Result<String, CremaError> {
+        let out = self
+            .core()
+            .set_recipe_shot_json(&request, now_ms, wall_ms)
+            .map_err(crema_err)?;
+        Ok(self.emit(out))
+    }
+
+    /// Why `set_cup_value`, `reset_cup` and `undo_cup_end` leave this cup's
+    /// shot as it is now (a recipe's shot was started), in words; `None` when
+    /// they change it.
+    pub fn cup_change_refusal(&self) -> Option<String> {
+        self.core().cup_change_refusal()
+    }
+
+    /// This cup's values are a recipe's one shot's, not a profile's: its Undo
+    /// is `undo_cup_end` alone, never a value set back.
+    pub fn cup_is_recipes(&self) -> bool {
+        self.core().cup_is_recipes()
+    }
+
+    /// Why `undo_cup_end` would bring nothing back now: a `CupUndoRefusal`
+    /// JSON, or `null` when it would bring back all of it.
+    pub fn cup_undo_refusal_json(&self, now_ms: u64) -> String {
+        self.core().cup_undo_refusal_json(now_ms)
+    }
+
+    /// Why a remote's `adjustCup` or `resetCup` is refused now, in words:
+    /// neither names the recipe whose values these are. `None` with a profile
+    /// on Brew. Ask before applying one, to answer its remote.
+    pub fn remote_cup_refusal(&self) -> Option<String> {
+        self.core().remote_cup_refusal()
+    }
+
+    /// An editor of the recipe's values was opened (#1494): hot water that
+    /// would start by itself now waits for a Start. A `CoreOutput` JSON.
+    pub fn recipe_editor_opened(&self, now_ms: u64) -> String {
+        let out = self
+            .core()
+            .recipe_editor_opened(std::time::Duration::from_millis(now_ms));
+        self.emit(out)
     }
 
     /// The dose scale weighed `g` grams for this cup (#664 calls it).

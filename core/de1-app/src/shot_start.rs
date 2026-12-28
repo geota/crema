@@ -397,6 +397,9 @@ pub(crate) struct ShotStarter {
     /// ([`drop_left_start`](CremaCore::drop_left_start)): its end, for the
     /// next output ([`report_left_start`](CremaCore::report_left_start)).
     left: Vec<Event>,
+    /// A recipe's start ended without a shot: a weigh held for it is let go
+    /// ([`CremaCore::release_unused_weigh`]).
+    weigh_waits: bool,
     /// Who asked for the Espresso not written yet.
     asking: Option<StartOrigin>,
     /// An Espresso was written, and no flow has begun since: who asked. A
@@ -471,10 +474,9 @@ impl CremaCore {
         let qc = &shell_qc.copied().unwrap_or(self.user_session.shell_qc);
         // Every check reads the profile this shot runs: a prepared recipe
         // step's layered body, its targets included (`shot_prepare`).
-        let profile = &self.next_shot_profile(profile);
         // This cup's changes go over the start's Quick Controls (#659): the
         // checks go by the yield the shot will stop at.
-        let merged = self.cup_qc_over(Some(profile), qc);
+        let (ref profile, merged) = self.next_shot(profile, qc);
         let mut out = CoreOutput::default();
         if let Some(refusal) = self.start_refusal(profile, &merged) {
             return StartShotResult {
@@ -488,6 +490,9 @@ impl CremaCore {
         // A refused start (AlreadyStarting) leaves the pending one bound.
         self.report_left_start(&mut out);
         self.follow_gives_way();
+        // What it runs stays as it is from here, and so does an Undo of it.
+        self.settle_recipe_cup();
+        self.expire_cup_undo(self.clock);
         self.starter.ask(origin);
         self.recipe_shot_binding = binding;
         if self.stops_on_weight(profile, &merged) && !self.scale_link().is_fresh() {
@@ -719,10 +724,29 @@ impl CremaCore {
     }
 
     fn end_start_saying(&mut self, end: StartEnd, message: Option<String>, out: &mut CoreOutput) {
+        // No shot after all: a weigh since its Start is this cup's. Not in
+        // this output, which may be a Stop's.
+        let no_shot = !matches!(end, StartEnd::Started | StartEnd::StoodDown);
+        if no_shot && self.recipe_shot_starting() {
+            self.cup_undo_waited();
+        }
+        self.starter.weigh_waits =
+            no_shot && (self.starter.weigh_waits || self.recipe_shot_starting());
         self.report_left_start(out);
         self.recipe_shot_binding = None;
         if self.starter.start.take().is_some() {
             out.events.push(Event::ShotStartEnded { end, message });
+        }
+    }
+
+    /// A recipe's start ended with no shot: beans weighed since it are this
+    /// cup's. On the tick, or with the next state the DE1 reports.
+    pub(crate) fn release_unused_weigh(&mut self, now: Duration, out: &mut CoreOutput) {
+        if self.starter.weigh_waits && self.shot_cup.is_none() && !self.recipe_shot_starting() {
+            self.starter.weigh_waits = false;
+            if self.user_session.cup.held_reading.is_some() {
+                self.dose_shot_completed(now, out);
+            }
         }
     }
 

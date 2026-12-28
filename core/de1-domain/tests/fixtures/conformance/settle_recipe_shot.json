@@ -1,0 +1,1538 @@
+{
+  "fn": "settle_recipe_shot",
+  "cases": [
+    {
+      "name": "18 -> 36 g, typed 20 g: the yield follows to 40 g",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 20.0,
+          "yield": 40.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 1,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "recipeId": "recipe:t",
+          "seq": 1,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 1
+      }
+    },
+    {
+      "name": "Keep 36 g holds while the dose changes again",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": true
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 19.0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 19.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 3,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "keepYield": true,
+          "recipeId": "recipe:t",
+          "seq": 3,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 3
+      }
+    },
+    {
+      "name": "Scale after Keep: 38 g at 19 g",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": true
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 19.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": false
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 19.0,
+          "yield": 38.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 3,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "keepYield": false,
+          "recipeId": "recipe:t",
+          "seq": 4,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 4
+      }
+    },
+    {
+      "name": "back to the recipe with the reset arrow",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": true
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": null
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changes": {},
+        "lastEnded": {
+          "changedAtMs": 1,
+          "changes": {
+            "dose": 20.0
+          },
+          "doseTypedAtMs": 1,
+          "doseTypedSeq": 1,
+          "profileId": "profile:a",
+          "reason": "reset",
+          "recipeShot": {
+            "keepYield": true,
+            "recipeId": "recipe:t",
+            "seq": 2,
+            "stepId": "s_shot0001",
+            "yieldSet": false
+          }
+        },
+        "seq": 2
+      }
+    },
+    {
+      "name": "a yield set by hand wins over the dose",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "yield",
+              "value": 45.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 20.0,
+          "yield": 45.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 1,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "recipeId": "recipe:t",
+          "seq": 1,
+          "stepId": "s_shot0001",
+          "yieldSet": true
+        },
+        "seq": 1
+      }
+    },
+    {
+      "name": "weighed 20 g: a grams yield stays",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "weigh",
+            "g": 20.0,
+            "nowMs": 2
+          }
+        ]
+      },
+      "expected": {
+        "changes": {},
+        "doseReading": {
+          "atMs": 2,
+          "g": 20.0,
+          "seq": 1,
+          "spent": false
+        },
+        "seq": 1
+      }
+    },
+    {
+      "name": "weighed 20 g, Scale to 40 g",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "weigh",
+            "g": 20.0,
+            "nowMs": 2
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": false
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "yield": 40.0
+        },
+        "doseReading": {
+          "atMs": 2,
+          "g": 20.0,
+          "seq": 1,
+          "spent": false
+        },
+        "profileId": "profile:a",
+        "recipeShot": {
+          "keepYield": false,
+          "recipeId": "recipe:t",
+          "seq": 2,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 2
+      }
+    },
+    {
+      "name": "a new weigh replaces the typed dose and its Keep",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": true
+            }
+          },
+          {
+            "event": "weigh",
+            "g": 17.5,
+            "nowMs": 2
+          }
+        ]
+      },
+      "expected": {
+        "changes": {},
+        "doseReading": {
+          "atMs": 2,
+          "g": 17.5,
+          "seq": 3,
+          "spent": false
+        },
+        "seq": 3
+      }
+    },
+    {
+      "name": "a ratio recipe, typed 20 g: no yield change to keep",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "ratio",
+          "targetRatio": 2.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 20.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 1,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "recipeId": "recipe:t",
+          "seq": 1,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 1
+      }
+    },
+    {
+      "name": "a ratio recipe, Keep 36 g",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "ratio",
+          "targetRatio": 2.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": true
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 20.0,
+          "yield": 36.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 1,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "keepYield": true,
+          "recipeId": "recipe:t",
+          "seq": 2,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 2
+      }
+    },
+    {
+      "name": "no dose of its own: nothing scales",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 0.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 20.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 1,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "recipeId": "recipe:t",
+          "seq": 1,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 1
+      }
+    },
+    {
+      "name": "another recipe is picked, Undo brings all back",
+      "input": {
+        "own": {
+          "id": "profile:a",
+          "source": "custom",
+          "name": "",
+          "notes": "",
+          "roast": null,
+          "tags": [],
+          "pinned": false,
+          "lastUsed": null,
+          "dose": 18.0,
+          "yieldOut": 36.0,
+          "brewTemp": 93.0,
+          "stopOnWeight": true,
+          "autoTare": true,
+          "preinfuseStepCount": 1,
+          "maxTotalVolumeMl": 0,
+          "segments": [
+            {
+              "id": "s1",
+              "name": "Pre-infusion",
+              "mode": "pressure",
+              "target": 4.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": {
+                "metric": "flow",
+                "compare": "over",
+                "threshold": 4.0
+              },
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s2",
+              "name": "Ramp",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "smooth",
+              "time": 4.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s3",
+              "name": "Hold",
+              "mode": "pressure",
+              "target": 9.0,
+              "ramp": "fast",
+              "time": 12.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            },
+            {
+              "id": "s4",
+              "name": "Decline",
+              "mode": "pressure",
+              "target": 6.0,
+              "ramp": "smooth",
+              "time": 8.0,
+              "exit": null,
+              "temp": 93.0,
+              "tempSensor": "coffee",
+              "volumeLimitMl": 0,
+              "limiter": null
+            }
+          ],
+          "author": "",
+          "beverageType": "espresso",
+          "tankTemperatureC": 0.0,
+          "yieldMode": "grams",
+          "targetRatio": 0.0
+        },
+        "state": {},
+        "events": [
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "value",
+              "field": "dose",
+              "value": 20.0
+            }
+          },
+          {
+            "event": "setRecipeShot",
+            "recipeId": "recipe:t",
+            "stepId": "s_shot0001",
+            "profileId": "profile:a",
+            "nowMs": 1,
+            "set": {
+              "set": "keepYield",
+              "keep": true
+            }
+          },
+          {
+            "event": "recipeShotLeft",
+            "toShot": true,
+            "brewLeft": false
+          },
+          {
+            "event": "undo"
+          }
+        ]
+      },
+      "expected": {
+        "changedAtMs": 1,
+        "changes": {
+          "dose": 20.0
+        },
+        "doseTypedAtMs": 1,
+        "doseTypedSeq": 1,
+        "profileId": "profile:a",
+        "recipeShot": {
+          "keepYield": true,
+          "recipeId": "recipe:t",
+          "seq": 2,
+          "stepId": "s_shot0001",
+          "yieldSet": false
+        },
+        "seq": 2
+      }
+    }
+  ]
+}

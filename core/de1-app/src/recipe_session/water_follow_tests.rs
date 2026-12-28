@@ -412,7 +412,11 @@ type SetUp = fn(&mut CremaCore);
 /// waits. Nothing done later brings it back.
 #[test]
 fn every_exit_is_final() {
-    let anywhere: [(&str, Then); 20] = [
+    let anywhere: [(&str, Then); 21] = [
+        ("an editor opened, and nothing changed", |r| {
+            let out = r.core.recipe_editor_opened(ms(r.t));
+            r.take(&out);
+        }),
         ("Stop", |r| r.request(MachineState::Idle)),
         ("Sleep asked for", |r| {
             let _ = r.core.ask_headless_sleep_until(ms(r.t), None);
@@ -1616,7 +1620,16 @@ fn the_card_says_why_the_water_waits() {
     let button: Then = |r| {
         let _ = r.core.button_stop_running(&mut CoreOutput::default());
     };
-    let cases: [(&str, Then, &str, &str); 10] = [
+    let cases: [(&str, Then, &str, &str); 11] = [
+        (
+            "an editor",
+            |r| {
+                let out = r.core.recipe_editor_opened(ms(r.t));
+                r.take(&out);
+            },
+            "You opened a value to change, so the water is waiting.",
+            "Tap Start when you want it.",
+        ),
         (
             "Stop",
             stop,

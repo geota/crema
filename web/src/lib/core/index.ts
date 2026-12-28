@@ -46,6 +46,7 @@ import type {
 	RecipeGrinderPick,
 	ProfileSyncStatus,
 	ResolvedCup,
+	CupUndoRefusal,
 	CupView,
 	CupViewRequest,
 	YieldMode,
@@ -598,7 +599,11 @@ export interface CremaCore {
 	onDoseScaleWriteResult(ok: boolean): Promise<CoreOutput>;
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
-	/** The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose scale takes (#1216). */
+	/**
+	 * The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose
+	 * scale takes (#1216), and its one shot takes this cup's changes (#1494). `shotProfilesJson` is what an arm
+	 * would freeze, `{ stepId: profile }`. Sent again when either changes.
+	 */
 	setPickedRecipe(docJson: string | null, shotProfilesJson?: string | null): Promise<CoreOutput>;
 	/** The container library (#670), tombstones included: recognition matches against it. */
 	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
@@ -788,6 +793,24 @@ export interface CremaCore {
 		nowMs: number,
 		wallMs: number
 	): Promise<CoreOutput & { refused?: string }>;
+	/**
+	 * Change the one shot of the recipe on Brew for this cup (#1494), armed or
+	 * not: `field` with its `value` (null: the recipe's own), or `keepYield`
+	 * ("Keep 36 g" / "Scale to 40 g"). `refused` as for {@link setBrewDose}.
+	 */
+	setRecipeShot(
+		set: { recipeId: string; stepId: string } & ({ field: CupField; value: number | null } | { keepYield: boolean }),
+		nowMs: number,
+		wallMs: number
+	): Promise<CoreOutput & { refused?: string }>;
+	/** Why this cup's dose and yield can't change now, for the person; null when they can. Synchronous. */
+	cupChangeRefusal(): string | null;
+	/** Why {@link undoCupEnd} would bring nothing back now; null when it would bring back all of it. Synchronous. */
+	cupUndoRefusal(nowMs: number): CupUndoRefusal | null;
+	/** This cup's values are a recipe's one shot's, not a profile's. Synchronous. */
+	cupIsRecipes(): boolean;
+	/** An editor of the recipe's values was opened: hot water that would start by itself waits for a Start (#864). */
+	recipeEditorOpened(nowMs: number): Promise<CoreOutput>;
 	/** Reset all of this cup's changes (`CupEnded`, reason `reset`, with Undo). */
 	resetCup(nowMs: number): Promise<CoreOutput>;
 	/** Restore the set the last `CupEnded` cleared. */
@@ -1906,6 +1929,26 @@ async function createCore(): Promise<CremaCore> {
 				if (typeof e !== 'string') throw e;
 				return { events: [], commands: [], refused: e };
 			}
+		},
+		async setRecipeShot(set, nowMs, wallMs) {
+			try {
+				return JSON.parse(bridge.set_recipe_shot(JSON.stringify(set), nowMs, wallMs)) as CoreOutput;
+			} catch (e) {
+				if (typeof e !== 'string') throw e;
+				return { events: [], commands: [], refused: e };
+			}
+		},
+		cupChangeRefusal() {
+			return bridge.cup_change_refusal() ?? null;
+		},
+		cupUndoRefusal(nowMs) {
+			return JSON.parse(bridge.cup_undo_refusal_json(nowMs)) as CupUndoRefusal | null;
+		},
+		cupIsRecipes() {
+			return bridge.cup_is_recipes();
+		},
+		async recipeEditorOpened(nowMs) {
+			return JSON.parse(bridge.recipe_editor_opened(nowMs)) as CoreOutput;
 		},
 		async resetCup(nowMs) {
 			return JSON.parse(bridge.reset_cup(nowMs)) as CoreOutput;

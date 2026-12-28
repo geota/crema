@@ -12,6 +12,8 @@ mod cup_dose_tests;
 #[cfg(test)]
 mod hand_brew;
 mod origins;
+mod recipe_shot;
+pub(crate) use recipe_shot::{EffectiveShot, PickedShot};
 mod relayed;
 mod rowless_flow;
 mod run_slot;
@@ -711,6 +713,10 @@ impl CremaCore {
             let (claim, _) = run.flow_started_claim(kind, at);
             (claim, was_armed && run.phase() != RunPhase::Armed)
         })?;
+        if kind == MachineSession::Water && claim.is_some() {
+            let previews = self.recipe_shot_previews();
+            self.change_recipe_run(|run| run.note_water_asked(|| previews));
+        }
         // A steam that may be a purge hasn't begun the run yet.
         if claim.is_some() && began {
             self.recipe_take_dose_reading();
@@ -1696,8 +1702,10 @@ impl CremaCore {
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 flow_running: self.flow_lock().is_some(),
                 starting: self.flow_starting(),
-                ..r.view_with_previews(now, self.recipe_shot_previews())
+                ..r.view_with_previews(now, &self.recipe_shot_previews(), &self.recipe_shot_doses())
             };
+            let resolved = r.resolved_with(&self.recipe_shot_previews(), &self.recipe_shot_doses());
+            view.shot = self.recipe_shot_card(r.doc(), &resolved, r.units());
             if self.user_session.recipe_attribution && !self.read_only {
                 let frozen = &self.user_session.recipe_shot_profiles;
                 name_bean_profiles(&mut view.steps, &shot_prepare::profile_names(frozen));
@@ -1861,7 +1869,7 @@ impl CremaCore {
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
-        self.user_session.recipe_shot_profiles = shot_profiles;
+        self.set_recipe_shot_profiles(shot_profiles);
         self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))
     }
@@ -2202,6 +2210,9 @@ impl CremaCore {
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
         self.recipe_brew_began(&mut output);
+        if discrete {
+            self.recipe_shot_reopened(&mut output);
+        }
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))

@@ -7,7 +7,7 @@
 		coffeeTapJson,
 		modeTapJson,
 	} from '#lib/wasm/de1_wasm.js';
-	import type { CoffeeTapInput, GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
+	import type { CoffeeTapInput, QuickSaveRecipe, GrinderSyncSettings, ModeTapInput, ModeTargetInputs, ModeTargets } from '#lib/core/crema-core.js';
 	import { PressShown } from '#lib/brew/press-shown.js';
 	import { CoffeeButton, CoffeeTap, ModeTap } from '#lib/core/crema-core.js';
 	import { onMount, tick, untrack } from 'svelte';
@@ -824,16 +824,18 @@
 		return live === null ? null : JSON.stringify(live);
 	});
 	/** The armed recipe with this cup's values in it: where Save puts them (#1390). */
-	const recipeToSave = $derived.by(() => {
+	const recipeToSave = $derived(ofBrewsRecipe((doc) => app?.recipeToSave(doc)));
+	/** What `save` has for the recipe on Brew. */
+	function ofBrewsRecipe(save: (doc: RecipeRow) => QuickSaveRecipe | null | undefined): QuickSaveRecipe | null {
 		// A typed dose needs no run: the recipe only has to be picked (#1215).
 		for (const id of new Set([app?.localRecipeView?.recipeId, selection.runnerRecipe?.id])) {
 			const doc = id ? getRecipeStore().doc(id) : null;
-			const save = doc ? (app?.recipeToSave(doc) ?? null) : null;
-			if (save) return save;
+			const plan = doc ? save(doc) : null;
+			if (plan) return plan;
 		}
 		return null;
-	});
-	const savePlan = (toProfile: boolean) =>
+	}
+	const savePlan = (toProfile: boolean, recipe: QuickSaveRecipe | null = recipeToSave) =>
 		quickSavePlan({
 			bean: beanLibrary.activeBean,
 			grinder: beanLibrary.activeGrinder,
@@ -842,7 +844,7 @@
 			overrides: activeProfile ? effectiveOverrides() : {},
 			lock: lockInput,
 			grinderSettings: grinderSettingsJson === null ? null : (JSON.parse(grinderSettingsJson) as GrinderSyncSettings),
-			recipe: recipeToSave,
+			recipe,
 			toProfile
 		});
 	const quickSave = $derived(savePlan(false));
@@ -887,13 +889,13 @@
 		if (refused) toast.info(refused);
 	}
 
-	/** `to`: "Save as new…", or "Save to profile instead…" of an armed recipe. */
-	async function runSave(to: 'owner' | 'new' | 'profile' = 'owner'): Promise<void> {
+	/** `to`: "Save as new…", or "Save to profile instead…" of an armed recipe. `done`: what the Done line's Save writes. */
+	async function runSave(to: 'owner' | 'new' | 'profile' = 'owner', done?: QuickSaveRecipe): Promise<void> {
 		const asNew = to === 'new';
 		// This cup as the core holds it now: a Save right after a tap writes
 		// the tap (#751 review).
 		await app?.refreshCup();
-		const plan = to === 'profile' ? savePlan(true) : quickSave;
+		const plan = to === 'profile' ? savePlan(true) : done ? savePlan(false, done) : quickSave;
 		let copyName: string | null = null;
 		if (plan.needsName || (asNew && plan.offersSaveAsNew)) {
 			copyName =
@@ -986,13 +988,15 @@
 	}
 	/** ↺ on one of this cup's values, with Undo (sets it back, unless the
 	 *  value was changed again since: a newer edit wins, #806 review). */
-	function resetCupItem(item: CupItem): void {
+	async function resetCupItem(item: CupItem): Promise<void> {
 		const before = cupValue(item.field);
-		void app?.setCupValue(item.field, null);
-		if (before === null) return;
-		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => {
-			if (!cupOwns(item.field)) void app?.setCupValue(item.field, before);
-		});
+		const older = () => {
+			if (before !== null && !cupOwns(item.field)) void app?.setCupValue(item.field, before);
+		};
+		// A recipe's comes back whole, from the core alone (#1494).
+		const then = app?.cupIsRecipes() ? {} : { older };
+		if ((await app?.setCupValue(item.field, null)) === false || before === null) return;
+		app?.offerCupUndo(`${item.label} ${item.value} reset`, then);
 	}
 	/** Type this cup's dose for the hand brew, or end it; the core's refusal is a message. */
 	async function setBrewDose(recipeId: string, g: number | null, keepWater?: boolean): Promise<boolean> {
@@ -1006,12 +1010,18 @@
 		const id = selection.runnerRecipe?.id ?? app?.localRecipeView?.recipeId;
 		if (!item || !id) return;
 		if (!(await setBrewDose(id, null))) return;
-		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => void app?.undoCupEnd());
+		app?.offerCupUndo(`${item.label} ${item.value} reset`);
+	}
+	/** ↺ on the recipe's milk set for this cup (#1494). */
+	async function resetCupMilk(stepId: string): Promise<void> {
+		const runId = recipeRun.view?.runId;
+		const refused = runId ? await app?.setSteamStep(runId, stepId, null) : null;
+		if (refused) toast.info(refused);
 	}
 	/** Reset all of this cup's changes, with Undo (the core's). */
-	function resetAllCup(): void {
-		void app?.resetCup();
-		toast.action('This cup\u2019s changes reset', 'Undo', () => void app?.undoCupEnd());
+	async function resetAllCup(): Promise<void> {
+		if ((await app?.resetCup()) === false) return;
+		app?.offerCupUndo('This cup\u2019s changes reset');
 	}
 	/** Save Brew's grind to the bag (the grind line's Save). */
 	function saveBrewGrind(): void {
@@ -1024,15 +1034,18 @@
 		beanLibrary.saveBagGrind(bag.id, beanLibrary.activeGrinder, grind, settings);
 		toast.success(`Grind ${grindInfo.value} saved to ${bag.name}`);
 	}
-	/** A ready-card line's button: Save the ended values (they come back as
-	 *  this cup, then Save writes them), or Save the grind. */
+	/** A ready-card line's button: Save what the ended cup was made with, or the grind. */
 	async function cupLineAction(line: CupLine): Promise<void> {
 		if (line.kind === CupLineKind.Grind) {
 			saveBrewGrind();
 			return;
 		}
-		// The line's values come back as this cup, then Save writes them;
-		// when nothing came back (the window passed), nothing is saved.
+		// A recipe's made cup is on record: the next cup is no part of it (#1494).
+		const done = ofBrewsRecipe((doc) => app?.recipeDoneSave(doc));
+		if (done) return runSave('owner', done);
+		if (app?.cupIsRecipes()) return;
+		// A profile's come back as this cup, then Save writes them; when
+		// nothing came back (the window passed), nothing is saved.
 		if (!(await app?.undoCupEnd())) return;
 		await tick();
 		await runSave();
@@ -2923,6 +2936,7 @@
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
 		onResetBrew={resetBrewDose}
+		onResetMilk={(stepId) => void resetCupMilk(stepId)}
 		onResetAll={resetAllCup}
 		onSave={() => void runSave()}
 		onSaveGrind={saveBrewGrind}

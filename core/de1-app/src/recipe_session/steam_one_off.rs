@@ -30,6 +30,16 @@ impl CremaCore {
         if self.recipe_write_behind.is_none() && !self.pending_recipe_handoffs.is_empty() {
             return Err(RecipeActionError::refused(STILL_SAVING));
         }
+        // Its Start was accepted: the DE1's steam has the numbers it runs.
+        if self.starting_mode() == Some(ActiveMode::Steam)
+            && self
+                .overlay_steam()
+                .is_some_and(|p| p.run_id == run_id && p.step_id == step_id)
+        {
+            return Err(RecipeActionError::refused(
+                de1_domain::PickRefusal::Steam.message(),
+            ));
+        }
         let standing_g = self.standing_milk_g();
         let now = self.clock.max(ms_to_duration(at.mono_ms));
         // A tap stamped before the clock moved on counts as now.

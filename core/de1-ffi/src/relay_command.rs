@@ -109,6 +109,18 @@ pub enum RelayCommand {
         /// When, ms on the hub's monotonic clock.
         tapped_ms: u64,
     },
+    /// Set the dose or yield of the hub's run's one Shot step for this cup,
+    /// which the hub's core applies as it does a [`Self::RecipeStep`] (#1494).
+    SetShotStep {
+        /// The run shown when it was tapped.
+        run: String,
+        /// Its Shot step.
+        step: String,
+        /// What it sets.
+        set: RelayShotStepSet,
+        /// When, ms on the hub's monotonic clock.
+        tapped_ms: u64,
+    },
     /// Select the active bean, or none.
     SetActiveBean {
         /// The bean id.
@@ -208,6 +220,57 @@ pub struct RelayBrewDoseSet {
     pub keep_water: Option<bool>,
 }
 
+/// What a [`RelayCommand::SetShotStep`] sets ([`app::ShotStepSet`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RelayShotStepSet {
+    /// The dose.
+    Dose {
+        /// Tenths of a gram; none goes back.
+        tenths_g: Option<u16>,
+    },
+    /// The yield.
+    Yield {
+        /// Tenths of a gram; none goes back.
+        tenths_g: Option<u16>,
+    },
+    /// The yield as a ratio.
+    Ratio {
+        /// Hundredths: 225 is 1:2.25.
+        hundredths: u16,
+    },
+    /// Keep the recipe's yield, or scale it with the dose.
+    KeepYield {
+        /// Keep it.
+        keep: bool,
+    },
+    /// Reset all of this cup.
+    Reset,
+}
+
+impl From<RelayShotStepSet> for app::ShotStepSet {
+    fn from(set: RelayShotStepSet) -> Self {
+        match set {
+            RelayShotStepSet::Dose { tenths_g } => Self::Dose(tenths_g),
+            RelayShotStepSet::Yield { tenths_g } => Self::Yield(tenths_g),
+            RelayShotStepSet::Ratio { hundredths } => Self::Ratio(hundredths),
+            RelayShotStepSet::KeepYield { keep } => Self::KeepYield(keep),
+            RelayShotStepSet::Reset => Self::Reset,
+        }
+    }
+}
+
+impl From<app::ShotStepSet> for RelayShotStepSet {
+    fn from(set: app::ShotStepSet) -> Self {
+        match set {
+            app::ShotStepSet::Dose(tenths_g) => Self::Dose { tenths_g },
+            app::ShotStepSet::Yield(tenths_g) => Self::Yield { tenths_g },
+            app::ShotStepSet::Ratio(hundredths) => Self::Ratio { hundredths },
+            app::ShotStepSet::KeepYield(keep) => Self::KeepYield { keep },
+            app::ShotStepSet::Reset => Self::Reset,
+        }
+    }
+}
+
 /// What a [`RelayCommand::RecipeStep`] asks ([`app::RecipeStepAction`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum RelayRecipeStepAction {
@@ -225,6 +288,8 @@ pub enum RelayRecipeStepAction {
     Start,
     /// Start the current machine step's flow on the DE1.
     StartMachine,
+    /// An editor of the step's values was opened on the remote.
+    Edit,
 }
 
 /// A Quick Controls machine setting ([`app::QcField`]).
@@ -356,6 +421,7 @@ impl From<RelayRecipeStepAction> for app::RecipeStepAction {
             RelayRecipeStepAction::Done => Self::Done,
             RelayRecipeStepAction::Start => Self::Start,
             RelayRecipeStepAction::StartMachine => Self::StartMachine,
+            RelayRecipeStepAction::Edit => Self::Edit,
         }
     }
 }
@@ -370,6 +436,7 @@ impl From<app::RecipeStepAction> for RelayRecipeStepAction {
             app::RecipeStepAction::Done => Self::Done,
             app::RecipeStepAction::Start => Self::Start,
             app::RecipeStepAction::StartMachine => Self::StartMachine,
+            app::RecipeStepAction::Edit => Self::Edit,
         }
     }
 }
@@ -478,6 +545,19 @@ impl From<RelayCommand> for app::RelayCommand {
                     keep_water: s.keep_water,
                 }),
             },
+            F::SetShotStep {
+                run,
+                step,
+                set,
+                tapped_ms,
+            } => Self::SetShotStep {
+                tap: app::RecipeTap {
+                    run,
+                    step,
+                    tapped_ms,
+                },
+                set: set.into(),
+            },
             F::SetActiveBean { id } => Self::SetActiveBean { id },
             F::SetActiveGrinder { id, name } => Self::SetActiveGrinder { id, name },
             F::SetStopOnWeight { on } => Self::SetStopOnWeight { on },
@@ -565,6 +645,12 @@ impl From<app::RelayCommand> for RelayCommand {
                     tenths_g: s.tenths_g,
                     keep_water: s.keep_water,
                 }),
+                tapped_ms: tap.tapped_ms,
+            },
+            A::SetShotStep { tap, set } => Self::SetShotStep {
+                run: tap.run,
+                step: tap.step,
+                set: set.into(),
                 tapped_ms: tap.tapped_ms,
             },
             A::SetActiveBean { id } => Self::SetActiveBean { id },
@@ -662,7 +748,7 @@ mod tests {
             .as_deref(),
             Some("steam time out of range: 121.0")
         );
-        assert_eq!(relay_command_methods().len(), 21);
+        assert_eq!(relay_command_methods().len(), 22);
         assert_eq!(relay_machine_states().len(), 8);
     }
 }

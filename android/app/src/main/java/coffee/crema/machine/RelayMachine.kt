@@ -1,6 +1,9 @@
 package coffee.crema.machine
 
 import coffee.crema.ble.proxy.ControlReply
+import coffee.crema.core.CupChanges
+import coffee.crema.core.CupField
+import coffee.crema.core.RelayShotStepSet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -28,6 +31,9 @@ fun interface ConfigEcho {
         }
     }
 }
+
+/** The one shot of the hub's recipe a remote shows; [stepId] is null from a hub that doesn't name it. */
+data class HubShot(val runId: String?, val stepId: String?)
 
 /**
  * A mirror's [MachineCommands]: every command goes to the primary, by its
@@ -58,6 +64,9 @@ class RelayMachine(
     /** The hub's clock now (`ProxyTransport.hubNowMs`), null before it sent a
      *  time: a start says when it was tapped on it (X61). */
     private val hubNowMs: () -> Long?,
+    /** A change of this cup while the hub's recipe has its values: its run and Shot step
+     *  (#1494). Null: it goes as it is. */
+    private val shotOfRun: () -> HubShot? = { null },
 ) : MachineCommands {
 
     override fun execute(cmd: MachineCommand, onOutcome: (CommandOutcome) -> Unit) {
@@ -93,16 +102,28 @@ class RelayMachine(
             is MachineCommand.Config -> {
                 // A machine setting is read-only here: nothing shown, nothing sent.
                 if (!cmd.sentByRemotes()) return refuse(cmd, "Change on ${hubName()}", onOutcome)
+                val shot = shotOfRun()
+                val named = shot?.let { named(cmd, it) }
+                // Without its name the hub could change another recipe's cup (#1494).
+                if (shot != null && named == null && (cmd is MachineCommand.AdjustCup || cmd is MachineCommand.ResetCup)) {
+                    return refuse(cmd, SHOT_CUP_NAMELESS, onOutcome)
+                }
                 val echo = showConfig(cmd)
                 echo.refusedReason?.let { return refuse(cmd, it, onOutcome) }
                 scope.launch {
-                    val outcome = forward(cmd)
+                    val outcome = forward(named ?: cmd)
                     echo.settle(outcome)
                     report(cmd, outcome, config = true)
                     onOutcome(outcome)
                 }
             }
         }
+    }
+
+    /** [cmd] as a change of [shot]; null when it isn't one, or the hub (an older one) can't be told so. */
+    private fun named(cmd: MachineCommand.Config, shot: HubShot): MachineCommand.SetShotStep? {
+        val set = cmd.shotStepSet() ?: return null
+        return MachineCommand.SetShotStep(shot.runId ?: return null, shot.stepId ?: return null, set, hubNowMs()?.coerceAtLeast(0)?.toULong() ?: return null)
     }
 
     /** Refuse [cmd] here with [reason]: nothing is shown or sent. */
@@ -144,6 +165,9 @@ class RelayMachine(
     }
 
     companion object {
+        /** The core's words (`SHOT_CUP_NAMELESS`) for a change that names no recipe. */
+        const val SHOT_CUP_NAMELESS = "Change this cup on the recipe\u2019s card"
+
         /** The reason for a command that never reached the primary. */
         const val UNREACHABLE = "Couldn’t reach the machine"
         const val NOT_ON_MIRROR = "Not available on a remote — use the hub"
@@ -161,5 +185,25 @@ class RelayMachine(
             reason == UNREACHABLE -> "$reason — change not applied"
             else -> reason
         }
+    }
+}
+
+/** One dose, yield or ratio of this cup, or its reset, as [MachineCommand.SetShotStep] says it; else null. */
+internal fun MachineCommand.Config.shotStepSet(): RelayShotStepSet? {
+    fun units(v: Float, per: Int) = Math.round(v * per).coerceIn(0, 65_535).toUShort()
+    return when (this) {
+        is MachineCommand.AdjustCup -> when (changes) {
+            CupChanges(dose = changes.dose) -> changes.dose?.let { RelayShotStepSet.Dose(units(it, 10)) }
+            CupChanges(yield = changes.yield) -> changes.yield?.let { RelayShotStepSet.Yield(units(it, 10)) }
+            CupChanges(ratio = changes.ratio) -> changes.ratio?.let { RelayShotStepSet.Ratio(units(it, 100)) }
+            else -> null
+        }
+        is MachineCommand.ResetCup -> when (field) {
+            null -> RelayShotStepSet.Reset
+            CupField.Dose -> RelayShotStepSet.Dose(null)
+            CupField.Yield, CupField.Ratio -> RelayShotStepSet.Yield(null)
+            CupField.BrewTemp, CupField.Preinf -> null
+        }
+        else -> null
     }
 }

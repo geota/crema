@@ -17,7 +17,7 @@ import { HistoryBags, isBagsNotReady, waitingDebits } from './history-bags.js';
 type At = RunNow;
 export type RecipeCore = Pick<CremaBridge, 'recipe_attributed_active' | 'recipe_set_local_capture' | 'panic_recoveries' | 'recipe_pending_kind' | 'recipe_pending_capture' | 'recipe_pending_head_id' | 'recipe_run_view_json' |
 	'recipe_open_route_json' | 'recipe_reopen_route_json' | 'recipe_refused_line' | 'recipe_waiting' | 'recipe_set_saves_failing' |
-	'recipe_arm_local_outcome_json' | 'recipe_arm_headless_json' | 'recipe_status_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_set_steam_step_json' | 'recipe_quick_save_json' | 'recipe_saved_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
+	'recipe_arm_local_outcome_json' | 'recipe_arm_headless_json' | 'recipe_status_json' | 'recipe_checkpoint_local_json' | 'recipe_hand_input_outcome_json' | 'recipe_action_outcome_json' | 'recipe_set_steam_step_json' | 'recipe_quick_save_json' | 'recipe_done_save_json' | 'recipe_saved_json' | 'commit_pick_json' | 'recipe_detach_local_outcome_json' | 'recipe_keep_discard_json' |
 	'recipe_head_entry_json' | 'recipe_ack_entry_json' | 'recipe_head_companion_json' | 'recipe_ack_pair_json'>;
 export type RecipeHandInput = { kind: 'action'; action: RunAction } | { kind: 'reading'; role: DeviceRole; weightG: number; flowGS?: number } | { kind: 'tick' };
 /** What a Steam step is set to for one cup (`SteamSetTo`): grams of milk or seconds. */
@@ -245,6 +245,11 @@ export class RecipeCaptureCoordinator {
 	/** Stored recipe `recipe` with this cup's values in it (#1390); null when it isn't armed here or has none to take. */
 	toSave(recipe: unknown): QuickSaveRecipe | null {
 		return JSON.parse(this.core.recipe_quick_save_json(JSON.stringify({ recipe }))) as QuickSaveRecipe | null;
+	}
+
+	/** Stored recipe `recipe` with what the cup that is Done was made with (#1494); null for nothing to save. */
+	toSaveDone(recipe: unknown): QuickSaveRecipe | null {
+		return JSON.parse(this.core.recipe_done_save_json(JSON.stringify({ recipe }))) as QuickSaveRecipe | null;
 	}
 
 	/** `recipe`, as {@link toSave} gave it, is stored; or with `undo` the one from before it is again. */

@@ -153,6 +153,8 @@ that issue and in #965, #1015 and #1017.
 - **"Update from this" on a step changed from milk to a time after the run** can
   still offer that steam's length as its seconds (#1355).
 
+- **The jug weighed in the moment between Start and the steam beginning** can
+  still change the steam time, though the card says it can't any more (#1500).
 - **Steam that ends while the DE1 is disconnected** gets no automatic flush
   (X82).
 

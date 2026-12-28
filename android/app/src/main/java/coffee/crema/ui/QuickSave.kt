@@ -99,8 +99,9 @@ internal interface BrewSaveCore {
     /** [block] in its turn with the taps on the recipe run. */
     suspend fun <T> inTurn(block: suspend () -> T): T
 
-    /** This cup as the core holds it, after the cup changes already queued. */
-    suspend fun read(): BrewSaveCup
+    /** This cup as the core holds it, after the cup changes already queued;
+     *  [done]: with the recipe as the cup that is Done was made (#1494). */
+    suspend fun read(done: Boolean): BrewSaveCup
 
     /** Stored recipe [id], as JSON. */
     fun recipe(id: String): String?

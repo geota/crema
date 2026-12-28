@@ -199,6 +199,8 @@ pub enum FollowWait {
     NoCoffee,
     CupMoved,
     Tared,
+    /// An editor of the cup's values was opened (#1494).
+    Edited,
     ScaleLost,
     LinkLost,
     /// It was asked for, and the DE1 didn't start it.
@@ -218,6 +220,7 @@ impl FollowWait {
             Self::NoCoffee => "No coffee on the scale, so the water didn’t start.",
             Self::CupMoved => "The cup moved, so the water didn’t start.",
             Self::Tared => "The scale was tared, so the water didn’t start.",
+            Self::Edited => "You opened a value to change, so the water is waiting.",
             Self::ScaleLost => "The scale dropped out, so the water didn’t start.",
             Self::LinkLost => "Lost the DE1 before the water started.",
             Self::NotStarted | Self::Missed => "The water didn’t start.",

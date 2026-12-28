@@ -31,6 +31,7 @@ use typeshare::typeshare;
 
 use crate::brew_layers::DoseReading;
 use crate::effective_profile::{CupChanges, set_ratio_override, set_yield_override};
+use crate::recipe_quick_save::SavedSteam;
 use crate::shot::ShotDisposition;
 
 /// How long a cup end's Undo lasts, at most (X20, owner 2026-12-04): the
@@ -83,6 +84,18 @@ pub struct CupEnded {
     pub brew_g: Option<f32>,
 }
 
+/// Why the last end can't be undone now.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupUndoRefusal {
+    /// The words for the person.
+    pub message: String,
+    /// It can be again once the shot that was started ends without one: the
+    /// Undo stays on offer.
+    pub waits: bool,
+}
+
 /// An ended set, kept for Undo.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -112,6 +125,64 @@ pub struct EndedCup {
     /// The dose typed for a hand brew.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brew: Option<BrewTyped>,
+    /// The recipe's Shot step the changes were for; `None` = a profile's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe_shot: Option<RecipeShotCup>,
+    /// The recipe [`Self::steam`] is of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_recipe_id: Option<String>,
+    /// The Steam steps Reset all put back to the recipe, or that the cup made
+    /// had set, with what they had.
+    #[typeshare(serialized_as = "Option<Json>")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steam: Vec<SavedSteam>,
+}
+
+/// The recipe's Shot step [`CupState::changes`] are for (#1494), and how their
+/// yield follows the dose ([`crate::recipe_shot_cup`]). Set on the picked recipe
+/// before it is armed, they are its run's once it is, until Done.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecipeShotCup {
+    /// The recipe.
+    pub recipe_id: String,
+    /// Its Shot step.
+    pub step_id: String,
+    /// "Keep 36 g" (`true`) or "Scale to 40 g" (`false`), as the person chose;
+    /// `None`: a typed dose scales the yield, a weighed one goes by the
+    /// recipe's own mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_yield: Option<bool>,
+    /// The person set the yield or ratio itself. Else what `changes` has
+    /// follows from the dose.
+    pub yield_set: bool,
+    /// The place of the last typed dose or choice in the dose order
+    /// ([`CupState::seq`]): a newer weigh replaces both.
+    #[typeshare(serialized_as = "U64")]
+    pub seq: u64,
+    /// The dose in `changes` is a weigh's, kept when its time was up: nobody
+    /// typed it, so it is never saved, and it goes when the weigh is used.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dose_weighed: bool,
+}
+
+/// What [`CupEvent::SetRecipeShot`] sets.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "set", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RecipeShotSet {
+    /// One value; `None` clears it (↺).
+    Value {
+        /// The value.
+        field: CupField,
+        /// Its new value.
+        value: Option<f32>,
+    },
+    /// "Keep 36 g" (`true`), or "Scale to 40 g" (`false`).
+    KeepYield {
+        /// Keep the recipe's yield.
+        keep: bool,
+    },
 }
 
 /// A dose typed for a hand brew (#1215): this cup's, for one recipe. It isn't
@@ -202,6 +273,10 @@ pub struct CupState {
     /// The dose typed for a recipe's hand brew (#1215).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brew_typed: Option<BrewTyped>,
+    /// The recipe's Shot step the changes are for; `None` = the profile
+    /// [`profile_id`](Self::profile_id) on its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe_shot: Option<RecipeShotCup>,
     /// When a value last changed, Unix ms (the "Set yesterday" chip, L4-2).
     #[typeshare(serialized_as = "Option<U64>")]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -234,6 +309,44 @@ pub enum CupEvent {
         maintenance: bool,
         /// Now, Unix ms (wall clock).
         now_ms: u64,
+    },
+    /// Set or clear a value of a recipe's one Shot step for this cup (#1494).
+    /// Changes of anything else end first. The caller settles what follows
+    /// from the dose ([`crate::recipe_shot_cup::settle_recipe_shot`]).
+    SetRecipeShot {
+        /// The recipe.
+        recipe_id: String,
+        /// Its Shot step.
+        step_id: String,
+        /// The profile the step runs.
+        profile_id: String,
+        /// What to set.
+        set: RecipeShotSet,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// The dose scale's reading for a recipe's one Shot step is too old to
+    /// count as weighed: its grams stay as the step's dose
+    /// ([`RecipeShotCup::dose_weighed`]).
+    WeighKept {
+        /// The recipe.
+        recipe_id: String,
+        /// Its Shot step.
+        step_id: String,
+        /// The profile the step runs.
+        profile_id: String,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// Another recipe, or a profile, is picked: the changes of a recipe's
+    /// step end. `to_shot`: the pick is a recipe with one Shot step, whose
+    /// values this cup's are from now on, so a profile's end too.
+    RecipeShotLeft {
+        /// The pick is a recipe with one Shot step.
+        to_shot: bool,
+        /// The hand brew's typed dose was for the recipe left too: it ends
+        /// with them, for one Undo.
+        brew_left: bool,
     },
     /// The dose scale weighed `g` grams.
     Weigh {
@@ -347,16 +460,25 @@ pub enum CupEvent {
 }
 
 impl CupState {
-    /// Whether the changes apply on the profile `profile_id`: there are none,
-    /// or they were set on it.
+    /// Whether the changes apply on the profile `profile_id` run on its own:
+    /// there are none, or they were set on it. A recipe step's never do.
     #[must_use]
     pub fn applies_to(&self, profile_id: Option<&str>) -> bool {
-        self.changes.is_empty() || self.profile_id.as_deref() == profile_id
+        self.changes.is_empty()
+            || (self.recipe_shot.is_none() && self.profile_id.as_deref() == profile_id)
+    }
+
+    /// The changes are for Shot step `step_id` of recipe `recipe_id`.
+    #[must_use]
+    pub fn is_for_step(&self, recipe_id: &str, step_id: &str) -> bool {
+        (self.recipe_shot.as_ref())
+            .is_some_and(|s| s.recipe_id == recipe_id && s.step_id == step_id)
     }
 
     /// End the cup for `reason`: keep the set for Undo and clear it. `None`
     /// when there was nothing to end.
     fn end(&mut self, reason: CupEndReason) -> Option<CupEnded> {
+        let recipe_shot = self.recipe_shot.take();
         if self.changes.is_empty() {
             return None;
         }
@@ -368,7 +490,8 @@ impl CupState {
             dose_typed_seq: self.dose_typed_seq.take(),
             changed_at_ms: self.changed_at_ms.take(),
             reason: Some(reason),
-            brew: None,
+            recipe_shot,
+            ..EndedCup::default()
         });
         self.changes = CupChanges::default();
         Some(CupEnded {
@@ -417,7 +540,8 @@ impl CupState {
             dose_typed_seq: self.dose_typed_seq,
             changed_at_ms: self.changed_at_ms,
             reason: Some(reason),
-            brew: None,
+            recipe_shot: self.recipe_shot.clone(),
+            ..EndedCup::default()
         });
         self.changes = next;
         if next.dose.is_none() {
@@ -427,6 +551,7 @@ impl CupState {
         if next.is_empty() {
             self.profile_id = None;
             self.changed_at_ms = None;
+            self.recipe_shot = None;
         }
         Some(CupEnded {
             reason,
@@ -445,8 +570,32 @@ impl CupState {
                 maintenance,
                 now_ms,
             } => self.set_value(*field, *value, profile_id.as_deref(), *maintenance, *now_ms),
+            CupEvent::SetRecipeShot {
+                recipe_id,
+                step_id,
+                profile_id,
+                set,
+                now_ms,
+            } => self.set_recipe_shot(recipe_id, step_id, profile_id, *set, *now_ms),
+            CupEvent::WeighKept {
+                recipe_id,
+                step_id,
+                profile_id,
+                now_ms,
+            } => self.weigh_kept(recipe_id, step_id, profile_id, *now_ms),
+            CupEvent::RecipeShotLeft { to_shot, brew_left } => {
+                let left = self.recipe_shot.is_some() || *to_shot;
+                let ended = left.then(|| self.end(CupEndReason::ProfileChanged));
+                if !*brew_left {
+                    return ended.flatten();
+                }
+                self.brew_reading = None;
+                let brew = self.brew_typed.take().filter(|b| !b.saved);
+                self.with_brew(CupEndReason::ProfileChanged, ended.flatten(), brew)
+            }
             CupEvent::Weigh { g, now_ms } => {
                 if g.is_finite() && *g > 0.0 {
+                    self.weigh_ends_undo();
                     self.seq += 1;
                     self.brew_reading = None;
                     self.dose_reading = Some(DoseReading {
@@ -556,6 +705,7 @@ impl CupState {
                 if let Some(held) = self.held_reading.take()
                     && self.dose_reading.is_none_or(|r| held.seq > r.seq)
                 {
+                    self.weigh_ends_undo();
                     self.dose_reading = Some(held);
                     self.brew_reading.take_if(|b| b.seq < held.seq);
                 }
@@ -565,8 +715,9 @@ impl CupState {
                 profile_id: Some(id),
                 maintenance,
             } => {
-                if self.applies_to(Some(id)) || *maintenance {
-                    // The same profile, or a maintenance run: set aside.
+                if self.applies_to(Some(id)) || *maintenance || self.recipe_shot.is_some() {
+                    // The same profile, a maintenance run (set aside), or a
+                    // recipe step's changes, which end when it is left.
                     None
                 } else {
                     self.end(CupEndReason::ProfileChanged)
@@ -587,14 +738,20 @@ impl CupState {
                 at_stop,
                 reading_before_start,
             } => {
+                // A profile's shot while a recipe is picked ran none of the
+                // recipe's changes, but may have used the weigh.
+                let recipes = self.recipe_shot.is_some();
                 if *disposition != ShotDisposition::Record
                     || *maintenance
-                    || !self.applies_to(profile_id.as_deref())
+                    || !(recipes || self.applies_to(profile_id.as_deref()))
                 {
                     return None;
                 }
                 if *reading_before_start && let Some(reading) = &mut self.dose_reading {
                     reading.spent = true;
+                }
+                if recipes {
+                    return None;
                 }
                 self.end_as_were(CupEndReason::Done, at_stop.unwrap_or(self.changes))
             }
@@ -611,6 +768,10 @@ impl CupState {
                 // It can't be typed while its brew runs, so it was this one's.
                 let brew = self.brew_typed.take().filter(|b| !b.saved);
                 let ended = self.end_as_were(CupEndReason::Done, *at_end);
+                if self.changes.is_empty() {
+                    // "Keep 36 g" was that cup's.
+                    self.recipe_shot = None;
+                }
                 self.with_brew(CupEndReason::Done, ended, brew)
             }
             CupEvent::Saved => self.end(CupEndReason::Saved),
@@ -622,13 +783,16 @@ impl CupState {
             }
             CupEvent::Undo => {
                 if let Some(e) = self.last_ended.take() {
-                    // A hand brew's dose alone leaves the espresso cup as it is.
-                    if e.brew.is_none() || !e.changes.is_empty() {
+                    // A hand brew's dose or milk alone leaves the espresso
+                    // cup as it is.
+                    let espresso = e.brew.is_none() && e.steam.is_empty();
+                    if espresso || !e.changes.is_empty() {
                         self.changes = e.changes;
                         self.profile_id = e.profile_id;
                         self.dose_typed_at_ms = e.dose_typed_at_ms;
                         self.dose_typed_seq = e.dose_typed_seq;
                         self.changed_at_ms = e.changed_at_ms;
+                        self.recipe_shot = e.recipe_shot;
                     }
                     if e.brew.is_some() {
                         self.brew_typed = e.brew;
@@ -667,6 +831,170 @@ impl CupState {
         })
     }
 
+    /// `steam`, the Steam steps of `recipe_id` set for this cup, ended for
+    /// `reason` too: with the values that `ended` just now, for one Undo.
+    pub fn steam_ended(
+        &mut self,
+        reason: CupEndReason,
+        recipe_id: String,
+        steam: Vec<SavedSteam>,
+        ended: bool,
+    ) {
+        let last = self.last_ended.take().filter(|_| ended);
+        self.last_ended = Some(EndedCup {
+            reason: Some(reason),
+            steam_recipe_id: Some(recipe_id),
+            steam,
+            ..last.unwrap_or_default()
+        });
+    }
+
+    /// The weigh's time is up: its grams stay as the step's dose, still
+    /// known as the scale's.
+    fn weigh_kept(
+        &mut self,
+        recipe_id: &str,
+        step_id: &str,
+        profile_id: &str,
+        now_ms: u64,
+    ) -> Option<CupEnded> {
+        let r = self.dose_reading.filter(|r| !r.spent)?;
+        let set = RecipeShotSet::Value {
+            field: CupField::Dose,
+            value: Some(r.g),
+        };
+        let ended = self.set_recipe_shot(recipe_id, step_id, profile_id, set, now_ms);
+        if let Some(shot) = &mut self.recipe_shot {
+            shot.dose_weighed = true;
+        }
+        ended
+    }
+
+    /// A weigh is newer than the end of a recipe's values: their Undo would
+    /// bring back a dose under it, or only the rest. A Save's is its own.
+    fn weigh_ends_undo(&mut self) {
+        self.last_ended
+            .take_if(|e| e.recipe_shot.is_some() && e.reason != Some(CupEndReason::Saved));
+    }
+
+    /// `changes` with `field` set to `value`.
+    fn put(&mut self, field: CupField, value: Option<f32>, now_ms: u64) {
+        let c = self.changes;
+        self.changes = match field {
+            CupField::Dose => CupChanges { dose: value, ..c },
+            CupField::Yield => set_yield_override(&c, value),
+            CupField::Ratio => set_ratio_override(&c, value),
+            CupField::BrewTemp => CupChanges {
+                brew_temp: value,
+                ..c
+            },
+            CupField::Preinf => CupChanges { preinf: value, ..c },
+        };
+        if field == CupField::Dose {
+            self.dose_typed_at_ms = value.map(|_| now_ms);
+            self.dose_typed_seq = value.map(|_| {
+                self.seq += 1;
+                self.seq
+            });
+        }
+    }
+
+    fn set_recipe_shot(
+        &mut self,
+        recipe_id: &str,
+        step_id: &str,
+        profile_id: &str,
+        set: RecipeShotSet,
+        now_ms: u64,
+    ) -> Option<CupEnded> {
+        let ended = if self.is_for_step(recipe_id, step_id) {
+            None
+        } else {
+            self.end(CupEndReason::ProfileChanged)
+        };
+        if ended.is_none() {
+            self.last_ended = None;
+        }
+        let before = self.clone();
+        let mut shot = self.recipe_shot.take().unwrap_or_else(|| RecipeShotCup {
+            recipe_id: recipe_id.to_owned(),
+            step_id: step_id.to_owned(),
+            ..RecipeShotCup::default()
+        });
+        let mut cleared = false;
+        match set {
+            RecipeShotSet::KeepYield { keep } => {
+                self.seq += 1;
+                shot.seq = self.seq;
+                shot.yield_set = false;
+                shot.keep_yield = Some(keep);
+            }
+            RecipeShotSet::Value { field, value } => {
+                let value = value.filter(|v| v.is_finite());
+                cleared = value.is_none();
+                match field {
+                    CupField::Yield | CupField::Ratio if value.is_some() => {
+                        shot.yield_set = true;
+                        shot.keep_yield = None;
+                    }
+                    // ↺ on a yield the person set, else on one that follows:
+                    // the recipe's own again.
+                    CupField::Yield | CupField::Ratio => {
+                        shot.keep_yield = (!std::mem::take(&mut shot.yield_set)
+                            && shot.keep_yield.is_none()
+                            && before.changes.dose.is_some())
+                        .then_some(true);
+                        if shot.keep_yield.is_some() {
+                            self.seq += 1;
+                            shot.seq = self.seq;
+                        }
+                    }
+                    CupField::Dose if cleared => shot.keep_yield = None,
+                    _ => {}
+                }
+                if field == CupField::Dose {
+                    shot.dose_weighed = false;
+                }
+                self.put(field, value, now_ms);
+                if field == CupField::Dose && !cleared {
+                    shot.seq = self.seq;
+                }
+            }
+        }
+        if !shot.yield_set {
+            self.changes.yield_g = None;
+            self.changes.ratio = None;
+        }
+        if cleared && self.changes.is_empty() {
+            if before.changes.is_empty() {
+                // Nothing set, and nothing left: a kept yield goes too.
+                *self = before;
+                self.recipe_shot = None;
+                return ended;
+            }
+            *self = before;
+            return self.end(CupEndReason::Reset);
+        }
+        if cleared && !before.changes.is_empty() {
+            // One value back, the others stay: its Undo is the cup as it was,
+            // "Keep 36 g" with it.
+            self.last_ended = Some(EndedCup {
+                changes: before.changes,
+                profile_id: before.profile_id,
+                dose_typed_at_ms: before.dose_typed_at_ms,
+                dose_typed_seq: before.dose_typed_seq,
+                changed_at_ms: before.changed_at_ms,
+                reason: Some(CupEndReason::Reset),
+                recipe_shot: before.recipe_shot,
+                ..EndedCup::default()
+            });
+        }
+        self.recipe_shot = Some(shot);
+        self.profile_id = Some(profile_id.to_owned());
+        self.changed_at_ms = Some(now_ms);
+        ended
+    }
+
     fn set_value(
         &mut self,
         field: CupField,
@@ -693,24 +1021,7 @@ impl CupState {
         }
         let value = value.filter(|v| v.is_finite());
         let before = self.clone();
-        let c = self.changes;
-        self.changes = match field {
-            CupField::Dose => CupChanges { dose: value, ..c },
-            CupField::Yield => set_yield_override(&c, value),
-            CupField::Ratio => set_ratio_override(&c, value),
-            CupField::BrewTemp => CupChanges {
-                brew_temp: value,
-                ..c
-            },
-            CupField::Preinf => CupChanges { preinf: value, ..c },
-        };
-        if field == CupField::Dose {
-            self.dose_typed_at_ms = value.map(|_| now_ms);
-            self.dose_typed_seq = value.map(|_| {
-                self.seq += 1;
-                self.seq
-            });
-        }
+        self.put(field, value, now_ms);
         if self.changes.is_empty() {
             if value.is_none() && !before.changes.is_empty() {
                 // ↺ on the last value: a Reset of what was there.

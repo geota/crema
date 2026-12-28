@@ -52,6 +52,7 @@ import type {
 	BrewRecipe,
 	ButtonMapEntry,
 	CupChanges,
+	CupUndoRefusal,
 	CupField,
 	CupGrindInput,
 	CupView,
@@ -1399,6 +1400,8 @@ export class CremaApp {
 			setCupValue: (...args: Parameters<CremaCore['setCupValue']>) => cup(() => raw.setCupValue(...args), this.#recipeNow(args[2], args[3])),
 			setCupYieldMode: (...args: Parameters<CremaCore['setCupYieldMode']>) => cup(() => raw.setCupYieldMode(...args), this.#recipeNow(args[2], args[3])),
 			setBrewDose: (...args: Parameters<CremaCore['setBrewDose']>) => cup(() => raw.setBrewDose(...args), this.#recipeNow(args[1], args[2])),
+			setRecipeShot: (...args: Parameters<CremaCore['setRecipeShot']>) => cup(() => raw.setRecipeShot(...args), this.#recipeNow(args[1], args[2])),
+			recipeEditorOpened: (monoMs: number) => cup(() => raw.recipeEditorOpened(monoMs), this.#recipeNow(monoMs)),
 			resetCup: (monoMs: number) => cup(() => raw.resetCup(monoMs), this.#recipeNow(monoMs)),
 			undoCupEnd: (monoMs: number) => cup(() => raw.undoCupEnd(monoMs), this.#recipeNow(monoMs)),
 			cupSaved: (...args: Parameters<CremaCore['cupSaved']>) => cup(() => raw.cupSaved(...args), this.#recipeNow(args[1])),
@@ -1772,8 +1775,11 @@ export class CremaApp {
 	 * `null` goes back to the recipe's (#1207). Never the person's own steam
 	 * time. The core's refusal changed nothing and is returned as its message.
 	 */
-	setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
-		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
+	async setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
+		const refused = await this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
+		// The "This cup" chip lists it (#1494).
+		await this.refreshCup();
+		return refused;
 	}
 
 	/**
@@ -1785,6 +1791,15 @@ export class CremaApp {
 		void [this.localRecipeView, this.resolvedCup, getSteamMilkStore().view];
 		try {
 			return this.localRecipe?.toSave(doc) ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** As {@link recipeToSave}, with what the cup that is Done was made with (#1494): the Done line's Save. Null for nothing to save. */
+	recipeDoneSave(doc: unknown): QuickSaveRecipe | null {
+		try {
+			return this.localRecipe?.toSaveDone(doc) ?? null;
 		} catch {
 			return null;
 		}
@@ -2055,6 +2070,8 @@ export class CremaApp {
 				this.replayFiber === null
 			) {
 				// This cup changed (#662): save it, and read the next cup again.
+				// The core's Undo is of this end now, not the one offered.
+				if (event.type === 'CupEnded' && event.content.reason !== 'reset') this.#dropCupUndo();
 				if (event.type === 'CupChanged' && !this.localRecipe?.attributed) {
 					void this.core
 						.cupJson()
@@ -3519,8 +3536,8 @@ export class CremaApp {
 		this.#brewDoseSavedAway = id;
 	}
 
-	/** The recipe the core was last told is on Brew. */
-	#pushedRecipeId: string | null = null;
+	/** The recipe the core was last told is on Brew; undefined before it was told. */
+	#pushedRecipeId: string | null | undefined = undefined;
 
 	/** Hand the core Brew's recipe; one that can't be read says nothing. */
 	#pushPickedRecipe(doc: string | null | undefined, profiles: string | null): void {
@@ -3528,7 +3545,7 @@ export class CremaApp {
 		const before = this.#pushedRecipeId;
 		const { recipeId } = this.brewPicks;
 		this.#pushedRecipeId = recipeId;
-		const saved = before !== null && this.#brewDoseSavedAway === before;
+		const saved = before != null && this.#brewDoseSavedAway === before;
 		if (before !== recipeId) this.#brewDoseSavedAway = null;
 		void this.core
 			.setPickedRecipe(doc, profiles)
@@ -3537,11 +3554,15 @@ export class CremaApp {
 				// The typed dose shows only beside its own recipe.
 				void this.refreshCup();
 				for (const e of out.events) {
-					// Leaving a recipe ends the dose typed for its hand brew (#1215).
-					if (e.type !== 'CupEnded' || e.content.brew_g == null || saved || before === null || before === recipeId) continue;
+					// Leaving a recipe ends what was set for its hand brew (#1215) and its
+					// shot (#1494), and picking one ends the profile's.
+					if (e.type !== 'CupEnded' || saved || before === undefined || before === recipeId) continue;
 					const store = getProfileStore();
 					const name = recipeId ? getRecipeStore().doc(recipeId)?.name : store.activeId ? store.get(store.activeId)?.name : '';
-					this.#offerCupUndo(String(name ?? ''), { ended: e.content.ended, brewG: e.content.brew_g }, () => getBrewSelectionStore().pickRecipe(before));
+					this.#offerPickedCupUndo(String(name ?? ''), { ended: e.content.ended, brewG: e.content.brew_g, steam: e.content.steam }, () => {
+						if (before === null) getBrewSelectionStore().clearRecipe();
+						else getBrewSelectionStore().pickRecipe(before);
+					});
 				}
 			})
 			.catch((e: unknown) => this.state.log(`Picked recipe not handed to the core: ${describeError(e)}`));
@@ -3775,11 +3796,11 @@ export class CremaApp {
 	 * set applies. With nothing cleared the core gives no line.
 	 */
 	#offerPickUndo(before: string | null, picked: CremaProfile | null, ended: CupChanges): void {
-		this.#offerCupUndo(picked?.name ?? '', { ended }, () => getProfileStore().setActive(before));
+		this.#offerPickedCupUndo(picked?.name ?? '', { ended }, () => getProfileStore().setActive(before));
 	}
 
 	/** The core's line for what a pick of `name` cleared, with Undo: the cup, then `pickBack`. */
-	#offerCupUndo(name: string, cleared: { ended: CupChanges; brewG?: number }, pickBack: () => void): void {
+	#offerPickedCupUndo(name: string, cleared: { ended: CupChanges; brewG?: number; steam?: unknown }, pickBack: () => void): void {
 		const s = getSettingsStore().current;
 		const { line } = JSON.parse(
 			cupClearedLineJson(
@@ -3792,14 +3813,61 @@ export class CremaApp {
 			)
 		) as { line: string | null };
 		if (line === null) return;
-		toast.action(line, 'Undo', () => {
+		// What was picked before comes back only with its cup: past the window,
+		// or after a change since, Undo brings nothing back and the pick stays
+		// (#806 review).
+		this.offerCupUndo(line, { pickBack });
+	}
+
+	/** The offered Undo of this cup's end: its toast, and whether a pick ended it. The core keeps one, so a newer one takes this away. */
+	#cupUndo: { toast: number; picked: boolean } | null = null;
+
+	#dropCupUndo(): void {
+		const offered = this.#cupUndo;
+		this.#cupUndo = null;
+		if (offered) dismissToast(offered.toast);
+	}
+
+	/**
+	 * Offer the core's Undo of what `message` says ended: all of it, or the
+	 * core's words when something changed since. While a recipe's shot starts
+	 * it waits, offered again. `older` sets back one value of a profile's, which
+	 * the core no longer has; never a recipe's (#1494).
+	 */
+	offerCupUndo(message: string, then: { pickBack?: () => void; older?: () => void } = {}): void {
+		this.#dropCupUndo();
+		const id = toast.action(message, 'Undo', () => {
+			if (this.#cupUndo?.toast === id) this.#cupUndo = null;
 			void (async () => {
-				// What was picked before comes back only with its cup: past
-				// the window, or after a change since, Undo brings nothing
-				// back and the pick stays (#806 review).
-				if (await this.undoCupEnd()) pickBack();
+				const refused = await this.#undoCup();
+				if (!refused) then.pickBack?.();
+				else if (then.older && !this.cupIsRecipes()) then.older();
+				else {
+					toast.info(refused.message);
+					if (refused.waits) this.offerCupUndo(message, then);
+				}
 			})();
 		});
+		this.#cupUndo = { toast: id, picked: then.pickBack !== undefined };
+	}
+
+	/** The whole of what the last cup end cleared, or the core's reason why not. */
+	async #undoCup(): Promise<CupUndoRefusal | null> {
+		const refused = this.core.cupUndoRefusal(performance.now());
+		if (!refused) await this.undoCupEnd();
+		return refused;
+	}
+
+	/** A pick is undone by its own message: the cup it cleared comes back with it (#1494). */
+	async undoPickedCup(): Promise<void> {
+		if (!this.#cupUndo?.picked) return;
+		this.#dropCupUndo();
+		await this.#undoCup();
+	}
+
+	/** This cup's values are a recipe's one shot's, not a profile's (#1494). */
+	cupIsRecipes(): boolean {
+		return this.core.cupIsRecipes?.() ?? false;
 	}
 
 	/** Read the next cup from the core again, with its chip and ready-card lines. */
@@ -3835,14 +3903,13 @@ export class CremaApp {
 	/**
 	 * Set (`value`) or clear (`null`, ↺) one of this cup's values: the core
 	 * normalises it against the profile, the desired profile and the stop
-	 * targets follow, and `CupChanged` saves the cup.
+	 * targets follow, and `CupChanged` saves the cup. False when it was refused.
 	 */
-	async setCupValue(field: CupField, value: number | null): Promise<void> {
-		this.applyCoreOutput(
-			await this.core.setCupValue(field, value, performance.now(), Date.now())
-		);
+	async setCupValue(field: CupField, value: number | null): Promise<boolean> {
+		const taken = this.#cupTaken(await this.core.setCupValue(field, value, performance.now(), Date.now()));
 		await this.refreshCup();
 		await this.refreshStopTargets();
+		return taken;
 	}
 
 	/**
@@ -3859,18 +3926,30 @@ export class CremaApp {
 
 	/** The `g | 1:x` toggle (#662): this cup's yield in `mode`, keeping the number. */
 	async setCupYieldMode(mode: YieldMode): Promise<void> {
-		this.applyCoreOutput(
-			await this.core.setCupYieldMode(mode, this.brewDefaults(), performance.now(), Date.now())
-		);
+		this.#cupTaken(await this.core.setCupYieldMode(mode, this.brewDefaults(), performance.now(), Date.now()));
 		await this.refreshCup();
 		await this.refreshStopTargets();
 	}
 
 	/** Reset all of this cup's changes (with Undo through {@link undoCupEnd}). */
-	async resetCup(): Promise<void> {
-		this.applyCoreOutput(await this.core.resetCup(performance.now()));
+	async resetCup(): Promise<boolean> {
+		const taken = this.#cupTaken(await this.core.resetCup(performance.now()));
 		await this.refreshCup();
 		await this.refreshStopTargets();
+		return taken;
+	}
+
+	/** Apply a cup change's output. False when a recipe's shot has started and the core refused it, which is said (#1494). */
+	#cupTaken(out: CoreOutput): boolean {
+		this.applyCoreOutput(out);
+		const refused = out.events.length === 0 ? this.cupChangeRefusal() : null;
+		if (refused) toast.info(refused);
+		return !refused;
+	}
+
+	/** Why this cup's dose and yield can't change now (a recipe's shot has started, #1494), or null. */
+	cupChangeRefusal(): string | null {
+		return this.core.cupChangeRefusal?.() ?? null;
 	}
 
 	/** Restore what the last cup end cleared. Whether anything came back:

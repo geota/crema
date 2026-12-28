@@ -124,6 +124,8 @@ function undoPick(n: number): void {
 	}
 	const now = pickSelection();
 	const profile = u.before.profile !== u.after.profile && now.profile === u.after.profile ? u.before.profile : null;
+	// What was set for the recipe's cup comes back with it (#1494).
+	if (u.before.recipe !== u.after.recipe && now.recipe === u.after.recipe) void app.undoPickedCup();
 	putBack(u.before, u.after, profile);
 }
 

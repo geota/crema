@@ -842,6 +842,13 @@ impl CremaCore {
         let stored = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
         encode(&serde_json::to_value(self.recipe_quick_save(&stored)).map_err(|e| e.to_string())?)
     }
+    /// The Done card's Save (#1494): `{recipe}` as stored with what the cup
+    /// that is Done was made with; a `QuickSaveRecipe`, or `null` for nothing.
+    pub fn recipe_done_save_json(&self, request: &str) -> Result<String, String> {
+        let r: QuickSaveRequest = parse(request)?;
+        let stored = RecipeDoc::from_value(r.recipe).map_err(|e| e.to_string())?;
+        encode(&serde_json::to_value(self.recipe_done_save(&stored)).map_err(|e| e.to_string())?)
+    }
     /// The recipe [`Self::recipe_quick_save_json`] gave is stored, or with
     /// `undo` the one from before it is again: `{facts?, at, recipe,
     /// validation, shotProfiles, cup, undo?}`. The answer is a run action's.

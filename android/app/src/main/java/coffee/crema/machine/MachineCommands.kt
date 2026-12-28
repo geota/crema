@@ -53,6 +53,10 @@ interface MachineActions {
      *  (grinder-ble owner decision 5). */
     fun grindFollowedBy(): String? = null
 
+    /** Why a peer's dial or reset of this cup is refused now, in the core's words, or null:
+     *  the values are a recipe's (#1494), which only [MachineCommand.SetShotStep] names. */
+    fun remoteCupRefusal(): String? = null
+
     /** Start a shot, or say why not (one already starting or running, no
      *  profile, the step cap, a required scale missing). [tappedHere]: on
      *  this device, not on a remote. */
@@ -135,8 +139,8 @@ interface MachineActions {
 
     /**
      * A peer's tap [tap] on this device's recipe run (§7.1): a
-     * [MachineCommand.RecipeStep], [MachineCommand.EndRecipe], [MachineCommand.SetSteamStep] or
-     * [MachineCommand.SetBrewDose], whose frame the core decodes, checks and applies (`hub_apply_relay_command`).
+     * [MachineCommand.RecipeStep], [MachineCommand.EndRecipe], [MachineCommand.SetSteamStep],
+     * [MachineCommand.SetBrewDose] or [MachineCommand.SetShotStep], whose frame the core decodes, checks and applies (`hub_apply_relay_command`).
      */
     fun applyRecipeTap(tap: MachineCommand.Control): RecipePick =
         RecipePick.refused("This device can’t take a recipe from a remote")
@@ -199,7 +203,7 @@ class LocalMachine(
         // Only a peer sends it, and its answer takes a moment: [pickRecipe].
         is MachineCommand.SetActiveRecipe -> CommandOutcome.Refused("Pick it in Brew")
         // The hub's core applies a peer's frame itself: [tapRecipe].
-        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetBrewDose ->
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetBrewDose, is MachineCommand.SetShotStep ->
             CommandOutcome.Refused("Do this on the device running the recipe")
         // A peer's config edit before this device loaded its config would be
         // overwritten by the load after its reply (review 17).
@@ -207,9 +211,12 @@ class LocalMachine(
             // A peer's grind dial while this device's grinder collar sets the
             // grind (owner decision 5): refused with the hub's words.
             val followed = if (origin != null && cmd is MachineCommand.SetGrind) actions.grindFollowedBy() else null
+            // A recipe's shot changes only by its name, and not once it started (#1494).
+            val locked = if (origin != null && (cmd is MachineCommand.AdjustCup || cmd is MachineCommand.ResetCup)) actions.remoteCupRefusal() else null
             when {
                 origin != null && !actions.configReady() -> CommandOutcome.Refused("${hostName()} is starting up")
                 followed != null -> CommandOutcome.Refused(grindFollowsMessage(followed, hostName()))
+                locked != null -> CommandOutcome.Refused(locked)
                 else -> {
                     // A peer's profile pick while something is made here
                     // (brew-modes §4). Asked last: allowed, it leaves an armed recipe.
@@ -273,7 +280,7 @@ class LocalMachine(
         MachineCommand.StartShot, is MachineCommand.StateRequest, MachineCommand.Wake, MachineCommand.CancelMaintenance,
         // The hub's core checks a container itself.
         MachineCommand.TareScale, MachineCommand.TareDoseScale, is MachineCommand.PickContainer, is MachineCommand.QuickSave, is MachineCommand.SetActiveRecipe,
-        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetBrewDose, is MachineCommand.SetStopOnWeight,
+        is MachineCommand.RecipeStep, is MachineCommand.EndRecipe, is MachineCommand.SetSteamStep, is MachineCommand.SetBrewDose, is MachineCommand.SetShotStep, is MachineCommand.SetStopOnWeight,
         is MachineCommand.SetAutoTare, is MachineCommand.SetQc, is MachineCommand.SetGrind, is MachineCommand.AdjustCup,
         is MachineCommand.ResetCup -> null
     }

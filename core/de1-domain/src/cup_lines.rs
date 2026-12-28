@@ -17,6 +17,9 @@ use crate::brew_layers::{Level, ResolvedCup, SourceNote, Sourced};
 use crate::crema_profile::BrewDefaults;
 use crate::cup_end::{CupEndReason, CupField, EndedCup};
 use crate::effective_profile::CupChanges;
+use crate::recipe_quick_save::SavedSteam;
+use crate::recipe_shot_cup::shot_keeps;
+use crate::steam_input::SteamSetTo;
 use crate::units::{celsius_to_fahrenheit, grams_to_oz};
 use crate::yield_target::YieldTarget;
 
@@ -35,6 +38,10 @@ pub struct CupClearedInput {
     /// The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brew_g: Option<f32>,
+    /// The recipe's Steam steps it cleared (`CupEnded::steam`).
+    #[typeshare(serialized_as = "Option<Json>")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steam: Vec<SavedSteam>,
     /// `"C"` or `"F"` (anything else reads as `"C"`).
     pub temp_unit: String,
     /// `"g"` or `"oz"` (anything else reads as `"g"`).
@@ -60,7 +67,9 @@ pub(crate) fn num(v: f32, decimals: usize) -> String {
     }
 }
 
-pub(crate) fn weight(g: f32, unit: &str) -> String {
+/// `g` in the weight unit `unit`: "18.5 g", "0.65 oz".
+#[must_use]
+pub fn weight(g: f32, unit: &str) -> String {
     if unit == "oz" {
         format!("{} oz", num(grams_to_oz(g), 2))
     } else {
@@ -128,6 +137,10 @@ pub fn cup_cleared_line(input: &CupClearedInput) -> Option<String> {
             values.insert(0, brew);
         }
     }
+    values.extend(
+        (input.steam.iter())
+            .map(|s| CupMilkItem::of(&s.step_id, s.set, &input.weight_unit).words()),
+    );
     if values.is_empty() {
         return None;
     }
@@ -199,12 +212,19 @@ pub struct CupViewInput {
     /// The last ended set, while its Undo window is open.
     #[serde(default)]
     pub ended: Option<EndedCup>,
+    /// The Steam steps the cup that is Done had set, with what the recipe has
+    /// for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_milk: Vec<CupMilkItem>,
     /// Brew's grind, when there is a bag; `None` = no grind line.
     #[serde(default)]
     pub grind: Option<CupGrindInput>,
     /// The hand brew on Brew (#1215); `None` = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew: Option<CupBrewInput>,
+    /// The recipe's Steam steps set for this cup (#1494).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milk: Vec<CupMilkItem>,
     /// Now, Unix ms.
     #[typeshare(serialized_as = "U64")]
     pub now_ms: u64,
@@ -241,6 +261,44 @@ pub struct CupBrewItem {
     pub label: String,
     /// "20 g".
     pub value: String,
+}
+
+/// A recipe's Steam step set for this cup, in the chip's list; ↺ sets the step
+/// back (`recipe_set_steam_step` with none).
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupMilkItem {
+    /// The Steam step.
+    pub step_id: String,
+    /// "Milk", or "Steam" for one by time.
+    pub label: String,
+    /// "150 g", "25 s".
+    pub value: String,
+}
+
+impl CupMilkItem {
+    /// Steam step `step_id` at `to`.
+    #[must_use]
+    pub fn of(step_id: &str, to: SteamSetTo, unit: &str) -> Self {
+        let (label, value) = match to {
+            SteamSetTo::MilkG(g) => ("Milk", weight(g, unit)),
+            SteamSetTo::SteamS(s) => ("Steam", format!("{} s", s.round())),
+        };
+        Self {
+            step_id: step_id.to_owned(),
+            label: label.to_owned(),
+            value,
+        }
+    }
+
+    /// "150 g milk", "25 s steam".
+    fn words(&self) -> String {
+        match self.label.as_str() {
+            "Milk" => format!("{} milk", self.value),
+            _ => format!("{} steam", self.value),
+        }
+    }
 }
 
 /// What a ready-card line's button does.
@@ -291,6 +349,9 @@ pub struct CupView {
     /// The hand brew's typed dose, listed first; ↺ ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew_item: Option<CupBrewItem>,
+    /// The recipe's Steam steps set for this cup, listed last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub milk_items: Vec<CupMilkItem>,
     /// The unsaved grind, for the list ("Reset leaves it"); `None` = saved.
     pub grind_item: Option<String>,
     /// The ready card's lines.
@@ -378,10 +439,13 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             value: format!("{} s", num(p, 0)),
         });
     }
-    let chip = (brew_item.is_some() || !items.is_empty()).then(|| {
+    let milk_items = input.milk.clone();
+    let any = brew_item.is_some() || !items.is_empty() || !milk_items.is_empty();
+    let chip = any.then(|| {
         let brewed = brew_item.iter().map(|i| i.value.clone());
         let values: Vec<String> = brewed
             .chain(items.iter().map(|i| i.value.clone()))
+            .chain(milk_items.iter().map(CupMilkItem::words))
             .collect();
         let at = [
             input.changed_at_ms.filter(|_| !items.is_empty()),
@@ -411,18 +475,26 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         .as_ref()
         .filter(|e| espresso && e.reason == Some(CupEndReason::Done))
     {
+        // Each line offers Save: only what it would write.
+        let kept = (e.recipe_shot.as_ref()).map_or(e.changes, |s| shot_keeps(s, &e.changes));
         let back = CupChanges {
-            dose: e.changes.dose.map(|_| cup.dose.value),
-            yield_g: e.changes.yield_target().map(|_| cup.yield_g.value),
+            dose: kept.dose.map(|_| cup.dose.value),
+            yield_g: kept.yield_target().map(|_| cup.yield_g.value),
             ratio: None,
-            brew_temp: e.changes.brew_temp.map(|_| cup.brew_temp.value),
-            preinf: e.changes.preinf.map(|_| cup.preinf.value),
+            brew_temp: kept.brew_temp.map(|_| cup.brew_temp.value),
+            preinf: kept.preinf.map(|_| cup.preinf.value),
         };
-        if let Some(d) = back.dose {
-            values.push(format!("{} dose", weight(d, wu)));
-        }
-        if let Some(y) = back.yield_g {
-            values.push(weight(y, wu));
+        if e.recipe_shot.is_some() && (back.dose.is_some() || back.yield_g.is_some()) {
+            // A recipe's shot reads as its row does.
+            let (d, y) = (weight(cup.dose.value, wu), weight(cup.yield_g.value, wu));
+            values.push(format!("{d} \u{2192} {y}"));
+        } else {
+            if let Some(d) = back.dose {
+                values.push(format!("{} dose", weight(d, wu)));
+            }
+            if let Some(y) = back.yield_g {
+                values.push(weight(y, wu));
+            }
         }
         if let Some(t) = back.brew_temp {
             values.push(temp(t, tu));
@@ -431,6 +503,7 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             values.push(format!("{} s pre-infusion", num(p, 0)));
         }
     }
+    values.extend(input.ended_milk.iter().map(CupMilkItem::words));
     if !values.is_empty() {
         lines.push(CupLine {
             kind: CupLineKind::BackTo,
@@ -464,6 +537,7 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         chip,
         items,
         brew_item,
+        milk_items,
         grind_item,
         lines,
     }
@@ -511,6 +585,7 @@ mod tests {
             brew_g: None,
             profile_name: name.into(),
             ended,
+            steam: Vec::new(),
             temp_unit: "C".into(),
             weight_unit: "g".into(),
         })
@@ -560,6 +635,7 @@ mod tests {
             brew_g: None,
             profile_name: "A".into(),
             ended,
+            steam: Vec::new(),
             temp_unit: "F".into(),
             weight_unit: "oz".into(),
         });
@@ -602,10 +678,12 @@ mod view_tests {
             ..CupInputs::default()
         });
         cup_view(&CupViewInput {
+            milk: Vec::new(),
             brew: None,
             cup,
             changed_at_ms: changed_at,
             ended,
+            ended_milk: Vec::new(),
             grind,
             now_ms: NOW,
             tz_offset_min: 0,
@@ -685,10 +763,12 @@ mod view_tests {
             ..CupInputs::default()
         });
         input_view = cup_view(&CupViewInput {
+            milk: Vec::new(),
             brew: None,
             cup,
             changed_at_ms: Some(late),
             ended: None,
+            ended_milk: Vec::new(),
             grind: None,
             now_ms: NOW,
             tz_offset_min: 120,
@@ -837,10 +917,12 @@ mod view_tests {
             ..CupInputs::default()
         });
         let v = cup_view(&CupViewInput {
+            milk: Vec::new(),
             brew: None,
             cup,
             changed_at_ms: None,
             ended: None,
+            ended_milk: Vec::new(),
             grind: None,
             now_ms: NOW,
             tz_offset_min: 0,

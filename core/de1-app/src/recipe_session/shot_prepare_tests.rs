@@ -998,14 +998,15 @@ fn a_resume_after_the_shot_keeps_its_layer() {
         ("profile:latte".into(), step_qc(&latte, 45.0))
     );
     assert_eq!(stop_g(&core), 45.0);
-    // A real change lifts the resume's quiet: it uploads after its settle.
+    // The shot is done: its yield can't change any more (#1494).
     let _ = core.set_cup_value(
         de1_domain::CupField::Yield,
         Some(42.0),
         Duration::from_millis(61_500),
         WALL0 + 61_500,
     );
-    assert_eq!(uploads(&core.on_tick(62_500)), 1);
+    assert_eq!(uploads(&core.on_tick(62_500)), 0);
+    assert_eq!(stop_g(&core), 45.0);
     let out = send(&mut core, Some(&daily), 63_000);
     assert_eq!(stored(&out).len(), 1);
     assert_eq!(phase(&core), RunPhase::Running);
@@ -1730,27 +1731,27 @@ fn leaving_an_armed_shot_ends_its_one_offs() {
         &[("s_shot0001", &latte)],
     );
     let _ = core.on_tick(1_000);
-    let _ = core.adjust_cup(
-        &CupChanges {
-            yield_g: Some(50.0),
-            ..CupChanges::default()
-        },
-        Duration::from_millis(1_500),
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(50.0),
+        ms(1_500),
         now(1_500).wall_ms,
     );
     assert_eq!(stop_g(&core), 50.0);
     let (_, out) = core
         .commit_pick(&pick_of(PickTarget::Profile, "profile:latte"), now(2_000))
         .unwrap();
-    assert!(
-        out.events
-            .iter()
-            .any(|e| matches!(e, Event::CupEnded { .. }))
-    );
-    assert_eq!(
-        desired(&core),
-        ("profile:latte".into(), CupChanges::default())
-    );
+    let ended = |out: &CoreOutput| {
+        let end = |e: &Event| matches!(e, Event::CupEnded { .. });
+        out.events.iter().any(end)
+    };
+    assert!(!ended(&out), "the shell's pick ends them");
+    let on_profile = ("profile:latte".into(), CupChanges::default());
+    assert_eq!(desired(&core), on_profile);
+    let out = core.set_picked_recipe_json(None, None, 2_100).unwrap();
+    assert!(ended(&out));
+    assert_eq!(uploads(&out), 0);
+    assert_eq!(desired(&core), on_profile);
 }
 
 /// A profile edited while its recipe was armed: whichever way the recipe is
@@ -2525,17 +2526,20 @@ fn the_record_and_the_last_run_keep_the_shots_target() {
     );
 }
 
-/// While the shot flows its dose is locked, so a new one moves nothing. A
-/// new yield does move the stop, and with it the step and the water.
+/// Once a recipe's shot was started nothing changes its dose or yield (#1494):
+/// the stop, the step and the water stay as they were at its Start.
 #[test]
-fn a_change_during_the_shot_shows_only_when_it_moves_the_stop() {
+fn a_change_during_a_recipes_shot_is_refused() {
     use de1_domain::CupField::{Dose, Yield};
-    for (field, value, target) in [(Dose, 24.0, 36.0), (Yield, 40.0, 40.0)] {
+    let target = 36.0;
+    for (field, value) in [(Dose, 24.0), (Yield, 40.0)] {
         let mut core = brew_and_shot(None, Some(true));
         brew(&mut core);
         let _ = core.on_notification(Source::De1State, &[4, 5], 40_000);
         let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, 40_250);
-        let _ = core.set_cup_value(field, Some(value), ms(41_000), WALL0 + 41_000);
+        let out = core.set_cup_value(field, Some(value), ms(41_000), WALL0 + 41_000);
+        assert_eq!(out, CoreOutput::default(), "{field:?}");
+        assert!(core.cup_change_refusal().is_some());
         assert_eq!(core.effective_target_weight(), Some(target), "{field:?}");
         let (shot, hot, _) = shown(&core);
         assert!(shot.ends_with(&format!(" {target} g")), "{field:?}: {shot}");
@@ -2637,14 +2641,14 @@ fn a_flow_that_passes_the_hand_brew_over_uses_up_its_weigh() {
     assert_eq!(core.desired_target_yield(), Some(36.0), "the water");
 }
 
-/// Beans weighed longer ago than the 30-minute window count as a typed dose.
-/// The brew still uses them, and they go with it.
+/// Beans weighed longer ago than the 30-minute window are still the hand
+/// brew's, and go with it: they never become the shot's typed dose.
 #[test]
 fn an_expired_weigh_goes_with_the_hand_brew() {
     let mut core = brew_and_shot(None, Some(true));
     let _ = core.on_tick(31 * 60_000);
     let typed = core.user_session.cup.changes.dose;
-    assert_eq!(typed, Some(28.0), "expired");
+    assert_eq!(typed, None, "expired");
     let at = 31 * 60_000 + 1_000;
     hand(&mut core, RunActionKind::Start, at);
     assert_eq!(
@@ -2849,14 +2853,7 @@ fn the_preview_is_the_shot_that_starts() {
         assert_eq!(picked.cup, core.resolved_cup(&BrewDefaults::default()));
         assert_eq!(core.desired_target_yield(), Some(picked.profile.yield_out));
 
-        let _ = core.adjust_cup(
-            &CupChanges {
-                yield_g: Some(41.0),
-                ..CupChanges::default()
-            },
-            ms(1_500),
-            WALL0,
-        );
+        let _ = core.set_cup_value(de1_domain::CupField::Yield, Some(41.0), ms(1_500), WALL0);
         let changed = preview(&core, &doc(steps), &[]).unwrap();
         assert_eq!(changed.cup.yield_g.value, 41.0);
         assert_eq!(changed.profile.yield_out, 41.0);
@@ -2924,3 +2921,6 @@ fn the_preview_says_nothing_it_does_not_know() {
     let _ = real_shot(&mut core, 40_000);
     assert_eq!(preview(&core, &doc(steps), &[]), None);
 }
+
+#[path = "recipe_shot_tests.rs"]
+mod recipe_shot;

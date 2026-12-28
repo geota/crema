@@ -780,7 +780,12 @@ impl CremaCore {
         let Some(g) = self.cup_offer_now() else {
             return CoreOutput::default();
         };
-        let mut out = self.set_cup_dose_reading(g, now, wall_ms);
+        let mut out = if self.recipe_shot_starting() {
+            // That shot has its dose: this is the next cup's.
+            self.set_cup_held_reading(g, now, wall_ms)
+        } else {
+            self.set_cup_dose_reading(g, now, wall_ms)
+        };
         // Taken: not offered again until something comes off.
         self.cup_offer.taken();
         self.emit_dose_follow(&mut out);
@@ -1096,7 +1101,7 @@ impl CremaCore {
     /// badge never disagrees with the dose the shot runs.
     fn typed_over(&self, c: &Capture) -> bool {
         if c.brew {
-            let (typed, typed_seq) = self.cup_typed_dose_now();
+            let (typed, typed_seq) = self.typed_over_brew();
             return typed.is_some() && typed_seq > c.seq;
         }
         let (typed, typed_seq, reading) = self.cup_dose_inputs();
@@ -1139,12 +1144,13 @@ impl CremaCore {
     /// A shot is open from its start to its `ShotCompleted` (the drip settle
     /// included): a capture then is held for the next one. The cup's record
     /// of the running shot spans exactly that ([`cup_shot_started`] at
-    /// `ShotEvent::Started`, taken by [`cup_shot_completed`]).
+    /// `ShotEvent::Started`, taken by [`cup_shot_completed`]). A recipe's
+    /// shot has its dose from the moment its Start is accepted (#1494).
     ///
     /// [`cup_shot_started`]: CremaCore::cup_shot_started
     /// [`cup_shot_completed`]: CremaCore::cup_shot_completed
     fn shot_running_for_dose(&self) -> bool {
-        self.shot_cup.is_some()
+        self.shot_cup.is_some() || self.recipe_shot_starting()
     }
 
     /// The dose scale's watch at `now` (from the tick).
@@ -1199,11 +1205,16 @@ impl CremaCore {
         self.dose_follow.expired_seq = Some(r.seq);
         let (_, typed_seq) = self.cup_typed_dose_now();
         let typed_newer = typed_seq.is_some_and(|seq| seq > r.seq);
-        if typed_newer {
+        // Beans for the hand brew stay the scale's: the shot has its own dose.
+        let brews = (self.recipe_shot_scope()).is_some_and(|s| !self.recipe_shot_weighs(&s));
+        if typed_newer || brews {
             return;
         }
         let wall = self.wall_ms_at(now);
-        let o = self.set_cup_value(CupField::Dose, Some(r.g), now, wall);
+        let o = match self.recipe_shot_scope() {
+            Some(shot) => self.recipe_shot_weigh_kept(shot, r.g, now, wall),
+            None => self.set_cup_value(CupField::Dose, Some(r.g), now, wall),
+        };
         out.events.extend(o.events);
         out.commands.extend(o.commands);
         self.emit_dose_follow(out);

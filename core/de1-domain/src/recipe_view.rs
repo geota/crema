@@ -31,6 +31,7 @@ use crate::recipe_rules::{
     EndRule, MachineSession, RECIPE_STEP_CAP, ResolveCup, ResolvedBrew, ResolvedRecipe,
     ResolvedStep, ResolvedTarget, StepEnd, resolve_steps,
 };
+use crate::recipe_shot_cup::RecipeShotView;
 use crate::recipe_validate::{
     IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
 };
@@ -392,14 +393,9 @@ fn detail(
                 vessel_id: w.vessel_id.clone(),
                 times_shot_max: shot_out_g.and_then(crate::hot_water::times_shot_max),
                 runs_as: r
-                    .water_g
-                    .filter(|g| *g > crate::hot_water::HOT_WATER_MAX_ML)
-                    .map(|_| {
-                        format!(
-                            "Runs as {}",
-                            weight(crate::hot_water::HOT_WATER_MAX_ML, &u.weight)
-                        )
-                    }),
+                    .water_pours()
+                    .filter(|(_, clamp)| clamp.is_some())
+                    .map(|(g, _)| format!("Runs as {}", weight(g, &u.weight))),
             }
         }
         StepKind::Manual(m) => StepDetail::Hand {
@@ -426,7 +422,7 @@ fn values(step: &RecipeStep, r: &ResolvedStep, u: &ViewUnits) -> (Option<String>
                 }
             };
             let primary = match (
-                s.dose_g,
+                r.shot_dose_g.or(s.dose_g),
                 r.shot_out_g,
                 s.yield_target.as_ref().map(|y| y.target),
             ) {
@@ -554,7 +550,7 @@ fn step_view(
 /// Each Water step's grams, for a cup's own view: the editor's has the words.
 pub(crate) fn put_water(steps: &mut [StepView], resolved: &ResolvedRecipe) {
     for (view, r) in steps.iter_mut().zip(&resolved.steps) {
-        view.water_g = r.water_g.map(|g| g.min(crate::hot_water::HOT_WATER_MAX_ML));
+        view.water_g = r.water_pours().map(|(g, _)| g);
     }
 }
 
@@ -1165,6 +1161,11 @@ pub struct RecipeRunView {
     /// older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting: Option<MachineSession>,
+    /// The one shot of the recipe for this cup, and what can be done to it
+    /// (#1494). `None` for a recipe with none or several, one whose profile
+    /// isn't known here, and from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shot: Option<RecipeShotView>,
     /// The hot water that follows the shot by itself (#864): that it will,
     /// its countdown, or why it waits for a tap. `None` otherwise, and from
     /// an older hub: the step then shows with Start.
@@ -1215,7 +1216,7 @@ pub fn water_countdown_line(step: &StepView, shot_g: Option<f32>, u: &ViewUnits)
     let (g, of_shot) = match (mode, shot_g) {
         (WaterMode::Grams, _) => (*value, String::new()),
         (WaterMode::TimesShot, Some(shot)) => (
-            (value * shot).round(),
+            crate::hot_water::times_shot_ml(*value, shot),
             format!(
                 ", {} × the {} in the cup",
                 num(*value, 1),
@@ -1224,7 +1225,7 @@ pub fn water_countdown_line(step: &StepView, shot_g: Option<f32>, u: &ViewUnits)
         ),
         (WaterMode::TimesShot, None) => return leave.to_owned(),
     };
-    let g = g.min(crate::hot_water::HOT_WATER_MAX_ML);
+    let (g, _) = crate::hot_water::clamp_ml(g);
     let at = temp_c.map_or_else(String::new, |c| format!(" at {}", temp(c, &u.temp)));
     format!("{}{at}{of_shot}. {leave}", weight(g, &u.weight))
 }
@@ -1322,6 +1323,7 @@ pub fn recipe_armed_view(
         armed_by: None,
         flow_running: false,
         starting: None,
+        shot: None,
         water_follow: None,
         lead: None,
         waits_for_next: false,

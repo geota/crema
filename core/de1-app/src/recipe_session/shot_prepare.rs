@@ -116,7 +116,7 @@ pub(super) fn check_shot_profiles(
 
 /// Shot step `step_id` of `doc`'s layered body: its profile in `profiles`
 /// with the step's values applied.
-fn step_profile(
+pub(super) fn step_profile(
     doc: &RecipeDoc,
     profiles: &BTreeMap<String, CremaProfile>,
     step_id: &str,
@@ -148,7 +148,7 @@ pub struct ShotPreviewRequest {
 impl CremaCore {
     /// The attributed run, while it is selected: armed, in progress, parked
     /// or on its Done card; not ended, and not waiting for its close.
-    pub(super) fn recipe_selected_run(&self) -> Option<&RecipeRun> {
+    pub(crate) fn recipe_selected_run(&self) -> Option<&RecipeRun> {
         self.user_session.recipe_run.as_ref().filter(|run| {
             self.user_session.recipe_attribution
                 && run.phase() != RunPhase::Ended
@@ -198,6 +198,7 @@ impl CremaCore {
         if let Some(picked) = &mut self.recipe_picked
             && picked.doc.id == now.recipe_id
         {
+            self.picked_shot = Self::picked_shot_of(&picked.doc, &now.shot_profiles);
             picked.shot_profiles = Some(now.shot_profiles);
         }
         self.recipe_follow(changed);
@@ -247,11 +248,18 @@ impl CremaCore {
         }
         if self.profile_sync.is_quiet() {
             // Nobody has acted since the resume (M10): as it puts back its own.
-            self.user_session.recipe_shot_profiles = profiles;
+            self.set_recipe_shot_profiles(profiles);
             self.recipe_resumed_prepared(None);
         } else {
             self.recipe_took_profiles(profiles);
         }
+    }
+
+    /// `profiles` are the ones the run's Shot steps run from now on, and this
+    /// cup's values for its Shot (#1494) go by the new one.
+    pub(super) fn set_recipe_shot_profiles(&mut self, profiles: BTreeMap<String, CremaProfile>) {
+        self.user_session.recipe_shot_profiles = profiles;
+        self.settle_recipe_cup();
     }
 
     /// The shell sent the picked recipe as it is now: the run follows it, and
@@ -329,8 +337,21 @@ impl CremaCore {
         defaults: &BrewDefaults,
     ) -> Option<RecipeShotPreview> {
         let step_id = run.pending_shot()?.step_id;
-        let body = step_profile(run.doc(), profiles, &step_id)?;
         let session = &self.user_session;
+        if let Some(shot) = self
+            .effective_shot()
+            .filter(|s| s.is(&run.doc().id, &step_id))
+        {
+            return Some(RecipeShotPreview {
+                step_id,
+                profile: de1_domain::effective_crema_profile(
+                    &shot.scope.body,
+                    &shot.changes(&session.shell_qc),
+                ),
+                cup: shot.resolved(defaults),
+            });
+        }
+        let body = step_profile(run.doc(), profiles, &step_id)?;
         let armed = session.recipe_run.as_ref().map(RecipeRun::run_id);
         let prepared = armed == Some(run.run_id())
             && session
@@ -399,18 +420,84 @@ impl CremaCore {
             .recipe_run
             .as_ref()
             .and_then(RecipeRun::shot_target_g);
+        if held.is_none() {
+            // Its dose is the one it began with, whatever is typed since.
+            let dose = self.recipe_shot_dose();
+            let made = self.recipe_shot_begins();
+            self.change_recipe_run(|run| run.set_shot_made(dose, made));
+        }
         if held != Some(g) {
             self.change_recipe_run(|run| run.set_shot_target(g));
         }
     }
 
-    /// What each Shot step would run to: the desired profile's target for the
-    /// prepared one, the step's own body's for the others. The run reads it
-    /// for the steps still to do, and those whose shot left no target.
+    /// The dose this cup gives the prepared Shot step, grams; `None` = the
+    /// step's own. A weigh the hand brew is still to take is no shot's.
+    fn recipe_shot_dose(&self) -> Option<f32> {
+        let (profile, qc) = self.profile_sync.desired_profile()?;
+        if let Some(shot) = self.effective_shot_prepared(Some(&profile.id)) {
+            return shot.changes(&self.user_session.shell_qc).dose;
+        }
+        qc.dose.filter(|_| !self.brew_waits_on_cup_dose())
+    }
+
+    /// The one Shot of `run`'s recipe, as this cup has it.
+    fn effective_shot_of(&self, run: &RecipeRun) -> Option<EffectiveShot> {
+        self.effective_shot()
+            .filter(|s| s.scope.recipe_id == run.doc().id)
+    }
+
+    /// That, while the DE1 is to hold it: prepared, on `profile_id`.
+    pub(crate) fn effective_shot_prepared(
+        &self,
+        profile_id: Option<&str>,
+    ) -> Option<EffectiveShot> {
+        let session = &self.user_session;
+        let prepared = (session.recipe_prepared.as_ref())
+            .filter(|p| Some(p.profile_id.as_str()) == profile_id)?;
+        self.effective_shot_of(session.recipe_run.as_ref()?)
+            .filter(|s| s.in_run() && s.scope.step_id == prepared.step_id)
+    }
+
+    /// The dose this cup gives each Shot step, by step id, where it isn't the
+    /// step's own.
+    pub(crate) fn recipe_shot_doses(&self) -> BTreeMap<String, f32> {
+        let Some(run) = self.user_session.recipe_run.as_ref() else {
+            return BTreeMap::new();
+        };
+        if let Some(shot) = self.effective_shot_of(run) {
+            let dose = shot.changes(&self.user_session.shell_qc).dose;
+            return dose.map(|g| (shot.scope.step_id, g)).into_iter().collect();
+        }
+        let prepared = self.user_session.recipe_prepared.as_ref();
+        (run.doc().steps.iter())
+            .filter(|s| matches!(s.kind, StepKind::Shot(_)))
+            .filter_map(|s| {
+                let g = if prepared.is_some_and(|p| p.step_id == s.id) {
+                    self.recipe_shot_dose()
+                } else {
+                    run.saved_shot(&s.id).unwrap_or_default().changes.dose
+                };
+                Some((s.id.clone(), g?))
+            })
+            .collect()
+    }
+
+    /// What each Shot step would run to: a recipe's one Shot as this cup has
+    /// it, else the desired profile's target for the prepared step and the
+    /// step's own body's for the others. The run reads it for the steps still
+    /// to do, and those whose shot left no target.
     pub(crate) fn recipe_shot_previews(&self) -> BTreeMap<String, f32> {
         let Some(run) = self.user_session.recipe_run.as_ref() else {
             return BTreeMap::new();
         };
+        if let Some(shot) = self.effective_shot_of(run) {
+            let changes = shot.changes(&self.user_session.shell_qc);
+            return crate::target_yield(&shot.scope.body, &changes, None)
+                .map(|g| (shot.scope.step_id, g))
+                .into_iter()
+                .collect();
+        }
         let prepared = self.user_session.recipe_prepared.as_ref();
         run.doc()
             .steps
@@ -423,8 +510,8 @@ impl CremaCore {
                 // A step with no frozen profile runs what the DE1 holds.
                 let g = match body {
                     Some(body) => {
-                        let saved = run.saved_shot(&s.id).unwrap_or_default();
-                        crate::target_yield(&body, &saved.changes, None)
+                        let changes = run.saved_shot(&s.id).unwrap_or_default().changes;
+                        crate::target_yield(&body, &changes, None)
                     }
                     None => self.recipe_shot_yield(),
                 }?;
@@ -469,6 +556,26 @@ impl CremaCore {
             .and_then(|pending| self.recipe_step_profile(&pending.step_id))
             .or_else(|| self.recipe_held_profile())
             .unwrap_or_else(|| self.recipe_pinned(profile))
+    }
+
+    /// The next shot on `profile` with `shell`'s Quick Controls: what it runs
+    /// and this cup's changes on it, for every check of a start. The pending
+    /// step's own, whether a tick has prepared it yet or not.
+    pub(crate) fn next_shot(
+        &self,
+        profile: &CremaProfile,
+        shell: &CupChanges,
+    ) -> (CremaProfile, CupChanges) {
+        let pending = (self.recipe_selected_run()).and_then(RecipeRun::pending_shot);
+        if let Some(shot) = self.effective_shot().filter(|s| {
+            s.in_run() && pending.is_some_and(|pending| pending.step_id == s.scope.step_id)
+        }) {
+            let changes = shot.changes(shell);
+            return (shot.scope.body, changes);
+        }
+        let profile = self.next_shot_profile(profile);
+        let changes = self.cup_qc_over(Some(&profile), shell);
+        (profile, changes)
     }
 
     /// What a sent `profile` makes the desired one: what the recipe holds,
@@ -630,8 +737,11 @@ impl CremaCore {
         self.user_session
             .recipe_sent_profile
             .take_if(|sent| sent.id != body.id);
-        // This cup's one-offs were the last step's (§2.14).
-        self.cup_recipe_step_changed(out);
+        // This cup's one-offs were the last step's (§2.14); the ones set for
+        // this very step before it was armed are its own.
+        if !self.cup_is_for_prepared(Some(body.id.as_str())) {
+            self.cup_recipe_step_changed(out);
+        }
         let qc = self.cup_qc(Some(&body));
         let fingerprint = de1_domain::effective_profile_fingerprint(
             &body,
@@ -677,7 +787,7 @@ impl CremaCore {
             // the step as any other.
             self.recipe_unprepare();
         }
-        self.user_session.recipe_shot_profiles = profiles;
+        self.set_recipe_shot_profiles(profiles);
         if let Some(body) = self.recipe_held_profile() {
             let qc = self.cup_qc(Some(&body));
             self.adopt_desired_profile(Some(&body), &qc);
@@ -728,8 +838,11 @@ impl CremaCore {
         };
         self.user_session.recipe_close_pending = None;
         self.report_left_start(out);
-        if self.user_session.recipe_prepared.is_some() {
-            // This cup's one-offs were that step's (§2.14).
+        if self.user_session.recipe_prepared.is_some()
+            && self.user_session.cup.recipe_shot.is_none()
+        {
+            // This cup's one-offs were that step's (§2.14). A recipe's own end
+            // when the pick leaves it.
             self.cup_recipe_step_changed(out);
         }
         self.recipe_unprepare();

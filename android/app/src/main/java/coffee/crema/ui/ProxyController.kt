@@ -201,6 +201,8 @@ class ProxyController(
     /** A remote shows a relayed config edit until the hub answers (its mirror
      *  slice); the echo settles it. */
     private val showPending: (MachineCommand.Config) -> ConfigEcho = { ConfigEcho.NONE },
+    /** The run and Shot step of the hub's recipe this remote shows ([RelayMachine]). */
+    private val hubShotOfRun: () -> coffee.crema.machine.HubShot? = { null },
     /** A remote session was welcomed, with the hub's name. Called before any
      *  frame of that session is applied. */
     private val onWelcomed: (hubName: String) -> Unit = {},
@@ -1529,6 +1531,7 @@ class ProxyController(
             viewOnly = { _state.value.mirrorViewOnly },
             hubName = { _state.value.hubName.ifBlank { host } },
             hubNowMs = proxy::hubNowMs,
+            shotOfRun = hubShotOfRun,
         )
         // Mirror the primary's SCALE (issue 04), roster-driven: attach it only once
         // the primary actually advertises one — no blind scan, so a scaleless primary

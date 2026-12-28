@@ -2125,7 +2125,8 @@ class LibraryController internal constructor(
      * writes nothing (the prompt asks first). A Save that writes retires the
      * older Save's Undo message (follow-up 3). Runs on the device that owns
      * the session: a remote sends it here (review F8). With a recipe armed the
-     * dials go to its steps instead (#1390), unless [toProfile].
+     * dials go to its steps instead (#1390), unless [toProfile]. [done]: the
+     * Done line's Save, of what that cup was made with (#1494).
      */
     suspend fun quickSave(
         copyName: String? = null,
@@ -2133,14 +2134,16 @@ class LibraryController internal constructor(
         toProfile: Boolean = copyName != null,
         now: Long = System.currentTimeMillis(),
         grindOnly: Boolean = false,
-    ): CommandOutcome = brewSave.inTurn { quickSaveInTurn(copyName, asNew, toProfile, now, grindOnly) }
+        done: Boolean = false,
+    ): CommandOutcome = brewSave.inTurn { quickSaveInTurn(copyName, asNew, toProfile, now, grindOnly, done) }
 
-    private suspend fun quickSaveInTurn(copyName: String?, asNew: Boolean, toProfile: Boolean, now: Long, grindOnly: Boolean): CommandOutcome {
+    private suspend fun quickSaveInTurn(copyName: String?, asNew: Boolean, toProfile: Boolean, now: Long, grindOnly: Boolean, done: Boolean): CommandOutcome {
         // The selections and dials on screen: on the hub (where a remote's Save
         // lands too, review F8) they are its own; a remote sends Save there.
         // This cup as the core holds it now, so a Save right after a tap
         // writes the tap (#751 review).
-        val read = brewSave.read()
+        val read = brewSave.read(done)
+        if (done && read.recipe == null) return CommandOutcome.Refused("Nothing to save")
         val s = effectiveState().let { st -> read.cup?.let { st.copy(resolvedCup = it) } ?: st }
         val plan = quickSavePlan(s.quickSaveInput(read.recipe).copy(toProfile = toProfile)).let { p ->
             // The ready card's grind line saves the grind alone (#662).

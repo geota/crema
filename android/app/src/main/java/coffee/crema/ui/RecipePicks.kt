@@ -78,6 +78,8 @@ internal class RecipePicks(
         fun profile(id: String)
         /** Null: no recipe, Espresso. */
         fun recipe(id: String?)
+        /** What the pick cleared of the recipe's cup (#1494). */
+        fun cup()
     }
 
     /** What a pick can change. */
@@ -196,6 +198,7 @@ internal class RecipePicks(
         if (recipeRun.armedOrLive) return notify("Not undone: another recipe is ready")
         val now = selection().profile
         val profile = if (u.before.profile != u.after.profile && now == u.after.profile) u.before.profile else now
+        if (u.before.recipe != u.after.recipe && selection().recipe == u.after.recipe) restore.cup()
         // After the bag, which may load its own linked profile.
         putBack(u.before, u.after) { profile?.takeIf { it != selection().profile } }
     }

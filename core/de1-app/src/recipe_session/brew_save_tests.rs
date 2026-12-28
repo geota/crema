@@ -29,6 +29,14 @@ fn one_shot() -> (CremaCore, RecipeDoc) {
     (core, doc(steps))
 }
 
+/// A recipe of one Shot with nothing to save: its plan is still the recipe's
+/// (#1500), so no Save goes to the profile.
+fn saves_nothing(core: &CremaCore, stored: &RecipeDoc) {
+    let plan = plan(core, stored);
+    assert_eq!((plan.changed, plan.recipe_only), (false, Some(true)));
+    assert_eq!(plan.doc, serde_json::to_value(stored).unwrap());
+}
+
 fn plan(core: &CremaCore, stored: &RecipeDoc) -> QuickSaveRecipe {
     core.recipe_quick_save(stored)
         .expect("the recipe's to save")
@@ -148,7 +156,7 @@ fn the_next_cup_runs_the_saved_recipe() {
     assert!((is - was).abs() < 0.01, "{is} {was}");
     assert_eq!(stop_g(&core), 40.0);
     assert_eq!(lines(&core), (None, vec![]));
-    assert_eq!(core.recipe_quick_save(&recipe), None);
+    saves_nothing(&core, &recipe);
 }
 
 /// This cup keeps the values until Done, with nothing left to reset.
@@ -222,7 +230,9 @@ fn undo_puts_the_cup_back_too() {
         assert_eq!(stop_g(&core), 40.0, "{running}");
         assert_eq!(lines(&core).0.as_deref(), Some("This cup \u{b7} 40 g"));
         let _ = core.set_cup_value(CupField::Yield, None, core.clock + ms(5), 0);
-        assert_eq!(stop_g(&core), 45.0, "{running}");
+        // Not once its shot was started (#1494).
+        let now = if running { 40.0 } else { 45.0 };
+        assert_eq!(stop_g(&core), now, "{running}");
         set(&mut core, CupField::Yield, 40.0);
     }
 }
@@ -555,7 +565,7 @@ fn the_done_line_never_offers_another_steps_change() {
     let (mut core, _) = one_shot();
     set(&mut core, CupField::Yield, 40.0);
     let _ = pull(&mut core, 5_000);
-    assert_eq!(lines(&core).1, ["Back to 45 g for next cup"]);
+    assert_eq!(lines(&core).1, ["Back to 20 g \u{2192} 45 g for next cup"]);
 }
 
 /// The recipe edited meanwhile: the edit stays, and a step that is gone or
@@ -571,9 +581,8 @@ fn the_stored_recipe_keeps_its_own_edits() {
 
     let (mut core, _) = one_shot();
     set(&mut core, CupField::Yield, 40.0);
-    for steps in [json!([water()]), json!([shot(STEP, "profile:b", 45.0)])] {
-        assert_eq!(core.recipe_quick_save(&doc(steps)), None);
-    }
+    assert_eq!(core.recipe_quick_save(&doc(json!([water()]))), None);
+    saves_nothing(&core, &doc(json!([shot(STEP, "profile:b", 45.0)])));
 }
 
 /// Weighed beans are this cup's: only a typed dose is saved, and it stays the
@@ -582,7 +591,7 @@ fn the_stored_recipe_keeps_its_own_edits() {
 fn a_weighed_dose_is_not_saved_and_a_typed_one_stays() {
     let (mut core, stored) = one_shot();
     weigh(&mut core, 18.4, 3_000);
-    assert_eq!(core.recipe_quick_save(&stored), None);
+    saves_nothing(&core, &stored);
     set(&mut core, CupField::Dose, 19.0);
     let _ = save(&mut core, &stored);
     assert_eq!(dose(&core), 19.0);
@@ -636,15 +645,12 @@ fn a_save_leaves_a_big_brews_beans_as_they_were() {
         }
         let has = |core: &CremaCore| (dose(core), core.run_brew_dose(), core.dose_follow().status);
         let before = has(&core);
-        let beans = if typed_since {
-            (20.0, None, crate::DoseFollowStatus::Typed)
-        } else {
-            (
-                20.0,
-                Some(de1_domain::BrewDose::weighed(31.0)),
-                crate::DoseFollowStatus::Captured,
-            )
-        };
+        // Typed since or not: that dose is the shot's (#1494).
+        let beans = (
+            20.0,
+            Some(de1_domain::BrewDose::weighed(31.0)),
+            crate::DoseFollowStatus::Captured,
+        );
         assert_eq!(before, beans);
         let (recipe, plan, _) = save(&mut core, &stored);
         let wrote = recipe.steps.iter().find_map(|s| match &s.kind {
@@ -904,23 +910,26 @@ fn a_remote_hears_of_a_built_ins_copy_from_stored_rows_only() {
     assert_eq!(core.recipe_relay_fields(&own).recipe_save, target);
 }
 
-/// A remote's Save button names the recipe while there is something to save.
+/// A remote's Save button knows it is the recipe's, and whether there is
+/// something to save.
 #[test]
 fn a_remote_hears_where_save_writes() {
     let (mut core, stored) = one_shot();
     let library = |doc: &RecipeDoc| [serde_json::to_value(doc).unwrap()];
     let names = |core: &mut CremaCore, doc| core.recipe_relay_fields(&library(doc)).recipe_save;
-    assert_eq!(names(&mut core, &stored), None);
-    set(&mut core, CupField::Yield, 40.0);
-    let target = de1_domain::RecipeSaveTarget {
-        name: stored.name.clone(),
-        changed: true,
-        copy: false,
-        recipe_only: None,
+    let target = |changed| {
+        Some(de1_domain::RecipeSaveTarget {
+            name: stored.name.clone(),
+            changed,
+            copy: false,
+            recipe_only: Some(true),
+        })
     };
-    assert_eq!(names(&mut core, &stored), Some(target));
+    assert_eq!(names(&mut core, &stored), target(false));
+    set(&mut core, CupField::Yield, 40.0);
+    assert_eq!(names(&mut core, &stored), target(true));
     let (recipe, ..) = save(&mut core, &stored);
-    assert_eq!(names(&mut core, &recipe), None);
+    assert_eq!(names(&mut core, &recipe), target(false));
 }
 
 /// Parked and armed again it is the same cup, and it runs on as saved.

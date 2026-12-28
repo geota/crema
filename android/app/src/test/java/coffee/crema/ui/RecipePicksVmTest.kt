@@ -107,7 +107,7 @@ class RecipePicksVmTest {
     }
 
     /** Recipe "first" picked and armed: a hand step, then a shot. */
-    private fun armed(vm: MainViewModel): String = store(vm, "first", instruction, shot(vm)).also { id ->
+    private fun armed(vm: MainViewModel, vararg more: String): String = store(vm, "first", instruction, shot(vm), *more).also { id ->
         tap(vm) { vm.pickRecipe(id) }
         assertTrue(arm(vm, id, startOnPour = false))
         VmHarness.idle()
@@ -305,7 +305,8 @@ class RecipePicksVmTest {
 
     @Test fun `armed, a saved copy that loads ends the run with Undo`() {
         val vm = session()
-        val first = armed(vm)
+        // Two shots: with one, its values are never saved to a profile (#1494).
+        val first = armed(vm, shot(vm).replace("s_shot0000", "s_shot0001"))
         // The core readies the shot's profile on its next tick; a cup value set after it is the shot's.
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
         VmHarness.drainCoreLane(vm)
