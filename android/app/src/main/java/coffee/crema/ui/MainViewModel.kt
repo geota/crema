@@ -1759,7 +1759,7 @@ class MainViewModel @JvmOverloads constructor(
             bridge.hubRelayStartRefusal(tappedMs, android.os.SystemClock.elapsedRealtime().coerceAtLeast(0).toULong())
         override fun applyMachineState(request: MachineRequest): String? {
             // A remote's Stop too.
-            if (request == MachineRequest.IDLE) dropWaiting()
+            if (request == MachineCommand.Stop.request) dropWaiting()
             return session.applyMachineState(request)
         }
         override fun applyWake() = session.applyWake()
