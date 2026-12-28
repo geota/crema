@@ -661,7 +661,7 @@ class CupShotPageTest {
         typing("20")
         assertEquals(18f, shot.doseG, "not taken yet")
         // The core is busy as Start is tapped: the dose still gets there first.
-        VmHarness.coreLane(vm).dispatcher.dispatch(kotlin.coroutines.EmptyCoroutineContext) { Thread.sleep(400) }
+        VmHarness.coreLane(vm).post { Thread.sleep(400) } // sleep-ok: the core stays busy past the start that must wait for it
         compose.onNodeWithTag("recipe-main").performClick()
         VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
         shown()
@@ -706,6 +706,8 @@ class CupShotPageTest {
         assertTrue(room.left > before.maxOf { it.right } && room.top < before.maxOf { it.bottom }, "beside: $room, $before")
         for (unit in listOf("g", "oz")) {
             vm.setWeightUnit(unit)
+            shown()
+            assertTrue(unit in shot.result.split(" "), "at once: ${shot.result}")
             for (yields in listOf(1005, 360)) {
                 vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Yield(yields.toUShort()))
                 shown()

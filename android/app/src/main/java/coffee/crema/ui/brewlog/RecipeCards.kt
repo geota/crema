@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -343,6 +345,9 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
     val record = if (over) s.record(f.unit) else null
     val amount = if (over) record?.amount else f.steam ?: s.amount(f.unit)
     val under = if (over) record?.under else s.under(f.milk, f.tempUnit)?.replace(" °", "\u00a0°")
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    // "0.69 oz → 1.27 oz" is two lines in a tablet's column, which leaves the step its name.
+    val narrow = !compact && maxWidth < 300.dp
     Row(
         Modifier
             .fillMaxWidth()
@@ -370,13 +375,14 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
         f.tag?.let { StepTag(it, if (f.current) primary else quiet) }
         amount?.let {
             Text(
-                it, Modifier.widthIn(max = 160.dp),
+                it, Modifier.widthIn(max = if (narrow) 112.dp else 160.dp),
                 style = MONO_SMALL.copy(fontSize = if (compact) 13.sp else 14.sp).changedForCup(f.changed && !over),
                 color = if (over) quiet else if (f.changed) primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.End, maxLines = if (narrow) 2 else 1, overflow = TextOverflow.Ellipsis,
             )
         }
         if (edit != null) PhIcon("caret-right", sizeDp = 14, tint = quiet, contentDescription = null)
+    }
     }
 }
 
