@@ -72,15 +72,55 @@ fn scaled_yield(own: &CremaProfile, dose: f32) -> Option<f32> {
         .then(|| resolve_yield_g(YieldTarget::Ratio(ratio), Some(dose), g).min(cup_yield_max_g()))
 }
 
-/// This cup's dose is the scale's: an unspent weigh, or the typed dose it
-/// left behind when its time was up.
+/// This cup's dose is the scale's: an unspent weigh, or what it left when its
+/// time was up.
 #[must_use]
 pub fn shot_cup_weighed(cup: &CupState, weigh: Option<DoseReading>) -> bool {
+    let left = (cup.recipe_shot.as_ref()).is_some_and(|s| s.dose_weighed);
     let reading = weigh.filter(|r| !r.spent);
-    reading.is_some_and(|r| {
-        cup_dose(cup.changes.dose, cup.dose_typed_seq, Some(&r))
-            .is_some_and(|(g, weighed)| weighed || same(g, r.g))
-    })
+    (left && cup.changes.dose.is_some())
+        || cup_dose(cup.changes.dose, cup.dose_typed_seq, reading.as_ref())
+            .is_some_and(|(_, weighed)| weighed)
+}
+
+/// What a recipe's one Shot was started with, as the person meant it: their
+/// changes, the weigh it took and which was which. The run keeps it with the
+/// shot's result, for as long as that result: the card, Save and the Done card
+/// read it, whatever is set or weighed since.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MadeShot {
+    pub changes: CupChanges,
+    pub dose_typed_seq: Option<u64>,
+    /// How the yield followed the dose; `None` with nothing set.
+    pub shot: Option<RecipeShotCup>,
+    /// The weigh it took, unspent as it was then.
+    pub reading: Option<DoseReading>,
+    /// As [`crate::ShotOneOffs::as_ratio`].
+    pub as_ratio: bool,
+    /// As [`crate::ShotOneOffs::anchor_c`].
+    pub anchor_c: f32,
+}
+
+impl MadeShot {
+    /// It as a cup of its own.
+    #[must_use]
+    pub fn cup(&self) -> CupState {
+        CupState {
+            changes: self.changes,
+            dose_typed_seq: self.dose_typed_seq,
+            recipe_shot: self.shot.clone(),
+            dose_reading: self.reading,
+            ..CupState::default()
+        }
+    }
+
+    /// What Save writes of it.
+    #[must_use]
+    pub fn to_save(&self) -> CupChanges {
+        let cup = self.cup();
+        shot_to_save(&cup, shot_cup_weighed(&cup, self.reading))
+    }
 }
 
 /// Put `cup`'s changes for a recipe's step in order after one of them, the
@@ -97,6 +137,10 @@ pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState, weigh: Option<
         cup.changes.dose = None;
         shot.keep_yield = None;
     }
+    if shot.dose_weighed && reading.is_none() {
+        // The weigh was used, and what it left with it.
+        cup.changes.dose = None;
+    }
     let bounds = quick_control_bounds();
     cup.changes.dose = (cup.changes.dose)
         .filter(|g| usable(*g))
@@ -106,9 +150,10 @@ pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState, weigh: Option<
     if cup.changes.dose.is_none() {
         cup.dose_typed_at_ms = None;
         cup.dose_typed_seq = None;
+        shot.dose_weighed = false;
     }
-    let weighed = shot_cup_weighed(cup, reading);
     let dose = cup_dose(cup.changes.dose, cup.dose_typed_seq, reading.as_ref());
+    let weighed = shot.dose_weighed || dose.is_some_and(|(_, weighed)| weighed);
     let dose = dose.map_or(own.dose, |(g, _)| g);
     let grams = own.yield_mode.is_grams();
     let n = normalize_cup_changes(

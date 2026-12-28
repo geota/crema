@@ -17,7 +17,9 @@ use crate::brew_layers::{Level, ResolvedCup, SourceNote, Sourced};
 use crate::crema_profile::BrewDefaults;
 use crate::cup_end::{CupEndReason, CupField, EndedCup};
 use crate::effective_profile::CupChanges;
+use crate::recipe_quick_save::SavedSteam;
 use crate::recipe_shot_cup::shot_keeps;
+use crate::steam_input::SteamSetTo;
 use crate::units::{celsius_to_fahrenheit, grams_to_oz};
 use crate::yield_target::YieldTarget;
 
@@ -36,6 +38,10 @@ pub struct CupClearedInput {
     /// The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brew_g: Option<f32>,
+    /// The recipe's Steam steps it cleared (`CupEnded::steam`).
+    #[typeshare(serialized_as = "Option<Json>")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steam: Vec<SavedSteam>,
     /// `"C"` or `"F"` (anything else reads as `"C"`).
     pub temp_unit: String,
     /// `"g"` or `"oz"` (anything else reads as `"g"`).
@@ -131,6 +137,10 @@ pub fn cup_cleared_line(input: &CupClearedInput) -> Option<String> {
             values.insert(0, brew);
         }
     }
+    values.extend(
+        (input.steam.iter())
+            .map(|s| CupMilkItem::of(&s.step_id, s.set, &input.weight_unit).words()),
+    );
     if values.is_empty() {
         return None;
     }
@@ -268,6 +278,20 @@ pub struct CupMilkItem {
 }
 
 impl CupMilkItem {
+    /// Steam step `step_id` at `to`.
+    #[must_use]
+    pub fn of(step_id: &str, to: SteamSetTo, unit: &str) -> Self {
+        let (label, value) = match to {
+            SteamSetTo::MilkG(g) => ("Milk", weight(g, unit)),
+            SteamSetTo::SteamS(s) => ("Steam", format!("{} s", s.round())),
+        };
+        Self {
+            step_id: step_id.to_owned(),
+            label: label.to_owned(),
+            value,
+        }
+    }
+
     /// "150 g milk", "25 s steam".
     fn words(&self) -> String {
         match self.label.as_str() {
@@ -561,6 +585,7 @@ mod tests {
             brew_g: None,
             profile_name: name.into(),
             ended,
+            steam: Vec::new(),
             temp_unit: "C".into(),
             weight_unit: "g".into(),
         })
@@ -610,6 +635,7 @@ mod tests {
             brew_g: None,
             profile_name: "A".into(),
             ended,
+            steam: Vec::new(),
             temp_unit: "F".into(),
             weight_unit: "oz".into(),
         });

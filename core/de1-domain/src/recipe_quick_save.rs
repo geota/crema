@@ -16,12 +16,12 @@ use typeshare::typeshare;
 
 use crate::brew_builtin::is_builtin_recipe;
 use crate::brew_dose::{BrewDose, brew_dose_edits};
-use crate::crema_profile::CremaProfile;
-use crate::effective_profile::{CupChanges, brew_temp_anchor};
+use crate::effective_profile::CupChanges;
 use crate::recipe::{ProfileChoice, RecipeDoc, ShotStep, StepKind};
 use crate::recipe_edit::{RecipeEditOp, StepField, recipe_dirty, recipe_edits};
 use crate::recipe_rules::CupDoseFrom;
-use crate::recipe_run::RecipeRun;
+use crate::recipe_run::{DoneCup, RecipeRun};
+use crate::recipe_shot_cup::one_shot_step;
 use crate::recipe_validate::RecipeFacts;
 use crate::recipe_view::ViewUnits;
 use crate::steam_input::SteamSetTo;
@@ -64,6 +64,10 @@ pub struct QuickSaveRecipe {
 #[serde(rename_all = "camelCase")]
 pub struct RecipeCupSave {
     pub run_id: String,
+    /// The values were the cup's that is Done, and the run is the one armed
+    /// for the next: it takes the recipe as stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
     /// This cup's one-offs, and the Shot step they went to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot: Option<(String, CupChanges)>,
@@ -80,12 +84,14 @@ pub struct SavedSteam {
     pub set: SteamSetTo,
 }
 
-/// This cup's one-offs on a Shot step, and the profile it runs.
+/// This cup's one-offs on a Shot step.
 #[derive(Debug, Clone, Copy)]
 pub struct ShotOneOffs<'a> {
     pub step_id: &'a str,
     pub changes: CupChanges,
-    pub profile: &'a CremaProfile,
+    /// The temperature the step's offset is from: its profile's
+    /// ([`crate::brew_temp_anchor`]).
+    pub anchor_c: f32,
     /// The yield is a ratio recipe's own grams, kept with another dose
     /// ("Keep 36 g"): it is stored as the ratio that gives them.
     pub as_ratio: bool,
@@ -102,14 +108,14 @@ fn same_profile(a: &ShotStep, b: &ShotStep) -> bool {
 
 /// `changes` as a Shot step's fields.
 fn shot_fields(shot: &ShotOneOffs<'_>) -> Vec<StepField> {
-    let (changes, profile) = (&shot.changes, shot.profile);
+    let changes = &shot.changes;
     let ratio = match (changes.yield_g, changes.dose) {
         (Some(g), Some(d)) if shot.as_ratio && d > 0.0 => Some(YieldTarget::Ratio(g / d)),
         _ => None,
     };
     // The step keeps an offset; the dial's tenths, without what the
     // subtraction adds.
-    let offset = |c: f32| ((c - brew_temp_anchor(profile)) * 100.0).round() / 100.0;
+    let offset = |c: f32| ((c - shot.anchor_c) * 100.0).round() / 100.0;
     [
         changes.dose.map(|g| StepField::ShotDoseG { g: Some(g) }),
         ratio
@@ -139,21 +145,76 @@ pub fn recipe_quick_save(
     shot: Option<&ShotOneOffs<'_>>,
     brew: Option<&BrewDose>,
 ) -> Option<QuickSaveRecipe> {
+    let made = run.map(|run| Made {
+        doc: run.doc(),
+        run_id: run.run_id(),
+        done: false,
+        steam: (run.steam_set())
+            .map(|(id, set)| SavedSteam {
+                step_id: id.to_owned(),
+                set,
+            })
+            .collect(),
+    });
+    save_made(stored, made, shot, brew)
+}
+
+/// [`recipe_quick_save`] of the cup that is Done, from its own record alone.
+/// `run_id` is the run armed for the next cup.
+#[must_use]
+pub fn recipe_done_save(
+    stored: &RecipeDoc,
+    cup: &DoneCup,
+    run_id: &str,
+) -> Option<QuickSaveRecipe> {
+    let shot = cup.shot.as_ref().and_then(|made| {
+        Some(ShotOneOffs {
+            step_id: &one_shot_step(&cup.doc)?.id,
+            changes: made.to_save(),
+            anchor_c: made.anchor_c,
+            as_ratio: made.as_ratio,
+        })
+    });
+    let made = Made {
+        doc: &cup.doc,
+        run_id,
+        done: true,
+        steam: cup.steam.clone(),
+    };
+    save_made(stored, Some(made), shot.as_ref(), cup.brew.as_ref()).filter(|save| save.changed)
+}
+
+/// The cup a Save is of: its recipe as it was made, its run, and the Steam
+/// steps set for it.
+struct Made<'a> {
+    doc: &'a RecipeDoc,
+    run_id: &'a str,
+    done: bool,
+    steam: Vec<SavedSteam>,
+}
+
+fn save_made(
+    stored: &RecipeDoc,
+    run: Option<Made<'_>>,
+    shot: Option<&ShotOneOffs<'_>>,
+    brew: Option<&BrewDose>,
+) -> Option<QuickSaveRecipe> {
     let copy = is_builtin_recipe(&stored.id);
     // A built-in's copy is of the drink this cup runs: its Shot stays on the
     // profile the run took, whatever the bag links since (#1488).
-    let stored = match (run, shot) {
-        (Some(run), Some(_)) if copy && run.doc().id == stored.id => run.doc(),
+    let stored = match (&run, shot) {
+        (Some(run), Some(_)) if copy && run.doc.id == stored.id => run.doc,
         _ => stored,
     };
     let brew = brew.filter(|b| b.from == CupDoseFrom::Typed && !b.saved && stored.brew.is_some());
-    let run = run.filter(|r| r.doc().id == stored.id);
+    let run = run.filter(|r| r.doc.id == stored.id);
     let step = |doc: &RecipeDoc, id: &str| {
         let found = doc.steps.iter().find(|s| s.id == id);
         found.map(|s| s.kind.clone())
     };
     let mut cup = RecipeCupSave {
-        run_id: run.map(|r| r.run_id().to_owned()).unwrap_or_default(),
+        run_id: run.as_ref().map_or("", |r| r.run_id).to_owned(),
+        done: run.as_ref().is_some_and(|r| r.done),
         ..RecipeCupSave::default()
     };
     let mut ops = Vec::new();
@@ -164,7 +225,7 @@ pub fn recipe_quick_save(
         });
     };
     if let Some(shot) = shot
-        && let Some(ran) = run.map(RecipeRun::doc).or(Some(stored))
+        && let Some(ran) = run.as_ref().map(|r| r.doc).or(Some(stored))
         && let Some(StepKind::Shot(had)) = step(ran, shot.step_id)
         && let Some(StepKind::Shot(now)) = step(stored, shot.step_id)
         && same_profile(&had, &now)
@@ -175,7 +236,9 @@ pub fn recipe_quick_save(
         }
         cup.shot = Some((shot.step_id.to_owned(), shot.changes));
     }
-    for (doc, (id, set)) in run.iter().flat_map(|r| r.steam_set().map(|s| (r.doc(), s))) {
+    let steam = run.iter().flat_map(|r| r.steam.iter().map(|s| (r.doc, s)));
+    for (doc, SavedSteam { step_id, set }) in steam {
+        let (id, set) = (step_id.as_str(), *set);
         let (Some(StepKind::Steam(had)), Some(StepKind::Steam(now))) =
             (step(doc, id), step(stored, id))
         else {

@@ -423,7 +423,8 @@ impl CremaCore {
         if held.is_none() {
             // Its dose is the one it began with, whatever is typed since.
             let dose = self.recipe_shot_dose();
-            self.change_recipe_run(|run| run.set_shot_dose(dose));
+            let made = self.recipe_shot_begins();
+            self.change_recipe_run(|run| run.set_shot_made(dose, made));
         }
         if held != Some(g) {
             self.change_recipe_run(|run| run.set_shot_target(g));

@@ -1211,7 +1211,10 @@ impl CremaCore {
             return;
         }
         let wall = self.wall_ms_at(now);
-        let o = self.set_cup_value(CupField::Dose, Some(r.g), now, wall);
+        let o = match self.recipe_shot_scope() {
+            Some(shot) => self.recipe_shot_weigh_kept(shot, r.g, now, wall),
+            None => self.set_cup_value(CupField::Dose, Some(r.g), now, wall),
+        };
         out.events.extend(o.events);
         out.commands.extend(o.commands);
         self.emit_dose_follow(out);

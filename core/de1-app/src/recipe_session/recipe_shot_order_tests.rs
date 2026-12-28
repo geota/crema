@@ -27,7 +27,7 @@ fn pick_with(core: &mut CremaCore, doc: &RecipeDoc, body: &CremaProfile) -> Core
         .unwrap()
 }
 
-fn settle(core: &mut CremaCore) {
+pub(super) fn settle(core: &mut CremaCore) {
     let t = crate::duration_to_ms(core.clock);
     for after in [1_000, 2_000] {
         let out = core.on_tick(t + after);
@@ -41,14 +41,14 @@ fn a_with(yield_out: f32) -> CremaProfile {
     CremaProfile { yield_out, ..a() }
 }
 
-fn weigh(core: &mut CremaCore, g: f32) {
+pub(super) fn weigh(core: &mut CremaCore, g: f32) {
     let (now, w) = (at(core), wall(core));
     let _ = core.set_cup_dose_reading(g, now, w);
 }
 
 /// The hot water behind the shot, and its row. Once the shot is made, what
 /// the DE1 is set to is the same.
-fn water(core: &CremaCore, doc: &RecipeDoc) -> (Option<f32>, String) {
+pub(super) fn water(core: &CremaCore, doc: &RecipeDoc) -> (Option<f32>, String) {
     let view = card(core, doc);
     let step = view.steps.iter().find(|s| s.id == "s_water001").unwrap();
     let run = core.user_session.recipe_run.as_ref();
@@ -61,9 +61,9 @@ fn water(core: &CremaCore, doc: &RecipeDoc) -> (Option<f32>, String) {
 
 // ── Each finding ────────────────────────────────────────────────────────
 
-/// 1: Undo is a change like any other: not once Start was accepted. It is
-/// there again when the start ends without a shot, and milk comes back
-/// meanwhile.
+/// 1: Undo is a change like any other: not once Start was accepted, the milk
+/// that went with the shot's values included. It is there again, whole, when
+/// the start ends without a shot.
 #[test]
 fn undo_waits_for_a_start_that_was_accepted() {
     let steps = json!([
@@ -82,18 +82,26 @@ fn undo_waits_for_a_start_that_was_accepted() {
     assert!(core.shot_starting());
 
     let now = at(&core);
-    let _ = core.undo_cup_end(now);
+    let refused = core.cup_undo_refusal(now).expect("refused");
+    assert_eq!(refused.message, de1_domain::SHOT_DOSE_LOCKED);
+    assert!(refused.waits);
+    assert_eq!(core.undo_cup_end(now), CoreOutput::default());
     assert_eq!((shows(&core, &doc), stop_g(&core)), ((18.0, 36.0), 36.0));
-    let chip = cup_view(&core, 0).chip;
-    assert_eq!(chip.as_deref(), Some("This cup \u{b7} 150 g milk"));
+    assert_eq!(cup_view(&core, 0).chip, None);
 
     // The start takes longer than Undo is offered for, and fails.
     let _ = core.on_tick(crate::duration_to_ms(core.clock) + 14_000);
     let _ = core.request_machine_state(de1_protocol::MachineState::Idle);
     assert!(!core.shot_starting());
     let now = at(&core);
+    assert_eq!(core.cup_undo_refusal(now), None);
     let _ = core.undo_cup_end(now);
     assert_eq!((shows(&core, &doc), stop_g(&core)), ((18.0, 50.0), 50.0));
+    let chip = cup_view(&core, 0).chip;
+    assert_eq!(
+        chip.as_deref(),
+        Some("This cup \u{b7} 50 g \u{b7} 150 g milk")
+    );
 }
 
 /// 2: a target only this cup has is a target for Start's checks, before the
@@ -447,11 +455,7 @@ fn milk_alone_is_offered_on_the_done_card() {
     assert!(core.recipe_run_view().unwrap().done.is_some());
     let lines = cup_view(&core, 0).lines;
     assert_eq!(lines[0].text, "Back to 180 g milk for next cup");
-    let now = at(&core);
-    let out = core.undo_cup_end(now);
-    assert!(out.events.iter().any(|e| matches!(e, Event::CupChanged)));
-    let saves = plan(&core, &doc);
-    assert!(saves.changed);
+    let saves = core.recipe_done_save(&doc).expect("Done's Save");
     assert_eq!(saves.doc["steps"][0]["milkG"], json!(150.0));
 }
 

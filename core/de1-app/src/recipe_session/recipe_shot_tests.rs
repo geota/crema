@@ -385,11 +385,10 @@ fn a_group_head_shot_locks_when_seen_and_done_ends_the_cup() {
     let lines = cup_view(&core, 0).lines;
     assert_eq!(lines[0].text, "Back to 18 g \u{2192} 36 g for next cup");
 
-    // Save on the Done card, 45 s later: the shell's Undo, then Save.
-    let later = core.clock + Duration::from_secs(45);
-    assert!(!cup_view(&core, 45_000).lines.is_empty());
-    let _ = core.undo_cup_end(later);
-    let saves = plan(&core, &doc);
+    // Save on the Done card, 45 s later.
+    let _ = core.on_tick(t + 63_000);
+    assert!(!cup_view(&core, 0).lines.is_empty());
+    let saves = core.recipe_done_save(&doc).expect("Done's Save");
     assert_eq!(
         saved_shot(&saves),
         (Some(20.0), Some(YieldTarget::Grams(40.0)))
@@ -397,15 +396,15 @@ fn a_group_head_shot_locks_when_seen_and_done_ends_the_cup() {
 }
 
 #[test]
-fn a_done_cup_cant_be_brought_back_once_its_card_has_gone() {
-    let (mut core, _) = ready(json!([grams()[0]]));
+fn a_done_cup_cant_be_saved_once_its_card_has_gone() {
+    let (mut core, doc) = ready(json!([grams()[0]]));
     let _ = set(&mut core, CupField::Dose, 20.0);
     pull(&mut core);
     assert!(core.recipe_run_view().unwrap().done.is_some());
-    assert!(cup_view(&core, 61_000).lines.is_empty());
-    let later = core.clock + Duration::from_secs(61);
-    let _ = core.undo_cup_end(later);
-    assert!(core.cup().changes.is_empty());
+    assert!(core.recipe_done_save(&doc).is_some());
+    let _ = core.on_tick(crate::duration_to_ms(core.clock) + 61_000);
+    assert!(cup_view(&core, 0).lines.is_empty());
+    assert_eq!(core.recipe_done_save(&doc), None);
 }
 
 /// A relaunch mid-shot: the values are the shot's still, and still locked.
@@ -599,6 +598,7 @@ fn what_follows_a_weigh_is_never_saved() {
         pull(&mut core);
         assert!(!plan(&core, &doc).changed, "after it, done: {done}");
         assert_eq!(cup_view(&core, 0).lines, Vec::new());
+        assert_eq!(core.recipe_done_save(&doc), None);
     }
 }
 
@@ -1121,3 +1121,6 @@ fn profiles_and_unchanged_recipes_send_what_they_did() {
 
 #[path = "recipe_shot_order_tests.rs"]
 mod orders;
+
+#[path = "recipe_shot_made_tests.rs"]
+mod made;

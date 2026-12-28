@@ -84,6 +84,18 @@ pub struct CupEnded {
     pub brew_g: Option<f32>,
 }
 
+/// Why the last end can't be undone now.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CupUndoRefusal {
+    /// The words for the person.
+    pub message: String,
+    /// It can be again once the shot that was started ends without one: the
+    /// Undo stays on offer.
+    pub waits: bool,
+}
+
 /// An ended set, kept for Undo.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -149,6 +161,10 @@ pub struct RecipeShotCup {
     /// ([`CupState::seq`]): a newer weigh replaces both.
     #[typeshare(serialized_as = "U64")]
     pub seq: u64,
+    /// The dose in `changes` is a weigh's, kept when its time was up: nobody
+    /// typed it, so it is never saved, and it goes when the weigh is used.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dose_weighed: bool,
 }
 
 /// What [`CupEvent::SetRecipeShot`] sets.
@@ -306,6 +322,19 @@ pub enum CupEvent {
         profile_id: String,
         /// What to set.
         set: RecipeShotSet,
+        /// Now, Unix ms.
+        now_ms: u64,
+    },
+    /// The dose scale's reading for a recipe's one Shot step is too old to
+    /// count as weighed: its grams stay as the step's dose
+    /// ([`RecipeShotCup::dose_weighed`]).
+    WeighKept {
+        /// The recipe.
+        recipe_id: String,
+        /// Its Shot step.
+        step_id: String,
+        /// The profile the step runs.
+        profile_id: String,
         /// Now, Unix ms.
         now_ms: u64,
     },
@@ -548,6 +577,12 @@ impl CupState {
                 set,
                 now_ms,
             } => self.set_recipe_shot(recipe_id, step_id, profile_id, *set, *now_ms),
+            CupEvent::WeighKept {
+                recipe_id,
+                step_id,
+                profile_id,
+                now_ms,
+            } => self.weigh_kept(recipe_id, step_id, profile_id, *now_ms),
             CupEvent::RecipeShotLeft { to_shot, brew_left } => {
                 let left = self.recipe_shot.is_some() || *to_shot;
                 let ended = left.then(|| self.end(CupEndReason::ProfileChanged));
@@ -560,6 +595,7 @@ impl CupState {
             }
             CupEvent::Weigh { g, now_ms } => {
                 if g.is_finite() && *g > 0.0 {
+                    self.weigh_ends_undo();
                     self.seq += 1;
                     self.brew_reading = None;
                     self.dose_reading = Some(DoseReading {
@@ -669,6 +705,7 @@ impl CupState {
                 if let Some(held) = self.held_reading.take()
                     && self.dose_reading.is_none_or(|r| held.seq > r.seq)
                 {
+                    self.weigh_ends_undo();
                     self.dose_reading = Some(held);
                     self.brew_reading.take_if(|b| b.seq < held.seq);
                 }
@@ -812,6 +849,34 @@ impl CupState {
         });
     }
 
+    /// The weigh's time is up: its grams stay as the step's dose, still
+    /// known as the scale's.
+    fn weigh_kept(
+        &mut self,
+        recipe_id: &str,
+        step_id: &str,
+        profile_id: &str,
+        now_ms: u64,
+    ) -> Option<CupEnded> {
+        let r = self.dose_reading.filter(|r| !r.spent)?;
+        let set = RecipeShotSet::Value {
+            field: CupField::Dose,
+            value: Some(r.g),
+        };
+        let ended = self.set_recipe_shot(recipe_id, step_id, profile_id, set, now_ms);
+        if let Some(shot) = &mut self.recipe_shot {
+            shot.dose_weighed = true;
+        }
+        ended
+    }
+
+    /// A weigh is newer than the end of a recipe's values: their Undo would
+    /// bring back a dose under it, or only the rest. A Save's is its own.
+    fn weigh_ends_undo(&mut self) {
+        self.last_ended
+            .take_if(|e| e.recipe_shot.is_some() && e.reason != Some(CupEndReason::Saved));
+    }
+
     /// `changes` with `field` set to `value`.
     fn put(&mut self, field: CupField, value: Option<f32>, now_ms: u64) {
         let c = self.changes;
@@ -886,6 +951,9 @@ impl CupState {
                     }
                     CupField::Dose if cleared => shot.keep_yield = None,
                     _ => {}
+                }
+                if field == CupField::Dose {
+                    shot.dose_weighed = false;
                 }
                 self.put(field, value, now_ms);
                 if field == CupField::Dose && !cleared {

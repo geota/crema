@@ -158,6 +158,11 @@ impl CremaCore {
             self.picked_shot_stored(was, &mut out);
         } else {
             self.picked_shot_saved = None;
+            let run = self.user_session.recipe_run.as_ref();
+            if run.map(|run| run.doc().id.as_str()) != id {
+                let milk = self.take_left_steam();
+                self.cup_steam_ended(de1_domain::CupEndReason::ProfileChanged, milk, &mut out);
+            }
         }
         self.dose_brew_changed(&mut out);
         self.recipe_picked_changed(&mut out);
@@ -319,12 +324,15 @@ impl CremaCore {
         let typed = self.typed_for(&brew).filter(|b| open && !b.saved);
         let idle = run.is_none_or(|r| !matches!(r.phase(), RunPhase::Running | RunPhase::Paused));
         let ended = self.brew_ended(now_ms);
-        let back = ended.filter(|b| idle && b.recipe_id == brew.recipe_id);
+        let back = ended.is_some_and(|b| b.recipe_id == brew.recipe_id)
+            || self.cup_done(now_ms).is_some_and(|done| {
+                done.brew.is_some_and(|b| !b.saved) && done.doc.id == brew.recipe_id
+            });
         Some(CupBrewInput {
             label: brew.label.to_owned(),
             typed_g: typed.map(|b| b.g),
             typed_at_ms: typed.map(|b| b.at_ms),
-            back_g: back.map(|_| brew.dose_g),
+            back_g: (idle && back).then_some(brew.dose_g),
             shot: brew.shot,
         })
     }
@@ -367,7 +375,18 @@ impl CremaCore {
         let mut cup = ResolveCup::default();
         BrewDose::put(self.cup_brew_dose(&doc), &mut cup);
         self.put_picked_shot(&doc, &mut cup);
-        let mut view = recipe_armed_view(&doc, &cup, &r.units, None);
+        // Milk that waits for the arm shows as it will be then.
+        let mut shown = doc.clone();
+        for was in self.steam_left_on_brew() {
+            let step = shown.steps.iter_mut().find(|s| s.id == was.step_id);
+            if let Some(de1_domain::StepKind::Steam(step)) = step.map(|s| &mut s.kind) {
+                match was.set {
+                    de1_domain::SteamSetTo::MilkG(g) => step.milk_g = Some(g),
+                    de1_domain::SteamSetTo::SteamS(s) => step.steam_s = Some(s),
+                }
+            }
+        }
+        let mut view = recipe_armed_view(&shown, &cup, &r.units, None);
         view.shot = self.recipe_shot_card(&doc, &de1_domain::resolve_steps(&doc, &cup), &r.units);
         name_bean_profiles(&mut view.steps, &profile_names(&r.shot_profiles));
         view.water_follow = self.water_follow_view(&view, &doc, &r.units);

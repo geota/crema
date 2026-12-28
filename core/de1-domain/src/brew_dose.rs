@@ -31,7 +31,8 @@ pub const BREW_DOSE_LOCKED: &str = "The brew has started, so its coffee can\u{20
 pub const BREW_DOSE_OTHER_RECIPE: &str = "Another recipe is picked now";
 
 /// This cup's dose for a hand brew, when it isn't just the recipe's.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BrewDose {
     pub g: f32,
     /// [`CupDoseFrom::Scale`] or [`CupDoseFrom::Typed`].
@@ -55,6 +56,19 @@ impl BrewDose {
             weighed_g: None,
             saved: false,
         }
+    }
+
+    /// `cup`'s, if the person typed it.
+    #[must_use]
+    pub(crate) fn typed_in(cup: &ResolveCup) -> Option<Self> {
+        let g = cup.dose_g.filter(|_| cup.dose_from == CupDoseFrom::Typed)?;
+        Some(Self {
+            g,
+            from: cup.dose_from,
+            keep_water: cup.keep_water,
+            weighed_g: cup.weighed_g,
+            saved: cup.dose_saved,
+        })
     }
 
     /// `dose` as `cup`'s; `None` = the recipe's.

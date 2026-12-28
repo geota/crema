@@ -713,6 +713,10 @@ impl CremaCore {
             let (claim, _) = run.flow_started_claim(kind, at);
             (claim, was_armed && run.phase() != RunPhase::Armed)
         })?;
+        if kind == MachineSession::Water && claim.is_some() {
+            let previews = self.recipe_shot_previews();
+            self.change_recipe_run(|run| run.note_water_asked(|| previews));
+        }
         // A steam that may be a purge hasn't begun the run yet.
         if claim.is_some() && began {
             self.recipe_take_dose_reading();
