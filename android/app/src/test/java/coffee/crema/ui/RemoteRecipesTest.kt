@@ -1,6 +1,9 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -537,6 +540,18 @@ class RemoteRecipesTest {
     private fun shotSets() = fixture.handled.filter { it.first == "setShotStep" }.map { it.second.substringBeforeLast(',') }
 
     /** A remote changes the hub's shot: shown at once, sent alone, and the hub's own again with its words when refused. */
+    /** Milk before Start is the hub's own to set: a remote's picked recipe has no run there yet. */
+    @Test
+    fun `a remote has no milk to set before the hub has a run`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        show(phone = false, vm)
+        assertNull(VmHarness.ownState(vm).recipeRun.steam)
+        compose.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("a step's editor") { it.config.getOrNull(SemanticsActions.OnClick)?.label?.startsWith("Change ") == true }).assertCountEquals(0)
+    }
+
     @Test
     fun `a remote changes the shot of the hub's recipe`() {
         val (vm, _) = remote()

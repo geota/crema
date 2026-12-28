@@ -84,7 +84,7 @@ class CupShotPageTest {
     }
 
     /** Brew on a linked DE1 without group head controls, with a recipe of [steps] picked. */
-    private fun brew(phone: Boolean, waterFollows: Boolean = false, steps: () -> List<String> = { listOf(shotStep(), hand) }) {
+    private fun brew(phone: Boolean, waterFollows: Boolean = false, byHand: String = "", steps: () -> List<String> = { listOf(shotStep(), hand) }) {
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
@@ -100,7 +100,7 @@ class CupShotPageTest {
             vm.setWaterAfterShot(true)
             settle()
         }
-        id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-drink","name":"Example drink","steps":[${steps().joinToString(",")}],"createdAt":1,"updatedAt":1}"""))
+        id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-drink","name":"Example drink",$byHand"steps":[${steps().joinToString(",")}],"createdAt":1,"updatedAt":1}"""))
         VmHarness.idle()
         vm.pickRecipe(id)
         VmHarness.idle()
@@ -464,6 +464,11 @@ class CupShotPageTest {
         assertTrue(says("150 g milk for this cup · Example drink’s 200 g milk"))
         assertTrue(assertNotNull(vm.cupView()?.chip).contains("150 g"))
         assertTrue(!run.live && !ui.shotStarting && run.view?.phase != coffee.crema.core.RunPhase.Armed, "it starts and arms nothing")
+        // The core keeps it in a run that is over: Brew stays ready.
+        assertTrue(run.view?.runId != null && run.finished == null)
+        assertTrue(there("shot-dose") && !there("recipe-run-done") && !there("recipe-lead"))
+        assertTrue(!says("Skip") && !says("Back to the recipe"))
+        compose.onNodeWithTag("recipe-main").assertTextContains("Start")
         compose.onNode(reset).assertIsEnabled().performClick()
         steamShows { !it.isSet }
         assertNull(vm.cupView()?.chip)
@@ -474,6 +479,77 @@ class CupShotPageTest {
         start()
         assertEquals(150f, assertNotNull(ui.cupSteam()).step.setMilkG, "the run has it")
     }
+
+    private fun milk(cup: CupSteam? = ui.recipeRun.steam, g: Int?) {
+        vm.setSteamStep(assertNotNull(cup), g?.let { coffee.crema.core.RelaySteamStepSet.MilkG(it.toUShort()) })
+        steamShows { it.step.setMilkG == g?.toFloat() }
+    }
+
+    private val milkStep = """{"id":"s_milk0001","kind":"steam","milkG":200}"""
+
+    /** Another recipe ends the milk that waits for Start; that pick's Undo brings it back, and Reset all takes it off. */
+    @Test
+    fun `another pick ends the milk set before Start, and its Undo brings it back`() {
+        brew(phone = false) { listOf(shotStep(), milkStep, hand) }
+        val other = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-other","name":"Another example","steps":[${shotStep()}],"createdAt":1,"updatedAt":1}"""))
+        milk(g = 150)
+        VmHarness.onMain("another pick") { vm.pickRecipe(other) }
+        VmHarness.idleUntil("the other recipe's cup, and the Undo") { ui.activeRecipeId == other && ui.recipeRun.steam == null && ui.cupPickUndo != null }
+        shown()
+        assertNull(vm.cupView()?.chip)
+        val cleared = assertNotNull(ui.cupPickUndo)
+        assertTrue("150 g" in cleared.message, cleared.message)
+        // No run was armed, so the pick has no Undo of its own.
+        assertNull(ui.recipePickUndo)
+        VmHarness.onMain("the Undo") { vm.undoCupPick(cleared.seq) }
+        steamShows { it.step.setMilkG == 150f }
+        assertEquals(id, ui.activeRecipeId)
+        assertTrue(assertNotNull(vm.cupView()?.chip).contains("150 g") && !there("recipe-run-done"))
+        vm.resetAllCup()
+        steamShows { !it.isSet }
+        assertNull(vm.cupView()?.chip)
+    }
+
+    /** The chip's Save writes the milk that waits (#1507): the recipe's own from then, and Start runs it once. */
+    @Test
+    fun `the chip's Save writes the milk set before Start`() {
+        brew(phone = false) { listOf(shotStep(), milkStep, hand) }
+        milk(g = 150)
+        compose.onNode(hasText(assertNotNull(vm.cupView()?.chip)) and androidx.compose.ui.test.hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        VmHarness.idleUntil("something to save") { ui.quickSavePlan().enabled }
+        compose.waitForIdle()
+        compose.onNode(hasText(ui.quickSavePlan().label) and androidx.compose.ui.test.hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+        VmHarness.idleUntil("saved") { ui.quickSaveUndo != null }
+        steamShows { !it.isSet && it.detail.milkG == 150f }
+        assertTrue("\"milkG\":150" in assertNotNull(VmHarness.guidedBrew(vm).recipeDocJson(id)))
+        assertNull(vm.cupView()?.chip)
+        VmHarness.advance(1_100)
+        start()
+        assertTrue(assertNotNull(ui.cupSteam()).let { !it.isSet && it.detail.milkG == 150f }, "not again as this cup's")
+    }
+
+    /** A pour-over and a shot in one recipe: two doses, one chip, and nothing moves for it. */
+    private fun oneChip(phone: Boolean) {
+        brew(phone, byHand = """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""") {
+            listOf("""{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}""", shotStep())
+        }
+        assertTrue(there("brew-dose") && there("shot-dose"), "both doses")
+        val tops = { listOf("brew-dose", "shot-dose", "recipe-main").map { compose.onNodeWithTag(it).fetchSemanticsNode().positionInRoot } }
+        val before = tops()
+        vm.setBrewDose(assertNotNull(ui.recipeRun.dose), 16.0)
+        VmHarness.idleUntil("the dose") { ui.recipeRun.dose?.view?.g == 16f }
+        shown()
+        assertEquals(1, compose.onAllNodes(chip, useUnmergedTree = true).fetchSemanticsNodes().size)
+        assertEquals(before, tops())
+    }
+
+    @Test
+    fun `on the tablet a recipe with a pour-over and a shot has one chip`() = oneChip(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a recipe with a pour-over and a shot has one chip`() = oneChip(phone = true)
 
     @Test
     fun `on the tablet the milk is set before Start`() = milkBeforeStart(phone = false)
