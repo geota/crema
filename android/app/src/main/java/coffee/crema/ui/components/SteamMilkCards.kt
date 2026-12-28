@@ -30,11 +30,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +53,6 @@ import coffee.crema.ui.SteamDone
 import coffee.crema.ui.SteamLine
 import coffee.crema.ui.SteamMilkUi
 import coffee.crema.ui.SteamNote
-import coffee.crema.ui.SteamStepCard
 import coffee.crema.ui.fmt
 import coffee.crema.ui.line
 import coffee.crema.ui.milkText
@@ -108,8 +104,9 @@ fun SteamCardLine(steam: SteamMilkUi, jug: String?, unit: String, steaming: Bool
     }
 }
 
+/** "Calibrate", after a line that says why steam isn't. */
 @Composable
-private fun CalibrateLink(dotColor: Color, onCalibrate: () -> Unit) {
+internal fun CalibrateLink(dotColor: Color, onCalibrate: () -> Unit) {
     Text(" · ", style = MaterialTheme.typography.bodySmall, color = dotColor)
     Text(
         "Calibrate",
@@ -206,8 +203,6 @@ fun SteamRunCard(
     onStopSooner: (() -> Unit)?,
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Inside a recipe's step card (#856), which draws the surface: no card of its own. */
-    bare: Boolean = false,
     probe: ProbeRun? = null,
 ) {
     val color = CremaTheme.telemetry.modeSteam
@@ -219,14 +214,14 @@ fun SteamRunCard(
     val tagged = modifier.testTag("steam-run")
     val puffLine = if (run.appStop) "The wand puffs until you purge it." else "The wand puffs until you purge it at the group head."
     val lines: @Composable () -> Unit = {
-        if (lead != null) ProbeLines(run, lead, run.milkG?.takeIf { wide && !bare }?.let { "${milkText(it, unit)} milk" }, elapsedS, alpha = !wide || bare)
+        if (lead != null) ProbeLines(run, lead, run.milkG?.takeIf { wide }?.let { "${milkText(it, unit)} milk" }, elapsedS, alpha = !wide)
         else {
             val note = probe?.note
             if (note != null) SteamSub(note, HeatingAmber) else SteamSub(run.line(unit))
             if (!run.appStop) SteamSub("Stop at the group head.")
         }
     }
-    if (wide || bare) SteamCard(tagged, eyebrow = "Mode", bare, alpha = probe != null) {
+    if (wide) SteamCard(tagged, eyebrow = "Mode", alpha = probe != null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                 PhIcon("cloud", sizeDp = 16, tint = color)
@@ -336,44 +331,6 @@ fun SteamDoneCard(done: SteamDone, wide: Boolean, unit: String, onTopUp: () -> U
 }
 
 /**
- * A recipe's Steam step on the runner's step card, before it steams (#856,
- * design sections 6, 7 and 11): the milk to pour, the time set for it, or why
- * none is, then the wand. [poured] is how much of the recipe's milk is in the
- * jug, 0 to 1. Start steam, or the group head, starts it. [probe] is the milk
- * probe that stops it (#857); the core leaves it out of a step for a time.
- */
-@Composable
-fun SteamStepBody(card: SteamStepCard, poured: Float, groupHead: Boolean, onCalibrate: (() -> Unit)?, modifier: Modifier = Modifier, probe: ProbePlan? = null) {
-    val plan = probe?.takeIf { card.kind != SteamStepCard.Kind.Weigh }
-    val set = card.kind != SteamStepCard.Kind.NotSet
-    Column(modifier.fillMaxWidth().testTag("steam-step"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            when (card.kind) {
-                SteamStepCard.Kind.Set -> PhIcon("check", sizeDp = 16, tint = CremaTheme.telemetry.success)
-                SteamStepCard.Kind.NotSet -> PhIcon("warning", sizeDp = 16, tint = HeatingAmber)
-                else -> Unit
-            }
-            SteamTitle(plan?.takeIf { set }?.let { "Steam stops at ${it.stopsAt}" } ?: card.title, wide = true)
-        }
-        if (card.kind == SteamStepCard.Kind.Weigh) SteamBar(
-            poured.coerceIn(0f, 1f), CremaTheme.telemetry.weight,
-            Modifier.semantics { contentDescription = "Milk in the jug"; progressBarRangeInfo = ProgressBarRangeInfo(poured.coerceIn(0f, 1f), 0f..1f) },
-        )
-        card.sub?.let {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(it, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (card.calibrate && onCalibrate != null) CalibrateLink(MaterialTheme.colorScheme.onSurfaceVariant, onCalibrate)
-            }
-        }
-        plan?.let { AlphaSub("Milk ${it.milk} · ${if (set) it.backstop else "the probe stops it at ${it.stopsAt}"}") }
-        if (card.ready) Text(
-            if (groupHead) "Press Steam on the group head." else "Wand in the milk, then start steam.",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface,
-        )
-    }
-}
-
-/**
  * The minute after a recipe steamed (#856, design sections 9 to 11), on the
  * Done card or under the next step: what was steamed, the wand, and Top up
  * 5 s. Once the DE1 holds the 5 s, Start steam is here: the big button is the
@@ -428,11 +385,7 @@ private fun MonoMeta(text: String, color: Color = MaterialTheme.colorScheme.onSu
 
 /** The tablet's card in the Brew column. */
 @Composable
-private fun SteamCard(modifier: Modifier, eyebrow: String = "Steam", bare: Boolean = false, alpha: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    if (bare) {
-        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp), content = content)
-        return
-    }
+private fun SteamCard(modifier: Modifier, eyebrow: String = "Steam", alpha: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     CremaCard(modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

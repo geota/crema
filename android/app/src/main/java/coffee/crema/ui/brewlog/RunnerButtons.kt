@@ -14,25 +14,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.ui.components.PhIcon
-import coffee.crema.ui.theme.CremaTheme
 
-/* The recipe runner's big buttons, and its step's progress track. */
+/* The recipe runner's big button, and the lead card's bar. */
 
 /** Brew's Stop, the one look for every foot. */
 internal val StopContainer = Color(0xFFD26456)
 internal val StopContent = Color(0xFF2A0B07)
 
-/** Start: the Coffee button's shape and size, in the recipe's method glyph. */
+/** Start: the Coffee button's shape and size, in the recipe's method glyph; the foot's other buttons too. */
 @Composable
 internal fun StartBrewButton(
-    icon: String,
+    icon: String?,
     enabled: Boolean,
     modifier: Modifier,
     label: String,
@@ -54,43 +52,19 @@ internal fun StartBrewButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         ) {
-            PhIcon(icon, sizeDp = 20, tint = content, contentDescription = null)
-            Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
+            if (icon != null) PhIcon(icon, sizeDp = 20, tint = content, contentDescription = null)
+            Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
         }
     }
 }
 
+/** A thin bar for how far along something is, in its measure's [color]. */
 @Composable
-internal fun PillAction(icon: String, label: String, tag: String, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        modifier = Modifier.height(56.dp).clip(RoundedCornerShape(999.dp)).testTag(tag),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 22.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            PhIcon(icon, sizeDp = 20, tint = MaterialTheme.colorScheme.onPrimary, contentDescription = null)
-            Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold))
-        }
-    }
-}
-
-@Composable
-internal fun ProgressTrack(fraction: Float) {
+internal fun ProgressTrack(fraction: Float, color: Color, modifier: Modifier = Modifier) {
     Box(
-        Modifier.fillMaxWidth().height(6.dp)
+        modifier.fillMaxWidth().height(6.dp)
             .background(MaterialTheme.colorScheme.surfaceContainerHighest, RoundedCornerShape(999.dp)),
     ) {
-        if (fraction > 0f) {
-            Box(
-                Modifier.fillMaxWidth(fraction).height(6.dp)
-                    .background(CremaTheme.telemetry.weight, RoundedCornerShape(999.dp)),
-            )
-        }
+        if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(6.dp).background(color, RoundedCornerShape(999.dp)))
     }
 }

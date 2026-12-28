@@ -98,8 +98,7 @@ class DocRecipeBrewScreenTest {
         compose.waitForIdle()
         assertEquals(id, VmHarness.ownState(vm).activeRecipeId)
         // No method label for a recipe with no hand brew (the core's summary).
-        compose.onNodeWithText("Steps", substring = true, useUnmergedTree = true).assertDoesNotExist()
-        assertEquals(2, compose.onAllNodesWithText(name, useUnmergedTree = true).fetchSemanticsNodes().size, "the strip's title and the ready card's, no method after it")
+        assertEquals(1, compose.onAllNodesWithText(name, useUnmergedTree = true).fetchSemanticsNodes().size, "the strip's title, no method after it")
         compose.onNodeWithTag("recipe-run-ready").assertExists()
         // The card lists the core's two steps.
         val steps = assertNotNull(vm.recipePreviewSteps(id))
@@ -108,7 +107,7 @@ class DocRecipeBrewScreenTest {
         // Manual's foot: no Coffee.
         compose.onNodeWithText("Coffee").assertDoesNotExist()
         compose.onNodeWithText("Start", useUnmergedTree = true).assertExists()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
         assertEquals(id, VmHarness.ownState(vm).recipeRun.view?.recipeId)
     }
@@ -121,9 +120,8 @@ class DocRecipeBrewScreenTest {
         compose.setContent { CremaTheme { BrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
         // "Recipe" over the name, and its steps for a line: no method to show.
-        assertEquals(2, compose.onAllNodesWithText("Recipe", ignoreCase = true, useUnmergedTree = true).fetchSemanticsNodes().size, "the header's eyebrow and the ready card's")
+        assertEquals(1, compose.onAllNodesWithText("Recipe", ignoreCase = true, useUnmergedTree = true).fetchSemanticsNodes().size, "the header's eyebrow")
         compose.onNodeWithText("Shot → Shot", useUnmergedTree = true).assertExists()
-        compose.onNodeWithText("Steps", substring = true, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithTag("recipe-run-ready").assertExists()
         compose.onNodeWithTag("manual-edit-recipe").assertExists()
         compose.onNodeWithTag("recipe-main").assertExists()
@@ -162,6 +160,17 @@ class DocRecipeBrewScreenTest {
         if (armed) assertTrue(VmHarness.onMain("armed") { vm.recipeRun.arm(id) })
         compose.waitForIdle()
         return vm
+    }
+
+    /** A start in another recipe button's place takes a new press, a second later ([coffee.crema.ui.brewlog.PressGuard]). */
+    private fun tapBig() {
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+    }
+
+    /** No big button: the step was lost, or only the group head ends this steam. */
+    private fun noFoot() {
+        for (tag in listOf("recipe-main", "recipe-stop", "recipe-wake")) compose.onNodeWithTag(tag).assertDoesNotExist()
     }
 
     private fun foot(label: String) {
@@ -203,6 +212,7 @@ class DocRecipeBrewScreenTest {
         de1(vm, 5, 5)
         foot("Stop")
         edit(vm) { it.copy(steamMilk = it.steamMilk.copy(view = it.steamMilk.view!!.let { v -> v.copy(running = v.running!!.copy(appStop = false)) })) }
+        // Not started: the core refuses a start meanwhile.
         foot("Start")
     }
 
@@ -240,13 +250,13 @@ class DocRecipeBrewScreenTest {
     }
 
     @Test
-    fun `a flow during a step by hand can be stopped, then the foot is End again`() {
+    fun `a flow during a step by hand can be stopped, then the foot is Next again`() {
         val vm = onTheShot(phone = false, byHand = true)
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
         compose.waitForIdle()
-        foot("End")
-        stops(vm, then = "End")
+        foot("Next")
+        stops(vm, then = "Next")
     }
 
     @Test
@@ -254,10 +264,11 @@ class DocRecipeBrewScreenTest {
         val vm = onTheShot(phone = false, byHand = true, armed = false)
         assertNull(VmHarness.ownState(vm).recipeRun.view?.runId)
         stops(vm, then = "Start")
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
         compose.waitForIdle()
-        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.advance(400)
+        compose.onNodeWithTag("recipe-act-end").performClick()
         VmHarness.idleUntil("the run ended") { !VmHarness.ownState(vm).recipeRun.live }
         compose.waitForIdle()
         stops(vm, then = "Start")
@@ -332,14 +343,14 @@ class DocRecipeBrewScreenTest {
     }
 
     @Test
-    fun `in a run a hand step keeps End while the DE1 sleeps, a machine step waiting to start shows Wake, and Stop wins`() {
+    fun `in a run a hand step keeps Next while the DE1 sleeps, a machine step waiting to start shows Wake, and Stop wins`() {
         val vm = onTheShot(phone = false, mixed = true)
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
         val asked = asked(vm)
         de1(vm, 0, 0)
-        foot("End")
-        compose.onNodeWithTag("recipe-act-next").performClick()
+        foot("Next")
+        tapBig()
         VmHarness.idleUntil("the shot's step") { VmHarness.ownState(vm).recipeRun.view?.current == "s_shot0001" }
         compose.waitForIdle()
         footWakes()
@@ -441,14 +452,15 @@ class DocRecipeBrewScreenTest {
         VmHarness.idle()
         assertEquals(1, stops, "Purge purges")
         de1(vm, 2, 0)
-        // Stop, held as the shot ends by itself: not the End now under the finger.
+        // Stop, held as the shot ends by itself: not the button now under the finger.
         de1(vm, 4, 5)
         val messages = vm.ui.value.userMessages.size
         held("recipe-stop", 2, 0)
-        foot("End")
-        assertTrue(VmHarness.ownState(vm).recipeRun.live, "Stop landed on End")
+        // The shot left no record here: its step is lost, and the small actions say what became of it.
+        noFoot()
+        assertTrue(VmHarness.ownState(vm).recipeRun.live, "Stop landed on something")
         // End, held as steam begins: not a Stop, nor an End.
-        held("recipe-main", 5, 7)
+        held("recipe-act-end", 5, 7)
         foot("Stop")
         assertTrue(VmHarness.ownState(vm).recipeRun.live)
         assertFalse(appStoppedSteam(vm), "End landed on Stop")
@@ -462,11 +474,108 @@ class DocRecipeBrewScreenTest {
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone a press lands only on the label it began on`() = pressesStayOnTheirLabel(phone = true)
 
+    // ── Next in the big button's place ──
+
+    private val run get(): RecipeRunUi = VmHarness.ownState(vm0).recipeRun
+    private lateinit var vm0: MainViewModel
+
+    /** By hand, then a shot: started, on its pour. */
+    private fun onThePour(phone: Boolean = false) {
+        vm0 = onTheShot(phone, mixed = true)
+        tapBig()
+        VmHarness.idleUntil("the pour runs") { run.live && !run.busy }
+        compose.waitForIdle()
+    }
+
+    /** Two quick taps on Next: the second would be Start's, and a third soon after too. */
+    private fun aDoubleTapStartsNothing(phone: Boolean) {
+        onThePour(phone)
+        val asked = asked(vm0)
+        VmHarness.advance(2_000)
+        compose.onNodeWithTag("recipe-main").assertTextContains("Next").performClick()
+        VmHarness.idleUntil("the shot's step") { run.view?.current == "s_shot0001" && !run.busy }
+        compose.waitForIdle()
+        foot("Start")
+        for (wait in listOf(150L, 350L)) {
+            VmHarness.advance(wait)
+            compose.onNodeWithTag("recipe-main").performClick()
+            VmHarness.drainCoreLane(vm0)
+            VmHarness.idle()
+            compose.waitForIdle()
+            assertFalse(VmHarness.ownState(vm0).shotStarting, "$wait ms after")
+        }
+        assertEquals(emptyList(), asked)
+        // Meant for it, a second on: it starts.
+        tapBig()
+        VmHarness.idleUntil("the shot is starting") { VmHarness.ownState(vm0).shotStarting }
+        // Stop needs no wait.
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-stop").performClick()
+        VmHarness.idleUntil("stopped") { !VmHarness.ownState(vm0).shotStarting }
+    }
+
+    @Test
+    fun `on the tablet a double tap on Next before a shot starts nothing`() = aDoubleTapStartsNothing(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a double tap on Next before a shot starts nothing`() = aDoubleTapStartsNothing(phone = true)
+
+    @Test
+    fun `a double tap on Next leaves one step, and the last Next gives Start again`() {
+        val vm = onTheShot(phone = false, byHand = true)
+        vm0 = vm
+        tapBig()
+        VmHarness.idleUntil("the pour runs") { run.live && !run.busy }
+        VmHarness.advance(2_000)
+        repeat(2) {
+            compose.onNodeWithTag("recipe-main").performClick()
+            VmHarness.idleUntil("answered") { !run.busy && run.view?.current == "s_pour0001" }
+            compose.waitForIdle()
+        }
+        assertTrue(run.live, "the second tap ended nothing")
+        VmHarness.advance(400)
+        compose.onNodeWithTag("recipe-main").assertTextContains("Next").performClick()
+        VmHarness.idleUntil("the run ended") { !run.live }
+        compose.waitForIdle()
+        foot("Start again")
+        compose.onNodeWithTag("recipe-run-done").assertExists()
+        // Not by the tap that ended it.
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idle()
+        assertFalse(run.live)
+        tapBig()
+        VmHarness.idleUntil("the next cup runs") { run.live }
+    }
+
+    @Test
+    fun `picking another recipe takes the last one's Done card away`() {
+        val vm = onTheShot(phone = false, byHand = true)
+        vm0 = vm
+        val id = assertNotNull(run.view?.recipeId)
+        tapBig()
+        VmHarness.idleUntil("the pour runs") { run.live && !run.busy }
+        repeat(2) { VmHarness.onMain("next") { vm.recipeRun.act(coffee.crema.core.RunActionKind.Next) } }
+        VmHarness.idleUntil("done") { run.finished != null }
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-run-done").assertExists()
+        val other = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-tea","name":"Example tea","steps":[{"id":"s_steep001","kind":"steep","durationS":180}],"createdAt":3,"updatedAt":3}"""))
+        vm.pickRecipe(other)
+        VmHarness.idle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-run-done").assertDoesNotExist()
+        foot("Start")
+        vm.pickRecipe(id)
+        VmHarness.idle()
+        compose.waitForIdle()
+        compose.onNodeWithTag("recipe-run-done").assertExists()
+    }
+
     /** What the foot does, by the requests and runner actions its taps cause. */
     @Test
     fun `Stop ends the shot as Brew's does, and the run goes on to its next step`() {
         val vm = onTheShot(phone = false)
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the shot is starting") { VmHarness.ownState(vm).shotStarting }
         compose.waitForIdle()
         foot("Stop")

@@ -1,0 +1,378 @@
+package coffee.crema.ui.brewlog
+
+import android.os.SystemClock
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.core.MachineState
+import coffee.crema.core.RunLead
+import coffee.crema.core.StartPolicy
+import coffee.crema.core.StepDetail
+import coffee.crema.core.StepGroup
+import coffee.crema.core.StepKindName
+import coffee.crema.core.StepStatus
+import coffee.crema.core.StepView
+import coffee.crema.core.steamAtTemperature
+import coffee.crema.ui.LiveReadouts
+import coffee.crema.ui.LiveTelemetry
+import coffee.crema.ui.MainUiState
+import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.StepCue
+import coffee.crema.ui.SteamStepFacts
+import coffee.crema.ui.components.AlphaPill
+import coffee.crema.ui.components.CalibrateLink
+import coffee.crema.ui.components.CremaCard
+import coffee.crema.ui.components.Eyebrow
+import coffee.crema.ui.components.PhIcon
+import coffee.crema.ui.components.warningColor
+import coffee.crema.ui.convertPressure
+import coffee.crema.ui.doseReadingG
+import coffee.crema.ui.doseScaleUp
+import coffee.crema.ui.flowRunning
+import coffee.crema.ui.formatTempCompact
+import coffee.crema.ui.probePlan
+import coffee.crema.ui.probeRun
+import coffee.crema.ui.recipes.stepIcon
+import coffee.crema.ui.rememberModeTargets
+import coffee.crema.ui.runStartPolicy
+import coffee.crema.ui.screens.CanvasShotChart
+import coffee.crema.ui.screens.EnlargeableChart
+import coffee.crema.ui.steamRun
+import coffee.crema.ui.steamStepCard
+import coffee.crema.ui.theme.CremaTheme
+import coffee.crema.ui.theme.JetBrainsMono
+import coffee.crema.ui.waterCountingDown
+import coffee.crema.ui.waterRunning
+import kotlinx.coroutines.delay
+
+/* The cards of a recipe on Brew: what leads now, the steps, and the shot it pulled. */
+
+// ── The lead card ──
+
+/** The lead's facts from [ui] and [live], as [LeadCard]. */
+@Composable
+internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean): LeadCard? {
+    val run = ui.recipeRun
+    val view = run.view ?: return null
+    val step = run.current ?: return null
+    val policy = ui.runStartPolicy()
+    val targets = rememberModeTargets(ui)
+    val state = ui.machineStateName
+    val lead = leadOf(view, state)
+    // What the DE1 does leads, on its step or not.
+    if (lead == RunLead.Steam && state == MachineState.Steam) {
+        val steam = ui.steamRun() ?: coffee.crema.core.SteamRunView(stopsAtS = null, milkG = null, appStop = false, canStopSooner = false, puffing = false)
+        return steamRunLead(steam, live.modeElapsedMs, ui.probeRun(), ui.weightUnit)
+    }
+    if (lead == RunLead.Water && state == MachineState.HotWater) {
+        val tempC = (step.detail as? StepDetail.Water)?.content?.tempC ?: targets.hotWaterTempC
+        ui.waterRunning(live)?.let { return waterRunLead(it, formatTempCompact(tempC, ui.tempUnit)) }
+    }
+    if (lead == RunLead.Shot && (state == MachineState.Espresso || step.kind != StepKindName.Shot)) return shotRunLead(live.shotElapsedMs)
+    view.starting?.let { return startingLead(it) }
+    if (step.group == StepGroup.Machine && step.status == StepStatus.Unconfirmed) return lostLead(step)
+    return when (step.kind) {
+        StepKindName.Shot -> shotWaitLead(step, policy)
+        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit)
+        StepKindName.Steam -> {
+            val detail = (step.detail as? StepDetail.Steam)?.content
+            val milk = ui.steamMilk.view?.step?.takeIf { it.stepId == step.id }
+            if (detail == null || milk == null) return LeadCard("Waiting for you", if (policy == StartPolicy.GroupHeadOnly) "Press Steam on the group head" else "Start the steam", lines = listOfNotNull(step.primary?.let { LeadLine(it) }))
+            val card = steamStepCard(
+                milk, detail,
+                SteamStepFacts(
+                    jug = ui.jugName(milk.containerId ?: detail.vesselId),
+                    scale = ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp,
+                    fromMilk = ui.steamFromMilk,
+                    heater = live.steamTemp?.takeIf { !steamAtTemperature(it, targets.steamTempC) }?.let { it to targets.steamTempC },
+                    flowMlS = ui.steamMilk.view?.flowMlS,
+                    unit = ui.weightUnit,
+                    tempUnit = ui.tempUnit,
+                ),
+            )
+            steamWaitLead(step, card, milk, detail, ui.steamMilk.view?.milkG, ui.probePlan(), policy == StartPolicy.GroupHeadOnly, ui.weightUnit)
+        }
+        else -> {
+            val onDose = view.weighsOn == coffee.crema.core.DeviceRole.DoseScale
+            // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
+            val g = if (onDose) ui.doseReadingG(live).takeIf { ui.doseScaleUp } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
+            val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
+            handLead(view, step, lead ?: RunLead.Instruction, now, HandFacts(g, flow, onDose, ui.weightUnit, canTap))
+        }
+    }
+}
+
+/**
+ * What to do now, how far along it is and what makes it move on. [words] are
+ * the step's own, [under] the notes that go with it; [total], the drink's clock, stays small.
+ * Only the instruction and the lines that say a state are read out as they
+ * change: never a number that ticks.
+ */
+@Composable
+internal fun LeadCardBox(
+    card: LeadCard?,
+    flash: Boolean,
+    total: String?,
+    dimmed: Boolean,
+    onCalibrate: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    words: @Composable ColumnScope.() -> Unit = {},
+    under: @Composable ColumnScope.() -> Unit = {},
+) {
+    val copper = MaterialTheme.colorScheme.primary
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val polite = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    CremaCard(modifier.testTag("recipe-lead"), border = BorderStroke(1.dp, copper).takeIf { flash }) {
+        Column(
+            Modifier.fillMaxWidth()
+                .then(if (flash) Modifier.testTag("recipe-step-flash").background(copper.copy(alpha = 0.10f)) else Modifier)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (card != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Eyebrow(card.eyebrow, Modifier.weight(1f).testTag("recipe-lead-eyebrow"), color = if (card.bar?.measure == LeadMeasure.Water) CremaTheme.telemetry.modeWater else copper)
+                    card.meta?.let { Text(it, style = MONO_SMALL, color = quiet, maxLines = 1) }
+                }
+                card.title?.let {
+                    Text(
+                        it,
+                        (if (card.stopNow) Modifier.semantics { liveRegion = LiveRegionMode.Assertive } else polite).testTag("recipe-lead-title"),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = if (card.stopNow) FontWeight.SemiBold else FontWeight.Medium),
+                        color = if (card.stopNow) warningColor() else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                card.figure?.let { Figure(it, dimmed) }
+                card.bar?.let { ProgressTrack(it.fraction, it.measure.color, Modifier.padding(vertical = 3.dp)) }
+            }
+            words()
+            card?.lines?.forEach { LeadLineText(it, onCalibrate) }
+            under()
+            total?.let { Text("This drink so far: $it", style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.testTag("recipe-lead-total")) }
+        }
+    }
+}
+
+private val MONO_SMALL = TextStyle(fontFamily = JetBrainsMono, fontSize = 13.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
+
+private val LeadMeasure.color: Color
+    @Composable get() = when (this) {
+        LeadMeasure.Weight -> CremaTheme.telemetry.weight
+        LeadMeasure.Water -> CremaTheme.telemetry.modeWater
+        LeadMeasure.Steam -> CremaTheme.telemetry.modeSteam
+        LeadMeasure.Time -> MaterialTheme.colorScheme.primary
+    }
+
+/** "62 g of 109 g": one text, so its parts share a line's baseline and the target wraps under the number when it must. */
+@Composable
+internal fun Figure(f: LeadFigure, dimmed: Boolean = false, tag: String = "recipe-lead-figure") {
+    val quiet = SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val body = MaterialTheme.typography.bodyMedium
+    val small = quiet.merge(SpanStyle(fontFamily = body.fontFamily, fontSize = 14.sp, fontWeight = FontWeight.Normal))
+    val unit = quiet.merge(SpanStyle(fontFamily = body.fontFamily, fontSize = 16.sp, fontWeight = FontWeight.Normal))
+    Text(
+        buildAnnotatedString {
+            if (f.about) withStyle(small) { append("about ") }
+            append(f.number)
+            if (f.unit.isNotEmpty()) withStyle(unit) { append("\u00a0${f.unit}") }
+            f.of?.let { withStyle(small) { append("  $it") } }
+        },
+        Modifier.testTag(tag),
+        style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 40.sp, lineHeight = 44.sp, fontFeatureSettings = "tnum"),
+        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (dimmed) 0.45f else 1f),
+    )
+}
+
+@Composable
+private fun LeadLineText(line: LeadLine, onCalibrate: (() -> Unit)?) {
+    val color = when (line.tone) {
+        LeadLine.Tone.Quiet -> MaterialTheme.colorScheme.onSurfaceVariant
+        LeadLine.Tone.Plain -> MaterialTheme.colorScheme.onSurface
+        LeadLine.Tone.Warn -> warningColor()
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            line.text,
+            Modifier.weight(1f, fill = false).then(if (line.spoken) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+            style = MaterialTheme.typography.bodySmall, color = color,
+        )
+        if (line.calibrate && onCalibrate != null) CalibrateLink(color, onCalibrate)
+        if (line.alpha) AlphaPill()
+    }
+}
+
+/** How long the lead card flashes after a cue, as v0.13.0's guided brew. */
+internal const val CUE_FLASH_MS = 900L
+
+/** Whether [cue] shows now: from the cue, for [CUE_FLASH_MS]. Not on a page opened later. */
+@Composable
+internal fun cueFlashes(cue: StepCue?): Boolean {
+    fun left() = cue?.let { it.atMs + CUE_FLASH_MS - SystemClock.elapsedRealtime() } ?: 0L
+    var on by remember(cue) { mutableStateOf(left() > 0) }
+    LaunchedEffect(cue) {
+        delay(left().coerceAtLeast(0L))
+        on = false
+    }
+    return on
+}
+
+// ── The steps ──
+
+private fun statusLabel(s: StepStatus): String? = when (s) {
+    StepStatus.Skipped -> "Skipped"
+    StepStatus.Redone -> "Redone"
+    StepStatus.Unconfirmed -> "Not confirmed"
+    StepStatus.NotRun -> "Not run"
+    else -> null
+}
+
+/** What a step's row needs beside the step. */
+internal data class StepRowFacts(val unit: String, val tempUnit: String, /** "Oat · Small jug". */ val milk: String? = null, /** "Now", "Next" or "Follows". */ val tag: String? = null, val current: Boolean = false)
+
+/** The row's facts for [s]: [current] is the run's, [follows] the water that comes by itself after the shot. */
+internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?): StepRowFacts {
+    val isNow = s.id == current
+    // A machine step that waits for its start hasn't begun: it is next.
+    val waits = isNow && s.group == StepGroup.Machine && !flowRunning() && !shotStarting && recipeRun.view?.starting == null && !waterCountingDown(recipeRun.view)
+    val tag = statusLabel(s.status) ?: if (isNow) (if (waits) "Next" else "Now") else "Follows".takeIf { s.id == follows }
+    return StepRowFacts(weightUnit, tempUnit, stepMilk(s), tag, isNow)
+}
+
+/**
+ * One step: its icon, or a check once it is done; its name over its profile,
+ * milk or temperature; its amount, or once it ran only what was recorded.
+ * [compact] is a phone's line beside the shot: one line, no second.
+ */
+@Composable
+internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier, compact: Boolean = false) {
+    val primary = MaterialTheme.colorScheme.primary
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val done = s.status == StepStatus.Done || s.status == StepStatus.Redone
+    val over = done || s.status == StepStatus.Skipped || s.status == StepStatus.NotRun
+    val record = if (over) s.record(f.unit) else null
+    val amount = if (over) record?.amount else s.amount(f.unit)
+    val under = if (over) record?.under else s.under(f.milk, f.tempUnit)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(if (f.current) primary.copy(alpha = 0.14f) else Color.Transparent)
+            .then(if (f.current) Modifier.testTag("recipe-run-step-current") else Modifier)
+            .then(modifier)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (done) PhIcon("check", sizeDp = 16, tint = CremaTheme.telemetry.success, contentDescription = "Done")
+        else PhIcon(stepIcon(s.kind), sizeDp = 16, tint = if (f.current) primary else quiet, contentDescription = null)
+        Column(Modifier.weight(1f)) {
+            Text(
+                s.label,
+                style = if (compact) MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
+                else MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
+            )
+            if (!compact) listOfNotNull(under, s.note).forEach {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        f.tag?.let { StepTag(it, if (f.current) primary else quiet) }
+        amount?.let {
+            Text(
+                it, Modifier.widthIn(max = 160.dp),
+                style = MONO_SMALL.copy(fontSize = if (compact) 13.sp else 14.sp),
+                color = if (over) quiet else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StepTag(text: String, color: Color) =
+    Text(text.uppercase(), style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, letterSpacing = 0.6.sp), color = color, maxLines = 1)
+
+// ── This shot ──
+
+/** The shot this run pulled: what was recorded of it, over its curve. */
+@Composable
+internal fun ThisShotCard(vm: MainViewModel, ui: MainUiState, steps: List<StepView>, modifier: Modifier = Modifier, /** Fills the height it is given, not the phone's 96 dp. */ fill: Boolean = false) {
+    val shot = steps.lastOrNull { it.kind == StepKindName.Shot && it.result != null }
+    CremaCard(modifier.fillMaxWidth().testTag("recipe-curve")) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LiveReadouts(vm.live) { live ->
+                val peak = remember(live.shotTelemetry) { live.shotTelemetry.maxOfOrNull { it.pressure } }
+                // Once the run is over, the session's last shot is its own.
+                val last = ui.lastShot.takeIf { !ui.recipeRun.live }
+                val stats = listOfNotNull(
+                    (shot?.result?.weightG ?: last?.yieldG)?.let { gramsText(it, ui.weightUnit) },
+                    (shot?.result?.seconds ?: last?.let { it.durationMs / 1000f })?.let { coffee.crema.ui.steamSeconds(it) },
+                    peak?.let { convertPressure(it, ui.pressureUnit) }?.let { "${it.value} ${it.unit}" },
+                )
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+                    Eyebrow("This shot")
+                    Text(stats.joinToString(" · "), style = MONO_SMALL, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+            Box(
+                Modifier.fillMaxWidth().then(if (fill) Modifier.weight(1f) else Modifier.height(96.dp)).clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            ) {
+                EnlargeableChart(Modifier.fillMaxSize()) { m ->
+                    LiveReadouts(vm.live) { live ->
+                        CanvasShotChart(
+                            samples = live.shotTelemetry,
+                            enabledChannels = ui.chartChannels,
+                            live = false,
+                            modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                            buttonStopAtMs = live.buttonStopAtMs,
+                            smoothPressure = ui.smoothPressure != false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Something the lead card says beside its figure. */
+@Composable
+internal fun Note(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}

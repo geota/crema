@@ -1,11 +1,12 @@
 package coffee.crema.ui
 
 import android.app.Application
-import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasTextExactly
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -95,7 +96,8 @@ class DoseScaleBrewScreenTest {
         intArrayOf(0x03, 0x0B, 0, 0, 0, 0, '+'.code, c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF).forEachIndexed { i, b -> p[i] = b.toByte() }
         p[19] = p.take(19).fold(0) { a, b -> a xor b.toInt() }.toByte()
         repeat(5) {
-            clock += 100uL
+            // Never behind the core's own tick, which would call the scale quiet.
+            clock = maxOf(clock + 100uL, android.os.SystemClock.elapsedRealtime().toULong())
             VmHarness.applyCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, p, clock))
             VmHarness.advance(100)
         }
@@ -108,13 +110,19 @@ class DoseScaleBrewScreenTest {
         compose.waitForIdle()
     }
 
+    /** A start in another recipe button's place takes a new press, a second later ([coffee.crema.ui.brewlog.PressGuard]). */
+    private fun tapBig() {
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+    }
+
     private fun inside(tag: String, text: String) =
         compose.onNode(hasText(text, substring = true) and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
 
     private fun shown(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
 
-    /** How many of the tile's figures (weight, flow) read "no reading". */
-    private fun dashes(n: Int, tag: String = "recipe-run-dose") = compose.onAllNodes(hasText("—") and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true).assertCountEquals(n)
+    /** The lead card's number: [g] g of the step's 50, or with no reading ([g] null) only what to pour. */
+    private fun leads(g: Int?) = shown("recipe-lead-figure").assertTextEquals(if (g == null) "50\u00a0g  in total" else "$g\u00a0g  of 50 g")
 
     /** The ready card, the pour, the drop, and both ways back. */
     private fun brews(vm: MainViewModel) {
@@ -130,30 +138,26 @@ class DoseScaleBrewScreenTest {
         assertTrue(VmHarness.ownState(vm).recipeRun.view?.phase != RunPhase.Running)
 
         weigh(vm, 0.0)
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }
         weigh(vm, 30.0)
-        inside("recipe-run-dose", "DOSE SCALE").assertExists()
-        inside("recipe-run-dose", "30.0").assertExists()
-        inside("recipe-run-dose", "target 50.0 g").assertExists()
+        leads(30)
+        inside("recipe-lead", "On the dose scale").assertExists()
         shown("recipe-scale-note").assertDoesNotExist()
         // It goes quiet, still linked: neither its weight nor its flow is now.
-        dashes(0)
         VmHarness.applyCoreOutput(vm, """{"events":[{"type":"DoseScaleStale"}],"commands":[]}""")
         compose.waitForIdle()
-        dashes(2)
+        leads(null)
         weigh(vm, 30.0)
 
         link(vm, up = false)
         inside("recipe-scale-note", "Dose scale lost at 30 g. The brew goes on, and Crema keeps trying to reconnect. If it isn\u2019t back by 50 g, tap Next.").assertExists()
-        inside("recipe-run-dose", "30.0").assertDoesNotExist()
-        shown("recipe-step-clock").assertDoesNotExist()
+        leads(null)
 
         link(vm, up = true)
         weigh(vm, 42.0)
         inside("recipe-scale-note", "The dose scale is back.").assertExists()
-        inside("recipe-run-dose", "42.0").assertExists()
-        shown("recipe-step-clock").assertExists()
+        leads(42)
 
         link(vm, up = false)
         link(vm, up = true)
@@ -182,18 +186,18 @@ class DoseScaleBrewScreenTest {
 
     /** Beans on the dose scale: the card's pours follow them, and Start runs those (#861). */
     private fun weighsTheBeans(vm: MainViewModel) {
-        val pours = { listOf("to 49 g", "to 270 g") }
+        val pours = { listOf("49 g", "270 g") }
         compose.onNodeWithText("WEIGHED").assertDoesNotExist()
-        inside("recipe-run-ready", "to 45 g").assertExists()
+        inside("recipe-run-ready", "45 g").assertExists()
         link(vm, up = true)
         repeat(3) { weigh(vm, 16.2) }
         compose.onNodeWithText("WEIGHED").assertExists()
         compose.onNodeWithText("Water follows: 270 g", substring = true).assertExists()
-        pours().forEach { inside("recipe-run-ready", it).assertExists() }
-        compose.onNodeWithTag("recipe-main").performClick()
+        pours().forEach { compose.onNode(hasTextExactly(it) and hasAnyAncestor(hasTestTag("recipe-run-ready")), useUnmergedTree = true).assertExists() }
+        tapBig()
         VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }
         val view = VmHarness.ownState(vm).recipeRun.view!!
-        assertEquals(pours(), view.steps.map { it.primary })
+        assertEquals(pours().map { "to $it" }, view.steps.map { it.primary })
         assertEquals(coffee.crema.core.CupDoseFrom.Scale, view.brew?.doseFrom)
     }
 
@@ -226,7 +230,7 @@ class DoseScaleBrewScreenTest {
         weighsTheBeans(vm)
     }
 
-    /** The Weight tile is the brew scale's, whatever the dose scale does; nothing here speaks of that one. */
+    /** The lead card's weight is the brew scale's, whatever the dose scale does; nothing here speaks of that one. */
     private fun brewsOnTheBrewScale(vm: MainViewModel) {
         val bridge = VmHarness.bridge(vm)
         assertNotNull(bridge.connectScale("BOOKOO_SC", emptyList()))
@@ -235,27 +239,24 @@ class DoseScaleBrewScreenTest {
         shown("recipe-run-ready").assertExists()
         shown("recipe-ready-dose").assertDoesNotExist()
         weigh(vm, 0.0, NotificationSource.SCALE_WEIGHT)
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }
         weigh(vm, 90.0)
         // The core smooths this scale's weight: let it settle.
         repeat(4) { weigh(vm, 30.0, NotificationSource.SCALE_WEIGHT) }
-        inside("recipe-run-weight", "WEIGHT").assertExists()
-        inside("recipe-run-weight", "30.0").assertExists()
-        inside("recipe-run-weight", "target 50.0 g").assertExists()
-        dashes(0, "recipe-run-weight")
+        leads(30)
+        inside("recipe-lead", "dose scale").assertDoesNotExist()
         link(vm, up = false)
-        shown("recipe-run-dose").assertDoesNotExist()
         shown("recipe-scale-note").assertDoesNotExist()
-        inside("recipe-run-weight", "30.0").assertExists()
+        leads(30)
         // Quiet, then gone: no weight and no flow.
         VmHarness.applyCoreOutput(vm, """{"events":[{"type":"ScaleStale"}],"commands":[]}""")
         compose.waitForIdle()
-        dashes(2, "recipe-run-weight")
-        weigh(vm, 31.0, NotificationSource.SCALE_WEIGHT)
-        dashes(0, "recipe-run-weight")
+        leads(null)
+        repeat(4) { weigh(vm, 31.0, NotificationSource.SCALE_WEIGHT) }
+        leads(31)
         cupLink(vm, ScaleBleManager.State.DISCONNECTED)
-        dashes(2, "recipe-run-weight")
+        leads(null)
     }
 
     private fun cupLink(vm: MainViewModel, state: ScaleBleManager.State) {

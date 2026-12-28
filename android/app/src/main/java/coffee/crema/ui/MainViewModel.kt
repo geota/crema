@@ -135,6 +135,9 @@ private const val GRINDER_SNAPSHOT_MIN_MS = 500L
 /** At most one read of the recipes a hub's remotes show (#859) per this long: a pour changes the run's view with every reading. */
 private const val HUB_RECIPES_MIN_MS = 150L
 
+/** While hot water pours, a hub's remotes get its amount this often: just over the second the core holds one for them. */
+private const val HUB_WATER_MS = 1_100L
+
 /** How often a running headless window checks its deadlines. */
 private const val WINDOW_CHECK_MS = 15_000L
 
@@ -285,8 +288,19 @@ class MainViewModel @JvmOverloads constructor(
         afterOutputApplied = {
             library.afterCoreOutputApplied()
             recipeRun.afterCoreOutput()
+            readWaterPour()
         },
     )
+
+    /** The core's view of the hot water now running, after each output (the lane). A pure read. */
+    private fun readWaterPour() {
+        val pours = _ui.value.machineStateName == coffee.crema.core.MachineState.HotWater
+        if (!pours && _live.value.waterPour == null) return
+        val pour = if (!pours) null else runCatching {
+            coreJson.decodeFromString<coffee.crema.core.WaterPourView?>(bridge.waterPourViewJson())
+        }.getOrElse { appendLog("Hot water unreadable: ${it.message}"); null }
+        _live.update { it.copy(waterPour = pour) }
+    }
 
     /** Every DE1 write the lane hands the BLE manager (target, bytes, the
      *  urgent Stop lane), for tests, on the lane's thread. */
@@ -1389,6 +1403,9 @@ class MainViewModel @JvmOverloads constructor(
     /** Recipe [recipeId] before it is armed, with this cup's dose (#861). */
     fun recipeReadyView(recipeId: String): coffee.crema.core.RecipeRunView? = recipeRun.readyView(recipeId)
 
+    /** What the next shot of recipe [recipeId] would start with now, its own profile and cup; null for none. */
+    fun recipeShotPreview(recipeId: String): RecipeShot? = recipeRun.shotPreview(recipeId)
+
     /** The scale recipe [recipeId] weighs on (#877): the brew scale unless it chose the dose scale. */
     fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
         guided.docEdits.preview(recipeId)?.weighOn ?: coffee.crema.core.DeviceRole.CupScale
@@ -1409,6 +1426,9 @@ class MainViewModel @JvmOverloads constructor(
         library.historyRows().filter { row ->
             ((row.run as? kotlinx.serialization.json.JsonObject)?.get("runId") as? kotlinx.serialization.json.JsonPrimitive)?.content == runId
         }.let { rows -> rows.firstOrNull { it.runOnly } ?: rows.firstOrNull() }
+
+    /** Which presses on Brew's recipe buttons count: the session's, whichever button stands there. */
+    internal val pressGuard = coffee.crema.ui.brewlog.PressGuard()
 
     /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
     fun recipeStart(recipeId: String) {
@@ -1497,7 +1517,7 @@ class MainViewModel @JvmOverloads constructor(
         effectiveState().cupSteam()?.takeIf { it.isSet && it.gate.editable }?.let { setSteamStep(it, null) }
     }
 
-    /** "↺ Not part of this recipe" on the offered machine step. */
+    /** "Don't count that shot": the offered shot leaves the run. */
     fun recipeDetach() {
         viewModelScope.launch { recipeRun.detach() }
     }
@@ -2624,6 +2644,20 @@ class MainViewModel @JvmOverloads constructor(
                 }
                 .distinctUntilChanged()
                 .collect { proxy.pushConfig() }
+        }
+        // While hot water pours, picked recipe or not, its amount rides the
+        // snapshot too: sent again each second. Its start and end are changes
+        // of the machine's state, which the flow above sends.
+        viewModelScope.launch {
+            _ui.state
+                .map { it.multiDevice.proxyRole == "primary" && it.runsRecipes && it.machineStateName == coffee.crema.core.MachineState.HotWater }
+                .distinctUntilChanged()
+                .collectLatest { pours ->
+                    while (pours) {
+                        kotlinx.coroutines.delay(HUB_WATER_MS)
+                        proxy.pushConfig()
+                    }
+                }
         }
         // A hub's remotes hold no live copy of its stock or its bags: a change
         // to the active bag's weights, its name or its saved grind for the

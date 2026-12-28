@@ -923,8 +923,7 @@ internal class MachineSessionController(
 
     /** Settings › Brew defaults, as the core's `BrewDefaults`: the level under
      *  a profile, and what Brew shows with none (never 18 g, × 2, 93 °C). */
-    private fun brewDefaults(s: MainUiState = uiState()): BrewDefaults =
-        BrewDefaults(doseG = s.defaultDoseG, ratio = s.defaultRatio, brewTempC = s.defaultBrewTempC, preinfusionS = s.defaultPreinfuseS)
+    private fun brewDefaults(s: MainUiState = uiState()): BrewDefaults = s.brewDefaults()
 
     private fun nowMs(): ULong = SystemClock.elapsedRealtime().toULong()
 

@@ -85,7 +85,6 @@ import coffee.crema.ui.PhoneHeatingBadge
 import coffee.crema.ui.offersReadyNotify
 import coffee.crema.core.ModeTargets
 import coffee.crema.core.Pump
-import coffee.crema.core.StopReason
 import coffee.crema.core.Transition
 import coffee.crema.core.celsiusToFahrenheit
 import coffee.crema.core.estimatedShotSecondsJson
@@ -95,7 +94,6 @@ import coffee.crema.ui.modeTargetSeconds
 import coffee.crema.core.steamAtTemperature
 import coffee.crema.core.groupAtTemperature
 import coffee.crema.ui.hotWaterCompactAmount
-import coffee.crema.ui.hotWaterRunning
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.rankProfilesForPicker
@@ -104,17 +102,13 @@ import coffee.crema.beans.rankBeansForPicker
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.cupSteam
 import coffee.crema.ui.hasCupChanges
-import coffee.crema.ui.fromCup
 import coffee.crema.ui.effectivePreinf
 import coffee.crema.ui.activeBag
 import coffee.crema.ui.activeGrinder
-import coffee.crema.ui.activeGrindScale
 import coffee.crema.ui.brewGrindView
-import coffee.crema.ui.followSuggestion
 import coffee.crema.ui.grindHeaderText
 import coffee.crema.ui.gate
 import coffee.crema.ui.liveGrinders
-import coffee.crema.ui.headerText
 import coffee.crema.ui.unsavedGrindExplanation
 import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.hubLinkDown
@@ -132,7 +126,16 @@ import coffee.crema.ui.runnerRecipe
 import coffee.crema.ui.brewPickLock
 import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
+import coffee.crema.ui.WaterPourText
+import coffee.crema.ui.brewlog.BIG_BUTTON
+import coffee.crema.ui.brewlog.PressGuard
+import coffee.crema.ui.brewlog.Shows
+import coffee.crema.ui.brewlog.watchPresses
+import coffee.crema.ui.doseReadingG
+import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.effectiveBrew
+import coffee.crema.ui.finishedOf
+import coffee.crema.ui.waterRunning
 import coffee.crema.ui.refillSoon
 import coffee.crema.ui.components.*
 import coffee.crema.ui.phone.components.*
@@ -161,6 +164,8 @@ fun PhoneBrewScreen(
     vm: MainViewModel,
     onNav: (String) -> Unit,
     onConnect: (String) -> Unit,
+    /** Opens Settings on a section. */
+    onSettings: (String) -> Unit = { onNav("settings") },
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     // This cup's chip and ready-card lines (#662), from the core.
@@ -294,10 +299,12 @@ fun PhoneBrewScreen(
             // firmware timeout, measured temp, progress bar, and a Stop.
             val mode = if (running) null else modeLabel(ui.machineStateName)
             val steamRun = ui.steamRun()
-            // A recipe's step card or Done card has the steam itself (#856).
-            val recipeSteam = runnerRecipe != null && !recipeShot && (ui.recipeRun.live || ui.recipeRun.finished != null)
+            // A recipe's lead card or Done card has the minute after a steam (#856).
+            val recipeSteam = runnerRecipe != null && !recipeShot && (ui.recipeRun.live || ui.recipeRun.finishedOf(runnerRecipe.id) != null)
             val hubSteam = hubPage != null && runLive(hubPage)
-            if (mode != null && steamRun != null && (recipeSteam || hubSteam)) Unit
+            // Its lead card says how the water and the steam are doing.
+            val leads = ui.recipeRun.live && runnerRecipe != null && !recipeShot || hubSteam
+            if (mode != null && steamRun != null && leads || leads && ui.machineStateName == MachineState.HotWater) Unit
             else if (mode != null && steamRun != null) {
                 // Steam from milk weight (#848): when it stops, −5 s and Stop.
                 LiveReadouts(vm.live) { live ->
@@ -321,6 +328,7 @@ fun PhoneBrewScreen(
                             else -> CremaTheme.telemetry.modeFlush
                         },
                         onStop = vm::stopShot,
+                        water = ui.waterRunning(live),
                     )
                 }
             }
@@ -333,7 +341,7 @@ fun PhoneBrewScreen(
                 coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
             } else if (runnerRecipe != null && !recipeShot) {
                 // The recipe runner (R12).
-                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav)
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav, onSettings = onSettings)
             } else if (running || recipeShot) {
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
@@ -368,7 +376,6 @@ fun PhoneBrewScreen(
                     },
                     active = active,
                     connected = connected,
-                    scaleConnected = scaleConnected,
                     onOpenLastShot = { id -> vm.openShotInHistory(id); onNav("history") },
                     onRate = { id, r -> vm.updateShot(id, r, vm.historyRow(id)?.notes ?: "") },
                     onStartFromShot = { id -> vm.startFromShot(id) },
@@ -410,6 +417,7 @@ fun PhoneBrewScreen(
                     onFlush = { stop -> vm.modeTap(MachineState.HotWaterRinse, stop) },
                     steamTemp = live.steamTemp,
                     steamProbeSub = ui.probeButtonLine(phone = true),
+                    water = ui.waterRunning(live),
                     machineSubstate = ui.machineSubstate,
                 )
             }
@@ -421,6 +429,7 @@ fun PhoneBrewScreen(
                 uploading = ui.profileUploading,
                 enabled = connected,
                 onTap = vm::coffeeTap,
+                guard = vm.pressGuard,
             )
         }
     }
@@ -1283,7 +1292,6 @@ private fun RestingBody(
     live: StateFlow<LiveTelemetry>,
     active: CremaProfile?,
     connected: Boolean,
-    scaleConnected: Boolean,
     onOpenLastShot: (String?) -> Unit,
     onRate: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -1318,129 +1326,9 @@ private fun RestingBody(
     val tel = CremaTheme.telemetry
     Column(modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // ── Ready hero ───────────────────────────────────────────────────────
-        Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(
-                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp),
-            ) {
-                // Badge + group temp. "Ready" needs a state the DE1 actually
-                // reported — a link with none yet is syncing (BrewReadiness).
-                val readiness = brewReadiness(connected, ui.machineStateName, ui.machineSubstate)
-                // #671: the time to ready (the hub's on a remote), in the core's words.
-                val ttr = ui.timeToReady?.takeIf { connected }
-                val (badge, badgeColor) = when (readiness) {
-                    BrewReadiness.NOT_CONNECTED -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
-                    BrewReadiness.SYNCING -> "Syncing with the DE1…" to MaterialTheme.colorScheme.onSurfaceVariant
-                    BrewReadiness.ASLEEP -> "Asleep — tap Coffee to wake" to MaterialTheme.colorScheme.onSurfaceVariant
-                    BrewReadiness.HEATING -> "" to HeatingAmber // counts down below
-                    BrewReadiness.READY -> "Ready to brew" to tel.success
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // The group reading keeps its line; the hub's name gives way.
-                    Row(
-                        Modifier.weight(1f).padding(end = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(badgeColor))
-                        val badgeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        if (readiness == BrewReadiness.HEATING) {
-                            PhoneHeatingBadge(ttr, ui.timeToReadyFromWallMs, badgeStyle)
-                        } else {
-                            Text(badge, style = badgeStyle, color = badgeColor)
-                        }
-                        // Authority cue: this device is a remote; its config +
-                        // controls are the hub's (single-owner config / control).
-                        ui.remoteBrewCue(connected)?.let { cue ->
-                            Text(
-                                cue,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 11.5.sp),
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                        }
-                    }
-                    LiveReadouts(live) { latest ->
-                        Text(
-                            latest.headTemp?.let { "Group ${formatTemp(it, ui.tempUnit)}" } ?: "Group —",
-                            style = TextStyle(fontFamily = JetBrainsMono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
-                }
-                // #671: the warm-up bar, "Warmed up in 0:33", and on a remote
-                // "Tell me when ready".
-                PhoneTtrExtras(
-                    ttr = ttr,
-                    heating = readiness == BrewReadiness.HEATING,
-                    remote = ui.offersReadyNotify,
-                    requested = ui.readyNotifyRequested,
-                    onRequestReady = onRequestReady,
-                    tempUnit = ui.tempUnit,
-                )
-                // Another hub holds the machine: say how to get it here.
-                if (!connected) HubHoldsMachineNotice(ui, onConnectThrough = onConnectThrough)
-                // Target line: dose → yield, ratio.
-                val (dose, yieldOut) = ui.effectiveBrew()
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // A remote before the hub's first snapshot shows "—".
-                    val known = !ui.awaitingHubValues
-                    TargetNumber(dose, ui.weightUnit, known)
-                    PhIcon(
-                        "arrow-right", sizeDp = 18,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                    TargetNumber(yieldOut, ui.weightUnit, known)
-                    Spacer(Modifier.weight(1f))
-                    Text(
-                        if (known) formatRatio(dose, yieldOut) else UNKNOWN_VALUE,
-                        style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 20.sp, fontFeatureSettings = "tnum"),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                }
-                // Plan curve — the full target profile, dimmed.
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(108.dp)
-                        .clip(MaterialTheme.shapes.medium)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                ) {
-                    if (active != null && active.segments.isNotEmpty()) {
-                        CanvasProfilePreview(segments = active.segments, modifier = Modifier.fillMaxSize().alpha(0.75f))
-                    } else {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                "No profile loaded — pick one above.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                }
-                // 4-up param strip.
-                val peakBar = active?.segments?.filter { it.mode != Pump.Flow }?.maxOfOrNull { it.target }
-                val estTime = remember(active) { active?.let { estimatedShotSeconds(it) } }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val readyTemp = convertTemp(ui.effectiveBrew().brewTemp.toFloat(), ui.tempUnit)
-                    val readyPress = convertPressure(peakBar?.toFloat(), ui.pressureUnit)
-                    ReadyParam("TEMP", if (ui.awaitingHubValues) UNKNOWN_VALUE else readyTemp.value, if (ui.awaitingHubValues) "" else readyTemp.unit, Modifier.weight(1f))
-                    val readyPreinf = Math.round(ui.effectivePreinf())
-                    ReadyParam("PRE-INF", "$readyPreinf", "s", Modifier.weight(1f))
-                    ReadyParam("PRESSURE", if (peakBar != null) readyPress.value else "—", if (peakBar != null) readyPress.unit else "", Modifier.weight(1f))
-                    ReadyParam("EST. TIME", estTime?.let { "~$it" } ?: "—", if (estTime != null) "s" else "", Modifier.weight(1f))
-                }
-            }
+        ReadyHero(ui, live, connected, wakeWith = "Coffee", onRequestReady = onRequestReady, onConnectThrough = onConnectThrough) {
+            val (dose, yieldOut, brewTemp) = ui.effectiveBrew()
+            ReadyShot(ui, active, dose, yieldOut, brewTemp.toFloat(), ui.effectivePreinf())
         }
 
         cupLines()
@@ -1572,70 +1460,247 @@ private fun RestingBody(
             }
         }
 
-        // ── Machine readiness strip — group temp · steam temp · tank · scale ─
-        // The one weight tile (#665, Option A): the dose scale until the
-        // shot, the cup's result after it; today's Scale tile with one scale.
         LiveReadouts(live) { latest ->
-            val cupVessel = rememberVessel(ui, latest, ScaleRole.Cup)
-            val doseVessel = rememberVessel(ui, latest, ScaleRole.Dose)
-            val chip = coffee.crema.ui.weightChip(
-                ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value, noTare = doseVessel?.doseLine != null),
-            )
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val groupOk = connected && latest.headTemp != null &&
-                    active != null && latest.headTemp >= active.brewTemp - 2f
-                // Ready tints derived (was hardcoded false): steam boiler up to temp,
-                // tank above the low-water mark. Mirrors the Group tile's pattern.
-                // Target-relative, not the hardcoded 130 °C this used to be: an
-                // absolute threshold never lit for a 120 °C steam target and lit
-                // 30 °C early for a 160 °C one. One rule, shared with the chips
-                // and the other shells (core `steam_at_temperature`).
-                val steamOk = connected && steamAtTemperature(latest.steamTemp, rememberModeTargets(ui).steamTempC)
-                val tankOk = connected && latest.waterLevelMm != null && !ui.refillSoon(latest)
-                // Compact, unit-aware status (issue 44): converted value + explicit
-                // glyph, no space — this dense 4-up strip can't fit "148.0 °C".
-                val groupM = convertTemp(latest.headTemp, ui.tempUnit)
-                val steamM = convertTemp(latest.steamTemp, ui.tempUnit)
-                // After a shot, lifting the cup flips the scale crazy-negative (cup mass
-                // removed from the tared baseline). On this resting tile show the last
-                // shot's yield instead of a nonsense negative — web/tablet parity (they
-                // freeze the brew weight to the final post-shot rather than tracking live).
-                val liveScaleG = latest.scaleWeightG ?: 0f
-                val restScaleG = if (liveScaleG < 0f) (ui.lastShot?.yieldG ?: 0f) else liveScaleG
-                val scaleM = convertWeight(restScaleG, ui.weightUnit)
-                MStat("Group", "thermometer", latest.headTemp?.let { "${groupM.value}${groupM.unit}" } ?: "—", groupOk, Modifier.weight(1f).fillMaxHeight())
-                MStat("Steam", "cloud", latest.steamTemp?.let { "${steamM.value}${steamM.unit}" } ?: "—", steamOk, Modifier.weight(1f).fillMaxHeight())
-                val tankM = formatTankLevel(latest.waterLevelMm, ui.waterLevelUnit, ui.volumeUnit)
-                MStat("Tank", "drop-half", if (latest.waterLevelMm != null) "${tankM.value}${tankM.unit}" else "—", tankOk, Modifier.weight(1f).fillMaxHeight())
-                if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
-                    // The dose scale: tapping tares it.
-                    val doseM = convertWeight(chip.valueG?.coerceAtLeast(0f) ?: 0f, ui.weightUnit)
-                        .let { m -> doseVessel?.takeIf { it.progress != null }?.let { m.copy(value = it.number) } ?: m }
-                    MStat(
-                        chip.label, "scales", "${doseM.value}${doseM.unit}", chip.weighed,
-                        Modifier.weight(1f).fillMaxHeight(),
-                        onTap = onTareDose,
-                        sub = chip.phoneSub,
-                        onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
-                        chip = doseVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Dose, v) }.takeIf { ui.picksVessels }, small = true) } },
-                    )
-                } else {
-                    // Tap-to-tare (issue #37): while connected, tapping the Scale tile
-                    // tares; during a shot nothing is sent, and the tap says why.
-                    MStat(
-                        if (chip.label == "Weight") "Scale" else chip.label, "scales",
-                        if (scaleConnected) "${ui.tileVessel(cupVessel)?.number ?: scaleM.value}${scaleM.unit}" else "—", scaleConnected,
-                        Modifier.weight(1f).fillMaxHeight(),
-                        onTap = if (scaleConnected) onTareScale else null,
-                        sub = chip.phoneSub,
-                        onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
-                        chip = cupVessel?.let { v -> { VesselChip(v, { onChip(ScaleRole.Cup, v) }.takeIf { ui.picksVessels }, small = true) } },
-                    )
-                }
-            }
+            MachineTiles(ui, latest, connected, onTareScale = onTareScale, onTareDose = onTareDose, onChip = onChip, onHold = onHold)
         }
         status?.let {
             BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus, onOpenFlowCalibration = onOpenFlowCalibration, onConnectScale = onConnectScale)
+        }
+    }
+}
+
+/**
+ * Brew's ready card: whether the DE1 is, its group temperature and warm-up,
+ * then [content], what would run. [wakeWith]: the button that wakes it.
+ */
+@Composable
+internal fun ReadyHero(
+    ui: MainUiState,
+    live: StateFlow<LiveTelemetry>,
+    connected: Boolean,
+    wakeWith: String,
+    onRequestReady: () -> Unit,
+    onConnectThrough: (host: String, port: Int) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val tel = CremaTheme.telemetry
+    Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
+        ) {
+            // Badge + group temp. "Ready" needs a state the DE1 actually
+            // reported — a link with none yet is syncing (BrewReadiness).
+            val readiness = brewReadiness(connected, ui.machineStateName, ui.machineSubstate)
+            // #671: the time to ready (the hub's on a remote), in the core's words.
+            val ttr = ui.timeToReady?.takeIf { connected }
+            val (badge, badgeColor) = when (readiness) {
+                BrewReadiness.NOT_CONNECTED -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
+                BrewReadiness.SYNCING -> "Syncing with the DE1…" to MaterialTheme.colorScheme.onSurfaceVariant
+                BrewReadiness.ASLEEP -> (if (wakeWith == "Coffee") "Asleep — tap Coffee to wake" else "Asleep — tap $wakeWith") to MaterialTheme.colorScheme.onSurfaceVariant
+                BrewReadiness.HEATING -> "" to HeatingAmber // counts down below
+                BrewReadiness.READY -> "Ready to brew" to tel.success
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // The group reading keeps its line; the hub's name gives way.
+                Row(
+                    Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(badgeColor))
+                    val badgeStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    if (readiness == BrewReadiness.HEATING) {
+                        PhoneHeatingBadge(ttr, ui.timeToReadyFromWallMs, badgeStyle)
+                    } else {
+                        Text(badge, style = badgeStyle, color = badgeColor)
+                    }
+                    // Authority cue: this device is a remote; its config +
+                    // controls are the hub's (single-owner config / control).
+                    ui.remoteBrewCue(connected)?.let { cue ->
+                        Text(
+                            cue,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium, fontSize = 11.5.sp),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                }
+                LiveReadouts(live) { latest ->
+                    Text(
+                        latest.headTemp?.let { "Group ${formatTemp(it, ui.tempUnit)}" } ?: "Group —",
+                        style = TextStyle(fontFamily = JetBrainsMono, fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+            // #671: the warm-up bar, "Warmed up in 0:33", and on a remote
+            // "Tell me when ready".
+            PhoneTtrExtras(
+                ttr = ttr,
+                heating = readiness == BrewReadiness.HEATING,
+                remote = ui.offersReadyNotify,
+                requested = ui.readyNotifyRequested,
+                onRequestReady = onRequestReady,
+                tempUnit = ui.tempUnit,
+            )
+            // Another hub holds the machine: say how to get it here.
+            if (!connected) HubHoldsMachineNotice(ui, onConnectThrough = onConnectThrough)
+            content()
+        }
+    }
+}
+
+/** What the shot would be: its targets, [profile]'s plan curve, and its key numbers. */
+@Composable
+internal fun ReadyShot(ui: MainUiState, profile: CremaProfile?, dose: Double, yieldOut: Double, brewTemp: Float, preinfS: Double) {
+    ReadyTargets(ui, dose, yieldOut)
+    // Plan curve — the full target profile, dimmed.
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(108.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+    ) {
+        if (profile != null && profile.segments.isNotEmpty()) {
+            CanvasProfilePreview(segments = profile.segments, modifier = Modifier.fillMaxSize().alpha(0.75f))
+        } else {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    "No profile loaded — pick one above.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+    // 4-up param strip.
+    val peakBar = profile?.segments?.filter { it.mode != Pump.Flow }?.maxOfOrNull { it.target }
+    val estTime = remember(profile) { profile?.let { estimatedShotSeconds(it) } }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        val readyTemp = convertTemp(brewTemp, ui.tempUnit)
+        val readyPress = convertPressure(peakBar?.toFloat(), ui.pressureUnit)
+        ReadyParam("TEMP", if (ui.awaitingHubValues) UNKNOWN_VALUE else readyTemp.value, if (ui.awaitingHubValues) "" else readyTemp.unit, Modifier.weight(1f))
+        val readyPreinf = Math.round(preinfS)
+        ReadyParam("PRE-INF", "$readyPreinf", "s", Modifier.weight(1f))
+        ReadyParam("PRESSURE", if (peakBar != null) readyPress.value else "—", if (peakBar != null) readyPress.unit else "", Modifier.weight(1f))
+        ReadyParam("EST. TIME", estTime?.let { "~$it" } ?: "—", if (estTime != null) "s" else "", Modifier.weight(1f))
+    }
+}
+
+/** Dose → yield, and their ratio. */
+@Composable
+private fun ReadyTargets(ui: MainUiState, dose: Double, yieldOut: Double) {
+    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // A remote before the hub's first snapshot shows "—".
+        val known = !ui.awaitingHubValues
+        TargetNumber(dose, ui.weightUnit, known)
+        PhIcon(
+            "arrow-right", sizeDp = 18,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(bottom = 8.dp),
+        )
+        TargetNumber(yieldOut, ui.weightUnit, known)
+        Spacer(Modifier.weight(1f))
+        Text(
+            if (known) formatRatio(dose, yieldOut) else UNKNOWN_VALUE,
+            style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 20.sp, fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+    }
+}
+
+/**
+ * The machine at a glance: group, steam, tank, and the one weight tile (#665,
+ * Option A): the dose scale until the shot, the cup's result after it; today's
+ * Scale tile with one scale. A recipe's tiles only show ([onTareScale] and the
+ * rest left out); without [machine], a recipe made by hand, only the scale's.
+ */
+@Composable
+internal fun MachineTiles(
+    ui: MainUiState,
+    latest: LiveTelemetry,
+    connected: Boolean,
+    machine: Boolean = true,
+    /** A recipe's own scale, whichever Brew would show. */
+    recipeScale: ScaleRole? = null,
+    /** The shot's group temperature: the Group tile is green from there. */
+    brewTemp: Float? = ui.activeProfile()?.brewTemp,
+    onTareScale: (() -> Unit)? = null,
+    onTareDose: (() -> Unit)? = null,
+    onChip: ((ScaleRole, VesselReadout) -> Unit)? = null,
+    onHold: ((ScaleRole) -> Unit)? = null,
+) {
+    val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
+    val cupVessel = rememberVessel(ui, latest, ScaleRole.Cup, readOnly = recipeScale != null)
+    val doseVessel = rememberVessel(ui, latest, ScaleRole.Dose, readOnly = recipeScale != null)
+    val chip = when (recipeScale) {
+        ScaleRole.Dose -> coffee.crema.ui.WeightChip(coffee.crema.ui.ChipScale.DOSE, "Dose scale", ui.doseReadingG(latest).takeIf { ui.doseScaleUp }, null, null)
+        ScaleRole.Cup -> coffee.crema.ui.WeightChip(coffee.crema.ui.ChipScale.CUP, "Weight", latest.scaleWeightG, null, null)
+        null -> coffee.crema.ui.weightChip(
+            ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value, noTare = doseVessel?.doseLine != null),
+        )
+    }
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val groupOk = connected && latest.headTemp != null &&
+            brewTemp != null && latest.headTemp >= brewTemp - 2f
+        // Ready tints derived (was hardcoded false): steam boiler up to temp,
+        // tank above the low-water mark. Mirrors the Group tile's pattern.
+        // Target-relative, not the hardcoded 130 °C this used to be: an
+        // absolute threshold never lit for a 120 °C steam target and lit
+        // 30 °C early for a 160 °C one. One rule, shared with the chips
+        // and the other shells (core `steam_at_temperature`).
+        val steamOk = connected && steamAtTemperature(latest.steamTemp, rememberModeTargets(ui).steamTempC)
+        val tankOk = connected && latest.waterLevelMm != null && !ui.refillSoon(latest)
+        // Compact, unit-aware status (issue 44): converted value + explicit
+        // glyph, no space — this dense 4-up strip can't fit "148.0 °C".
+        val groupM = convertTemp(latest.headTemp, ui.tempUnit)
+        val steamM = convertTemp(latest.steamTemp, ui.tempUnit)
+        // After a shot, lifting the cup flips the scale crazy-negative (cup mass
+        // removed from the tared baseline). On this resting tile show the last
+        // shot's yield instead of a nonsense negative — web/tablet parity (they
+        // freeze the brew weight to the final post-shot rather than tracking live).
+        val liveScaleG = latest.scaleWeightG ?: 0f
+        val restScaleG = if (liveScaleG < 0f) (ui.lastShot?.yieldG ?: 0f) else liveScaleG
+        val scaleM = convertWeight(restScaleG, ui.weightUnit)
+        if (machine) MStat("Group", "thermometer", latest.headTemp?.let { "${groupM.value}${groupM.unit}" } ?: "—", groupOk, Modifier.weight(1f).fillMaxHeight())
+        if (machine) MStat("Steam", "cloud", latest.steamTemp?.let { "${steamM.value}${steamM.unit}" } ?: "—", steamOk, Modifier.weight(1f).fillMaxHeight())
+        val tankM = formatTankLevel(latest.waterLevelMm, ui.waterLevelUnit, ui.volumeUnit)
+        if (machine) MStat("Tank", "drop-half", if (latest.waterLevelMm != null) "${tankM.value}${tankM.unit}" else "—", tankOk, Modifier.weight(1f).fillMaxHeight())
+        if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
+            // The dose scale: tapping tares it.
+            val doseM = convertWeight(chip.valueG?.coerceAtLeast(0f) ?: 0f, ui.weightUnit)
+                .let { m -> doseVessel?.takeIf { it.progress != null }?.let { m.copy(value = it.number) } ?: m }
+            MStat(
+                chip.label, "scales", "${doseM.value}${doseM.unit}", chip.weighed,
+                Modifier.weight(1f).fillMaxHeight(),
+                onTap = onTareDose,
+                sub = chip.phoneSub,
+                onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
+                chip = doseVessel?.let { v -> { VesselChip(v, onChip?.takeIf { ui.picksVessels }?.let { on -> { on(ScaleRole.Dose, v) } }, small = true) } },
+            )
+        } else {
+            // Tap-to-tare (issue #37): while connected, tapping the Scale tile
+            // tares; during a shot nothing is sent, and the tap says why.
+            MStat(
+                if (chip.label == "Weight") "Scale" else chip.label, "scales",
+                if (scaleConnected) "${ui.tileVessel(cupVessel)?.number ?: scaleM.value}${scaleM.unit}" else "—", scaleConnected,
+                Modifier.weight(1f).fillMaxHeight(),
+                onTap = onTareScale.takeIf { scaleConnected },
+                sub = chip.phoneSub,
+                onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
+                chip = cupVessel?.let { v -> { VesselChip(v, onChip?.takeIf { ui.picksVessels }?.let { on -> { on(ScaleRole.Cup, v) } }, small = true) } },
+            )
         }
     }
 }
@@ -1885,6 +1950,8 @@ private fun ModeCluster(
     modifier: Modifier = Modifier,
     /** The Steam pill's line while a milk probe is in charge (#857). */
     steamProbeSub: String? = null,
+    /** The hot water now running: the Water pill's line. */
+    water: WaterPourText? = null,
 ) {
     val tel = CremaTheme.telemetry
     // Live pill subs (were hardcoded): resting = the *target* the firmware
@@ -1910,7 +1977,7 @@ private fun ModeCluster(
         )
         ModePill(
             "Water",
-            if (dispensing) hotWaterTarget?.let { hotWaterRunning(it, modeElapsedMs, volumeUnit) } ?: modeRunningSub(modeElapsedMs, targets.hotWaterTimeoutS)
+            if (dispensing) water?.short ?: modeRunningSub(modeElapsedMs, targets.hotWaterTimeoutS)
             else if (!targetsKnown) UNKNOWN_VALUE
             else hotWaterTarget?.let { "${hotWaterCompactAmount(it)} · ${deg(targets.hotWaterTempC)}" } ?: deg(targets.hotWaterTempC),
             "drop", tel.modeWater,
@@ -1943,10 +2010,13 @@ private fun ModeStatusBanner(
     tempLabel: String?,
     color: Color,
     onStop: () -> Unit,
+    /** Hot water: how much is in has its own line, with the time where the temperature was. */
+    water: WaterPourText? = null,
 ) {
     val elapsedS = elapsedMs / 1000f
-    val meta = fmt("%.1f / %.0f s", elapsedS, targetS) +
+    val meta = if (water != null) water.time.orEmpty() else fmt("%.1f / %.0f s", elapsedS, targetS) +
         (tempLabel?.let { " · $it" } ?: "")
+    val fraction = if (water != null) water.fraction else if (targetS > 0f) (elapsedS / targetS).coerceIn(0f, 1f) else 0f
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = color.copy(alpha = 0.16f).blendOverSurface(MaterialTheme.colorScheme.surfaceContainer),
@@ -1984,18 +2054,20 @@ private fun ModeStatusBanner(
                     )
                 }
             }
-            Box(
+            water?.let { coffee.crema.ui.brewlog.Figure(coffee.crema.ui.brewlog.LeadFigure(it.number, it.unit, it.of, it.about), tag = "water-amount") }
+            if (fraction != null) Box(
                 Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(999.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 Box(
                     Modifier
-                        .fillMaxWidth(if (targetS > 0f) (elapsedS / targetS).coerceIn(0f, 1f) else 0f)
+                        .fillMaxWidth(fraction)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(999.dp))
                         .background(color),
                 )
             }
+            water?.let { coffee.crema.ui.components.WaterPourLines(it) }
         }
     }
 }
@@ -2044,20 +2116,23 @@ private fun ModePill(
 }
 
 @Composable
-private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit) {
+private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit, guard: PressGuard) {
     val running = shows == CoffeeButton.Stop
     val shown = rememberPressShown(shows)
+    // In a recipe's button's place, a start takes a new press (a remote whose hub's run just ended).
+    guard.Shows(BIG_BUTTON, shows, PressGuard.Kind.Other)
+    val tap = { shown.take().let { if (it == CoffeeButton.Stop || guard.takes(BIG_BUTTON, starts = it == CoffeeButton.Coffee)) onTap(it) } }
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
     val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
     val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Surface(
-        onClick = { onTap(shown.take()) },
+        onClick = tap,
         enabled = clickable,
         shape = RoundedCornerShape(999.dp),
         color = if (clickable || running) bg else bg.copy(alpha = 0.4f),
-        modifier = Modifier.fillMaxWidth().height(58.dp).testTag("brew-coffee").recordPressShown(shown),
+        modifier = Modifier.fillMaxWidth().height(58.dp).testTag("brew-coffee").watchPresses(guard).recordPressShown(shown),
     ) {
         Row(
             Modifier.fillMaxSize(),
