@@ -179,6 +179,11 @@ class BrewManualScreenTest {
         val vm = vm()
         val profile = VmHarness.ownState(vm).profiles.first()
         vm.setActiveProfile(profile.id)
+        // Used ones, a method each: the picker lists the three used last.
+        VmHarness.ownState(vm).builtinRecipes.distinctBy { it.method }.take(4).forEach {
+            vm.setDefaultBrewRecipe(it)
+            Thread.sleep(2) // sleep-ok: each is used at its own millisecond
+        }
         val recipes = coffee.crema.ui.brewlog.recentBrewRecipes(VmHarness.ownState(vm), null)
         compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()

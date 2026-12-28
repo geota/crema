@@ -595,7 +595,7 @@ export interface CremaCore {
 	 * scale takes (#1216), and its one shot takes this cup's changes (#1494). `shotProfilesJson` is what an arm
 	 * would freeze, `{ stepId: profile }`. Sent again when either changes.
 	 */
-	setPickedRecipe(docJson: string | null, shotProfilesJson: string | null): Promise<CoreOutput>;
+	setPickedRecipe(docJson: string | null, shotProfilesJson?: string | null): Promise<CoreOutput>;
 	/** The container library (#670), tombstones included: recognition matches against it. */
 	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
 	/** Pick the vessel on `role`'s scale by hand, or none with `null`. */

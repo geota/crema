@@ -182,7 +182,35 @@ class BuiltinDrinksVmTest {
     }
 
     @Test
-    fun `without a profile it says so and doesn't arm`() {
+    fun `the phone's picker lists the selected one, then those made last, and a hidden one while it is on Brew`() {
+        val vm = session()
+        fun rows() = own(vm).let { s ->
+            s.phoneRecipeRows(coffee.crema.ui.brewlog.recentBrewRecipes(s, null), s.pickerDocRecipes(), s.activeRecipeId)
+                .map { (it as? DocRecipe)?.id ?: (it as coffee.crema.core.BrewRecipe).id }
+        }
+        assertEquals(emptyList(), rows(), "nothing pinned or made")
+        vm.setActiveProfile(own(vm).profiles.first().id)
+        VmHarness.idle()
+        assertTrue(vm.pickRecipe(AMERICANO))
+        VmHarness.idle()
+        assertEquals(listOf(AMERICANO), rows())
+        assertTrue(vm.pickRecipe(ESPRESSO))
+        VmHarness.idle()
+        assertEquals(listOf(ESPRESSO), rows(), "a pick alone isn't a recent one")
+        VmHarness.guidedBrew(vm).touchRecipe(AMERICANO)
+        VmHarness.idle()
+        assertEquals(listOf(ESPRESSO, AMERICANO), rows())
+        vm.setBuiltinRecipeHidden(ESPRESSO, true)
+        VmHarness.idle()
+        assertEquals(listOf(ESPRESSO, AMERICANO), rows(), "hidden, and on Brew")
+        assertTrue(vm.pickRecipe(AMERICANO))
+        VmHarness.idle()
+        assertEquals(listOf(AMERICANO), rows())
+        assertFalse(own(vm).pickerDocRecipes().any { it.id == ESPRESSO })
+    }
+
+    @Test
+    fun `without a profile the core says so`() {
         val doc = coffee.crema.core.recipeCall("builtin_drinks", "{}")
         val americano = Json.parseToJsonElement(doc).jsonArray.first { it.jsonObject["id"]!!.jsonPrimitive.content == AMERICANO }
         val issues = coffee.crema.core.recipeCall("validate_recipe", """{"doc":$americano,"facts":{}}""")

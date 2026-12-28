@@ -185,6 +185,9 @@ pub struct QuickSavePlan {
     pub offers_save_to_profile: Option<bool>,
 }
 
+/// What a copy saved from an unfinished drink says after "Saved ‹name›".
+const COPY_KEEPS_RUN: &str = "This drink goes on as it was";
+
 /// The Quick Controls Save plan (REVIEW-CORE M2): see the module docs.
 #[must_use]
 pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
@@ -217,10 +220,14 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
     });
     let armed = recipe.filter(|r| r.changed);
     let enabled = grind.is_some() || writes_recipe || armed.is_some();
-    let copy_load = save_load_plan(SaveLoadInput {
+    let mut copy_load = save_load_plan(SaveLoadInput {
         origin: SaveOrigin::QuickControls,
         lock: input.lock,
     });
+    if armed.is_some_and(|r| r.keep_run == Some(true)) {
+        copy_load.load = false;
+        copy_load.note = Some(COPY_KEEPS_RUN.to_owned());
+    }
     let profile_write = match (writes_recipe, profile_kind) {
         (true, QuickSaveProfileKind::Custom) => QuickSaveProfileWrite::InPlace,
         (true, QuickSaveProfileKind::Builtin) => QuickSaveProfileWrite::Copy,

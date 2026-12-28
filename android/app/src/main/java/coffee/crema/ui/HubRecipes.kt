@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import coffee.crema.core.BrewPickLock
 import coffee.crema.core.BrewPickLockReason
+import coffee.crema.core.BrewRecipe
 import coffee.crema.core.PickLock
 import coffee.crema.core.PickLockReason
 import coffee.crema.core.RecipeRelayFields
@@ -110,11 +111,24 @@ internal fun MainUiState.pickerHub(): String? = if (mirror != null) remoteHubLab
 /**
  * The recipes Brew's picker lists that only the runner brews: the hub's on a
  * remote, else this device's: the person's own, then the built-in drinks
- * that aren't hidden, the last picked first.
+ * that aren't hidden, the last made first. A hidden one stays while it is
+ * Brew's recipe, as on the web.
  */
 internal fun MainUiState.pickerDocRecipes(): List<DocRecipe> {
     if (mirror != null) return hubRecipeRows()
-    return brewLibrary.ownDocRecipes + brewLibrary.visibleDocRecipes.filter { it.builtin }.sortedByDescending { it.lastUsedAt ?: 0 }
+    val drinks = brewLibrary.docRecipes.filter { it.builtin && (it.id !in hiddenBuiltinRecipes || it.id == activeRecipeId) }
+    return brewLibrary.ownDocRecipes + drinks.sortedByDescending { it.lastUsedAt ?: 0 }
+}
+
+/**
+ * The phone picker's recipes, [BrewRecipe]s and [DocRecipe]s, as on the web
+ * (recipes-unified §5.2): the selected one, then the core's pinned and
+ * recently made ones, three in all. With no answer from the core, the first three.
+ */
+internal fun MainUiState.phoneRecipeRows(recipes: List<BrewRecipe>, docs: List<DocRecipe>, selectedId: String?): List<Any> {
+    val byId: Map<String, Any> = recipes.associateBy { it.id } + docs.associateBy { it.id }
+    val listed = brewLibrary.phonePicker ?: byId.keys
+    return (listOfNotNull(selectedId) + listed).distinct().mapNotNull { byId[it] }.take(3)
 }
 
 /** The link to the hub is down: its run stands still here, and nothing sent arrives. */

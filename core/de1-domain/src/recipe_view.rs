@@ -10,6 +10,8 @@
 //! [`crate::step_end`]. Kind-specific detail, for the step sheets, is
 //! optional ([`StepDetail`]).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
@@ -316,6 +318,30 @@ pub const UNKNOWN_GLYPH: &str = "unknown";
 
 pub(crate) fn mmss(s: u32) -> String {
     format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The profile each Shot step of a run's or a ready card's `view` starts on,
+/// by name: for "the bean's profile" the one `resolved` for the step, `(id,
+/// name)` by step id, or that there is none. A step that names its profile
+/// says so already.
+pub fn name_bean_profiles(view: &mut [StepView], resolved: &BTreeMap<String, (String, String)>) {
+    for step in view {
+        if let Some(StepDetail::Shot {
+            profile_id,
+            profile_name,
+            bean_profile: true,
+            ..
+        }) = &mut step.detail
+        {
+            if let Some((id, name)) = resolved.get(&step.id) {
+                profile_id.clone_from(id);
+                name.trim().clone_into(profile_name);
+            } else {
+                crate::recipe_templates::NO_PROFILE.clone_into(profile_name);
+            }
+            step.secondary = Some(profile_name.clone());
+        }
+    }
 }
 
 fn detail(

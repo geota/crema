@@ -2762,6 +2762,9 @@ fn a_weigh_with_no_hand_brew_before_the_shot_is_the_shots() {
 #[path = "brew_save_tests.rs"]
 mod brew_save;
 
+#[path = "profile_follow_tests.rs"]
+mod profile_follow;
+
 /// #700: a Shot step started from the runner runs this cup's change, and
 /// keeps it out of the shell's own overrides, so the next step has none.
 #[test]

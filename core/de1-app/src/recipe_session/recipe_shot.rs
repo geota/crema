@@ -147,7 +147,8 @@ impl CremaCore {
         self.recipe_selected_run().filter(|run| {
             let picked = self.recipe_picked.as_ref();
             matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
-                || (run.phase() == RunPhase::Armed && picked.is_none_or(|id| *id == run.doc().id))
+                || (run.phase() == RunPhase::Armed
+                    && picked.is_none_or(|p| p.doc.id == run.doc().id))
         })
     }
 

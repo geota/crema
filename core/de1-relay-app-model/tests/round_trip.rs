@@ -1,8 +1,8 @@
 //! Property tests for the relayed-command codec.
 
 use de1_relay_app::{
-    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, ShotStepSet, SteamStepSet,
-    decode_command, encode_command, jvm, refusal,
+    BrewDoseSet, Decoded, QcField, RecipeStepAction, RecipeTap, RelayCommand as C, ShotStepSet,
+    SteamStepSet, decode_command, encode_command, jvm, refusal,
 };
 use proptest::prelude::*;
 

@@ -357,6 +357,12 @@ describe('Quick Controls Save', () => {
 		expect(held.loadNow).toEqual({ recipeId: 'recipe:copy' });
 		expect(held.message).toContain('Finish the brew first');
 
+		// The drink isn't finished: the copy is only stored, and the message says so.
+		pickRecipeCopy.mockClear();
+		const during = { ...plan, activateCopy: false, copyLoadNote: 'It goes on', recipe: { ...plan.recipe!, keepRun: true } };
+		expect(runQuickSave(during, d, { ...opts, copyName: 'Mine' })).toMatchObject({ message: 'Saved “Mine” · It goes on', loadNow: null });
+		expect(pickRecipeCopy).not.toHaveBeenCalled();
+
 		saveCopy.mockReturnValue(null);
 		expect(() => runQuickSave(plan, d, { ...opts, copyName: 'Mine' })).toThrow("Couldn't write the library");
 	});

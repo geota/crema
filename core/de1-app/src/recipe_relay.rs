@@ -72,14 +72,20 @@ impl CremaCore {
     /// steps: the one the hub's own Save would write.
     fn recipe_save_target(&self, records: &[Value]) -> Option<RecipeSaveTarget> {
         let run = self.user_session.recipe_run.as_ref();
-        let armed = run.map(|run| run.doc().id.as_str());
-        let save = [armed, self.recipe_picked.as_deref()]
-            .into_iter()
-            .flatten()
-            .find_map(|id| {
-                let stored = records.iter().find(|r| r["id"] == id)?;
-                self.recipe_quick_save(&RecipeDoc::from_value(stored.clone()).ok()?)
-            })?;
+        let save = [
+            run.map(RecipeRun::doc),
+            self.recipe_picked.as_ref().map(|p| &p.doc),
+        ]
+        .into_iter()
+        .flatten()
+        .find_map(|doc| {
+            if de1_domain::is_builtin_recipe(&doc.id) {
+                // The hub's rows are the stored ones: a built-in isn't there.
+                return self.recipe_quick_save(doc);
+            }
+            let stored = records.iter().find(|r| r["id"] == doc.id.as_str())?;
+            self.recipe_quick_save(&RecipeDoc::from_value(stored.clone()).ok()?)
+        })?;
         Some(RecipeSaveTarget {
             name: save.name,
             changed: save.changed,

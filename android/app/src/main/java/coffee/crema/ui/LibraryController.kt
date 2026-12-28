@@ -2172,9 +2172,12 @@ class LibraryController internal constructor(
         plan.recipe?.takeIf { it.copy }?.let { to ->
             val id = brewSave.copyRecipe(to.doc.toString(), name!!) ?: return CommandOutcome.Refused("Couldn’t save the recipe")
             parts += "Saved “$name”"
-            brewSave.pickCopy(id, name, to.id)?.let { refused ->
-                heldRecipe = id
-                heldNote = refused
+            // A drink that isn't finished goes on: picking the copy would end it.
+            if (to.keepRun != true) {
+                brewSave.pickCopy(id, name, to.id)?.let { refused ->
+                    heldRecipe = id
+                    heldNote = refused
+                }
             }
         }
         plan.recipe?.takeUnless { it.copy }?.let { to ->
@@ -2283,7 +2286,7 @@ class LibraryController internal constructor(
                 updateUi { it.copy(quickSaveUndo = UndoNotice(message, undo.seq)) }
             }
             held != null || heldRecipe != null -> offerLoadNow(listOfNotNull(message, heldNote).joinToString(" · "), held.orEmpty(), heldRecipe)
-            else -> notify(message)
+            else -> notify(listOfNotNull(message, heldNote.takeIf { plan.recipe?.keepRun == true }).joinToString(" · "))
         }
         return CommandOutcome.Accepted
     }

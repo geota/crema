@@ -3,6 +3,9 @@ package coffee.crema.brew
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.CustomBrewMethod
 import coffee.crema.core.DrinkProfiles
+import coffee.crema.core.PickerLayout
+import coffee.crema.core.PickerRole
+import coffee.crema.core.RecipePickerView
 import coffee.crema.core.defaultBuiltinRecipeId
 import coffee.crema.core.newRecipeId
 import coffee.crema.core.recipeCall
@@ -37,6 +40,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.io.File
 
 /**
@@ -429,6 +433,25 @@ class RecipeLibraryStore(
     private fun readDrinks(from: DrinkProfiles): List<JsonObject> = runCatching {
         CoreJson.parseToJsonElement(core("builtin_drinks", CoreJson.encodeToString(DrinkProfiles.serializer(), from))).jsonArray.map { it.jsonObject }
     }.onFailure { log("builtin_drinks failed: ${it.message}") }.getOrDefault(emptyList())
+
+    /**
+     * Brew's phone picker as the core ranks it (recipes-unified §5.2, the
+     * web's `pickerView`): the pinned recipes, then those made last, hand
+     * brews and drinks as one list, at most three. Null when the core can't say.
+     */
+    fun phonePicker(): List<String>? = runCatching {
+        val made = builtins.mapNotNull { docJson(it.id) }.map { CoreJson.parseToJsonElement(it).jsonObject } + drinks()
+        val request = buildJsonObject {
+            putJsonArray("records") {
+                lib.rows.forEach { add(it) }
+                made.forEach { d -> add(builtinLast[idOf(d)]?.let { at -> JsonObject(d + ("lastUsedAt" to JsonPrimitive(at))) } ?: d) }
+            }
+            putJsonArray("hidden") { hidden.forEach { add(JsonPrimitive(it)) } }
+            put("layout", PickerLayout.Phone.string)
+            put("role", PickerRole.Local.string)
+        }
+        CoreJson.decodeFromString(RecipePickerView.serializer(), core("recipe_picker_view", request.toString())).ids
+    }.onFailure { log("recipe_picker_view failed: ${it.message}") }.getOrNull()
 
     /** A live user recipe today's screens can show, or a built-in, by id. */
     fun get(id: String): BrewRecipe? =

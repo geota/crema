@@ -567,6 +567,84 @@ fn a_built_in_saves_a_copy_and_the_profile_never_takes_them() {
     assert_eq!(core.cup().changes.dose, Some(20.0));
 }
 
+/// A drink on the bag's profile, picked or armed: another bag brings another
+/// profile (#1488), and this cup's dose stays the drink's.
+#[test]
+fn another_bags_profile_keeps_this_cups_dose() {
+    let b = CremaProfile {
+        dose: 18.0,
+        yield_out: 36.0,
+        ..profile("profile:b")
+    };
+    for run in [false, true] {
+        let mut steps = grams();
+        steps[0]["profile"] =
+            json!({"type": "beanProfile", "fallbackId": "profile:a", "fallbackName": "A"});
+        let (mut core, doc) = picked(steps);
+        if run {
+            armed(&mut core, &doc);
+        }
+        let _ = set(&mut core, CupField::Dose, 20.0);
+        let sent = json!({ STEP: b });
+        let json = serde_json::to_string(&doc).unwrap();
+        let now = crate::duration_to_ms(at(&core));
+        let out = core
+            .set_picked_recipe_json(Some(&json), Some(&sent.to_string()), now)
+            .unwrap();
+        assert!(!ended(&out), "run: {run}");
+        let t = crate::duration_to_ms(core.clock);
+        let _ = core.on_tick(t + 1_000);
+        assert_eq!(shows(&core, &doc), (20.0, 40.0), "run: {run}");
+        let chip = cup_view(&core, 0).chip;
+        assert_eq!(chip.as_deref(), Some("This cup \u{b7} 20 g \u{b7} 40 g"));
+        if run {
+            assert_eq!(desired(&core).0, "profile:b");
+            assert_eq!(stop_g(&core), 40.0);
+        }
+        let saves = plan(&core, &doc);
+        assert_eq!(saved_shot(&saves).0, Some(20.0), "run: {run}");
+        let now = at(&core);
+        assert!(ended(&core.reset_cup(now)));
+        assert_eq!(shows(&core, &doc), (18.0, 36.0), "run: {run}");
+    }
+}
+
+/// A step with no dose or yield of its own takes its profile's: with another
+/// profile the typed dose stays, and its yield is that profile's ratio.
+#[test]
+fn a_typed_dose_scales_the_new_profiles_yield() {
+    let b = CremaProfile {
+        dose: 18.0,
+        yield_out: 45.0,
+        ..profile("profile:b")
+    };
+    for run in [false, true] {
+        let (mut core, doc) = picked(json!([{
+            "id": STEP, "kind": "shot",
+            "profile": {"type": "beanProfile", "fallbackId": "profile:a", "fallbackName": "A"}
+        }]));
+        if run {
+            armed(&mut core, &doc);
+        }
+        let _ = set(&mut core, CupField::Dose, 20.0);
+        assert_eq!(shows(&core, &doc), (20.0, 40.0), "run: {run}");
+        let shots = json!({ STEP: b }).to_string();
+        let json = serde_json::to_string(&doc).unwrap();
+        let now = crate::duration_to_ms(at(&core));
+        let out = core
+            .set_picked_recipe_json(Some(&json), Some(&shots), now)
+            .unwrap();
+        assert!(!ended(&out), "run: {run}");
+        assert_eq!(shows(&core, &doc), (20.0, 50.0), "run: {run}");
+        if run {
+            let t = crate::duration_to_ms(core.clock);
+            let _ = core.on_tick(t + 1_000);
+            assert_eq!(desired(&core).0, "profile:b");
+            assert_eq!(stop_g(&core), 50.0);
+        }
+    }
+}
+
 // ── Milk ────────────────────────────────────────────────────────────────
 
 /// Reset all covers the milk, with one Undo, and the chip lists it. Once the

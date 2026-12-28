@@ -9746,6 +9746,9 @@ data class QuickSaveRecipe (
 	/// It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
 	/// offered, and nothing here writes the profile. Absent is `false`.
 	val recipeOnly: Boolean? = null,
+	/// A copy, and this drink isn't finished: the copy is stored, and Brew
+	/// stays on the drink. Absent is `false`.
+	val keepRun: Boolean? = null,
 	/// What the core is told once it is stored, and once it is undone: a
 	/// [`RecipeCupSave`], passed back as it is.
 	val cup: kotlinx.serialization.json.JsonElement

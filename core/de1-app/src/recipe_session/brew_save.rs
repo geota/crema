@@ -31,11 +31,16 @@ impl CremaCore {
         }
         let run = self
             .recipe_selected_run()
-            .filter(|run| run.doc().id == stored.id);
+            .filter(|run| run.doc().id == stored.id)
+            .filter(|run| run.phase() != RunPhase::Parked || self.recipe_is_picked(stored));
         let brew = self.brew_dose_to_save(stored);
         let drink = self.built_in_drink_on_brew(stored);
         let cup = &self.user_session.cup;
-        let prepared = self.user_session.recipe_prepared.as_ref();
+        let prepared = self
+            .user_session
+            .recipe_prepared
+            .as_ref()
+            .filter(|_| run.is_some());
         let own = self.recipe_shot_to_save(stored);
         let one = own.as_ref().map(|s| ShotOneOffs {
             step_id: &s.step_id,
@@ -66,8 +71,13 @@ impl CremaCore {
                     })
                 })
         });
+        let going = run.is_some_and(|r| matches!(r.phase(), RunPhase::Running | RunPhase::Paused));
+        let kept = |save: QuickSaveRecipe| QuickSaveRecipe {
+            keep_run: (save.copy && going).then_some(true),
+            ..save
+        };
         if !drink {
-            return recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref());
+            return recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref()).map(kept);
         }
         // A finished run's profile is let go: the values are the next cup's.
         let run = run.filter(|run| prepared.is_some() || run.phase() != RunPhase::Done);
@@ -88,20 +98,25 @@ impl CremaCore {
         })?;
         Some(QuickSaveRecipe {
             recipe_only: Some(true),
-            ..save
+            ..kept(save)
         })
     }
 
-    /// Whether `stored` is a built-in with a Shot, and Brew shows it: picked,
-    /// or its run armed or in progress.
+    fn recipe_is_picked(&self, doc: &RecipeDoc) -> bool {
+        self.recipe_picked
+            .as_ref()
+            .is_some_and(|p| p.doc.id == doc.id)
+    }
+
+    /// Whether `stored` is a built-in drink and Brew shows it: picked, or its
+    /// run armed or in progress.
     fn built_in_drink_on_brew(&self, stored: &RecipeDoc) -> bool {
-        let shot = |s: &de1_domain::RecipeStep| matches!(s.kind, StepKind::Shot(_));
-        de1_domain::is_builtin_recipe(&stored.id)
-            && stored.steps.iter().any(shot)
-            && (self.recipe_picked.as_ref() == Some(&stored.id)
-                || self
-                    .recipe_selected_run()
-                    .is_some_and(|run| run.doc().id == stored.id && run.phase() != RunPhase::Done))
+        de1_domain::is_builtin_drink(&stored.id)
+            && (self.recipe_is_picked(stored)
+                || self.recipe_selected_run().is_some_and(|run| {
+                    run.doc().id == stored.id
+                        && !matches!(run.phase(), RunPhase::Done | RunPhase::Parked)
+                }))
     }
 
     /// This cup's values for the Shot of `doc`, while the DE1 holds no step of

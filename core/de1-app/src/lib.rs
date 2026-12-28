@@ -686,6 +686,9 @@ struct UserSession {
     /// The shell is to store the recipe's profile, which it doesn't show:
     /// the next drive says so (`shot_prepare`).
     recipe_selection_due: bool,
+    /// Since when the shell shows another profile than a run that still
+    /// follows Brew holds (`shot_prepare`).
+    recipe_other_shown: Option<Duration>,
     /// The recipe step layer came off, so the next cup changed: the next
     /// drive says so (`shot_prepare`).
     recipe_layer_left: bool,
@@ -780,6 +783,7 @@ impl Default for UserSession {
             recipe_sent_profile: None,
             recipe_armed_by: None,
             recipe_selection_due: false,
+            recipe_other_shown: None,
             recipe_layer_left: false,
             recipe_close_pending: None,
             steam_hotwater_targets: None,
@@ -909,9 +913,10 @@ pub struct CremaCore {
     dose_follow: dose_follow::DoseFollow,
     /// The recipe picked on Brew, for what the dose scale takes (#1216).
     picked_brew: Option<recipe_session::PickedBrew>,
-    /// A recipe is picked on Brew, with a hand brew or not: a scale button
-    /// starts no shot (#700).
-    recipe_picked: Option<String>,
+    /// The recipe picked on Brew, with a hand brew or not: a scale button
+    /// starts no shot (#700), and its run follows its Shot profiles until it
+    /// starts (`shot_prepare`).
+    recipe_picked: Option<Box<recipe_session::PickedRecipe>>,
     /// Its one Shot step, with the profile it would run (#1494).
     picked_shot: Option<recipe_session::PickedShot>,
     /// What it was before Brew's Save stored this cup's values in it, for

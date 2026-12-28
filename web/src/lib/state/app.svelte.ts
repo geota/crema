@@ -252,11 +252,6 @@ function refuseConnect(): boolean {
 	return true;
 }
 
-/** What an arm of Brew's recipe `doc` would freeze for its Shot steps, as JSON; null without one. */
-function pickedShotProfiles(doc: string | null | undefined): string | null {
-	return doc ? JSON.stringify(shotProfiles(doc)) : null;
-}
-
 /**
  * Thrown by {@link CremaApp.startShot} when the user taps Coffee without an
  * active profile selected. The brew dashboard catches it and surfaces a
@@ -859,8 +854,7 @@ export class CremaApp {
 			this.#syncVessel(ScaleRole.Dose);
 			this.#pushContainers();
 			// Nor Brew's recipe: its effect runs only when the pick changes (#1216).
-			const doc = this.#pickedRecipeDoc();
-			this.#pushPickedRecipe(doc, pickedShotProfiles(doc));
+			this.#pushPickedRecipe(this.#pickedRecipeDoc(), this.#pickedShotProfiles());
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1279,12 +1273,12 @@ export class CremaApp {
 			// Brew's recipe itself (#1216): its hand brew sets how much the dose
 			// scale takes. One that can't be read says nothing.
 			const pickedDoc = $derived.by(() => this.#pickedRecipeDoc());
-			// Its shot's profile too, for this cup's changes (#1494).
-			const pickedShots = $derived(pickedShotProfiles(pickedDoc));
+			// What its Shot steps would run now: a run that hasn't started follows (#1488).
+			const pickedProfiles = $derived.by(() => this.#pickedShotProfiles());
 			$effect(() => {
 				const doc = pickedDoc;
-				const shots = pickedShots;
-				if (!this.#replaying) untrack(() => this.#pushPickedRecipe(doc, shots));
+				const profiles = pickedProfiles;
+				if (!this.#replaying) untrack(() => this.#pushPickedRecipe(doc, profiles));
 			});
 			// A recipe pick's grinder message, at the bottom of Brew (#861).
 			const recipeApply = $derived.by(() => {
@@ -1415,7 +1409,7 @@ export class CremaApp {
 			// Dose-follow inputs that set or drop this cup's dose reading.
 			useCupWeightAsDose: (...args: Parameters<CremaCore['useCupWeightAsDose']>) => cup(() => raw.useCupWeightAsDose(...args), this.#recipeNow(args[0], args[1])),
 			setDoseFillEnabled: (enabled: boolean) => cup(() => raw.setDoseFillEnabled(enabled), now()),
-			setPickedRecipe: (...args: Parameters<CremaCore['setPickedRecipe']>) => cup(() => raw.setPickedRecipe(...args), now()),
+			setPickedRecipe: (docJson: string | null, shotProfilesJson?: string | null) => cup(() => raw.setPickedRecipe(docJson, shotProfilesJson), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1]), { device: true }),
 			// Scale lifecycle shares the weight notifications' FIFO: a reading
 			// queued behind another input runs against the scale state it
@@ -1628,7 +1622,7 @@ export class CremaApp {
 		void this.#waterFollowRev;
 		const s = getSettingsStore().current;
 		try {
-			const request = { doc: JSON.parse(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };
+			const request = { doc: JSON.parse(docJson), shotProfiles: shotProfiles(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };
 			const out = this.core.recipeReadyView?.(JSON.stringify(request));
 			return out ? (JSON.parse(out) as RecipeRunView) : null;
 		} catch {
@@ -3466,6 +3460,12 @@ export class CremaApp {
 		return recipeId == null ? null : (getRecipeStore().docJson(recipeId) ?? undefined);
 	}
 
+	/** The profiles an arm of Brew's recipe would freeze now, by step id, as JSON; null for none picked. */
+	#pickedShotProfiles(): string | null {
+		const doc = this.#pickedRecipeDoc();
+		return doc ? JSON.stringify(shotProfiles(doc)) : null;
+	}
+
 	/** The recipe whose typed dose went into a copy, about to be left for it. */
 	#brewDoseSavedAway: string | null = null;
 
@@ -3478,7 +3478,7 @@ export class CremaApp {
 	#pushedRecipeId: string | null | undefined = undefined;
 
 	/** Hand the core Brew's recipe; one that can't be read says nothing. */
-	#pushPickedRecipe(doc: string | null | undefined, shotProfilesJson: string | null): void {
+	#pushPickedRecipe(doc: string | null | undefined, profiles: string | null): void {
 		if (doc === undefined) return;
 		const before = this.#pushedRecipeId;
 		const { recipeId } = this.brewPicks;
@@ -3486,7 +3486,7 @@ export class CremaApp {
 		const saved = before != null && this.#brewDoseSavedAway === before;
 		if (before !== recipeId) this.#brewDoseSavedAway = null;
 		void this.core
-			.setPickedRecipe(doc, shotProfilesJson)
+			.setPickedRecipe(doc, profiles)
 			.then((out) => {
 				this.applyCoreOutput(out);
 				// The typed dose shows only beside its own recipe.

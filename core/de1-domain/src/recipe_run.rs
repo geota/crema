@@ -58,7 +58,8 @@ use crate::cup_lines::weight;
 use crate::effective_profile::CupChanges;
 use crate::ids::new_run_id;
 use crate::recipe::{
-    RecipeDoc, RecipeEntry, ShotStep, SteamStep, StepGroup, StepKind, WaterAmountKind,
+    ProfileChoice, RecipeDoc, RecipeEntry, ShotStep, SteamStep, StepGroup, StepKind,
+    WaterAmountKind,
 };
 use crate::recipe_pick::PickRefusal;
 use crate::recipe_quick_save::SavedSteam;
@@ -1342,6 +1343,21 @@ impl RecipeRun {
             next,
             shot_profiles,
         }));
+    }
+
+    /// The Shot steps in `to` name these profiles now, `(id, name)` by step
+    /// id: a built-in drink's, before its run starts, follow the bag. A step
+    /// on "the bean's profile" names none.
+    pub fn name_shot_profiles(&mut self, to: &BTreeMap<String, (String, String)>) {
+        for step in &mut self.doc.steps {
+            if let Some((to_id, to_name)) = to.get(&step.id)
+                && let StepKind::Shot(shot) = &mut step.kind
+                && let ProfileChoice::Profile { id, name, .. } = &mut shot.profile
+            {
+                id.clone_from(to_id);
+                name.clone_from(to_name);
+            }
+        }
     }
 
     /// Save made these the recipe's: `shot`, which were this cup's one-offs
