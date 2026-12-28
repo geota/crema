@@ -4923,7 +4923,7 @@ export interface EndedCup {
 	/** The recipe's Shot step the changes were for; `None` = a profile's. */
 	recipeShot?: RecipeShotCup;
 	/** The Steam steps Reset all put back to the recipe, with what they had. */
-	steam: unknown;
+	steam?: unknown;
 }
 
 /**

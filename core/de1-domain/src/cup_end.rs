@@ -117,7 +117,7 @@ pub struct EndedCup {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_shot: Option<RecipeShotCup>,
     /// The Steam steps Reset all put back to the recipe, with what they had.
-    #[typeshare(serialized_as = "Json")]
+    #[typeshare(serialized_as = "Option<Json>")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steam: Vec<SavedSteam>,
 }
@@ -140,7 +140,6 @@ pub struct RecipeShotCup {
     pub keep_yield: Option<bool>,
     /// The person set the yield or ratio itself. Else what `changes` has
     /// follows from the dose.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub yield_set: bool,
     /// The place of the last typed dose or choice in the dose order
     /// ([`CupState::seq`]): a newer weigh replaces both.

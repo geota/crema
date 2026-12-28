@@ -514,7 +514,3 @@ impl CremaCore {
         changed
     }
 }
-
-#[cfg(test)]
-#[path = "recipe_shot_tests.rs"]
-mod tests;

@@ -2927,3 +2927,6 @@ fn the_preview_says_nothing_it_does_not_know() {
     let _ = real_shot(&mut core, 40_000);
     assert_eq!(preview(&core, &doc(steps), &[]), None);
 }
+
+#[path = "recipe_shot_tests.rs"]
+mod recipe_shot;

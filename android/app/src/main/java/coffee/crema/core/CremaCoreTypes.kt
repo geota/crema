@@ -5071,7 +5071,7 @@ data class EndedCup (
 	/// The recipe's Shot step the changes were for; `None` = a profile's.
 	val recipeShot: RecipeShotCup? = null,
 	/// The Steam steps Reset all put back to the recipe, with what they had.
-	val steam: kotlinx.serialization.json.JsonElement
+	val steam: kotlinx.serialization.json.JsonElement? = null
 )
 
 /// This cup: its one-off changes, the profile they were set on, the dose

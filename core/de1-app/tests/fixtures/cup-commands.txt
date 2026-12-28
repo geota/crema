@@ -1,0 +1,79 @@
+- a profile, 20 g and 45 g
+WriteCharacteristic { target: De1ProfileHeader, data: [1, 4, 1, 0, 96], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [0, 110, 64, 186, 80, 64, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [1, 96, 144, 186, 40, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [2, 64, 144, 186, 120, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [3, 96, 96, 186, 80, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [32, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [33, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [34, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [35, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [4, 0, 0, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ShotSettingsWhenIdle, data: [0, 148, 12, 80, 135, 60, 200, 93, 0], token: Some("packet-3") }
+WriteCharacteristic { target: De1ProfileHeader, data: [1, 4, 1, 0, 96], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [0, 110, 64, 186, 80, 64, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [1, 96, 144, 186, 40, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [2, 64, 144, 186, 120, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [3, 96, 96, 186, 80, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [32, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [33, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [34, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [35, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [4, 0, 0, 0, 0, 0, 0, 0], token: None }
+- Start
+WriteCharacteristic { target: De1RequestedState, data: [4], token: None }
+- the DE1 says [4, 1]
+- the DE1 says [4, 5]
+- the DE1 says [2, 0]
+CancelStop
+WriteCharacteristic { target: De1ProfileHeader, data: [1, 4, 1, 0, 96], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [0, 110, 64, 186, 80, 64, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [1, 96, 144, 186, 40, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [2, 64, 144, 186, 120, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [3, 96, 96, 186, 80, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [32, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [33, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [34, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [35, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [4, 0, 0, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ShotSettingsWhenIdle, data: [0, 148, 12, 80, 150, 60, 200, 93, 0], token: Some("packet-4") }
+- reset
+WriteCharacteristic { target: De1ShotSettingsWhenIdle, data: [0, 148, 12, 80, 108, 60, 200, 93, 0], token: Some("packet-5") }
+WriteCharacteristic { target: De1ProfileHeader, data: [1, 4, 1, 0, 96], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [0, 110, 64, 186, 80, 64, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [1, 96, 144, 186, 40, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [2, 64, 144, 186, 120, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [3, 96, 96, 186, 80, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [32, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [33, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [34, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [35, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [4, 0, 0, 0, 0, 0, 0, 0], token: None }
+- a recipe is picked
+- it is armed
+WriteCharacteristic { target: De1ProfileHeader, data: [1, 4, 1, 0, 96], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [0, 110, 64, 186, 80, 64, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [1, 96, 144, 186, 40, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [2, 64, 144, 186, 120, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [3, 96, 96, 186, 80, 0, 4, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [32, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [33, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [34, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [35, 128, 16, 0, 0, 0, 0, 0], token: None }
+WriteCharacteristic { target: De1ProfileFrame, data: [4, 0, 0, 0, 0, 0, 0, 0], token: None }
+- Start
+WriteCharacteristic { target: De1RequestedState, data: [4], token: None }
+- the DE1 says [4, 1]
+- the DE1 says [4, 5]
+- the DE1 says [2, 0]
+CancelStop
+WriteCharacteristic { target: De1ShotSettingsWhenIdle, data: [0, 148, 12, 80, 108, 60, 200, 93, 0], token: Some("packet-6") }
+- a recipe is picked
+- it is armed
+- Start
+WriteCharacteristic { target: De1RequestedState, data: [4], token: None }
+- the DE1 says [4, 1]
+- the DE1 says [4, 5]
+- the DE1 says [2, 0]
+CancelStop
+WriteCharacteristic { target: De1ShotSettingsWhenIdle, data: [0, 148, 12, 80, 108, 60, 200, 93, 0], token: Some("packet-7") }

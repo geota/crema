@@ -112,7 +112,8 @@
         "recipeShot": {
           "recipeId": "recipe:t",
           "seq": 1,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 1
       }
@@ -251,7 +252,8 @@
           "keepYield": true,
           "recipeId": "recipe:t",
           "seq": 3,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 3
       }
@@ -402,7 +404,8 @@
           "keepYield": false,
           "recipeId": "recipe:t",
           "seq": 4,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 4
       }
@@ -544,7 +547,8 @@
             "keepYield": true,
             "recipeId": "recipe:t",
             "seq": 2,
-            "stepId": "s_shot0001"
+            "stepId": "s_shot0001",
+            "yieldSet": false
           }
         },
         "seq": 2
@@ -901,7 +905,8 @@
           "keepYield": false,
           "recipeId": "recipe:t",
           "seq": 2,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 2
       }
@@ -1142,7 +1147,8 @@
         "recipeShot": {
           "recipeId": "recipe:t",
           "seq": 1,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 1
       }
@@ -1270,7 +1276,8 @@
           "keepYield": true,
           "recipeId": "recipe:t",
           "seq": 2,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 2
       }
@@ -1385,7 +1392,8 @@
         "recipeShot": {
           "recipeId": "recipe:t",
           "seq": 1,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 1
       }
@@ -1520,7 +1528,8 @@
           "keepYield": true,
           "recipeId": "recipe:t",
           "seq": 2,
-          "stepId": "s_shot0001"
+          "stepId": "s_shot0001",
+          "yieldSet": false
         },
         "seq": 2
       }
