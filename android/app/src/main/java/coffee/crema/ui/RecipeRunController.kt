@@ -83,6 +83,8 @@ data class RecipeRunUi(
     val dose: BrewDose? = null,
     /** This cup's shot of the recipe on Brew (#1494), read with [dose]; an armed or live run's own [view] has its. [cupShot] reads either. */
     val shot: CupShot? = null,
+    /** The picked recipe's first Steam step before Start (#1494), read with [shot]; null for one with no [shot], or with a run. */
+    val steam: CupSteam? = null,
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
     /** The run's latest cue, for its step card to flash on, whatever the sound and vibration settings. */
@@ -267,6 +269,8 @@ internal class RecipeRunController(
     private val notify: (String) -> Unit,
     /** The run changed: what is read beside it (its next Steam step) may have too. */
     private val runChanged: () -> Unit = {},
+    /** How long a stored Steam step steams on this DE1 ([SteamMilkController.stepPreview]). */
+    private val steamTime: (String) -> coffee.crema.core.SteamStepTime? = { null },
     private val log: (String) -> Unit,
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
@@ -657,11 +661,15 @@ internal class RecipeRunController(
         }.getOrElse { e -> log("Recipe shot unreadable: ${e.message}"); null }
     }
 
-    /** This cup's dose for the hand brew on Brew, and its shot: the run's, else the picked recipe's. */
+    /** This cup's dose for the hand brew on Brew, and its shot: the run's, else the picked recipe's, with its steam. */
     fun cupValues(): RecipeCupValues {
         if (!ready()) return RecipeCupValues()
-        val view = state().view?.takeIf { runArmedOrLive(it) } ?: uiFlow.value.selectedRecipeId()?.let(::readyView) ?: return RecipeCupValues()
-        return RecipeCupValues(view.brewDose?.let { BrewDose(view.recipeId, it) }, view.shot?.let { CupShot(view.recipeId, it) })
+        val run = state().view?.takeIf { runArmedOrLive(it) }
+        val view = run ?: uiFlow.value.selectedRecipeId()?.let(::readyView) ?: return RecipeCupValues()
+        val steam = if (run != null || view.shot == null) null else recipeDocJson(view.recipeId)?.let { doc ->
+            (kotlinx.serialization.json.Json.parseToJsonElement(doc) as? JsonObject)?.let { pickedSteam(view, it, steamTime) }
+        }
+        return RecipeCupValues(view.brewDose?.let { BrewDose(view.recipeId, it) }, view.shot?.let { CupShot(view.recipeId, it) }, steam)
     }
 
     /** The arm's plan: the recipe's scale when it is connected, the units, start on the first pour. */

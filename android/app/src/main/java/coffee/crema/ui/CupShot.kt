@@ -18,8 +18,8 @@ data class CupShot(
 /** The dose is another than the recipe's by hand; a weighed one has its badge, upright. */
 internal val RecipeShotView.doseTyped: Boolean get() = doseChanged && from != CupDoseFrom.Scale
 
-/** What the recipe on Brew has for this cup: its hand brew's dose, and its shot. */
-data class RecipeCupValues(val dose: BrewDose? = null, val shot: CupShot? = null)
+/** What the recipe on Brew has for this cup: its hand brew's dose, its shot, and before Start its first Steam step. */
+data class RecipeCupValues(val dose: BrewDose? = null, val shot: CupShot? = null, val steam: CupSteam? = null)
 
 /** The shot of the recipe on Brew: the run's, else the picked recipe's; on a remote the hub's, with what was just set here. */
 fun MainUiState.cupShot(): CupShot? {

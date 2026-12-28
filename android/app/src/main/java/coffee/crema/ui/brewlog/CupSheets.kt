@@ -69,7 +69,8 @@ internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: Strin
     var opened by remember(recipeId) { mutableStateOf<String?>(null) }
     val shot = ui.openShot(recipeId)
     val runs = (if (ui.mirror != null) ui.mirror.recipes?.recipeRun else ui.recipeRun.view)?.recipeId
-    val steam = ui.cupSteam()?.takeIf { it.gate.editable && runs == recipeId && ui.cupShot()?.recipeId == recipeId }
+    val steam = ui.takeIf { it.cupShot()?.recipeId == recipeId }
+        ?.let { s -> s.cupSteam()?.takeIf { it.gate.editable && runs == recipeId } ?: s.recipeRun.steam.takeIf { s.mirror == null } }
     val close = { opened = null }
     when (opened) {
         null -> Unit

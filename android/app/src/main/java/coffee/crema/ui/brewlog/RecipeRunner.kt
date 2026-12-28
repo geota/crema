@@ -708,7 +708,7 @@ private fun rememberDoneCup(vm: MainViewModel, ui: MainUiState, f: coffee.crema.
  *  what becomes of its water (#864): read again as either changes. */
 @Composable
 private fun rememberReadyView(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe): RecipeRunView? =
-    remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.recipeRun.dose, ui.cupShot(), ui.weightUnit, ui.tempUnit, ui.waterFollow.rev) { vm.recipeReadyView(recipe.id) }
+    remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.recipeRun.dose, ui.cupShot(), ui.recipeRun.steam, ui.weightUnit, ui.tempUnit, ui.waterFollow.rev) { vm.recipeReadyView(recipe.id) }
 
 /** What the next shot of [recipe] would start with (its own profile, this cup), read again as either or the run's step changes, not with each weigh; null for no curve. */
 @Composable

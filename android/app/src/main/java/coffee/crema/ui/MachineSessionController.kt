@@ -1320,7 +1320,7 @@ internal class MachineSessionController(
     @Synchronized private fun showCup(read: Long, cup: ResolvedCup, save: coffee.crema.core.RecipeSaveTarget? = null, own: RecipeCupValues = RecipeCupValues()) {
         if (read < cupShown) return
         cupShown = read
-        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save, dose = own.dose, shot = own.shot)) }
+        updateUi { it.copy(resolvedCup = cup, recipeRun = it.recipeRun.copy(save = save, dose = own.dose, shot = own.shot, steam = own.steam)) }
     }
 
     /** Test seam: the cup is worked out and not shown yet, on the reading thread. */

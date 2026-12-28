@@ -48,6 +48,7 @@ import coffee.crema.core.MachineSession
 import coffee.crema.core.RunLead
 import coffee.crema.core.RunPhase
 import coffee.crema.core.StartPolicy
+import coffee.crema.core.SteamStepView
 import coffee.crema.core.StepDetail
 import coffee.crema.core.StepGroup
 import coffee.crema.core.StepKindName
@@ -312,13 +313,17 @@ internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?
 private fun MainUiState.changedForCup(s: StepView): Boolean = when (val d = s.detail) {
     is StepDetail.Shot -> cupShot()?.view?.let { it.stepId == s.id && (it.doseTyped || it.yieldChanged) } == true
     is StepDetail.Water -> d.content.mode == WaterMode.TimesShot && cupShot()?.view?.yieldChanged == true
-    is StepDetail.Steam -> steamMilk.view?.step?.let { it.stepId == s.id && (it.setMilkG != null || it.setS != null) } == true
+    is StepDetail.Steam -> steamFor(s)?.let { (it.setMilkG != null || it.setS != null) } == true
     else -> false
 }
 
+/** Steam step [s] in this cup: the run's next, or the picked recipe's before Start. */
+private fun MainUiState.steamFor(s: StepView): SteamStepView? =
+    (steamMilk.view?.step ?: recipeRun.steam?.step)?.takeIf { it.stepId == s.id }
+
 /** This cup's own milk or time for a Steam step [s]: what was weighed for it, else what was set; null for the recipe's. */
 private fun MainUiState.steamAmount(s: StepView): String? {
-    val cup = steamMilk.view?.step?.takeIf { it.stepId == s.id } ?: return null
+    val cup = steamFor(s) ?: return null
     cup.setS?.let { return steamSeconds(it) }
     return (cup.milkG ?: cup.setMilkG)?.takeIf { cup.setMilkG != null || (s.detail as? StepDetail.Steam)?.content?.milkG != null }?.let { milkText(it, weightUnit) }
 }

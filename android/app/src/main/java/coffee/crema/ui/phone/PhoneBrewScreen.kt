@@ -173,7 +173,7 @@ fun PhoneBrewScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     // This cup's chip and ready-card lines (#662), from the core.
-    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.cupShot(), ui.steamMilk.view?.step, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
+    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.cupShot(), ui.steamMilk.view?.step, ui.recipeRun.steam, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY

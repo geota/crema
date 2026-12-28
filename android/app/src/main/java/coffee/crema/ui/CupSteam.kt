@@ -11,13 +11,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.StepDetail
 import coffee.crema.core.StepDetailSteamInner
+import coffee.crema.core.SteamStepTime
 import coffee.crema.core.SteamStepView
+import coffee.crema.core.SteamTimeSource
 import coffee.crema.settings.Setting
 import coffee.crema.ui.components.CremaIconButton
 import coffee.crema.ui.components.RowGate
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.floatOrNull
 import kotlin.math.roundToInt
 
 /**
@@ -27,6 +34,7 @@ import kotlin.math.roundToInt
  */
 data class CupSteam(
     val recipeName: String,
+    /** Empty before Start. */
     val runId: String,
     /** The step as the recipe has it. */
     val detail: StepDetailSteamInner,
@@ -37,6 +45,31 @@ data class CupSteam(
 ) {
     /** Something is set for this cup. */
     val isSet: Boolean get() = step.setMilkG != null || step.setS != null
+}
+
+/**
+ * The first Steam step of the picked recipe before Start, for this cup: set
+ * with no run id, it waits in the core for the arm. [ready] is the core's ready
+ * view, whose step has what was set; [doc] the recipe as stored; [time] the
+ * core's steam time for a stored step.
+ */
+internal fun pickedSteam(ready: RecipeRunView, doc: JsonObject, time: (String) -> SteamStepTime?): CupSteam? {
+    val step = ready.steps.firstOrNull { it.detail is StepDetail.Steam } ?: return null
+    val shown = (step.detail as StepDetail.Steam).content
+    val stored = (doc["steps"] as? JsonArray)?.firstNotNullOfOrNull { s -> (s as? JsonObject)?.takeIf { (it["id"] as? JsonPrimitive)?.content == step.id } } ?: return null
+    fun own(key: String) = (stored[key] as? JsonPrimitive)?.floatOrNull
+    val detail = shown.copy(milkG = own("milkG"), steamS = own("steamS"))
+    val setG = shown.milkG.takeIf { it != detail.milkG }
+    val setS = shown.steamS.takeIf { it != detail.steamS }
+    val runs = time(JsonObject(stored + listOfNotNull(setG?.let { "milkG" to JsonPrimitive(it) })).toString()) ?: return null
+    return CupSteam(
+        ready.recipeName, runId = "", detail,
+        SteamStepView(
+            stepId = step.id, setMilkG = setG, setS = setS, onDe1 = false,
+            time = if (setS != null) runs.copy(seconds = setS, source = SteamTimeSource.Typed, notSet = null, neededS = null) else runs,
+        ),
+        RowGate.Open,
+    )
 }
 
 /** The Steam step the run has next, while the card edits it; null without one. */

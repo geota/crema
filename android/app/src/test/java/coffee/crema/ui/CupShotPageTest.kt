@@ -444,6 +444,39 @@ class CupShotPageTest {
         assertTrue(!assertNotNull(ui.cupSteam()).isSet)
     }
 
+    /** Before Start: this cup's milk waits for the run, on the row and the chip, and Reset takes it off. */
+    private fun milkBeforeStart(phone: Boolean) {
+        brew(phone) { listOf(shotStep(), """{"id":"s_milk0001","kind":"steam","milkG":200}""", hand) }
+        assertNull(run.view?.runId, "nothing armed")
+        fun row() = compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the milk row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Change milk" })
+        row().performScrollTo().performClick()
+        compose.waitForIdle()
+        val sheet = hasAnyAncestor(hasTestTag("steam-step-sheet"))
+        val reset = hasText("Reset") and sheet
+        compose.onNode(reset).assertIsNotEnabled()
+        compose.onNode(hasText("150") and sheet).performClick()
+        shown()
+        assertTrue(says("150 g milk for this cup · Example drink’s 200 g milk"))
+        assertTrue(assertNotNull(vm.cupView()?.chip).contains("150 g"))
+        assertTrue(!run.live && !ui.shotStarting && run.view?.phase != coffee.crema.core.RunPhase.Armed, "it starts and arms nothing")
+        compose.onNode(reset).assertIsEnabled().performClick()
+        shown()
+        assertNull(vm.cupView()?.chip)
+        compose.onNode(hasText("150") and sheet).performClick()
+        shown()
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+        start()
+        assertEquals(150f, assertNotNull(ui.cupSteam()).step.setMilkG, "the run has it")
+    }
+
+    @Test
+    fun `on the tablet the milk is set before Start`() = milkBeforeStart(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the milk is set before Start`() = milkBeforeStart(phone = true)
+
     @Test
     fun `the chip's list stops the water that follows`() = waterWaits(phone = false) {
         vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))

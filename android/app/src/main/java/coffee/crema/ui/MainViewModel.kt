@@ -1385,6 +1385,7 @@ class MainViewModel @JvmOverloads constructor(
             // What Save would write to it too.
             session.refreshCup()
         },
+        steamTime = { steamMilk.stepPreview(it) },
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
