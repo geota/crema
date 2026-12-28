@@ -243,6 +243,8 @@ pub enum RelayShotStepSet {
         /// Keep it.
         keep: bool,
     },
+    /// Reset all of this cup.
+    Reset,
 }
 
 impl From<RelayShotStepSet> for app::ShotStepSet {
@@ -252,6 +254,7 @@ impl From<RelayShotStepSet> for app::ShotStepSet {
             RelayShotStepSet::Yield { tenths_g } => Self::Yield(tenths_g),
             RelayShotStepSet::Ratio { hundredths } => Self::Ratio(hundredths),
             RelayShotStepSet::KeepYield { keep } => Self::KeepYield(keep),
+            RelayShotStepSet::Reset => Self::Reset,
         }
     }
 }
@@ -263,6 +266,7 @@ impl From<app::ShotStepSet> for RelayShotStepSet {
             app::ShotStepSet::Yield(tenths_g) => Self::Yield { tenths_g },
             app::ShotStepSet::Ratio(hundredths) => Self::Ratio { hundredths },
             app::ShotStepSet::KeepYield(keep) => Self::KeepYield { keep },
+            app::ShotStepSet::Reset => Self::Reset,
         }
     }
 }

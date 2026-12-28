@@ -222,7 +222,7 @@ fn values_set_before_start_are_the_recipes_and_send_nothing() {
     assert!(row(&view, "s_water001").contains("120 g"));
 }
 
-/// Quick Controls and a remote's `adjustCup` go to the same set.
+/// Quick Controls go to the same set.
 #[test]
 fn quick_controls_set_the_picked_recipes_shot() {
     let (mut core, doc) = picked(grams());
@@ -230,17 +230,14 @@ fn quick_controls_set_the_picked_recipes_shot() {
     let _ = core.set_cup_value(CupField::Dose, Some(20.0), now, w);
     assert!(core.cup().is_for_step(RECIPE, STEP));
     assert_eq!(shows(&core, &doc), (20.0, 40.0));
-    let yield_g = CupChanges {
-        yield_g: Some(42.0),
-        ..NONE
-    };
     let (now, w) = (at(&core), wall(&core));
-    let _ = core.adjust_cup(&yield_g, now, w);
+    let _ = core.set_cup_value(CupField::Yield, Some(42.0), now, w);
     assert_eq!(shows(&core, &doc), (20.0, 42.0));
 }
 
 /// A profile's own changes were never the recipe's: they end with the pick,
-/// and Undo has them. The next upload is the prepare's.
+/// and Undo has them. The DE1 follows as on a Reset: its stop and the hot
+/// water's packet at once, the upload once it settles.
 #[test]
 fn a_profiles_changes_end_when_a_recipe_is_picked() {
     let mut core = synced(&profile("profile:a"));
@@ -249,7 +246,8 @@ fn a_profiles_changes_end_when_a_recipe_is_picked() {
     let doc = doc(grams());
     let out = pick(&mut core, Some(&doc));
     assert!(ended(&out));
-    assert_eq!((uploads(&out), out.commands.len()), (0, 0));
+    assert_eq!((uploads(&out), out.commands.len()), (0, 1));
+    assert_eq!(stop_g(&core), 36.0);
     assert_eq!(shows(&core, &doc), (18.0, 36.0));
     armed(&mut core, &doc);
     assert_eq!(stop_g(&core), 36.0);
@@ -594,12 +592,12 @@ fn what_follows_a_weigh_is_never_saved() {
         assert_eq!(shows(&core, &doc), (20.0, 36.0));
         let _ = put(&mut core, RecipeShotSet::KeepYield { keep: false }).unwrap();
         assert_eq!(shows(&core, &doc), (20.0, 40.0));
-        assert_eq!(core.recipe_quick_save(&doc), None, "before the shot");
+        assert!(!plan(&core, &doc).changed, "before the shot");
         let t = crate::duration_to_ms(core.clock);
         let out = core.on_tick(t + 1_000);
         let _ = ack(&mut core, &out, t + 1_100);
         pull(&mut core);
-        assert_eq!(core.recipe_quick_save(&doc), None, "after it, done: {done}");
+        assert!(!plan(&core, &doc).changed, "after it, done: {done}");
         assert_eq!(cup_view(&core, 0).lines, Vec::new());
     }
 }
@@ -1120,3 +1118,6 @@ fn profiles_and_unchanged_recipes_send_what_they_did() {
     assert!(log.contains("De1ProfileHeader"));
     crate::recorded_commands_tests::assert_recorded("cup-commands.txt", &log);
 }
+
+#[path = "recipe_shot_order_tests.rs"]
+mod orders;

@@ -318,8 +318,16 @@ pub fn sanitize_hot_water_dose(dose: &HotWaterDose, fw: &HotWaterFirmware) -> Ho
     }
 }
 
-/// `requested` ml clamped to the volume range, with the bound that applied.
-fn clamp_ml(requested: f32) -> (f32, Option<HotWaterClamp>) {
+/// `x` times `shot_g`, as it is asked of the DE1: whole ml.
+#[must_use]
+pub fn times_shot_ml(x: f32, shot_g: f32) -> f32 {
+    (x * shot_g).round()
+}
+
+/// `requested` ml clamped to the volume range, with the bound that applied:
+/// what the DE1 pours for it, for whoever shows or records that.
+#[must_use]
+pub fn clamp_ml(requested: f32) -> (f32, Option<HotWaterClamp>) {
     if requested > HOT_WATER_MAX_ML {
         (HOT_WATER_MAX_ML, Some(HotWaterClamp::Capped))
     } else if requested < HOT_WATER_MIN_ML {
@@ -359,7 +367,7 @@ pub fn resolve_hot_water(
     let target_yield = ctx.target_yield_g.filter(|g| g.is_finite() && *g > 0.0);
     let (requested, basis, basis_g) = match (clean.mode, target_yield) {
         (HotWaterMode::Ratio, Some(yield_g)) => (
-            (clean.ratio * yield_g).round(),
+            times_shot_ml(clean.ratio, yield_g),
             HotWaterBasis::TargetYield,
             Some(yield_g),
         ),

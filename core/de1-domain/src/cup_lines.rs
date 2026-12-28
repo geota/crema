@@ -202,6 +202,10 @@ pub struct CupViewInput {
     /// The last ended set, while its Undo window is open.
     #[serde(default)]
     pub ended: Option<EndedCup>,
+    /// The Steam steps the cup that is Done had set, with what the recipe has
+    /// for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ended_milk: Vec<CupMilkItem>,
     /// Brew's grind, when there is a bag; `None` = no grind line.
     #[serde(default)]
     pub grind: Option<CupGrindInput>,
@@ -261,6 +265,16 @@ pub struct CupMilkItem {
     pub label: String,
     /// "150 g", "25 s".
     pub value: String,
+}
+
+impl CupMilkItem {
+    /// "150 g milk", "25 s steam".
+    fn words(&self) -> String {
+        match self.label.as_str() {
+            "Milk" => format!("{} milk", self.value),
+            _ => format!("{} steam", self.value),
+        }
+    }
 }
 
 /// What a ready-card line's button does.
@@ -407,10 +421,7 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         let brewed = brew_item.iter().map(|i| i.value.clone());
         let values: Vec<String> = brewed
             .chain(items.iter().map(|i| i.value.clone()))
-            .chain(milk_items.iter().map(|m| match m.label.as_str() {
-                "Milk" => format!("{} milk", m.value),
-                _ => format!("{} steam", m.value),
-            }))
+            .chain(milk_items.iter().map(CupMilkItem::words))
             .collect();
         let at = [
             input.changed_at_ms.filter(|_| !items.is_empty()),
@@ -468,6 +479,7 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             values.push(format!("{} s pre-infusion", num(p, 0)));
         }
     }
+    values.extend(input.ended_milk.iter().map(CupMilkItem::words));
     if !values.is_empty() {
         lines.push(CupLine {
             kind: CupLineKind::BackTo,
@@ -645,6 +657,7 @@ mod view_tests {
             cup,
             changed_at_ms: changed_at,
             ended,
+            ended_milk: Vec::new(),
             grind,
             now_ms: NOW,
             tz_offset_min: 0,
@@ -729,6 +742,7 @@ mod view_tests {
             cup,
             changed_at_ms: Some(late),
             ended: None,
+            ended_milk: Vec::new(),
             grind: None,
             now_ms: NOW,
             tz_offset_min: 120,
@@ -882,6 +896,7 @@ mod view_tests {
             cup,
             changed_at_ms: None,
             ended: None,
+            ended_milk: Vec::new(),
             grind: None,
             now_ms: NOW,
             tz_offset_min: 0,

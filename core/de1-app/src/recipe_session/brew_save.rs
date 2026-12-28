@@ -9,7 +9,9 @@
 //! values move from the cup's one-offs to a layer under them, kept by the run
 //! ([`RecipeRun::values_saved`]) and resolved with them
 //! ([`CremaCore::cup_qc`]).
-use de1_domain::{MOVED_ON, QuickSaveRecipe, RecipeCupSave, ShotOneOffs, recipe_quick_save};
+use de1_domain::{
+    MOVED_ON, QuickSaveRecipe, RecipeCupSave, ShotOneOffs, is_builtin_recipe, recipe_quick_save,
+};
 
 use super::*;
 
@@ -21,9 +23,12 @@ impl CremaCore {
     /// Shot step (#1494).
     ///
     /// Nor does a built-in drink's Shot (#1488): this cup's values on the
-    /// profile it would run go to a copy. With nothing for it, the answer is
-    /// the drink unchanged, so while one is on Brew a Save never writes a
-    /// profile.
+    /// profile it would run go to a copy.
+    ///
+    /// With nothing for such a drink, or for a recipe of one Shot, the answer
+    /// is the recipe unchanged, so while one is on Brew a Save never writes a
+    /// profile: what the cup shows then, weighed beans say, is nobody's to
+    /// keep.
     #[must_use]
     pub fn recipe_quick_save(&self, stored: &RecipeDoc) -> Option<QuickSaveRecipe> {
         if self.read_only {
@@ -48,13 +53,15 @@ impl CremaCore {
             profile: &s.profile,
             as_ratio: s.as_ratio,
         });
-        if run.is_none() && brew.is_none() && !drink && one.is_none() {
+        let recipe_only = drink || self.one_shot_on_brew(stored);
+        if run.is_none() && brew.is_none() && !recipe_only {
             return None;
         }
         let shot = one.or_else(|| {
             prepared
+                // A recipe's one Shot has its own, above, or nothing.
                 .filter(|p| {
-                    cup.recipe_shot.is_none() && cup.applies_to(Some(p.profile_id.as_str()))
+                    cup.recipe_shot.is_none() && self.cup_applies(Some(p.profile_id.as_str()))
                 })
                 .and_then(|p| {
                     // Weighed beans are this cup's only, and so is the typed dose
@@ -76,7 +83,7 @@ impl CremaCore {
             keep_run: (save.copy && going).then_some(true),
             ..save
         };
-        if !drink {
+        if !recipe_only {
             return recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref()).map(kept);
         }
         // A finished run's profile is let go: the values are the next cup's.
@@ -84,14 +91,14 @@ impl CremaCore {
         let shot = shot.or_else(|| {
             let doc = run.map_or(stored, RecipeRun::doc);
             self.waiting_drink_one_offs(doc)
-                .filter(|_| prepared.is_none())
+                .filter(|_| drink && prepared.is_none())
         });
         let save = recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref()).or_else(|| {
             Some(QuickSaveRecipe {
                 id: stored.id.clone(),
                 name: stored.name.trim().to_owned(),
                 doc: serde_json::to_value(stored).ok()?,
-                copy: true,
+                copy: is_builtin_recipe(&stored.id),
                 cup: serde_json::to_value(RecipeCupSave::default()).ok()?,
                 ..QuickSaveRecipe::default()
             })
@@ -108,15 +115,24 @@ impl CremaCore {
             .is_some_and(|p| p.doc.id == doc.id)
     }
 
-    /// Whether `stored` is a built-in drink and Brew shows it: picked, or its
-    /// run armed or in progress.
+    /// Whether `stored` is a built-in drink and Brew shows it.
     fn built_in_drink_on_brew(&self, stored: &RecipeDoc) -> bool {
-        de1_domain::is_builtin_drink(&stored.id)
-            && (self.recipe_is_picked(stored)
-                || self.recipe_selected_run().is_some_and(|run| {
-                    run.doc().id == stored.id
-                        && !matches!(run.phase(), RunPhase::Done | RunPhase::Parked)
-                }))
+        de1_domain::is_builtin_drink(&stored.id) && self.recipe_on_brew(stored)
+    }
+
+    /// Whether `stored` has one Shot, whose values this cup's are, and Brew
+    /// shows it, whether its profile is known or not.
+    fn one_shot_on_brew(&self, stored: &RecipeDoc) -> bool {
+        de1_domain::one_shot_step(stored).is_some() && self.recipe_on_brew(stored)
+    }
+
+    /// Picked, or its run armed or in progress.
+    fn recipe_on_brew(&self, stored: &RecipeDoc) -> bool {
+        self.recipe_is_picked(stored)
+            || self.recipe_selected_run().is_some_and(|run| {
+                run.doc().id == stored.id
+                    && !matches!(run.phase(), RunPhase::Done | RunPhase::Parked)
+            })
     }
 
     /// This cup's values for the Shot of `doc`, while the DE1 holds no step of

@@ -342,6 +342,15 @@ pub struct ResolvedStep {
     pub end: StepEnd,
 }
 
+impl ResolvedStep {
+    /// What the DE1 pours for a Water step, grams, and the bound that changed
+    /// what the recipe asks ([`Self::water_g`]).
+    #[must_use]
+    pub fn water_pours(&self) -> Option<(f32, Option<crate::hot_water::HotWaterClamp>)> {
+        self.water_g.map(crate::hot_water::clamp_ml)
+    }
+}
+
 /// What [`resolve_steps`] returns.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -535,7 +544,7 @@ pub fn resolve_steps(doc: &RecipeDoc, cup: &ResolveCup) -> ResolvedRecipe {
                     WaterAmountKind::VolumeMl(_) => None,
                     WaterAmountKind::TimesShot(x) => last_shot_out
                         .flatten()
-                        .map(|out| (out * x).round())
+                        .map(|out| crate::hot_water::times_shot_ml(x, out))
                         .filter(|g| g.is_finite()),
                 };
             }

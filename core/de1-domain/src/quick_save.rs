@@ -105,7 +105,8 @@ pub struct QuickSaveInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<QuickSaveRecipe>,
     /// "Save to profile instead…" was picked: the plan as with no recipe,
-    /// unless that is a built-in drink, which never offers it.
+    /// unless that is a [`QuickSaveRecipe::recipe_only`] one, which never
+    /// offers it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to_profile: Option<bool>,
 }

@@ -212,17 +212,20 @@ impl CremaCore {
     ) -> Result<RecipeHandChange, RecipeActionError> {
         self.recipe_input_is_local()?;
         let grams = |tenths: Option<u16>| tenths.map(|t| f32::from(t) / 10.0);
-        let value = |field, value| RecipeShotSet::Value { field, value };
+        let value = |field, value| Some(RecipeShotSet::Value { field, value });
         let set = match set {
             ShotStepSet::Dose(g) => value(CupField::Dose, grams(g)),
             ShotStepSet::Yield(g) => value(CupField::Yield, grams(g)),
             ShotStepSet::Ratio(r) => value(CupField::Ratio, Some(f32::from(r) / 100.0)),
-            ShotStepSet::KeepYield(keep) => RecipeShotSet::KeepYield { keep },
+            ShotStepSet::KeepYield(keep) => Some(RecipeShotSet::KeepYield { keep }),
+            ShotStepSet::Reset => None,
         };
         let now = ms_to_duration(at.mono_ms);
-        let output = self
-            .set_recipe_shot(recipe_id, step_id, set, now, at.wall_ms)
-            .map_err(RecipeActionError::refused)?;
+        let output = match set {
+            Some(set) => self.set_recipe_shot(recipe_id, step_id, set, now, at.wall_ms),
+            None => self.reset_recipe_cup(recipe_id, step_id, now),
+        }
+        .map_err(RecipeActionError::refused)?;
         Ok(RecipeHandChange::Checkpoint {
             change: Box::new(self.recipe_local_checkpoint(at)?),
             output,

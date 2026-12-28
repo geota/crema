@@ -393,14 +393,9 @@ fn detail(
                 vessel_id: w.vessel_id.clone(),
                 times_shot_max: shot_out_g.and_then(crate::hot_water::times_shot_max),
                 runs_as: r
-                    .water_g
-                    .filter(|g| *g > crate::hot_water::HOT_WATER_MAX_ML)
-                    .map(|_| {
-                        format!(
-                            "Runs as {}",
-                            weight(crate::hot_water::HOT_WATER_MAX_ML, &u.weight)
-                        )
-                    }),
+                    .water_pours()
+                    .filter(|(_, clamp)| clamp.is_some())
+                    .map(|(g, _)| format!("Runs as {}", weight(g, &u.weight))),
             }
         }
         StepKind::Manual(m) => StepDetail::Hand {
@@ -555,7 +550,7 @@ fn step_view(
 /// Each Water step's grams, for a cup's own view: the editor's has the words.
 pub(crate) fn put_water(steps: &mut [StepView], resolved: &ResolvedRecipe) {
     for (view, r) in steps.iter_mut().zip(&resolved.steps) {
-        view.water_g = r.water_g.map(|g| g.min(crate::hot_water::HOT_WATER_MAX_ML));
+        view.water_g = r.water_pours().map(|(g, _)| g);
     }
 }
 
@@ -1221,7 +1216,7 @@ pub fn water_countdown_line(step: &StepView, shot_g: Option<f32>, u: &ViewUnits)
     let (g, of_shot) = match (mode, shot_g) {
         (WaterMode::Grams, _) => (*value, String::new()),
         (WaterMode::TimesShot, Some(shot)) => (
-            (value * shot).round(),
+            crate::hot_water::times_shot_ml(*value, shot),
             format!(
                 ", {} × the {} in the cup",
                 num(*value, 1),
@@ -1230,7 +1225,7 @@ pub fn water_countdown_line(step: &StepView, shot_g: Option<f32>, u: &ViewUnits)
         ),
         (WaterMode::TimesShot, None) => return leave.to_owned(),
     };
-    let g = g.min(crate::hot_water::HOT_WATER_MAX_ML);
+    let (g, _) = crate::hot_water::clamp_ml(g);
     let at = temp_c.map_or_else(String::new, |c| format!(" at {}", temp(c, &u.temp)));
     format!("{}{at}{of_shot}. {leave}", weight(g, &u.weight))
 }

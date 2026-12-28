@@ -1731,12 +1731,10 @@ fn leaving_an_armed_shot_ends_its_one_offs() {
         &[("s_shot0001", &latte)],
     );
     let _ = core.on_tick(1_000);
-    let _ = core.adjust_cup(
-        &CupChanges {
-            yield_g: Some(50.0),
-            ..CupChanges::default()
-        },
-        Duration::from_millis(1_500),
+    let _ = core.set_cup_value(
+        de1_domain::CupField::Yield,
+        Some(50.0),
+        ms(1_500),
         now(1_500).wall_ms,
     );
     assert_eq!(stop_g(&core), 50.0);
@@ -2855,14 +2853,7 @@ fn the_preview_is_the_shot_that_starts() {
         assert_eq!(picked.cup, core.resolved_cup(&BrewDefaults::default()));
         assert_eq!(core.desired_target_yield(), Some(picked.profile.yield_out));
 
-        let _ = core.adjust_cup(
-            &CupChanges {
-                yield_g: Some(41.0),
-                ..CupChanges::default()
-            },
-            ms(1_500),
-            WALL0,
-        );
+        let _ = core.set_cup_value(de1_domain::CupField::Yield, Some(41.0), ms(1_500), WALL0);
         let changed = preview(&core, &doc(steps), &[]).unwrap();
         assert_eq!(changed.cup.yield_g.value, 41.0);
         assert_eq!(changed.profile.yield_out, 41.0);

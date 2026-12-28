@@ -3278,7 +3278,7 @@ impl RecipeRun {
                         }
                     }
                     StepKind::Water(_) => PartDetail::Water {
-                        asked_g: resolved.water_g,
+                        asked_g: resolved.water_pours().map(|(g, _)| g),
                         basis: None,
                         measured_g: run.weighed_g,
                         source: run.weighed_g.map(|_| WaterSource::Scale),

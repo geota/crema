@@ -116,7 +116,11 @@ pub struct EndedCup {
     /// The recipe's Shot step the changes were for; `None` = a profile's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_shot: Option<RecipeShotCup>,
-    /// The Steam steps Reset all put back to the recipe, with what they had.
+    /// The recipe [`Self::steam`] is of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steam_recipe_id: Option<String>,
+    /// The Steam steps Reset all put back to the recipe, or that the cup made
+    /// had set, with what they had.
     #[typeshare(serialized_as = "Option<Json>")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub steam: Vec<SavedSteam>,
@@ -790,12 +794,19 @@ impl CupState {
         })
     }
 
-    /// `steam`, a recipe's Steam steps set for this cup, ended for `reason`
-    /// too: with the values that `ended` just now, for one Undo.
-    pub fn steam_ended(&mut self, reason: CupEndReason, steam: Vec<SavedSteam>, ended: bool) {
+    /// `steam`, the Steam steps of `recipe_id` set for this cup, ended for
+    /// `reason` too: with the values that `ended` just now, for one Undo.
+    pub fn steam_ended(
+        &mut self,
+        reason: CupEndReason,
+        recipe_id: String,
+        steam: Vec<SavedSteam>,
+        ended: bool,
+    ) {
         let last = self.last_ended.take().filter(|_| ended);
         self.last_ended = Some(EndedCup {
             reason: Some(reason),
+            steam_recipe_id: Some(recipe_id),
             steam,
             ..last.unwrap_or_default()
         });
@@ -895,6 +906,20 @@ impl CupState {
             }
             *self = before;
             return self.end(CupEndReason::Reset);
+        }
+        if cleared && !before.changes.is_empty() {
+            // One value back, the others stay: its Undo is the cup as it was,
+            // "Keep 36 g" with it.
+            self.last_ended = Some(EndedCup {
+                changes: before.changes,
+                profile_id: before.profile_id,
+                dose_typed_at_ms: before.dose_typed_at_ms,
+                dose_typed_seq: before.dose_typed_seq,
+                changed_at_ms: before.changed_at_ms,
+                reason: Some(CupEndReason::Reset),
+                recipe_shot: before.recipe_shot,
+                ..EndedCup::default()
+            });
         }
         self.recipe_shot = Some(shot);
         self.profile_id = Some(profile_id.to_owned());

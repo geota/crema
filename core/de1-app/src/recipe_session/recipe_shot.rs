@@ -14,6 +14,13 @@
 //!   remote. A start that fails or is cancelled frees them, and so does Redo
 //!   when the DE1 was lost during the shot.
 //!
+//! - **One answer.** What the shot runs is worked out in one place,
+//!   [`CremaCore::effective_shot`], from what the person set, the weigh and the
+//!   profile as they are, so it doesn't matter which came last. The card, the
+//!   rows, the water, the prepare, Start's checks, the stop and Save read it.
+//!   From an accepted Start nothing it goes by moves; what a finished shot ran
+//!   is the run's ([`de1_domain::RecipeRun::set_shot_target`]).
+//!
 //! A recipe with no Shot step or several, or one whose profile isn't known
 //! here, has none of this: its cup is as it always was.
 use std::collections::BTreeMap;
@@ -21,11 +28,11 @@ use std::time::Duration;
 
 use de1_domain::session::ActiveMode;
 use de1_domain::{
-    BrewDefaults, CremaProfile, CupEndReason, CupEvent, CupField, CupInputs, CupMilkItem,
-    DoseReading, RecipeShotSet, RecipeShotView, ResolveCup, ResolvedCup, ResolvedRecipe,
-    SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SavedSteam, ShotDoseInput, SteamSetTo, ViewUnits,
-    one_shot_step, recipe_shot_view, resolve_cup, settle_recipe_shot, shot_cup_weighed,
-    shot_dose_error, shot_to_save,
+    BrewDefaults, CremaProfile, CupEndReason, CupEvent, CupField, CupInputs, CupMilkItem, CupState,
+    DoseReading, EndedCup, RecipeShotSet, RecipeShotView, ResolveCup, ResolvedCup, ResolvedRecipe,
+    SHOT_CUP_NAMELESS, SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SavedShot, SavedSteam,
+    ShotDoseInput, SteamSetTo, ViewUnits, one_shot_step, recipe_shot_view, resolve_cup,
+    settle_recipe_shot, shot_cup_weighed, shot_dose_error, shot_to_save,
 };
 
 use super::*;
@@ -50,11 +57,85 @@ pub(super) struct ShotToSave {
     pub(super) as_ratio: bool,
 }
 
+/// What the recipe's one Shot runs for this cup: every number of it that is
+/// shown, sent, checked or saved comes from here.
+#[derive(Debug, Clone)]
+pub(crate) struct EffectiveShot {
+    pub(crate) scope: ShotScope,
+    /// This cup, in order for the shot: another recipe's or a profile's
+    /// changes are left out.
+    cup: CupState,
+    /// The changes are this step's.
+    ours: bool,
+    /// The weigh it takes.
+    reading: Option<DoseReading>,
+    /// Its dose is the scale's.
+    weighed: bool,
+    /// Nothing changes it any more.
+    locked: bool,
+}
+
+impl EffectiveShot {
+    /// The changes on [`ShotScope::body`], over the shell's `shell`.
+    pub(crate) fn changes(&self, shell: &CupChanges) -> CupChanges {
+        crate::cup::shot_changes(
+            &self.cup.changes,
+            self.cup.dose_typed_seq,
+            &self.scope.saved,
+            self.reading.as_ref(),
+            shell,
+        )
+    }
+
+    /// The same, for the values with where each comes from.
+    pub(crate) fn inputs(&self, defaults: &BrewDefaults) -> CupInputs {
+        let dose = self.cup.changes.dose;
+        CupInputs {
+            changes: self.cup.changes,
+            dose_typed_seq: self.cup.dose_typed_seq.filter(|_| dose.is_some()),
+            // A weigh from before a dose that Save made the recipe's.
+            dose_reading: self
+                .reading
+                .filter(|r| dose.is_some() || self.scope.saved.dose_seq < Some(r.seq)),
+            profile: Some(self.scope.own.clone()),
+            defaults: *defaults,
+        }
+    }
+
+    pub(crate) fn resolved(&self, defaults: &BrewDefaults) -> ResolvedCup {
+        resolve_cup(&self.inputs(defaults))
+    }
+
+    /// It is Shot step `step_id` of `recipe_id`.
+    pub(crate) fn is(&self, recipe_id: &str, step_id: &str) -> bool {
+        self.scope.recipe_id == recipe_id && self.scope.step_id == step_id
+    }
+
+    /// Its run is armed or in progress.
+    pub(crate) fn in_run(&self) -> bool {
+        self.scope.in_run
+    }
+
+    /// The person typed its dose.
+    pub(crate) fn dose_typed(&self) -> bool {
+        self.cup.changes.dose.is_some()
+    }
+
+    /// With the weigh `reading`, whoever it is for.
+    pub(crate) fn weighed_as(self, reading: Option<DoseReading>) -> Self {
+        Self { reading, ..self }
+    }
+}
+
 /// The Shot step this cup's values are for now.
 #[derive(Debug, Clone)]
 pub(crate) struct ShotScope {
     pub(crate) recipe_id: String,
     pub(crate) step_id: String,
+    /// The profile it runs, with the step's values.
+    pub(crate) body: CremaProfile,
+    /// What Save made the recipe's while its run goes on.
+    saved: SavedShot,
     /// The step's own values: its body, with what Save made the recipe's.
     pub(crate) own: CremaProfile,
     /// Its run is armed or in progress.
@@ -74,6 +155,19 @@ struct RecipeShotRequest {
     value: Option<f32>,
     #[serde(default)]
     keep_yield: Option<bool>,
+}
+
+/// A Steam step at `to`, for the chip's list and the Done card.
+fn milk_item(step_id: &str, to: SteamSetTo, unit: &str) -> CupMilkItem {
+    let (label, value) = match to {
+        SteamSetTo::MilkG(g) => ("Milk", de1_domain::cup_lines::weight(g, unit)),
+        SteamSetTo::SteamS(s) => ("Steam", format!("{} s", s.round())),
+    };
+    CupMilkItem {
+        step_id: step_id.to_owned(),
+        label: label.to_owned(),
+        value,
+    }
 }
 
 impl CremaCore {
@@ -110,11 +204,11 @@ impl CremaCore {
     /// What Save writes for the one Shot of `stored`, armed or only picked:
     /// `None` when this cup's changes aren't its.
     pub(super) fn recipe_shot_to_save(&self, stored: &RecipeDoc) -> Option<ShotToSave> {
-        let scope = self
-            .recipe_shot_scope()
-            .filter(|s| s.recipe_id == stored.id && self.cup_is_for(s))?;
-        let cup = &self.user_session.cup;
-        let changes = shot_to_save(cup, self.recipe_cup_weighed(&scope));
+        let shot = self
+            .effective_shot()
+            .filter(|s| s.scope.recipe_id == stored.id && s.ours)?;
+        let changes = shot_to_save(&shot.cup, shot.weighed);
+        let (scope, cup) = (shot.scope, shot.cup);
         let profile = if scope.in_run {
             self.user_session.recipe_shot_profiles.get(&scope.step_id)?
         } else {
@@ -163,20 +257,68 @@ impl CremaCore {
         if let Some(run) = self.run_on_brew() {
             let step = one_shot_step(run.doc())?;
             let body = self.recipe_step_profile(&step.id)?;
-            let saved = run.saved_shot(&step.id).unwrap_or_default().changes;
+            let saved = run.saved_shot(&step.id).unwrap_or_default();
             return Some(ShotScope {
                 recipe_id: run.doc().id.clone(),
                 step_id: step.id.clone(),
-                own: de1_domain::effective_crema_profile(&body, &saved),
+                own: de1_domain::effective_crema_profile(&body, &saved.changes),
+                body,
+                saved,
                 in_run: true,
             });
         }
         self.picked_shot.as_ref().map(|p| ShotScope {
             recipe_id: p.recipe_id.clone(),
             step_id: p.step_id.clone(),
+            body: p.body.clone(),
+            saved: SavedShot::default(),
             own: p.body.clone(),
             in_run: false,
         })
+    }
+
+    /// What the one Shot of the recipe on Brew runs for this cup; `None` as
+    /// [`Self::recipe_shot_scope`].
+    pub(crate) fn effective_shot(&self) -> Option<EffectiveShot> {
+        let scope = self.recipe_shot_scope()?;
+        let ours = self.cup_is_for(&scope);
+        let locked = self.recipe_shot_locked(&scope);
+        let cup = &self.user_session.cup;
+        let mut cup = CupState {
+            // Beans weighed once it was made are the next shot's.
+            dose_reading: self
+                .recipe_shot_weigh(&scope)
+                .filter(|_| !(ours && self.shot_made(&scope))),
+            ..if ours {
+                cup.clone()
+            } else {
+                CupState::default()
+            }
+        };
+        let reading = cup.dose_reading;
+        if !locked {
+            settle_recipe_shot(&scope.own, &mut cup, reading);
+        }
+        Some(EffectiveShot {
+            weighed: shot_cup_weighed(&cup, reading),
+            scope,
+            cup,
+            ours,
+            reading,
+            locked,
+        })
+    }
+
+    /// `scope`'s shot was made: another step of its run is next.
+    fn shot_made(&self, scope: &ShotScope) -> bool {
+        scope.in_run
+            && !self.shot_going()
+            && self.recipe_selected_run().is_some_and(|run| {
+                !run.shot_unsettled()
+                    && run
+                        .pending_shot()
+                        .is_none_or(|pending| pending.step_id != scope.step_id)
+            })
     }
 
     /// A shot was asked for, runs, or settles its result.
@@ -215,8 +357,8 @@ impl CremaCore {
     }
 
     /// Why this cup's values can't change now, in words; `None` when they
-    /// can. For a change that comes without its recipe: Quick Controls, Reset
-    /// all, and a remote's `adjustCup` and `resetCup`.
+    /// can. For a change that comes without its recipe: Quick Controls and
+    /// Reset all.
     #[must_use]
     pub fn cup_change_refusal(&self) -> Option<String> {
         if self.cup_locked() {
@@ -226,6 +368,17 @@ impl CremaCore {
         } else {
             None
         }
+    }
+
+    /// Why a remote's `adjustCup` or `resetCup` is refused; `None` with a
+    /// profile on Brew. They name no recipe, and the one the remote shows may
+    /// not be the one picked here: `setShotStep` names it.
+    #[must_use]
+    pub fn remote_cup_refusal(&self) -> Option<String> {
+        self.cup_change_refusal().or_else(|| {
+            let shot = self.recipe_shot_scope();
+            shot.map(|_| SHOT_CUP_NAMELESS.to_owned())
+        })
     }
 
     /// This cup's values are what the recipe's shot started with.
@@ -315,55 +468,63 @@ impl CremaCore {
         self.recipe_shot_weigh(scope).is_some()
     }
 
-    /// This cup's dose for `scope`'s shot is the scale's.
-    pub(crate) fn recipe_cup_weighed(&self, scope: &ShotScope) -> bool {
-        let weigh = self.recipe_shot_weigh(scope);
-        if self.cup_is_for(scope) {
-            return shot_cup_weighed(&self.user_session.cup, weigh);
-        }
-        weigh.is_some_and(|r| !r.spent)
-    }
-
-    /// Put this cup's changes for a recipe's Shot in order after anything they
-    /// go by changed. Not once the shot was started: they are what it runs.
+    /// Keep this cup's changes for a recipe's Shot as [`Self::effective_shot`]
+    /// puts them in order, after anything they go by changed: what is saved
+    /// with the cup, and what an accepted Start runs. Not once it was: they
+    /// are what it runs.
     pub(crate) fn settle_recipe_cup(&mut self) {
-        let Some(scope) = self
-            .recipe_shot_scope()
-            .filter(|s| self.cup_is_for(s) && !self.recipe_shot_locked(s))
-        else {
+        let Some(shot) = self.effective_shot().filter(|s| s.ours && !s.locked) else {
             return;
         };
-        let weigh = self.recipe_shot_weigh(&scope);
-        settle_recipe_shot(&scope.own, &mut self.user_session.cup, weigh);
+        self.user_session.cup = CupState {
+            dose_reading: self.user_session.cup.dose_reading,
+            ..shot.cup
+        };
     }
 
-    /// What [`resolved_cup`](Self::resolved_cup) resolves for `scope`'s shot.
-    pub(crate) fn recipe_shot_inputs(
-        &self,
-        scope: &ShotScope,
-        defaults: &BrewDefaults,
-    ) -> CupInputs {
-        let cup = &self.user_session.cup;
-        let ours = self.cup_is_for(scope);
-        let saved = scope.in_run.then(|| {
-            let run = self.user_session.recipe_run.as_ref()?;
-            run.saved_shot(&scope.step_id)?.dose_seq
-        });
-        let changes = if ours {
-            cup.changes
-        } else {
-            CupChanges::default()
-        };
-        CupInputs {
-            changes,
-            dose_typed_seq: cup.dose_typed_seq.filter(|_| changes.dose.is_some()),
-            // A weigh from before a dose that Save made the recipe's.
-            dose_reading: self
-                .recipe_shot_weigh(scope)
-                .filter(|r| changes.dose.is_some() || saved.flatten() < Some(r.seq)),
-            profile: Some(scope.own.clone()),
-            defaults: *defaults,
+    /// The run was moved by a tap. A shot that Redo or Back opened again
+    /// begins with the beans weighed since, so what the DE1 is to hold follows
+    /// before its Start shows.
+    pub(super) fn recipe_shot_reopened(&mut self, out: &mut CoreOutput) {
+        let before = self.user_session.cup.clone();
+        self.settle_recipe_cup();
+        if self.user_session.cup != before {
+            out.events.push(Event::CupChanged);
+            self.refresh_cup_targets(self.clock, out);
         }
+    }
+
+    /// The Shot step a change names, while it is the one on Brew.
+    fn recipe_shot_named(&self, recipe_id: &str, step_id: &str) -> Result<ShotScope, String> {
+        self.recipe_shot_scope()
+            .filter(|s| s.recipe_id == recipe_id && s.step_id == step_id)
+            .ok_or_else(|| {
+                let why = if self.no_profile_for_shot() {
+                    de1_domain::NO_PROFILE_ISSUE
+                } else {
+                    SHOT_DOSE_OTHER_RECIPE
+                };
+                why.to_owned()
+            })
+    }
+
+    /// Reset all ([`Self::reset_cup`]) from a remote that names the Shot step
+    /// it shows.
+    ///
+    /// # Errors
+    /// The words: another recipe is on Brew, or its shot has started and no
+    /// milk is left to put back.
+    pub(super) fn reset_recipe_cup(
+        &mut self,
+        recipe_id: &str,
+        step_id: &str,
+        now: Duration,
+    ) -> Result<CoreOutput, String> {
+        let scope = self.recipe_shot_named(recipe_id, step_id)?;
+        if self.recipe_shot_locked(&scope) && self.cup_milk_items("g").is_empty() {
+            return Err(SHOT_DOSE_LOCKED.to_owned());
+        }
+        Ok(self.reset_cup(now))
     }
 
     /// Set (`Some`) or clear a value of Shot step `step_id` of `recipe_id` for
@@ -381,16 +542,7 @@ impl CremaCore {
         now: Duration,
         wall_ms: u64,
     ) -> Result<CoreOutput, String> {
-        let scope = self
-            .recipe_shot_scope()
-            .filter(|s| s.recipe_id == recipe_id && s.step_id == step_id)
-            .ok_or_else(|| {
-                if self.no_profile_for_shot() {
-                    de1_domain::NO_PROFILE_ISSUE
-                } else {
-                    SHOT_DOSE_OTHER_RECIPE
-                }
-            })?;
+        let scope = self.recipe_shot_named(recipe_id, step_id)?;
         if self.recipe_shot_locked(&scope) {
             return Err(SHOT_DOSE_LOCKED.to_owned());
         }
@@ -454,17 +606,18 @@ impl CremaCore {
     /// What this cup's shot of `doc`, picked and not armed yet, will run:
     /// its rows, and the water behind it, say so before Start.
     pub(super) fn put_picked_shot(&self, doc: &RecipeDoc, cup: &mut ResolveCup) {
-        let scope = self.recipe_shot_scope();
-        let Some(scope) = scope.filter(|s| s.recipe_id == doc.id && !s.in_run) else {
+        let shot = self.effective_shot();
+        let Some(shot) = shot.filter(|s| s.scope.recipe_id == doc.id && !s.scope.in_run) else {
             return;
         };
-        let shot = resolve_cup(&self.recipe_shot_inputs(&scope, &BrewDefaults::default()));
+        let (scope, shot) = (&shot.scope, shot.resolved(&BrewDefaults::default()));
         if shot.yield_g.value > 0.0 {
             cup.shot_targets
                 .insert(scope.step_id.clone(), shot.yield_g.value);
         }
         if shot.dose.from == de1_domain::Level::Cup {
-            cup.shot_doses.insert(scope.step_id, shot.dose.value);
+            cup.shot_doses
+                .insert(scope.step_id.clone(), shot.dose.value);
         }
     }
 
@@ -476,30 +629,29 @@ impl CremaCore {
         resolved: &ResolvedRecipe,
         units: &ViewUnits,
     ) -> Option<RecipeShotView> {
-        let scope = self.recipe_shot_scope().filter(|s| s.recipe_id == doc.id)?;
-        let mut cup: ResolvedCup =
-            resolve_cup(&self.recipe_shot_inputs(&scope, &BrewDefaults::default()));
-        let open = !self.recipe_shot_locked(&scope);
+        let shot = self
+            .effective_shot()
+            .filter(|s| s.scope.recipe_id == doc.id)?;
+        let mut cup = shot.resolved(&BrewDefaults::default());
+        let (scope, open) = (&shot.scope, !shot.locked);
         let step = resolved.steps.iter().find(|s| s.id == scope.step_id)?;
         if !open {
             // What it runs, or ran, whatever was weighed since.
             cup.dose.value = step.shot_dose_g.unwrap_or(scope.own.dose);
             cup.yield_g.value = step.shot_out_g.unwrap_or(cup.yield_g.value);
         }
-        let weigh = self.recipe_shot_weigh(&scope).filter(|r| !r.spent);
+        let weigh = shot.reading.filter(|r| !r.spent);
         let run = scope.in_run.then(|| self.recipe_selected_run()).flatten();
-        let session = &self.user_session.cup;
-        let ours = self.cup_is_for(&scope);
         // Under a typed dose only: the weigh is what "Back to" goes back to.
-        let typed = ours && session.changes.dose.is_some();
+        let typed = shot.dose_typed();
         Some(recipe_shot_view(&ShotDoseInput {
             doc,
             step_id: &scope.step_id,
             resolved,
             own: &scope.own,
             cup: &cup,
-            shot: session.recipe_shot.as_ref().filter(|_| ours),
-            weighed: open && self.recipe_cup_weighed(&scope),
+            shot: shot.cup.recipe_shot.as_ref(),
+            weighed: open && shot.weighed,
             weighed_g: weigh.map(|r| r.g).filter(|_| typed),
             poured_g: run.and_then(|run| run.poured_g(&scope.step_id)),
             open,
@@ -513,16 +665,29 @@ impl CremaCore {
             return Vec::new();
         };
         run.steam_open()
-            .map(|(id, set)| {
-                let (label, value) = match set {
-                    SteamSetTo::MilkG(g) => ("Milk", de1_domain::cup_lines::weight(g, unit)),
-                    SteamSetTo::SteamS(s) => ("Steam", format!("{} s", s.round())),
+            .map(|(id, set)| milk_item(id, set, unit))
+            .collect()
+    }
+
+    /// What the recipe has for the Steam steps the cup that is Done had set:
+    /// the next one goes back to that. Only on that recipe.
+    pub(crate) fn cup_ended_milk(&self, ended: &EndedCup, unit: &str) -> Vec<CupMilkItem> {
+        let Some(run) = self.run_on_brew().filter(|run| {
+            !self.read_only && ended.steam_recipe_id.as_deref() == Some(run.doc().id.as_str())
+        }) else {
+            return Vec::new();
+        };
+        (ended.steam.iter())
+            .filter_map(|was| {
+                let step = run.doc().steps.iter().find(|s| s.id == was.step_id)?;
+                let StepKind::Steam(own) = &step.kind else {
+                    return None;
                 };
-                CupMilkItem {
-                    step_id: id.to_owned(),
-                    label: label.to_owned(),
-                    value,
-                }
+                let own = match was.set {
+                    SteamSetTo::MilkG(_) => SteamSetTo::MilkG(own.milk_g?),
+                    SteamSetTo::SteamS(_) => SteamSetTo::SteamS(own.steam_s?),
+                };
+                (own != was.set).then(|| milk_item(&was.step_id, own, unit))
             })
             .collect()
     }

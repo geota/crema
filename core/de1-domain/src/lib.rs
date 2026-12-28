@@ -667,9 +667,9 @@ pub use recipe_share::{
     recipe_export_plan_json,
 };
 pub use recipe_shot_cup::{
-    RecipeShotView, SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SHOT_DOSE_STEP_G, ShotDoseInput,
-    ShotWaterFollows, ShotYieldAction, one_shot_step, recipe_shot_view, settle_recipe_shot,
-    settle_recipe_shot_json, shot_cup_weighed, shot_dose_error, shot_to_save,
+    RecipeShotView, SHOT_CUP_NAMELESS, SHOT_DOSE_LOCKED, SHOT_DOSE_OTHER_RECIPE, SHOT_DOSE_STEP_G,
+    ShotDoseInput, ShotWaterFollows, ShotYieldAction, one_shot_step, recipe_shot_view,
+    settle_recipe_shot, settle_recipe_shot_json, shot_cup_weighed, shot_dose_error, shot_to_save,
 };
 pub use recipe_status::{RecipeStatus, RecipeStatusRun, recipe_status};
 pub use recipe_store::{

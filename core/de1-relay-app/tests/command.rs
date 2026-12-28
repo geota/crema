@@ -647,6 +647,7 @@ fn a_shots_change_names_what_it_sets() {
         ("ratio:225", ShotStepSet::Ratio(225)),
         ("keep", ShotStepSet::KeepYield(true)),
         ("scale", ShotStepSet::KeepYield(false)),
+        ("reset", ShotStepSet::Reset),
     ] {
         let cmd = C::SetShotStep {
             tap: tap("run:r", "s_a", 42),
@@ -658,7 +659,7 @@ fn a_shots_change_names_what_it_sets() {
     }
     for bad in [
         "",
-        "reset",
+        "reset:",
         "205",
         "dose:",
         "dose:20.5",

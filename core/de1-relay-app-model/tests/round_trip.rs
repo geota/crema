@@ -120,6 +120,7 @@ fn command() -> impl Strategy<Value = C> {
                 any::<Option<u16>>().prop_map(ShotStepSet::Yield),
                 any::<u16>().prop_map(ShotStepSet::Ratio),
                 any::<bool>().prop_map(ShotStepSet::KeepYield),
+                Just(ShotStepSet::Reset),
             ]
         )
             .prop_map(|(tap, set)| C::SetShotStep { tap, set }),

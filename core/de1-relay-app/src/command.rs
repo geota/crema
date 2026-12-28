@@ -231,6 +231,8 @@ pub enum ShotStepSet {
     Ratio(u16),
     /// Keep the recipe's yield (`true`), or scale it with the dose.
     KeepYield(bool),
+    /// Reset all: every value set for this cup goes back.
+    Reset,
 }
 
 /// What a [`RelayCommand::RecipeStep`] asks.
@@ -332,7 +334,8 @@ const SET_ACTIVE_RECIPE: &str = "setActiveRecipe";
 const RECIPE_STEP: &str = "recipeStep";
 const END_RECIPE: &str = "endRecipe";
 const SET_STEAM_STEP: &str = "setSteamStep";
-/// A `setSteamStep` or `setBrewDose` back to the recipe's own value.
+/// A `setSteamStep` or `setBrewDose` back to the recipe's own value, and a
+/// `setShotStep` that resets the whole cup.
 const STEAM_STEP_RESET: &str = "reset";
 const SET_BREW_DOSE: &str = "setBrewDose";
 /// A `setBrewDose` that keeps the recipe's water, and one that scales it.
@@ -522,7 +525,8 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
             )
         }
         // `<run>,<step>,<value>,<tapped ms>`: `dose:205` (20.5 g),
-        // `yield:400`, `ratio:225` (1:2.25), `dose:reset`, `keep` or `scale`.
+        // `yield:400`, `ratio:225` (1:2.25), `dose:reset`, `keep`, `scale` or
+        // `reset`.
         RelayCommand::SetShotStep { tap, set } => {
             let grams = |g: &Option<u16>| match g {
                 Some(g) => g.to_string(),
@@ -534,6 +538,7 @@ pub fn encode_command(cmd: &RelayCommand) -> Option<Wire> {
                 ShotStepSet::Ratio(r) => format!("{SHOT_RATIO}{r}"),
                 ShotStepSet::KeepYield(true) => SHOT_KEEP.to_owned(),
                 ShotStepSet::KeepYield(false) => SHOT_SCALE.to_owned(),
+                ShotStepSet::Reset => STEAM_STEP_RESET.to_owned(),
             };
             wire(
                 SET_SHOT_STEP,
@@ -663,7 +668,7 @@ fn parse_refusal(method: &str, args: &str) -> String {
         }
         SET_SHOT_STEP => {
             "setShotStep takes <run>,<step>,dose:<tenths of a gram>|yield:<tenths of a \
-             gram>|ratio:<hundredths>|dose:reset|yield:reset|keep|scale,<tapped ms>"
+             gram>|ratio:<hundredths>|dose:reset|yield:reset|keep|scale|reset,<tapped ms>"
                 .to_owned()
         }
         QUICK_SAVE => {
@@ -754,11 +759,12 @@ fn set_shot_step(args: &str) -> Option<RelayCommand> {
     } else if let Some(r) = value.strip_prefix(SHOT_RATIO) {
         ShotStepSet::Ratio(whole(r)?)
     } else {
-        ShotStepSet::KeepYield(match value {
-            SHOT_KEEP => true,
-            SHOT_SCALE => false,
+        match value {
+            SHOT_KEEP => ShotStepSet::KeepYield(true),
+            SHOT_SCALE => ShotStepSet::KeepYield(false),
+            STEAM_STEP_RESET => ShotStepSet::Reset,
             _ => return None,
-        })
+        }
     };
     Some(RelayCommand::SetShotStep {
         tap: tap_at(place, tapped)?,

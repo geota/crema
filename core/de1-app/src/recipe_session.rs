@@ -13,7 +13,7 @@ mod cup_dose_tests;
 mod hand_brew;
 mod origins;
 mod recipe_shot;
-pub(crate) use recipe_shot::PickedShot;
+pub(crate) use recipe_shot::{EffectiveShot, PickedShot};
 mod relayed;
 mod rowless_flow;
 mod run_slot;
@@ -1865,7 +1865,7 @@ impl CremaCore {
         // The last run's step layer comes off through its record first, a
         // recipe with no Shot step included.
         self.recipe_unprepare();
-        self.user_session.recipe_shot_profiles = shot_profiles;
+        self.set_recipe_shot_profiles(shot_profiles);
         self.note_armed_by(source);
         self.recipe_local_checkpoint(self.recipe_now(now))
     }
@@ -2206,6 +2206,9 @@ impl CremaCore {
         self.refresh_armed_recipe_brew_selections();
         let mut output = CoreOutput::default();
         self.recipe_brew_began(&mut output);
+        if discrete {
+            self.recipe_shot_reopened(&mut output);
+        }
         if events
             .iter()
             .any(|event| matches!(event, RunEvent::CupEnded))

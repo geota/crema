@@ -44,8 +44,9 @@ pub struct QuickSaveRecipe {
     /// The stored one is a built-in: Save asks for a name and stores
     /// [`Self::doc`] as the person's own copy (#1215).
     pub copy: bool,
-    /// It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
-    /// offered, and nothing here writes the profile. Absent is `false`.
+    /// It is a built-in with a Shot (#1488), or a recipe with one Shot (#1494):
+    /// "Save to profile instead…" isn't offered, and nothing here writes the
+    /// profile. Absent is `false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_only: Option<bool>,
     /// A copy, and this drink isn't finished: the copy is stored, and Brew

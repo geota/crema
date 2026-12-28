@@ -24,7 +24,7 @@ use crate::crema_profile::CremaProfile;
 use crate::cup_end::{CupField, CupState, RecipeShotCup};
 use crate::cup_lines::{num, weight};
 use crate::effective_profile::{CupChanges, cup_yield_max_g, normalize_cup_changes};
-use crate::hot_water::HOT_WATER_MAX_ML;
+use crate::hot_water::HotWaterClamp;
 use crate::recipe::{RecipeDoc, RecipeStep, StepKind, WaterAmountKind};
 use crate::recipe_rules::{CupDoseFrom, ResolvedRecipe};
 use crate::recipe_view::ViewUnits;
@@ -34,6 +34,8 @@ use crate::yield_target::{YieldTarget, resolve_yield_g};
 pub const SHOT_DOSE_LOCKED: &str = "The shot has started, so it can\u{2019}t change now";
 /// Why a value for a recipe that isn't on Brew any more is refused.
 pub const SHOT_DOSE_OTHER_RECIPE: &str = "Another recipe is picked now";
+/// Why a remote's change that names no recipe is refused while one is on Brew.
+pub const SHOT_CUP_NAMELESS: &str = "Change this cup on the recipe\u{2019}s card";
 /// What − and + move the dose by, grams.
 pub const SHOT_DOSE_STEP_G: f32 = 0.5;
 
@@ -305,24 +307,30 @@ fn water_follows(input: &ShotDoseInput<'_>, shot_g: f32) -> Option<ShotWaterFoll
     let mut limit = None;
     let mut waters = 0.0;
     for (step, r) in steps() {
-        if let (StepKind::Water(_), Some(g)) = (&step.kind, r.water_g) {
-            waters += g.min(HOT_WATER_MAX_ML);
+        if let (StepKind::Water(_), Some((g, _))) = (&step.kind, r.water_pours()) {
+            waters += g;
         }
     }
     for (step, r) in behind() {
         let StepKind::Water(water) = &step.kind else {
             continue;
         };
-        let (WaterAmountKind::TimesShot(x), Some(g)) = (water.amount.amount, r.water_g) else {
+        let (WaterAmountKind::TimesShot(x), Some(asked), Some((g, clamp))) =
+            (water.amount.amount, r.water_g, r.water_pours())
+        else {
             continue;
         };
-        follows += g.min(HOT_WATER_MAX_ML);
-        if g > HOT_WATER_MAX_ML {
+        follows += g;
+        if let Some(clamp) = clamp {
+            let how = match clamp {
+                HotWaterClamp::Capped => "limited",
+                HotWaterClamp::RaisedToMinimum => "raised",
+            };
             limit = Some(format!(
-                "{} \u{d7} the shot is {} \u{b7} limited to {}",
+                "{} \u{d7} the shot is {} \u{b7} {how} to {}",
                 num(x, 1),
-                w(g),
-                w(HOT_WATER_MAX_ML)
+                w(asked),
+                w(g)
             ));
         }
     }

@@ -179,9 +179,14 @@ impl CremaCore {
     /// A paired remote's relayed cup change (`AdjustCup`, #663): each value
     /// it carries goes through [`set_cup_value`](Self::set_cup_value), as the
     /// hub's own Brew screen sets it, so the same normalisation applies. A
-    /// remote sends only what its user changed; `None` is left alone.
+    /// remote sends only what its user changed; `None` is left alone. Refused
+    /// while a recipe owns the values
+    /// ([`remote_cup_refusal`](Self::remote_cup_refusal)).
     pub fn adjust_cup(&mut self, changes: &CupChanges, now: Duration, wall_ms: u64) -> CoreOutput {
         let mut out = CoreOutput::default();
+        if self.remote_cup_refusal().is_some() {
+            return out;
+        }
         for (field, value) in [
             (CupField::Dose, changes.dose),
             (CupField::Yield, changes.yield_g),
@@ -467,12 +472,15 @@ impl CremaCore {
             .map(|m| (m.step_id, None))
             .collect();
         let was = self.put_steam_steps(&set, now, &mut out);
-        if !was.is_empty() {
+        if let Some(recipe_id) = (self.recipe_selected_run())
+            .filter(|_| !was.is_empty())
+            .map(|run| run.doc().id.clone())
+        {
             let ended = |e: &Event| matches!(e, Event::CupEnded { .. });
             let with = out.events.iter().any(ended);
             self.user_session
                 .cup
-                .steam_ended(CupEndReason::Reset, was, with);
+                .steam_ended(CupEndReason::Reset, recipe_id, was, with);
             self.cup_ended_at = Some(self.clock);
             if !with {
                 out.events.push(Event::CupEnded {
@@ -673,20 +681,59 @@ impl CremaCore {
     /// profile change, the shell picks the old profile back as well, before
     /// or after this: the restored cup waits, set aside, while another
     /// profile is desired, and applies once its own is picked again.
+    ///
+    /// Not once a recipe's shot was started, as any other change: the set
+    /// waits, and can be brought back if that start ends without a shot
+    /// ([`cup_undo_waited`](Self::cup_undo_waited)). Milk still to be steamed
+    /// comes back all the same.
     pub fn undo_cup_end(&mut self, now: Duration) -> CoreOutput {
+        let locked = self.cup_locked();
+        if !locked {
+            self.expire_cup_undo(now);
+        }
+        // Milk set for the cup comes back with the rest.
+        let steam: Vec<_> = (self.user_session.cup.last_ended.iter())
+            .flat_map(|e| e.steam.iter().map(|s| (s.step_id.clone(), Some(s.set))))
+            .collect();
+        let mut out = if locked {
+            CoreOutput::default()
+        } else {
+            self.cup_event(&CupEvent::Undo, now)
+        };
+        if steam.is_empty() {
+            return out;
+        }
+        self.put_steam_steps(&steam, now, &mut out);
+        let back: Vec<_> = (self.cup_milk_items("g").into_iter())
+            .map(|m| m.step_id)
+            .collect();
+        if steam.iter().any(|(id, _)| back.contains(id))
+            && !out.events.iter().any(|e| matches!(e, Event::CupChanged))
+        {
+            out.events.push(Event::CupChanged);
+        }
+        if let Some(waits) = &mut self.user_session.cup.last_ended {
+            waits.steam.retain(|s| !back.contains(&s.step_id));
+        }
+        out
+    }
+
+    /// Past its window the last end can't be undone.
+    pub(crate) fn expire_cup_undo(&mut self, now: Duration) {
         if self
             .cup_ended_at
             .is_some_and(|at| now.saturating_sub(at) > self.cup_undo_window())
         {
             self.user_session.cup.last_ended = None;
         }
-        // Milk set for the cup comes back with the rest.
-        let steam: Vec<_> = (self.user_session.cup.last_ended.iter())
-            .flat_map(|e| e.steam.iter().map(|s| (s.step_id.clone(), Some(s.set))))
-            .collect();
-        let mut out = self.cup_event(&CupEvent::Undo, now);
-        self.put_steam_steps(&steam, now, &mut out);
-        out
+    }
+
+    /// A recipe's start ended without a shot: an Undo that waited for it has
+    /// its whole window again.
+    pub(crate) fn cup_undo_waited(&mut self) {
+        if self.user_session.cup.last_ended.is_some() {
+            self.cup_ended_at = Some(self.clock);
+        }
     }
 
     /// This cup as a JSON `CupState`, for the shell to persist on each
@@ -710,9 +757,9 @@ impl CremaCore {
     /// With a recipe of one Shot step on Brew, armed or only picked, that
     /// step's. A shot from the group head with no run armed is the profile's.
     pub fn resolved_cup(&self, defaults: &BrewDefaults) -> ResolvedCup {
-        let shot = self.recipe_shot_scope();
-        if let Some(shot) = shot.filter(|s| !self.shot_going_without(s)) {
-            return resolve_cup(&self.recipe_shot_inputs(&shot, defaults));
+        let shot = self.effective_shot();
+        if let Some(shot) = shot.filter(|s| !self.shot_going_without(&s.scope)) {
+            return shot.resolved(defaults);
         }
         let profile = self.profile_sync.desired_profile().map(|(p, _)| p.clone());
         resolve_cup(&self.cup_inputs(profile, defaults))
@@ -776,11 +823,17 @@ impl CremaCore {
             .map(|(p, _)| p.id.clone());
         // Its lines offer what Undo brings back: only while Undo can (X20,
         // #806 review), judged on the view's wall clock.
-        let ended = self
-            .user_session
-            .cup
-            .last_ended
-            .clone()
+        let last = (self.user_session.cup.last_ended.as_ref())
+            // A recipe's changes are its step's (§2.14): with several Shot
+            // steps the next cup begins on another one, and what the last
+            // had is no "back to", nor a Save, for it.
+            .filter(|e| e.reason != Some(de1_domain::CupEndReason::Done) || self.cup_step_back())
+            .filter(|_| self.cup_undo_open_at_wall(input.now_ms));
+        let ended_milk = last
+            .filter(|e| e.reason == Some(CupEndReason::Done))
+            .map(|e| self.cup_ended_milk(e, &input.weight_unit))
+            .unwrap_or_default();
+        let ended = last
             .filter(|e| match (&e.recipe_shot, &shot) {
                 (Some(was), Some(shot)) => {
                     was.recipe_id == shot.recipe_id && was.step_id == shot.step_id
@@ -788,15 +841,12 @@ impl CremaCore {
                 (None, None) => e.profile_id.is_some() && e.profile_id == desired,
                 _ => false,
             })
-            // A recipe's changes are its step's (§2.14): with several Shot
-            // steps the next cup begins on another one, and what the last
-            // had is no "back to", nor a Save, for it.
-            .filter(|e| e.reason != Some(de1_domain::CupEndReason::Done) || self.cup_step_back())
-            .filter(|_| self.cup_undo_open_at_wall(input.now_ms));
+            .cloned();
         cup_view(&CupViewInput {
             cup,
             changed_at_ms: self.user_session.cup.changed_at_ms,
             ended,
+            ended_milk,
             grind: input.grind.clone(),
             brew: self.cup_brew_input(input.now_ms),
             milk: self.cup_milk_items(&input.weight_unit),
@@ -853,6 +903,7 @@ impl CremaCore {
         self.clock = self.clock.max(now);
         let mut out = CoreOutput::default();
         let before = persisted(&self.user_session.cup);
+        let undo = self.user_session.cup.last_ended.clone();
         let brew_dose = self.run_brew_dose();
         if let Some(ended) = self.user_session.cup.apply(event) {
             self.cup_ended_at = Some(self.clock);
@@ -861,6 +912,10 @@ impl CremaCore {
                 ended: ended.ended,
                 brew_g: ended.brew_g,
             });
+        }
+        if self.user_session.cup.last_ended.is_some() && self.user_session.cup.last_ended != undo {
+            // One value reset has its Undo too, and ends nothing.
+            self.cup_ended_at = Some(self.clock);
         }
         if self.user_session.cup.recipe_shot.is_some() {
             self.settle_recipe_cup();
@@ -876,13 +931,13 @@ impl CremaCore {
         out
     }
 
-    /// Another pick ended this cup's changes (`event`). They were no part of
-    /// what the DE1 is to hold, or the pick's own profile or prepare replaces
-    /// it: nothing is uploaded here, unless they were the prepared step's.
+    /// Another pick ended this cup's changes (`event`). Were they part of what
+    /// the DE1 is to hold, that follows as on a Reset, its stop at once. Values
+    /// of a recipe that wasn't prepared were no part of it: nothing is sent.
     pub(crate) fn cup_left(&mut self, event: &CupEvent, now: Duration) -> CoreOutput {
         let desired = self.profile_sync.desired_profile();
         let id = desired.map(|(p, _)| p.id.clone());
-        if self.cup_is_for_prepared(id.as_deref()) {
+        if self.cup_applies(id.as_deref()) {
             return self.cup_event(event, now);
         }
         self.clock = self.clock.max(now);
@@ -904,7 +959,7 @@ impl CremaCore {
 
     /// Re-apply the desired profile with the cup's changes, so the upload
     /// and the stop targets follow the cup.
-    fn refresh_cup_targets(&mut self, now: Duration, out: &mut CoreOutput) {
+    pub(crate) fn refresh_cup_targets(&mut self, now: Duration, out: &mut CoreOutput) {
         let Some(profile) = self.profile_sync.desired_profile().map(|(p, _)| p.clone()) else {
             return;
         };
@@ -1052,19 +1107,27 @@ impl CremaCore {
         };
         let id = Some(profile.id.as_str());
         let cup = &self.user_session.cup;
+        if let Some(shot) = self.effective_shot_prepared(id) {
+            // Without a dose of its own, the DE1 and the scale have the last
+            // weigh, even one that isn't the shot's: beans a hand brew is
+            // still to take, or the next cup's.
+            let shot = if shot.dose_typed() {
+                shot
+            } else {
+                shot.weighed_as(cup.dose_reading)
+            };
+            return shot.changes(&shell);
+        }
         let changes = if self.cup_applies(id) {
             cup.changes
         } else {
             CupChanges::default()
         };
-        let own_dose = cup.recipe_shot.is_some() && changes.dose.is_some();
         shot_changes(
             &changes,
             cup.dose_typed_seq,
             &self.cup_layer(id),
-            // Beans the hand brew is still to take aren't a shot's with a
-            // dose of its own.
-            (cup.dose_reading.as_ref()).filter(|_| !(own_dose && self.brew_waits_on_cup_dose())),
+            cup.dose_reading.as_ref(),
             &shell,
         )
     }
@@ -1111,8 +1174,8 @@ impl CremaCore {
         let reading_seq = self.user_session.recipe_reading_seq.take();
         self.cup_ended_step = self.recipe_prepared_step();
         // The next cup is armed already; the milk of this one, for its Save.
-        let steam = (self.recipe_selected_run())
-            .map(|run| run.done_steam().to_vec())
+        let (recipe_id, steam) = (self.recipe_selected_run())
+            .map(|run| (run.doc().id.clone(), run.done_steam().to_vec()))
             .unwrap_or_default();
         let o = self.cup_event(
             &CupEvent::RecipeEnded {
@@ -1125,7 +1188,7 @@ impl CremaCore {
             let with = o.events.iter().any(|e| matches!(e, Event::CupEnded { .. }));
             self.user_session
                 .cup
-                .steam_ended(CupEndReason::Done, steam, with);
+                .steam_ended(CupEndReason::Done, recipe_id, steam, with);
             self.cup_ended_at = Some(self.clock);
         }
         out.events.extend(o.events);
