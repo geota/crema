@@ -6583,7 +6583,8 @@ impl CremaCore {
     ///   refilling or in an error substate (Decenza refuses outside
     ///   Sleep/Idle/Heating/Ready, `maincontroller.cpp:1154-1165`; crema is
     ///   stricter and refuses those flows, refill and errors too);
-    /// - **no shot, guided brew, profile upload or maintenance cycle**;
+    /// - **no shot, running recipe, profile upload or maintenance cycle** (a
+    ///   recipe that is only picked, or over, is none);
     /// - the shell reports **power ok** (charging, or battery ≥ 50 %) — none
     ///   of the reference apps checks this; crema adds it for a ~20-minute
     ///   radio-heavy job.
@@ -6629,7 +6630,7 @@ impl CremaCore {
         if self.flow_started.is_some() && !blockers.contains(&FlashBlocker::ShotInProgress) {
             blockers.push(FlashBlocker::ShotInProgress);
         }
-        if self.user_session.recipe_run.is_some() || shell.guided_brew_active {
+        if self.recipe_blocks_flash() || shell.guided_brew_active {
             blockers.push(FlashBlocker::GuidedBrewActive);
         }
         if self.profile_upload_in_progress() {
@@ -6642,6 +6643,14 @@ impl CremaCore {
             blockers.push(FlashBlocker::LowPower);
         }
         blockers
+    }
+
+    /// Whether the recipe run holds off a flash: it runs or is paused, or its
+    /// Start is on its way to the machine. An armed run (a recipe that is only
+    /// picked) and one that is over, which stays until the next, hold nothing.
+    fn recipe_blocks_flash(&self) -> bool {
+        self.recipe_run_view()
+            .is_some_and(|view| view.holds.flash_blocked || view.starting.is_some())
     }
 
     /// The step after a flash input, carrying the diagnostic lines it
