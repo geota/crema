@@ -88,7 +88,8 @@
 	import { pourWords } from '#lib/brew/water-pour.js';
 	import { milkTemp, probeRun } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
-	import { cupSteam } from '#lib/steam/cup-steam.js';
+	import { cupSteam, NOT_ARMED, waitingCupSteam, waitingSteam } from '#lib/steam/cup-steam.js';
+	import type { SteamSetTo } from '#lib/history/recipe-capture.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import BrewStatusCard from './BrewStatusCard.svelte';
 	import FlowCalChip from '../flow-cal/FlowCalChip.svelte';
@@ -178,7 +179,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, waterCountingDown, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, StartPolicy, StepGroup, StepKindName, StepStatus, WaterFollowKind, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunPhase, StartPolicy, StepGroup, StepKindName, StepStatus, WaterFollowKind, type SteamStepTime, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import {
 		brewPickLock,
@@ -1026,8 +1027,7 @@
 	}
 	/** ↺ on the recipe's milk set for this cup (#1494). */
 	async function resetCupMilk(stepId: string): Promise<void> {
-		const runId = recipeRun.view?.runId;
-		const refused = runId ? await app?.setSteamStep(runId, stepId, null) : null;
+		const refused = await app?.setSteamStep(runOnBrew?.runId ?? NOT_ARMED, stepId, null);
 		if (refused) toast.info(refused);
 	}
 	/** Reset all of this cup's changes, with Undo (the core's). */
@@ -1824,19 +1824,26 @@
 		return parts.join(' · ');
 	}
 
+	/** The run of the recipe on Brew, armed or begun. One that is over isn't the next cup, nor is what milk set before Start leaves. */
+	const runOnBrew = $derived.by(() => {
+		const v = recipeRun.view;
+		const r = selection.runnerRecipe;
+		if (recipeRun.live) return v;
+		return v?.runId != null && v.phase !== RunPhase.Ended && (!r || v.recipeId === r.id) ? v : null;
+	});
 	/** This cup's own dose for the picked recipe's hand brew, armed or not (#1215). */
 	const headerDose = $derived.by(() => {
 		const r = selection.runnerRecipe;
 		if (!r) return null;
-		const view = recipeRun.view?.recipeId === r.id && recipeRun.view.runId != null ? recipeRun.view : recipeRun.ready(r.id);
+		const view = runOnBrew ?? recipeRun.ready(r.id);
 		return view?.brewDose ?? null;
 	});
 
 	/** The recipe's one shot for this cup, armed or not (#1494); null for a recipe with none or several. */
 	const shotCup = $derived.by(() => {
-		const v = recipeRun.view;
+		const v = runOnBrew;
 		const r = selection.runnerRecipe;
-		if (recipeRun.live || (v?.runId != null && (!r || v.recipeId === r.id))) return v?.shot ? { recipeId: v.recipeId, shot: v.shot } : null;
+		if (v) return v.shot ? { recipeId: v.recipeId, shot: v.shot } : null;
 		const shot = r && recipeRun.ready(r.id)?.shot;
 		return shot ? { recipeId: r.id, shot } : null;
 	});
@@ -1862,20 +1869,16 @@
 	const yieldSet = $derived(app?.cupView?.items.some((i) => i.field === CupField.Yield || i.field === CupField.Ratio) ?? false);
 	/** Done's "Back to … for next cup", for as long as the core has the cup it would save; undefined for a recipe without one shot. */
 	const doneBackTo = $derived(recipeRun.finished && shotCup ? (app?.cupView?.lines.find((l) => l.kind === CupLineKind.BackTo) ?? null) : undefined);
-	// The core says so when asked: ask as the card comes, and when the core's own is due to go.
-	const doneFadesAt = $derived(recipeRun.finished?.card.fadesAtMs);
+	// The core says so when asked: ask as the card comes.
+	const doneCard = $derived(recipeRun.finished?.card.runId);
 	$effect(() => {
-		if (doneFadesAt === undefined) return;
-		untrack(() => void app?.refreshCup());
-		const t = setTimeout(() => void app?.refreshCup(), Math.max(0, doneFadesAt - Date.now()) + 100);
-		return () => clearTimeout(t);
+		if (doneCard !== undefined) untrack(() => void app?.refreshCup());
 	});
 	/** A dose row is on the page: the phone's "This cup" chip is on it. */
 	const doseRow = $derived.by(() => {
 		if (!manual || recipeShot || (recipeRun.finished && !recipeRun.live)) return false;
-		const v = recipeRun.view;
 		const r = selection.runnerRecipe;
-		const at = recipeRun.live || (v?.runId != null && (!r || v.recipeId === r.id)) ? v : r && recipeRun.ready(r.id);
+		const at = runOnBrew ?? (r && recipeRun.ready(r.id));
 		return at?.shot?.open === true || at?.brewDose?.open === true;
 	});
 
@@ -2815,14 +2818,36 @@
 		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
 	});
 	/** The recipe's Steam step the Steam card sets for this cup (#1207); null without one. */
-	const steamCup = $derived(
-		cupSteam(recipeRun.view, steam.view?.step, (runId, stepId, to) => {
-			void app?.setSteamStep(runId, stepId, to).then(
-				(refused) => refused && toast.info(refused),
-				() => toast.info('That wasn’t set. Try again.')
-			);
-		})
-	);
+	const steamCup = $derived(cupSteam(recipeRun.view, steam.view?.step, setCupSteam));
+	function setCupSteam(runId: string, stepId: string, to: SteamSetTo | null): void {
+		void app?.setSteamStep(runId, stepId, to).then(
+			(refused) => refused && toast.info(refused),
+			() => toast.info('That wasn’t set. Try again.')
+		);
+	}
+	/** The same for the picked recipe with one shot, before Start arms it (#1494). */
+	const steamWaits = $derived.by(() => {
+		const r = selection.runnerRecipe;
+		return r && !runOnBrew && shotCup ? waitingSteam(recipeRun.ready(r.id), previewSteps(r.id), app?.cupView?.milkItems) : null;
+	});
+	/** Its step as stored, with this cup's milk or time: what the core reckons its steam time from. */
+	const steamWaitsStep = $derived.by(() => {
+		if (!steamWaits) return null;
+		const { stepId, cup } = steamWaits;
+		const doc = getRecipeStore().doc(selection.runnerRecipe!.id) as unknown as { steps: { id: string }[] } | null;
+		return JSON.stringify({ ...doc?.steps.find((s) => s.id === stepId), milkG: cup.milkG, steamS: cup.steamS });
+	});
+	let steamWaitsTime = $state.raw<SteamStepTime | null>(null);
+	$effect(() => {
+		// Reckoned again with the steam flow and its calibration.
+		void [steam.view?.flowMlS, steam.points];
+		if (!steamWaitsStep) return;
+		let here = true;
+		void steam.stepPreview(steamWaitsStep).then((t) => here && (steamWaitsTime = t));
+		return () => (here = false);
+	});
+	/** What the milk sheet sets: the armed run's step, else the picked recipe's. */
+	const milkCup = $derived(steamCup ?? (steamWaits && waitingCupSteam(steamWaits, steamWaitsTime, setCupSteam)));
 	/**
 	 * Manual has no Quick Controls (brew modes §3), except while the recipe has
 	 * a Steam step to come: the Steam card sets it for this cup (#1207).
@@ -2836,7 +2861,8 @@
 		return {
 			shot: free && shotCup?.shot.open ? shotCup.shot.stepId : null,
 			// A recipe with one shot; the others keep their milk in Quick Controls.
-			milk: free && shotCup ? (steamCup?.step.stepId ?? null) : null,
+			milk: free && shotCup ? (milkCup?.step.stepId ?? null) : null,
+			steam: milkCup?.step ?? null,
 			open: (what: 'yield' | 'milk') => void openCupSheet(what)
 		};
 	});
@@ -2845,7 +2871,7 @@
 	let cupSheetWhat = $state<'yield' | 'milk'>('yield');
 	const cupSheetAt = (what: 'yield' | 'milk') => {
 		const stepId = what === 'yield' ? cupEdits.shot : cupEdits.milk;
-		const recipeId = what === 'yield' ? shotCup?.recipeId : recipeRun.view?.recipeId;
+		const recipeId = shotCup?.recipeId;
 		return stepId && recipeId ? { what, recipeId, stepId } : null;
 	};
 	/** Never over a Stop, and only on the step it was opened for. */
@@ -3400,10 +3426,10 @@
 	what={cupSheetWhat}
 	shot={shotCup?.shot ?? null}
 	{shotParams}
-	steam={steamCup}
+	steam={milkCup}
 	steamParams={params}
-	resets={cupSheetWhat === 'yield' ? yieldSet : steamCup?.step.setMilkG != null || steamCup?.step.setS != null}
-	onReset={() => (cupSheetWhat === 'yield' ? setShotValue(CupField.Yield, null) : steamCup?.set(null))}
+	resets={cupSheetWhat === 'yield' ? yieldSet : milkCup?.step.setMilkG != null || milkCup?.step.setS != null}
+	onReset={() => (cupSheetWhat === 'yield' ? setShotValue(CupField.Yield, null) : milkCup?.set(null))}
 	onClose={() => (cupSheet = null)}
 />
 

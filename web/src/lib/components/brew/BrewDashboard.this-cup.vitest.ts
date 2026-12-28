@@ -64,8 +64,7 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 	try {
 		await settle();
 		expect(card()).toBe('Dose 18.0 g → 36 g 1:2');
-		// The milk is set on a run, as in Quick Controls: none is armed yet.
-		expect(rows()).toEqual(['Shot Example 36 g ✎', 'Steam Oat 130 g']);
+		expect(rows()).toEqual(['Shot Example 36 g ✎', 'Steam Oat 130 g ✎']);
 		opens();
 
 		// The line under the dose: Keep holds through another dose, Scale lets go.
@@ -196,9 +195,13 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		const back = q('[data-testid="recipe-done-back"]')!;
 		expect(words(back)).toMatch(/^Back to 18 g → 36 g.* for next cup Save$/);
 		expect(host.textContent!.split('for next cup')).toHaveLength(2);
-		// The line is there while the core has that cup, and no longer.
+		// The line is there while the core has that cup: past its card, which fades after a minute.
 		const kept = () => app.recipeDoneSave(getRecipeStore().doc(FLAT_WHITE.id)) !== null;
 		expect(kept()).toBe(true);
+		await vi.advanceTimersByTimeAsync(61_000);
+		await app.refreshCup();
+		expect(kept()).toBe(true);
+		expect(words(q('[data-testid="recipe-done-back"]'))).toBe(words(back));
 		// The core has let go of it since the line was drawn: said, and nothing saved.
 		const gone = vi.spyOn(app, 'recipeDoneSave').mockReturnValue(null);
 		await click('Save', back);
@@ -210,9 +213,7 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		expect(getToasts().at(-1)?.message).toBe('Saved to Example flat white');
 		// Nothing is left to go back to, the milk included.
 		expect(q('[data-testid="recipe-run-done"]')!.textContent).not.toContain('Back to');
-		await vi.advanceTimersByTimeAsync(61_000);
-		expect(q('[data-testid="recipe-run-done"]')).not.toBeNull();
-		expect(q('[data-testid="recipe-done-back"]') !== null).toBe(kept());
+		expect(kept()).toBe(false);
 
 		// Another pick takes the old card with it.
 		getRecipeStore().putDoc({ ...FLAT_WHITE, id: 'recipe:other', name: 'Another example' });
