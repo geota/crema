@@ -22,7 +22,7 @@ import type {
 import { FlashPhase } from '#lib/core/index.js';
 import { describeError } from '#lib/utils/error.js';
 import { FlashDriver, type FlashCore, type FlashIo, type FlashKeepAlive } from './flash-driver';
-import { downloadOfficialImage, pinnedFirmware, verifyImageFor } from './source';
+import { downloadFirmwareImage, pinnedFirmware, preselectedFirmwareId, verifyImageFor } from './source';
 import { FLASH_REFUSED_FOR_RESTORE, type MachineBusy } from '#lib/restore/tab-safety.js';
 
 /** {@link MachineBusy} reasons: a flash starting, handed over, then running.
@@ -316,7 +316,7 @@ export class FirmwareUpdateController {
 		this.startProblem = null;
 		this.confirmingCancel = false;
 		this.confirmingExit = false;
-		this.selectedId = this.defaultArtifact()?.id ?? null;
+		this.selectedId = preselectedFirmwareId(this.deps.installedBuild());
 		this.step = 'warning';
 	}
 
@@ -352,7 +352,7 @@ export class FirmwareUpdateController {
 		this.step = 'choose';
 	}
 
-	/** Leave "choose": try the official download. */
+	/** Leave "choose": try the download. */
 	async fetchImage(): Promise<void> {
 		const artifact = this.selected;
 		if (artifact === null) return;
@@ -363,7 +363,7 @@ export class FirmwareUpdateController {
 		this.downloading = true;
 		this.downloadProgress = 0;
 		try {
-			const result = await downloadOfficialImage(artifact, this.deps.fetchFn, (got, total) => {
+			const result = await downloadFirmwareImage(artifact, this.deps.fetchFn, (got, total) => {
 				if (token === this.downloadToken) {
 					this.downloadProgress = total > 0 ? Math.min(1, got / total) : 0;
 				}
@@ -495,16 +495,5 @@ export class FirmwareUpdateController {
 	/** Stop the clock (page teardown); the core keeps the flash. */
 	dispose(): void {
 		this.driver.dispose();
-	}
-
-	/** The newest pinned build above the installed one, else the newest. */
-	private defaultArtifact(): FirmwareArtifact | null {
-		const installed = this.deps.installedBuild();
-		const byBuild = [...this.artifacts].sort((a, b) => b.build - a.build);
-		return (
-			(installed !== null ? byBuild.find((a) => a.build > installed) : undefined) ??
-			byBuild[0] ??
-			null
-		);
 	}
 }

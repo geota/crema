@@ -2451,6 +2451,7 @@ export type { GrinderFollowView } from './crema-core';
 export type { CupChanges, ProfileSyncStatus } from './crema-core';
 export type {
 	FirmwareArtifact,
+	FirmwareSource,
 	FirmwareImageCheck,
 	FirmwareImageError,
 	FlashAction,

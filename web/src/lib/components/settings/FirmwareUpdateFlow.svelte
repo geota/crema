@@ -15,7 +15,7 @@
 	 * way back on the left, the actions on the right.
 	 */
 	import Icon from '#lib/icons/Icon.svelte';
-	import { FlashPhase } from '#lib/core/index.js';
+	import { FlashPhase, type FirmwareArtifact } from '#lib/core/index.js';
 	import { FirmwareBuildStatus } from '#lib/core/crema-core.js';
 	import { firmwareBuildReport } from '#lib/firmware/build-copy.js';
 	import { gateFor, typedMatches as gateTypedMatches, typedWord } from '#lib/components/shared/confirm-dialog.svelte.js';
@@ -31,11 +31,12 @@
 		VERIFY_OFFLINE,
 		blockerText,
 		cancelQuestion,
-		channelLabel,
 		etaText,
 		failureText,
 		phaseLabel,
 		powerCycleLinkAction,
+		serverName,
+		sourceLabel,
 		waitingText
 	} from '#lib/firmware/flash-copy.js';
 
@@ -82,8 +83,10 @@
 			firmwareBuildReport(installedBuild).status === FirmwareBuildStatus.RolledBack
 	);
 
-	function relation(build: number): { text: string; warn: boolean } {
+	function relation({ build, source }: FirmwareArtifact): { text: string; warn: boolean } {
 		if (installedBuild === null) return { text: '', warn: false };
+		// One that isn't on Decent's channels (1359) is never shown as an update.
+		if (source.type === 'DecenzaRepo' && (installedRolledBack || build > installedBuild)) return { text: '', warn: false };
 		if (installedRolledBack) return { text: 'Replaces the withdrawn installed build', warn: false };
 		if (build > installedBuild) return { text: 'Newer than installed', warn: false };
 		if (build === installedBuild) return { text: 'Reinstalls the installed build', warn: false };
@@ -175,7 +178,7 @@
 				</div>
 				<div class="fu-choices" role="radiogroup" aria-label="Firmware build">
 					{#each flow.artifacts as a (a.id)}
-						{@const rel = relation(a.build)}
+						{@const rel = relation(a)}
 						<label class="fu-choice" class:is-chosen={flow.selectedId === a.id}>
 							<input
 								type="radio"
@@ -184,7 +187,7 @@
 								onchange={() => flow.select(a.id)}
 							/>
 							<span class="fu-choice-body">
-								<span class="fu-choice-title">Build {a.build} · {channelLabel(a.channel)}</span>
+								<span class="fu-choice-title">Build {a.build} · {sourceLabel(a.source)}</span>
 								{#if rel.text}
 									<span class="fu-choice-rel" class:is-warn={rel.warn}>{rel.text}</span>
 								{/if}
@@ -212,7 +215,7 @@
 		{:else if flow.step === 'source' && selected}
 			<div class="fu-body">
 				{#if flow.downloading}
-					<div class="fu-sub" aria-live="polite">Downloading build {selected.build} from Decent…</div>
+					<div class="fu-sub" aria-live="polite">Downloading build {selected.build} from {serverName(selected.source)}…</div>
 					<progress
 						max="1"
 						value={flow.downloadProgress}
@@ -251,6 +254,12 @@
 							<input type="file" accept=".dat,application/octet-stream" onchange={onFile} />
 						</label>
 					</div>
+				{:else if flow.sourceProblem && !flow.downloading}
+					<div class="fu-actions-right">
+						<button type="button" class="st-btn st-btn-primary" onclick={() => flow.fetchImage()}>
+							Try again
+						</button>
+					</div>
 				{/if}
 			</div>
 		{:else if flow.step === 'confirm' && selected}
@@ -263,7 +272,7 @@
 					<div class="fu-row">
 						<span class="fu-row-label">Installing</span>
 						<span class="fu-row-value fu-row-value-chosen"
-							>{selected.build} · {channelLabel(selected.channel)}</span
+							>{selected.build} · {sourceLabel(selected.source)}</span
 						>
 					</div>
 					<div class="fu-row">
@@ -275,7 +284,7 @@
 						<span class="fu-row-value">{minutes(selected.chunkCount)}</span>
 					</div>
 				</div>
-				{#if relation(selected.build).warn}
+				{#if relation(selected).warn}
 					<div class="fu-banner fu-banner-warn" role="alert">
 						<Icon cls="ph ph-warning-circle" aria-hidden="true" />
 						<span>This rolls the DE1 back to an older build.</span>

@@ -2,8 +2,10 @@ package coffee.crema.firmware
 
 import coffee.crema.ble.De1BleManager
 import coffee.crema.core.DecentFirmwareChannel
+import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FirmwareImageCheck
 import coffee.crema.core.FirmwareImageError
+import coffee.crema.core.FirmwareSource
 import coffee.crema.core.FlashBlocker
 import coffee.crema.core.FlashFailure
 import coffee.crema.core.FlashPhase
@@ -76,6 +78,30 @@ fun channelLabel(channel: DecentFirmwareChannel): String = when (channel) {
     DecentFirmwareChannel.Nightly -> "Nightly (early access)"
 }
 
+/** What the picker calls an image, after its build number. */
+fun sourceLabel(source: FirmwareSource): String = when (source) {
+    is FirmwareSource.DecentChannel -> channelLabel(source.content)
+    FirmwareSource.DecenzaRepo -> "Decenza build"
+}
+
+/** Who serves the file. */
+fun serverName(source: FirmwareSource): String = when (source) {
+    is FirmwareSource.DecentChannel -> "Decent"
+    FirmwareSource.DecenzaRepo -> "Decenza’s GitHub"
+}
+
+/** Why the file didn't arrive. Nothing goes to the DE1 before it is verified. */
+fun downloadProblem(artifact: FirmwareArtifact, error: Exception): String {
+    val server = serverName(artifact.source)
+    val gone = (error as? FirmwareHttpException)?.status in listOf(404, 410)
+    val what = if (gone) {
+        "$server no longer has the file for build ${artifact.build}."
+    } else {
+        "Couldn’t download the firmware from $server (${error.message ?: "network error"})."
+    }
+    return "$what Nothing was written to your DE1."
+}
+
 fun phaseLabel(phase: FlashPhase): String = when (phase) {
     FlashPhase.Preparing -> "Putting the DE1 to sleep"
     FlashPhase.Erasing -> "Erasing the spare memory bank"
@@ -128,13 +154,13 @@ fun failureText(f: FlashFailure): String = when (f) {
         "The DE1 found a damaged block at 0x${f.content.first_error.toString(16).padStart(6, '0')} and kept its current firmware."
 }
 
-/** Plain-English reason a firmware file was refused. */
-fun imageProblem(check: FirmwareImageCheck): String = when (val e = check.error) {
+/** Plain-English reason a firmware file from [source] was refused. */
+fun imageProblem(check: FirmwareImageCheck, source: FirmwareSource): String = when (val e = check.error) {
     is FirmwareImageError.TooShort -> "This file is too small to be DE1 firmware."
     FirmwareImageError.BengleImage -> "This is Bengle firmware. Crema only updates classic DE1 machines."
     is FirmwareImageError.NotADe1Image -> "This file isn’t DE1 firmware."
     is FirmwareImageError.NotInManifest ->
-        "Decent is serving DE1 build ${e.content.build}, but not a copy Crema has verified (it may be newer, or damaged). Crema only installs builds it knows byte for byte; update Crema to get it."
+        "${serverName(source)} is serving DE1 build ${e.content.build}, but not a copy Crema has verified (it may be newer, or damaged). Crema only installs builds it knows byte for byte; update Crema to get it."
     is FirmwareImageError.Malformed -> "This file failed a firmware check (${e.content.reason})."
     null -> "This file could not be checked."
 }

@@ -9,12 +9,12 @@
  *   routed back, timeouts, ticks while an action is in flight, the
  *   cancel race, the exclusive link and keep-alive);
  * - the real wasm core proves the wiring: refusals, and — when
- *   `CREMA_FIRMWARE_DIR` holds Decent's `de1nightly.dat` locally (crema never
- *   commits firmware) — a whole flash against a simulated DE1 (reported as
- *   skipped, with the reason, otherwise).
+ *   `CREMA_FIRMWARE_DIR` holds Decent's `de1nightly.dat` or Decenza's
+ *   `de1-1359.bin` locally (crema never commits firmware) — a whole flash
+ *   against a simulated DE1 (reported as skipped, with the reason, otherwise).
  */
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { CremaBridge, NotificationSource } from '#lib/wasm/de1_wasm.js';
@@ -657,10 +657,15 @@ describe('FlashDriver with the real core', () => {
 		);
 	});
 
-	it.skipIf(!FIRMWARE_DIR)(
-		'flashes a real image end to end against a simulated DE1 (skipped: needs CREMA_FIRMWARE_DIR with de1nightly.dat; no firmware is committed)',
-		async () => {
-			const image = new Uint8Array(readFileSync(`${FIRMWARE_DIR}/de1nightly.dat`));
+	it.for([
+		['de1nightly.dat', 1358],
+		['de1-1359.bin', 1359]
+	] as const)(
+		'flashes the real %s end to end against a simulated DE1 (skipped: needs CREMA_FIRMWARE_DIR with it; no firmware is committed)',
+		{ timeout: 120_000 },
+		async ([file, build], { skip }) => {
+			if (!FIRMWARE_DIR || !existsSync(`${FIRMWARE_DIR}/${file}`)) return skip();
+			const image = new Uint8Array(readFileSync(`${FIRMWARE_DIR}/${file}`));
 			const bridge = readyBridge();
 			const bank = new Uint8Array(image.length);
 			let verifyRequested = false;
@@ -676,7 +681,7 @@ describe('FlashDriver with the real core', () => {
 						bank.set(data.subarray(4), off);
 					}
 					if (target === WriteTarget.De1MmrRequest) {
-						bridge.on_notification(NotificationSource.De1MmrRead, mmr(0x800010, 1358), clock);
+						bridge.on_notification(NotificationSource.De1MmrRead, mmr(0x800010, build), clock);
 					}
 					clock += 1;
 				},
@@ -719,7 +724,6 @@ describe('FlashDriver with the real core', () => {
 			}
 			expect(driver.current?.phase).toBe(FlashPhase.Succeeded);
 			expect(bank).toEqual(image);
-		},
-		120_000
+		}
 	);
 });

@@ -1,6 +1,6 @@
 /**
  * `#lib/firmware/firmware-update` — the flow's gating: the alpha warning must
- * be acknowledged, the default build is the newest above the installed one,
+ * be acknowledged, 1359 is never the build it opens on,
  * a CORS-blocked download falls back to the manual file, a bad file never
  * reaches the confirm step, blockers stop the start, cancel and exit are
  * confirmed, the power-cycle marker survives a reload, the shell hears when
@@ -137,13 +137,27 @@ describe('FirmwareUpdateController', () => {
 		expect(flow.step).toBe('choose');
 	});
 
-	it('defaults to the newest build above the installed one', async () => {
-		const a = new FirmwareUpdateController(deps({ installed: 1333 }));
-		await a.open();
-		expect(a.selected?.build).toBe(1358);
-		const b = new FirmwareUpdateController(deps({ installed: 1358 }));
-		await b.open();
-		expect(b.selected?.build).toBe(1358);
+	it("lists Decenza's 1359 but never opens on it, whatever is installed", async () => {
+		const builds = [1238, 1333, 1337, 1341, 1342, 1346, 1352, 1356, 1358, 1359, 1363, 1400];
+		for (const installed of [...builds, null]) {
+			const flow = new FirmwareUpdateController({ ...deps({}), installedBuild: () => installed });
+			await flow.open();
+			expect(flow.selected?.build, `${installed}`).toBe(1358);
+			expect(flow.artifacts.map((a) => a.build)).toContain(1359);
+		}
+	});
+
+	it('a missing 1359 stops at its own message: no file to pick, nothing started', async () => {
+		const d = deps({ fetchFn: (async () => new Response('', { status: 404 })) as unknown as typeof fetch });
+		const flow = new FirmwareUpdateController(d);
+		await flow.open();
+		flow.select('de1-1359');
+		await flow.fetchImage();
+		expect(flow.step).toBe('source');
+		expect(flow.manualNeeded).toBe(false);
+		expect(flow.sourceProblem).toContain("Decenza's GitHub no longer has the file");
+		await flow.startFlash();
+		expect(d.core.firmwareFlashStart).not.toHaveBeenCalled();
 	});
 
 	it('a CORS-blocked download offers the manual file, and a bad file is refused', async () => {

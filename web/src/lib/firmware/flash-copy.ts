@@ -8,6 +8,7 @@ import type { De1State } from '#lib/ble/index.js';
 import {
 	DecentFirmwareChannel,
 	FlashPhase,
+	type FirmwareSource,
 	type FlashBlocker,
 	type FlashFailure,
 	type FlashStatus
@@ -31,6 +32,16 @@ export function channelLabel(channel: DecentFirmwareChannel): string {
 		case DecentFirmwareChannel.Nightly:
 			return 'Nightly (early access)';
 	}
+}
+
+/** What the picker calls an image, after its build number. */
+export function sourceLabel(source: FirmwareSource): string {
+	return source.type === 'DecentChannel' ? channelLabel(source.content) : 'Decenza build';
+}
+
+/** Who serves the file. */
+export function serverName(source: FirmwareSource): string {
+	return source.type === 'DecentChannel' ? 'Decent' : "Decenza's GitHub";
 }
 
 /** The heading for a phase. */

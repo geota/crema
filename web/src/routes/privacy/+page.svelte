@@ -12,7 +12,7 @@
 	 */
 	import pkg from '../../../package.json';
 	const version = pkg.version;
-	const lastUpdated = '2026-12-25';
+	const lastUpdated = '2026-12-28';
 </script>
 
 <!-- An article, not a <main>: the shell already renders the page's one
@@ -226,7 +226,9 @@
 				<strong>DE1 firmware.</strong> When you start a firmware update,
 				Crema downloads the official image from Decent's update server
 				(<code>fast.decentespresso.com</code>). On the web your browser may
-				download it for you to pick instead.
+				download it for you to pick instead. If you pick build 1359, Crema
+				downloads it from the Decenza project on GitHub
+				(<code>raw.githubusercontent.com</code>) instead.
 			</li>
 			<li>
 				<strong>App updates (Android).</strong> When you tap "Check for

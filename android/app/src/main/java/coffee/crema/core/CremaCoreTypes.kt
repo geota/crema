@@ -6046,6 +6046,20 @@ data class FilterPillsInput (
 	val selected: String? = null
 )
 
+/// Who serves an image.
+@Serializable
+sealed class FirmwareSource {
+	/// Decent's update server; the channel crema labels the image with.
+	@Serializable
+	@SerialName("DecentChannel")
+	data class DecentChannel(val content: DecentFirmwareChannel): FirmwareSource()
+	/// Decenza's public GitHub repository: a build Decent made for that app,
+	/// on none of Decent's channels.
+	@Serializable
+	@SerialName("DecenzaRepo")
+	object DecenzaRepo: FirmwareSource()
+}
+
 /// One of Decent's de1app update channels.
 @Serializable
 enum class DecentFirmwareChannel(val string: String) {
@@ -6060,18 +6074,18 @@ enum class DecentFirmwareChannel(val string: String) {
 	Nightly("Nightly"),
 }
 
-/// One official DE1 firmware image crema knows how to verify.
+/// One DE1 firmware image, made by Decent, that crema knows how to verify.
 @Serializable
 data class FirmwareArtifact (
 	/// Stable id, e.g. `"de1-1358"`.
 	val id: String,
 	/// The build the header carries and the DE1 reports afterwards.
 	val build: UInt,
-	/// The Decent channel crema labels this image with.
-	val channel: DecentFirmwareChannel,
+	/// Who serves this image.
+	val source: FirmwareSource,
 	/// Every Decent channel serving this exact file on the verified date.
 	val channels: List<DecentFirmwareChannel>,
-	/// Official download URLs, preferred first.
+	/// Download URLs, preferred first.
 	val urls: List<String>,
 	/// Exact file length in bytes.
 	val byteLength: UInt,
@@ -6085,7 +6099,7 @@ data class FirmwareArtifact (
 	val cpuByteCount: UInt,
 	/// Number of 16-byte upload writes (`byte_length / 16`).
 	val chunkCount: UInt,
-	/// Short release notes (from the de1app commit that shipped it).
+	/// Short release notes, shown before the user picks the image.
 	val releaseNotes: String,
 	/// Where the pinned values come from.
 	val provenance: String

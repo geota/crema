@@ -5291,12 +5291,20 @@ pub fn classify_firmware_build(installed: Option<u32>) -> String {
     de1_domain::classify_firmware_build_json(installed)
 }
 
-/// The pinned manifest of official DE1 firmware images crema can verify, as
+/// The pinned manifest of the DE1 firmware images crema can verify, as
 /// a JSON array of `FirmwareArtifact`. See [`de1_domain::firmware_manifest`].
 #[uniffi::export]
 #[must_use]
 pub fn firmware_manifest() -> String {
     de1_domain::firmware_manifest_json()
+}
+
+/// The id of the manifest image the updater selects when it opens, for an
+/// installed build (`None` = not read yet). See [`de1_domain::preselected_firmware`].
+#[uniffi::export]
+#[must_use]
+pub fn preselected_firmware(installed: Option<u32>) -> Option<String> {
+    de1_domain::preselected_firmware(installed).map(|a| a.id)
 }
 
 /// Validate a downloaded firmware file against the pinned manifest, as a JSON
@@ -8507,6 +8515,11 @@ mod tests {
         let manifest = firmware_manifest();
         assert!(manifest.contains(r#""build":1333"#) && manifest.contains(r#""build":1358"#));
         assert!(manifest.contains("fast.decentespresso.com/download/sync/de1nightly"));
+        assert_eq!(
+            preselected_firmware(Some(1358)).as_deref(),
+            Some("de1-1358")
+        );
+        assert_eq!(preselected_firmware(None).as_deref(), Some("de1-1358"));
         let check = validate_firmware_image(vec![0u8; 8]);
         assert!(check.contains(r#""ok":false"#) && check.contains("TooShort"));
         let bridge = CremaBridge::new();

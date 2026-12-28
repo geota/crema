@@ -5934,6 +5934,16 @@ export interface FilterPillsInput {
 	selected?: string;
 }
 
+/** Who serves an image. */
+export type FirmwareSource = 
+	/** Decent's update server; the channel crema labels the image with. */
+	| { type: "DecentChannel", content: DecentFirmwareChannel }
+	/**
+	 * Decenza's public GitHub repository: a build Decent made for that app,
+	 * on none of Decent's channels.
+	 */
+	| { type: "DecenzaRepo", content?: undefined };
+
 /** One of Decent's de1app update channels. */
 export enum DecentFirmwareChannel {
 	/** `de1plus` — de1app's default (stable) channel. */
@@ -5944,17 +5954,17 @@ export enum DecentFirmwareChannel {
 	Nightly = "Nightly",
 }
 
-/** One official DE1 firmware image crema knows how to verify. */
+/** One DE1 firmware image, made by Decent, that crema knows how to verify. */
 export interface FirmwareArtifact {
 	/** Stable id, e.g. `"de1-1358"`. */
 	id: string;
 	/** The build the header carries and the DE1 reports afterwards. */
 	build: number;
-	/** The Decent channel crema labels this image with. */
-	channel: DecentFirmwareChannel;
+	/** Who serves this image. */
+	source: FirmwareSource;
 	/** Every Decent channel serving this exact file on the verified date. */
 	channels: DecentFirmwareChannel[];
-	/** Official download URLs, preferred first. */
+	/** Download URLs, preferred first. */
 	urls: string[];
 	/** Exact file length in bytes. */
 	byteLength: number;
@@ -5968,7 +5978,7 @@ export interface FirmwareArtifact {
 	cpuByteCount: number;
 	/** Number of 16-byte upload writes (`byte_length / 16`). */
 	chunkCount: number;
-	/** Short release notes (from the de1app commit that shipped it). */
+	/** Short release notes, shown before the user picks the image. */
 	releaseNotes: string;
 	/** Where the pinned values come from. */
 	provenance: string;

@@ -83,6 +83,7 @@ internal class FirmwareController(
                 kotlinx.serialization.builtins.ListSerializer(coffee.crema.core.FirmwareArtifact.serializer()),
                 coffee.crema.core.firmwareManifest(),
             )
+            override fun preselected(installed: UInt?) = coffee.crema.core.preselectedFirmware(installed)
             override fun validate(image: ByteArray) = json.decodeFromString(
                 coffee.crema.core.FirmwareImageCheck.serializer(),
                 coffee.crema.core.validateFirmwareImage(image),

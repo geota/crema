@@ -20,16 +20,16 @@ import kotlinx.coroutines.launch
 /*
  * The state behind Settings → Machine → "Update firmware…" (alpha) — the
  * twin of the web's `$lib/firmware/firmware-update.svelte.ts`:
- * alpha warning → choose a build → download from Decent and verify against
- * the core's pinned manifest → type UPDATE → flash (progress, confirmed
+ * alpha warning → choose a build → download it and verify it against the
+ * core's pinned manifest → type UPDATE → flash (progress, confirmed
  * cancel) → power-cycle (confirmed exit) → result / retry. The flash itself is
  * the core's state machine driven by [FirmwareFlashDriver]. A persisted marker
  * brings the power-cycle step (and its write lock) back after the process is
  * killed (audit M3).
  *
  * Android has no CORS: the image is downloaded straight from Decent's own
- * channel URL (the file de1app syncs) and must match the manifest byte for
- * byte. Nothing is bundled.
+ * channel URL (the file de1app syncs), or build 1359 from Decenza's public
+ * repository, and must match the manifest byte for byte. Nothing is bundled.
  */
 
 /** The visible step of the flow. */
@@ -60,6 +60,9 @@ data class FirmwareFlowUi(
     val holdsLink: Boolean get() = status?.locksWrites == true
 }
 
+/** The server answered, but not with the file. */
+class FirmwareHttpException(val status: Int) : Exception("HTTP $status")
+
 /** Fetches a URL's bytes ([onProgress] = received / expected). */
 fun interface FirmwareFetcher {
     suspend fun fetch(url: String, expected: Long, onProgress: (Float) -> Unit): ByteArray
@@ -68,6 +71,9 @@ fun interface FirmwareFetcher {
 /** The core's manifest + validation (free FFI functions in production). */
 interface FirmwareCatalog {
     fun manifest(): List<FirmwareArtifact>
+
+    /** The id of the image to select on opening, for the installed build. */
+    fun preselected(installed: UInt?): String?
     fun validate(image: ByteArray): FirmwareImageCheck
 }
 
@@ -204,7 +210,7 @@ class FirmwareUpdateController(
         _ui.value = FirmwareFlowUi(
             step = FlowStep.Warning,
             artifacts = artifacts,
-            selectedId = defaultArtifact(artifacts)?.id,
+            selectedId = runCatching { catalog.preselected(installedBuild()) }.getOrNull(),
         )
     }
 
@@ -241,7 +247,7 @@ class FirmwareUpdateController(
         }
     }
 
-    /** Download the chosen build from Decent and verify it. */
+    /** Download the chosen build and verify it. */
     fun download() {
         downloadJob?.cancel()
         downloadJob = scope.launch { downloadNow() }
@@ -258,7 +264,7 @@ class FirmwareUpdateController(
                 throw c
             } catch (e: Exception) {
                 log("Firmware: download from $url failed: ${e.message}")
-                problem = "Couldn’t download the firmware from Decent (${e.message ?: "network error"})."
+                problem = downloadProblem(artifact, e)
                 continue
             }
             problem = verify(artifact, bytes)
@@ -275,12 +281,12 @@ class FirmwareUpdateController(
     /** null when [bytes] is the chosen image, else why not. */
     private fun verify(artifact: FirmwareArtifact, bytes: ByteArray): String? {
         if (bytes.size.toLong() > artifact.byteLength.toLong() * 2) {
-            return "Decent is serving a file far too large to be DE1 firmware."
+            return "${serverName(artifact.source)} is serving a file far too large to be DE1 firmware."
         }
         val check = catalog.validate(bytes)
         val found = check.artifact
         return when {
-            !check.ok || found == null -> imageProblem(check)
+            !check.ok || found == null -> imageProblem(check, artifact.source)
             found.id != artifact.id ->
                 "This file is build ${found.build}, not build ${artifact.build}."
             else -> null
@@ -361,13 +367,6 @@ class FirmwareUpdateController(
      */
     fun onLinkRestored(connected: String? = machineId()) = scope.launch {
         driver.onLinkRestored(connected.orEmpty())
-    }
-
-    /** The newest pinned build above the installed one, else the newest. */
-    private fun defaultArtifact(artifacts: List<FirmwareArtifact>): FirmwareArtifact? {
-        val installed = installedBuild()
-        val byBuild = artifacts.sortedByDescending { it.build }
-        return (installed?.let { i -> byBuild.firstOrNull { it.build > i } }) ?: byBuild.firstOrNull()
     }
 }
 

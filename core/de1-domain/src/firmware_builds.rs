@@ -34,7 +34,8 @@
 //! `SteamRinse` with `Steam` (see `de1-app`'s `machine_requests`). Its row is
 //! [`KnownBuildState::Vendor`]: it classifies as
 //! [`FirmwareBuildStatus::VendorBuild`], not "newer than known", and never
-//! counts as the newest build, so crema never offers it.
+//! counts as the newest build, so crema never shows it as an update. The
+//! updater lists it for the user to pick (`firmware_image`, build 1359).
 //!
 //! ## Maintenance
 //!
@@ -439,7 +440,7 @@ mod tests {
         assert_eq!(report.status, FirmwareBuildStatus::VendorBuild);
         assert_eq!(report.installed, Some(1359));
         assert!(report.channels.is_empty());
-        // Never the newest: crema doesn't offer it.
+        // Never the newest: crema doesn't show it as an update.
         assert_eq!(report.newest_build, 1358);
         assert_eq!(
             known_firmware_build(1359).map(|r| r.state),

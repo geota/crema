@@ -4,6 +4,7 @@ import coffee.crema.ble.BleLink
 import coffee.crema.ble.TestLink
 import coffee.crema.core.DecentFirmwareChannel
 import coffee.crema.core.FirmwareArtifact
+import coffee.crema.core.FirmwareSource
 import coffee.crema.core.FlashAction
 import coffee.crema.core.FlashActionWriteInner
 import coffee.crema.core.FlashBlocker
@@ -42,7 +43,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class FirmwareFlashDriverTest {
     private val artifact = FirmwareArtifact(
-        id = "de1-1358", build = 1358u, channel = DecentFirmwareChannel.Nightly,
+        id = "de1-1358", build = 1358u, source = FirmwareSource.DecentChannel(DecentFirmwareChannel.Nightly),
         channels = listOf(DecentFirmwareChannel.Nightly), urls = listOf("https://x"), byteLength = 32u,
         sha256 = "0".repeat(64), boardMarker = 0xDE100001u, bodyByteCount = 1u, cpuByteCount = 1u,
         chunkCount = 2u, releaseNotes = "", provenance = "",

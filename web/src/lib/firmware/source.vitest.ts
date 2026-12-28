@@ -6,17 +6,22 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { DecentFirmwareChannel } from '#lib/core/crema-core.js';
-import { downloadOfficialImage, imageProblem, pinnedFirmware, verifyImageFor } from './source';
+import { downloadFirmwareImage, imageProblem, pinnedFirmware, verifyImageFor } from './source';
 import { powerOk } from './power';
 
 beforeAll(initTestWasm);
 
 describe('pinnedFirmware', () => {
-	it('lists Stable 1333 and Nightly 1358 with Decent URLs', () => {
+	it("lists Decent's 1333 and 1358, then 1359 from Decenza's repository", () => {
 		const m = pinnedFirmware();
-		expect(m.map((a) => [a.build, a.channel])).toEqual([
-			[1333, DecentFirmwareChannel.Stable],
-			[1358, DecentFirmwareChannel.Nightly]
+		expect(m.map((a) => [a.build, a.source])).toEqual([
+			[1333, { type: 'DecentChannel', content: DecentFirmwareChannel.Stable }],
+			[1358, { type: 'DecentChannel', content: DecentFirmwareChannel.Nightly }],
+			[1359, { type: 'DecenzaRepo' }]
+		]);
+		expect(m[2].channels).toEqual([]);
+		expect(m[2].urls).toEqual([
+			'https://raw.githubusercontent.com/Kulitorum/Decenza/6f81941bd808dd9630c3f4db40572bf788603724/resources/firmware/de1/de1-1359.bin'
 		]);
 		expect(m[1].urls[0]).toBe(
 			'https://fast.decentespresso.com/download/sync/de1nightly/fw/bootfwupdate.dat'
@@ -52,23 +57,23 @@ describe('verifyImageFor', () => {
 	});
 
 	it('maps every error type to copy', () => {
-		expect(imageProblem({ ok: false, byteLength: 3, sha256: '', error: { type: 'TooShort', content: { length: 3 } } })).toContain('too small');
+		expect(imageProblem({ ok: false, byteLength: 3, sha256: '', error: { type: 'TooShort', content: { length: 3 } } }, nightly().source)).toContain('too small');
 	});
 });
 
-describe('downloadOfficialImage', () => {
+describe('downloadFirmwareImage', () => {
 	it('reports "blocked" when the browser refuses the request (CORS)', async () => {
 		const fetchFn = (async () => {
 			throw new TypeError('Failed to fetch');
 		}) as unknown as typeof fetch;
-		const r = await downloadOfficialImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
 		expect(r).toEqual({ kind: 'blocked', detail: 'Failed to fetch' });
 	});
 
 	it('rejects a downloaded file that does not match the manifest', async () => {
 		const fetchFn = (async () =>
 			new Response(new Uint8Array(4096).fill(1))) as unknown as typeof fetch;
-		const r = await downloadOfficialImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
 		expect(r.kind).toBe('rejected');
 	});
 
@@ -78,9 +83,48 @@ describe('downloadOfficialImage', () => {
 			seen.push(url);
 			return new Response('nope', { status: 503 });
 		}) as unknown as typeof fetch;
-		const r = await downloadOfficialImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
 		expect(seen).toEqual(pinnedFirmware()[0].urls);
 		expect(r).toEqual({ kind: 'blocked', detail: 'HTTP 503' });
+	});
+
+	it('says when 1359 is gone or out of reach, with no file to pick by hand', async () => {
+		const wanted = pinnedFirmware()[2];
+		const answer = (f: () => Promise<Response>) =>
+			downloadFirmwareImage(wanted, f as unknown as typeof fetch);
+		expect(await answer(async () => new Response('404: Not Found', { status: 404 }))).toEqual({
+			kind: 'rejected',
+			problem: "Decenza's GitHub no longer has the file for build 1359. Nothing was written to your DE1."
+		});
+		expect(
+			await answer(async () => {
+				throw new TypeError('Failed to fetch');
+			})
+		).toEqual({
+			kind: 'rejected',
+			problem: "Couldn't download the firmware from Decenza's GitHub (Failed to fetch). Nothing was written to your DE1."
+		});
+	});
+
+	it("never says that Decent serves 1359's file", async () => {
+		const wanted = pinnedFirmware()[2];
+		const huge = (async () =>
+			new Response('x', { headers: { 'content-length': '99999999' } })) as unknown as typeof fetch;
+		expect(await downloadFirmwareImage(wanted, huge)).toEqual({
+			kind: 'rejected',
+			problem: "Decenza's GitHub is serving a file far too large to be DE1 firmware."
+		});
+		const foreign = verifyImageFor(wanted, new Uint8Array(4096).fill(0x42));
+		expect(foreign).toMatchObject({ ok: false, problem: "This file isn't DE1 firmware." });
+	});
+
+	it('accepts the real 1359 when available (CREMA_FIRMWARE_DIR)', async () => {
+		const dir = process.env.CREMA_FIRMWARE_DIR;
+		if (!dir) return;
+		const { readFile } = await import('node:fs/promises');
+		const bytes = new Uint8Array(await readFile(`${dir}/de1-1359.bin`));
+		const fetchFn = (async () => new Response(bytes)) as unknown as typeof fetch;
+		expect((await downloadFirmwareImage(pinnedFirmware()[2], fetchFn)).kind).toBe('ok');
 	});
 
 	it('accepts the real file when available (CREMA_FIRMWARE_DIR)', async () => {
@@ -89,7 +133,7 @@ describe('downloadOfficialImage', () => {
 		const { readFile } = await import('node:fs/promises');
 		const bytes = new Uint8Array(await readFile(`${dir}/de1plus.dat`));
 		const fetchFn = (async () => new Response(bytes)) as unknown as typeof fetch;
-		const r = await downloadOfficialImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
 		expect(r.kind).toBe('ok');
 	});
 });

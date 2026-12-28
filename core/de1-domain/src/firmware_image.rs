@@ -32,15 +32,23 @@
 //!
 //! ## The manifest
 //!
-//! Each [`FirmwareArtifact`] names the official Decent URL(s) the image is
-//! downloaded from at runtime — crema never bundles or commits firmware bytes.
-//! The digests were taken from the files Decent's channels served on
-//! [`FIRMWARE_MANIFEST_VERIFIED`]; the 1358 digest equals decaid's manifest
+//! Each [`FirmwareArtifact`] names the URL(s) the image is downloaded from at
+//! runtime — crema never bundles or commits firmware bytes — and its
+//! [`FirmwareSource`]. The digests of the channel images were taken from the
+//! files Decent's channels served on [`FIRMWARE_MANIFEST_VERIFIED`]; the 1358 digest equals decaid's manifest
 //! entry (`assets/firmware/manifest.json`, `de1-1358`) and de1app `main`'s
 //! `bootfwupdate.dat` (`25a66f66`); the 1333 digest equals de1app's
 //! `stable` branch file (`c8087ad0`). When Decent publishes a new file on a
 //! channel, its digest no longer matches and crema refuses it until the
 //! manifest is updated — a deliberate fail-safe.
+//!
+//! ## Build 1359
+//!
+//! Decent made 1359 for the Decenza app and serves it on none of its channels,
+//! so it comes from Decenza's public repository, at a URL pinned to a commit
+//! ([`FirmwareSource::DecenzaRepo`]). It passes the same checks as the others.
+//! The user has to pick it: [`preselected_firmware`] never does, and the
+//! known-builds table never counts it as the newest build.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -62,9 +70,10 @@ pub const DE1_BOARD_MARKER: u32 = 0xDE10_0001;
 pub const BENGLE_BOARD_MARKER: u32 = 0xBE1C_0001;
 
 /// Revision of [`firmware_manifest`]. Bump on every edit.
-pub const FIRMWARE_MANIFEST_REVISION: u32 = 1;
+pub const FIRMWARE_MANIFEST_REVISION: u32 = 2;
 
-/// The date the manifest's digests were checked against Decent's channels.
+/// The date the channel images' digests were checked against Decent's
+/// channels. 1359's own date is in its `provenance`.
 pub const FIRMWARE_MANIFEST_VERIFIED: &str = "2026-10-11";
 
 /// The parsed 64-byte `.dat` header.
@@ -90,7 +99,19 @@ pub struct FirmwareHeader {
     pub header_checksum: u32,
 }
 
-/// One official DE1 firmware image crema knows how to verify.
+/// Who serves an image.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "content")]
+pub enum FirmwareSource {
+    /// Decent's update server; the channel crema labels the image with.
+    DecentChannel(DecentFirmwareChannel),
+    /// Decenza's public GitHub repository: a build Decent made for that app,
+    /// on none of Decent's channels.
+    DecenzaRepo,
+}
+
+/// One DE1 firmware image, made by Decent, that crema knows how to verify.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,11 +120,11 @@ pub struct FirmwareArtifact {
     pub id: String,
     /// The build the header carries and the DE1 reports afterwards.
     pub build: u32,
-    /// The Decent channel crema labels this image with.
-    pub channel: DecentFirmwareChannel,
+    /// Who serves this image.
+    pub source: FirmwareSource,
     /// Every Decent channel serving this exact file on the verified date.
     pub channels: Vec<DecentFirmwareChannel>,
-    /// Official download URLs, preferred first.
+    /// Download URLs, preferred first.
     pub urls: Vec<String>,
     /// Exact file length in bytes.
     pub byte_length: u32,
@@ -117,7 +138,7 @@ pub struct FirmwareArtifact {
     pub cpu_byte_count: u32,
     /// Number of 16-byte upload writes (`byte_length / 16`).
     pub chunk_count: u32,
-    /// Short release notes (from the de1app commit that shipped it).
+    /// Short release notes, shown before the user picks the image.
     pub release_notes: String,
     /// Where the pinned values come from.
     pub provenance: String,
@@ -180,11 +201,15 @@ const URL_STABLE: &str =
 const URL_BETA: &str = "https://fast.decentespresso.com/download/sync/de1beta/fw/bootfwupdate.dat";
 const URL_NIGHTLY: &str =
     "https://fast.decentespresso.com/download/sync/de1nightly/fw/bootfwupdate.dat";
+/// Pinned to a commit, never to a branch.
+const URL_DECENZA_1359: &str = "https://raw.githubusercontent.com/Kulitorum/Decenza/\
+                                6f81941bd808dd9630c3f4db40572bf788603724/\
+                                resources/firmware/de1/de1-1359.bin";
 
 struct PinnedImage {
     id: &'static str,
     build: u32,
-    channel: DecentFirmwareChannel,
+    source: FirmwareSource,
     channels: &'static [DecentFirmwareChannel],
     urls: &'static [&'static str],
     byte_length: u32,
@@ -195,7 +220,7 @@ struct PinnedImage {
     provenance: &'static str,
 }
 
-/// The official images, revision [`FIRMWARE_MANIFEST_REVISION`]. Same schema
+/// The images, revision [`FIRMWARE_MANIFEST_REVISION`]. Same schema
 /// fields as decaid's `assets/firmware/manifest.json` (id, build, channel,
 /// byteLength, sha256, expected header values, notes, provenance) plus the
 /// download URLs.
@@ -203,7 +228,7 @@ const PINNED: &[PinnedImage] = &[
     PinnedImage {
         id: "de1-1333",
         build: 1333,
-        channel: DecentFirmwareChannel::Stable,
+        source: FirmwareSource::DecentChannel(DecentFirmwareChannel::Stable),
         channels: &[DecentFirmwareChannel::Stable, DecentFirmwareChannel::Beta],
         urls: &[URL_STABLE, URL_BETA],
         byte_length: 456_704,
@@ -219,7 +244,7 @@ const PINNED: &[PinnedImage] = &[
     PinnedImage {
         id: "de1-1358",
         build: 1358,
-        channel: DecentFirmwareChannel::Nightly,
+        source: FirmwareSource::DecentChannel(DecentFirmwareChannel::Nightly),
         channels: &[DecentFirmwareChannel::Nightly],
         urls: &[URL_NIGHTLY],
         byte_length: 463_872,
@@ -232,13 +257,31 @@ const PINNED: &[PinnedImage] = &[
                      2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and \
                      decaid assets/firmware/de1/de1-1358.bin",
     },
+    PinnedImage {
+        id: "de1-1359",
+        build: 1359,
+        source: FirmwareSource::DecenzaRepo,
+        channels: &[],
+        urls: &[URL_DECENZA_1359],
+        byte_length: 464_896,
+        sha256: "4b9ed1c16ee4c015052765505404a4c5fb54a6c4e20063faf44b4b06dbd1cc81",
+        body_byte_count: 462_848,
+        cpu_byte_count: 299_584,
+        release_notes: "For hot water right after a shot on a DE1 that starts water only at its \
+                        group head: for 5 seconds after the shot, an app can start it without a \
+                        press. An early build Decent made for the Decenza app. It isn't on \
+                        Decent's own channels, so Crema downloads it from Decenza's GitHub.",
+        provenance: "Decenza 6f81941b resources/firmware/de1/de1-1359.bin, downloaded and \
+                     hashed 2026-12-28; identical to its resources/firmware/manifest.json \
+                     entry. Delivered by Decent 2026-10-30 as fwupdate-1C5874E1-1359.dat",
+    },
 ];
 
 fn artifact(p: &PinnedImage) -> FirmwareArtifact {
     FirmwareArtifact {
         id: p.id.to_owned(),
         build: p.build,
-        channel: p.channel,
+        source: p.source,
         channels: p.channels.to_vec(),
         urls: p.urls.iter().map(|u| (*u).to_owned()).collect(),
         byte_length: p.byte_length,
@@ -252,7 +295,7 @@ fn artifact(p: &PinnedImage) -> FirmwareArtifact {
     }
 }
 
-/// Every official image crema can verify, stable first.
+/// Every image crema can verify: Decent's channels, stable first, then 1359.
 #[must_use]
 pub fn firmware_manifest() -> Vec<FirmwareArtifact> {
     PINNED.iter().map(artifact).collect()
@@ -270,6 +313,23 @@ pub fn firmware_artifact_for_channel(channel: DecentFirmwareChannel) -> Option<F
     PINNED
         .iter()
         .find(|p| p.channels.contains(&channel))
+        .map(artifact)
+}
+
+/// The image the updater selects when it opens: the newest on Decent's
+/// channels above the `installed` build, else the newest there. Never one from
+/// another source: 1359 is only ever the user's own choice.
+#[must_use]
+pub fn preselected_firmware(installed: Option<u32>) -> Option<FirmwareArtifact> {
+    let on_channels = || {
+        PINNED
+            .iter()
+            .filter(|p| matches!(p.source, FirmwareSource::DecentChannel(_)))
+    };
+    on_channels()
+        .filter(|p| installed.is_some_and(|b| p.build > b))
+        .max_by_key(|p| p.build)
+        .or_else(|| on_channels().max_by_key(|p| p.build))
         .map(artifact)
 }
 
@@ -360,7 +420,7 @@ fn structural_problem(image: &[u8], h: &FirmwareHeader, p: &PinnedImage) -> Opti
 }
 
 /// Validate `image` against [`firmware_manifest`]: it must be byte-for-byte
-/// one of the pinned official images (SHA-256 + length) and its header must
+/// one of the pinned images (SHA-256 + length) and its header must
 /// carry the pinned values.
 #[must_use]
 pub fn validate_firmware_image(image: &[u8]) -> FirmwareImageCheck {
@@ -453,16 +513,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_manifest_pins_stable_1333_and_nightly_1358() {
-        assert_eq!(FIRMWARE_MANIFEST_REVISION, 1);
+    fn the_manifest_pins_stable_1333_nightly_1358_and_decenzas_1359() {
+        assert_eq!(FIRMWARE_MANIFEST_REVISION, 2);
         let m = firmware_manifest();
-        assert_eq!(m.len(), 2);
+        assert_eq!(m.len(), 3);
         assert_eq!(m[0].build, 1333);
-        assert_eq!(m[0].channel, DecentFirmwareChannel::Stable);
+        assert_eq!(
+            m[0].source,
+            FirmwareSource::DecentChannel(DecentFirmwareChannel::Stable)
+        );
         assert_eq!(m[0].chunk_count, 28_544);
         assert_eq!(m[1].build, 1358);
-        assert_eq!(m[1].channel, DecentFirmwareChannel::Nightly);
+        assert_eq!(
+            m[1].source,
+            FirmwareSource::DecentChannel(DecentFirmwareChannel::Nightly)
+        );
         assert_eq!(m[1].chunk_count, 28_992);
+        assert_eq!(m[2].build, 1359);
+        assert_eq!(m[2].source, FirmwareSource::DecenzaRepo);
+        assert_eq!(m[2].chunk_count, 29_056);
         for a in &m {
             assert_eq!(a.sha256.len(), 64);
             assert!(
@@ -471,11 +540,25 @@ pub(crate) mod tests {
                     .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
             );
             assert_eq!(a.byte_length % 16, 0);
-            assert!(
-                a.urls
-                    .iter()
-                    .all(|u| u.starts_with("https://fast.decentespresso.com/"))
-            );
+            for url in &a.urls {
+                match a.source {
+                    FirmwareSource::DecentChannel(channel) => {
+                        assert!(url.starts_with("https://fast.decentespresso.com/"));
+                        assert!(a.channels.contains(&channel));
+                    }
+                    FirmwareSource::DecenzaRepo => {
+                        let path = url
+                            .strip_prefix("https://raw.githubusercontent.com/Kulitorum/Decenza/")
+                            .unwrap();
+                        let commit = path.split('/').next().unwrap();
+                        assert!(
+                            commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit()),
+                            "a commit, not a branch: {url}"
+                        );
+                        assert!(a.channels.is_empty());
+                    }
+                }
+            }
             assert!(a.cpu_byte_count < a.body_byte_count);
             assert!(a.body_byte_count + 64 <= a.byte_length);
         }
@@ -495,6 +578,47 @@ pub(crate) mod tests {
                 "{channel:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_image_from_decenza_is_a_vendor_build_in_the_known_builds_table() {
+        use crate::firmware_builds::{KnownBuildState, known_firmware_build};
+        for a in firmware_manifest() {
+            let expected = match a.source {
+                FirmwareSource::DecentChannel(_) => KnownBuildState::Released,
+                FirmwareSource::DecenzaRepo => KnownBuildState::Vendor,
+            };
+            let row = known_firmware_build(a.build).unwrap();
+            assert_eq!(row.state, expected, "{}", a.id);
+        }
+    }
+
+    #[test]
+    fn build_1359_is_never_preselected_whatever_is_installed() {
+        use crate::firmware_builds::KNOWN_FIRMWARE_BUILDS;
+        let known = KNOWN_FIRMWARE_BUILDS.iter().map(|row| row.build);
+        let others = [0, 1, 1238, 1332, 1356, 1357, 1360, 1362, 1364, u32::MAX];
+        for installed in known.chain(others).map(Some).chain([None]) {
+            // 1358 is the newest on Decent's channels, and nothing there is
+            // above it, so every machine gets it.
+            assert_eq!(
+                preselected_firmware(installed).map(|a| a.build),
+                Some(1358),
+                "installed {installed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_1359_is_refused() {
+        // The right header and length, but not the pinned bytes.
+        let image = synthetic_image(1359, 464_896, 462_848, 299_584);
+        let h = parse_firmware_header(&image).unwrap();
+        assert_eq!(structural_problem(&image, &h, pinned(1359)), None);
+        assert!(matches!(
+            validate_firmware_image(&image).error,
+            Some(FirmwareImageError::NotInManifest { build: 1359, .. })
+        ));
     }
 
     #[test]

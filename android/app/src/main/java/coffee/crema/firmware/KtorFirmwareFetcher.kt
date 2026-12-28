@@ -8,9 +8,10 @@ import io.ktor.client.statement.readRawBytes
 import io.ktor.http.isSuccess
 
 /**
- * Downloads a firmware image from Decent's own update channel
- * (`fast.decentespresso.com/download/sync/<channel>/fw/bootfwupdate.dat`, the
- * file de1app syncs — `de1plus/updater.tcl:969`). Over the shared OkHttp engine
+ * Downloads a firmware image from the URL the core pins for it: Decent's own
+ * update channel (`fast.decentespresso.com/download/sync/<channel>/fw/
+ * bootfwupdate.dat`, the file de1app syncs — `de1plus/updater.tcl:969`), or
+ * Decenza's public GitHub repository for build 1359. Over the shared OkHttp engine
  * with the shared retry policy; https only. The caller verifies the bytes
  * against the core's pinned manifest before anything is flashed.
  */
@@ -24,7 +25,7 @@ class KtorFirmwareFetcher(
                 if (of > 0) onProgress((received.toFloat() / of).coerceIn(0f, 1f))
             }
         }
-        check(res.status.isSuccess()) { "HTTP ${res.status.value}" }
+        if (!res.status.isSuccess()) throw FirmwareHttpException(res.status.value)
         return res.readRawBytes()
     }
 }

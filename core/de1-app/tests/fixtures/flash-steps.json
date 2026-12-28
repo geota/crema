@@ -21,7 +21,6 @@
         "bodyByteCount": 461824,
         "build": 1358,
         "byteLength": 463872,
-        "channel": "Nightly",
         "channels": [
           "Nightly"
         ],
@@ -31,6 +30,10 @@
         "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
+        "source": {
+          "content": "Nightly",
+          "type": "DecentChannel"
+        },
         "urls": [
           "https://fast.decentespresso.com/download/sync/de1nightly/fw/bootfwupdate.dat"
         ]
@@ -100,7 +103,6 @@
         "bodyByteCount": 461824,
         "build": 1358,
         "byteLength": 463872,
-        "channel": "Nightly",
         "channels": [
           "Nightly"
         ],
@@ -110,6 +112,10 @@
         "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
+        "source": {
+          "content": "Nightly",
+          "type": "DecentChannel"
+        },
         "urls": [
           "https://fast.decentespresso.com/download/sync/de1nightly/fw/bootfwupdate.dat"
         ]
@@ -204,7 +210,6 @@
         "bodyByteCount": 461824,
         "build": 1358,
         "byteLength": 463872,
-        "channel": "Nightly",
         "channels": [
           "Nightly"
         ],
@@ -214,6 +219,10 @@
         "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
+        "source": {
+          "content": "Nightly",
+          "type": "DecentChannel"
+        },
         "urls": [
           "https://fast.decentespresso.com/download/sync/de1nightly/fw/bootfwupdate.dat"
         ]
@@ -332,7 +341,6 @@
         "bodyByteCount": 461824,
         "build": 1358,
         "byteLength": 463872,
-        "channel": "Nightly",
         "channels": [
           "Nightly"
         ],
@@ -342,6 +350,10 @@
         "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
+        "source": {
+          "content": "Nightly",
+          "type": "DecentChannel"
+        },
         "urls": [
           "https://fast.decentespresso.com/download/sync/de1nightly/fw/bootfwupdate.dat"
         ]
