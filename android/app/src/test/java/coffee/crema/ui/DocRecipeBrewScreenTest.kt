@@ -263,7 +263,7 @@ class DocRecipeBrewScreenTest {
         assertNull(VmHarness.ownState(vm).recipeRun.view?.runId)
         stops(vm, then = "Start")
         tapBig()
-        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
+        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.run { live && !busy } } // a tap while busy is dropped
         compose.waitForIdle()
         VmHarness.advance(400)
         compose.onNodeWithTag("recipe-act-end").performClick()
@@ -344,7 +344,7 @@ class DocRecipeBrewScreenTest {
     fun `in a run a hand step keeps Next while the DE1 sleeps, a machine step waiting to start shows Wake, and Stop wins`() {
         val vm = onTheShot(phone = false, mixed = true)
         tapBig()
-        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.live }
+        VmHarness.idleUntil("the pour runs") { VmHarness.ownState(vm).recipeRun.run { live && !busy } } // a tap while busy is dropped
         val asked = asked(vm)
         de1(vm, 0, 0)
         foot("Next")

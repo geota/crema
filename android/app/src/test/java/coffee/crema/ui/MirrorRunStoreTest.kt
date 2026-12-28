@@ -79,6 +79,8 @@ class MirrorRunStoreTest {
 
     private fun feed(vm: MainViewModel, source: NotificationSource, bytes: ByteArray, at: Long) {
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, at.toULong()))
+        // The lane reads the hub's snapshot as the shot starts: before the test pushes the next one.
+        VmHarness.drainCoreLane(vm)
         VmHarness.idle()
     }
 
