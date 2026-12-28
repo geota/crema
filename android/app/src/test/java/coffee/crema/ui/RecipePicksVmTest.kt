@@ -551,7 +551,11 @@ class RecipePicksVmTest {
         val said = vm.ui.value.userMessages.size
         VmHarness.onMain("the save") { vm.quickSave("Example copy", toProfile = false) }
         VmHarness.settleCup(vm)
-        VmHarness.idle()
+        // The store writes it off Main, and says so once it's in.
+        VmHarness.idleUntil("the copy") {
+            state(vm).brewLibrary.ownDocRecipes.any { it.name == "Example copy" } &&
+                vm.ui.value.userMessages.drop(said).any { it.startsWith("Saved “Example copy”") }
+        }
         val copy = state(vm).brewLibrary.ownDocRecipes.single { it.name == "Example copy" }
         assertTrue("41" in assertNotNull(vm.recipeDocJson(copy.id)))
         assertEquals(Triple(drink, runId, RunPhase.Running), Triple(state(vm).activeRecipeId, run(vm)?.runId, run(vm)?.phase))
