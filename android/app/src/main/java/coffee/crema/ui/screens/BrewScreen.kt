@@ -358,7 +358,7 @@ fun BrewScreen(
                 beans = ui.beans,
                 roasters = ui.roasters,
                 onSelectBean = vm::setActiveBean,
-                onOpenQuick = { vm.recipeEditorOpened(); quickOpen = true },
+                onOpenQuick = { vm.openCupEditor { quickOpen = true } },
                 recipeSteam = ui.cupSteam() != null,
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
@@ -483,7 +483,7 @@ fun BrewScreen(
                         // water or steam that runs without it. The foot has its Stop.
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             coffee.crema.ui.brewlog.RunningFlowCard(vm, ui)
-                            doseOpen?.let { of -> CremaCard(Modifier.fillMaxWidth()) { coffee.crema.ui.brewlog.ShotDoseCard(vm, of, Modifier.padding(horizontal = 16.dp), narrow = true) } }
+                            doseOpen?.let { of -> CremaCard(Modifier.fillMaxWidth()) { coffee.crema.ui.brewlog.ShotDoseCard(vm, of, Modifier.padding(horizontal = 12.dp), narrow = true) } }
                             coffee.crema.ui.brewlog.RecipeReadySteps(vm, ui, runnerRecipe, onSettings = onSettings)
                             coffee.crema.ui.brewlog.RecipeStatusLines(ui)
                         }

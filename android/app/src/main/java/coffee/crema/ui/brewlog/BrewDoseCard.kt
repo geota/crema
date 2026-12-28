@@ -2,9 +2,11 @@ package coffee.crema.ui.brewlog
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -16,13 +18,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -51,7 +56,7 @@ internal fun BrewDoseCard(of: BrewDose, modifier: Modifier = Modifier, onOpen: (
     val dose = of.view
     CupDoseStepper(
         modifier.testTag("brew-dose"), chip = LocalDoseChip.current?.takeIf { !it.shot }, label = dose.label, from = dose.from, g = dose.g, stepG = dose.stepG, minG = dose.minG, maxG = dose.maxG,
-        lines = listOfNotNull(dose.line), onOpen = onOpen, onChange = { onSet(it, null) },
+        editKey = of.recipeId, lines = listOfNotNull(dose.line), onOpen = onOpen, onChange = { onSet(it, null) },
     ) {
         dose.waterAction?.let { water ->
             CremaButton(onClick = { onSet(dose.g.toDouble(), water.keepWater) }, variant = CremaButtonVariant.Text, label = water.label)
@@ -65,16 +70,19 @@ private const val SHOT_YIELD = "shot-yield"
 
 /**
  * This cup's dose for a recipe's one shot (#1494, designs/recipe-this-cup):
- * the hand brew's stepper, with the yield it makes beside it, or under it when
- * [narrow], and what the yield and the hot water do under that.
+ * the hand brew's stepper, with the yield it makes beside it and what the
+ * yield and the hot water do under that. [narrow], a tablet's column, has both
+ * smaller, and the yield under the stepper when they don't fit.
  */
 @Composable
 internal fun ShotDoseCard(vm: MainViewModel, of: CupShot, modifier: Modifier = Modifier, narrow: Boolean = false) {
     val shot = of.view
+    val grams = MONO_SMALL.copy(fontSize = if (narrow) 16.sp else 18.sp, lineHeight = if (narrow) 20.sp else 22.sp)
     CupDoseStepper(
         modifier.testTag("shot-dose"), chip = LocalDoseChip.current?.takeIf { it.shot }, label = "Dose", from = shot.from, g = shot.doseG, stepG = shot.stepG, minG = shot.minG, maxG = shot.maxG,
         changed = shot.doseTyped, valueLabel = shot.doseLabel,
-        beside = { m -> ShotResult(of, m) }, narrow = narrow,
+        beside = { m -> ShotResult(of, grams, m) }, besideWidth = textWidth(LONGEST_RESULT, grams), narrow = narrow,
+        editKey = listOf(of.recipeId, of.runId, shot.stepId),
         lines = listOfNotNull(shot.line, shot.water?.line.takeIf { shot.line != null }, shot.water?.limit),
         onOpen = vm::recipeEditorOpened, onChange = { vm.setRecipeShot(of, RelayShotStepSet.Dose(cupUnits(it, 10))) },
     ) {
@@ -95,14 +103,14 @@ internal fun cupUnits(v: Double, per: Int): UShort = Math.round(v * per).toInt()
 
 /** "→ 40 g 1:2": the ratio under the grams, where the ready card has its targets. */
 @Composable
-private fun ShotResult(of: CupShot, modifier: Modifier) {
+private fun ShotResult(of: CupShot, style: TextStyle, modifier: Modifier) {
     val changed = of.view.yieldChanged
-    val grams = MONO_SMALL.copy(fontSize = 18.sp, lineHeight = 22.sp).changedForCup(changed)
+    val grams = style.changedForCup(changed)
     val color = if (changed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     val shown = modifier.alpha(if (of.waiting) 0.45f else 1f).testTag("shot-result")
     Column(shown.semantics(mergeDescendants = true) {}) {
         Text(of.view.result.substringBeforeLast(' '), style = grams, color = color, maxLines = 1, softWrap = false)
-        Text(of.view.result.substringAfterLast(' '), Modifier.padding(start = 22.dp), style = MONO_SMALL.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary, maxLines = 1)
+        Text(of.view.result.substringAfterLast(' '), Modifier.padding(start = textWidth("→ ", style)), style = MONO_SMALL.copy(fontSize = 14.sp), color = MaterialTheme.colorScheme.primary, maxLines = 1)
     }
 }
 
@@ -112,8 +120,22 @@ internal class DoseChip(val shot: Boolean, val content: @Composable () -> Unit)
 /** Null: the page has the chip elsewhere. */
 internal val LocalDoseChip = compositionLocalOf<DoseChip?> { null }
 
-/** Room for "→ 45.5 g" beside the stepper, so + stays put as the yield changes. */
-private val RESULT_WIDTH = 88.sp
+/** The longest yield of a normal cup, "→ 1.27 oz" too: its room beside the stepper is always there, so + stays put as the yield changes. */
+private const val LONGEST_RESULT = "→ 100.5 g"
+
+/** The longest dose a stepper shows. */
+private const val LONGEST_DOSE = "28.5 g"
+
+/** [CremaStepperStyle.Boxed] with a little less around the number. */
+private val NARROW_STEPPER = CremaStepperStyle.Boxed.copy(boxPadding = PaddingValues(horizontal = 2.dp, vertical = 5.dp), buttonSize = 28.dp)
+private val NARROW_GAP = 8.dp
+
+@Composable
+private fun textWidth(text: String, style: TextStyle): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(measurer, density, text, style) { with(density) { measurer.measure(text, style).size.width.toDp() } }
+}
 
 /** The stepper both have: its badge, its number, the [lines] under it and their [buttons]. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -130,8 +152,11 @@ private fun CupDoseStepper(
     maxG: Float,
     changed: Boolean = false,
     valueLabel: String? = null,
-    /** What the dose makes, beside the stepper; under it when [narrow]. */
+    /** Whose dose it is ([CremaStepper]). */
+    editKey: Any,
+    /** What the dose makes, beside the stepper in [besideWidth]; under it when [narrow] has no room. */
     beside: (@Composable (Modifier) -> Unit)? = null,
+    besideWidth: Dp = 0.dp,
     narrow: Boolean = false,
     lines: List<String>,
     onOpen: () -> Unit,
@@ -150,23 +175,36 @@ private fun CupDoseStepper(
             }
             if (chip != null) Box(Modifier.weight(1f).fillMaxHeight().testTag("dose-chip"), contentAlignment = Alignment.CenterEnd) { chip.content() }
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        val stepper = @Composable { m: Modifier, style: CremaStepperStyle ->
             CremaStepper(
-                modifier = Modifier.weight(1f),
+                modifier = m,
                 value = g.toDouble(),
                 unit = "g",
                 onChange = onChange,
                 step = stepG.toDouble(),
                 min = minG.toDouble(),
                 max = maxG.toDouble(),
-                style = CremaStepperStyle.Boxed,
+                style = style,
                 changed = changed,
                 valueLabel = valueLabel,
                 onOpen = onOpen,
+                editKey = editKey,
             )
-            if (!narrow) beside?.invoke(Modifier.width(spDp(RESULT_WIDTH)))
         }
-        if (narrow) beside?.invoke(Modifier.padding(top = 4.dp))
+        val pair = @Composable { gap: Dp, style: CremaStepperStyle ->
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                stepper(Modifier.weight(1f), style)
+                beside?.invoke(Modifier.width(besideWidth))
+            }
+        }
+        if (!narrow) pair(12.dp, CremaStepperStyle.Boxed) else BoxWithConstraints {
+            val number = textWidth(LONGEST_DOSE, MONO_SMALL.copy(fontSize = NARROW_STEPPER.valueSize))
+            if (maxWidth >= number + 60.dp + NARROW_GAP + besideWidth) pair(NARROW_GAP, NARROW_STEPPER)
+            else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                stepper(Modifier, CremaStepperStyle.Boxed)
+                beside?.invoke(Modifier)
+            }
+        }
         if (lines.isNotEmpty()) {
             lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             // The buttons' words line up with the line's: their own padding hangs out.

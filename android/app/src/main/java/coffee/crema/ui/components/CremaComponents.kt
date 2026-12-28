@@ -40,6 +40,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import java.time.Instant
 import java.time.LocalDate
@@ -1317,9 +1318,12 @@ fun TapToEditValue(
     commitUnchanged: Boolean = false,
     /** The field opened. */
     onOpen: (() -> Unit)? = null,
+    /** What the number is: its unit, and whose it is. When it changes, a half-typed one is dropped, never taken as the new one's. */
+    editKey: Any? = null,
     content: @Composable () -> Unit,
 ) {
-    var editing by remember { mutableStateOf(false) }
+    var editing by remember(editKey) { mutableStateOf(false) }
+    val keyNow by rememberUpdatedState(editKey)
     if (!editing) {
         Box(
             modifier.clickable(
@@ -1347,6 +1351,8 @@ fun TapToEditValue(
     fun commit() {
         if (!editing) return
         editing = false
+        // The field goes with its key, and may still say it lost the focus.
+        if (editKey != keyNow) return
         // Left as it opened, it is no edit: a stored value outside the range
         // is never clamped by a look (#1274).
         if (!commitUnchanged && text.trim() == opened.trim()) return
@@ -2293,6 +2299,8 @@ fun CremaStepper(
     valueLabel: String? = null,
     // The person starts to change the value: its field opened, or a step.
     onOpen: (() -> Unit)? = null,
+    // Whose value this is, with [unit]: a half-typed number is dropped when either changes.
+    editKey: Any? = null,
 ) {
     val chipLabel = gate.fmt(chipFmt ?: fmt)
     val fmtRaw = fmt
@@ -2332,6 +2340,7 @@ fun CremaStepper(
                         commitUnchanged = blank != null,
                         editStyle = CremaTheme.readout.readoutSm,
                         enabled = enabled,
+                        editKey = listOf(unit, editKey),
                     ) {
                         Text(shown, style = CremaTheme.readout.readoutSm, color = MaterialTheme.colorScheme.onSurface)
                     }
@@ -2399,6 +2408,7 @@ fun CremaStepper(
                         enabled = enabled,
                         modifier = if (valueLabel != null) Modifier.semantics { contentDescription = valueLabel } else Modifier,
                         onOpen = onOpen,
+                        editKey = listOf(unit, editKey),
                     ) {
                         CremaValueUnit(shown, shownUnit, valueSize = style.valueSize, changed = changed)
                     }

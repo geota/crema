@@ -212,7 +212,7 @@ fun PhoneBrewScreen(
                 title = "Brew",
                 actions = listOfNotNull(
                     // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
-                    BarAction("sliders-horizontal") { vm.recipeEditorOpened(); quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
+                    BarAction("sliders-horizontal") { vm.openCupEditor { quickOpen = true } }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },

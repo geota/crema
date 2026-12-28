@@ -397,6 +397,7 @@ fun PhoneQuickSheet(
                                 )
                             },
                             value = stopAt?.stopAtC?.toDouble() ?: steamCell?.value ?: when (steamMode) { SteamMode.Flow -> ui.qcSteamFlowMlS.toDouble(); SteamMode.Temp -> ui.qcSteamTempC.toDouble(); SteamMode.Time -> ui.steamTimeShownS().toDouble() },
+                            editKey = listOf(steamMode, stopAt != null, cupSteam?.runId, cupSteam?.step?.stepId),
                             unit = if (stopAt != null) "°C" else steamCell?.unit ?: when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
                             step = steamCell?.step?.takeIf { stopAt == null } ?: when (steamMode) { SteamMode.Flow -> 0.1; SteamMode.Temp -> 0.5; SteamMode.Time -> 1.0 },
                             min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else steamCell?.min ?: when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
@@ -595,6 +596,8 @@ private fun QcCell(
     fullKeyboard: Boolean = false,
     /** Takes typed text [parse] doesn't read as a number (Brew's text grind, #28). */
     onText: ((String) -> Unit)? = null,
+    /** Whose value this is, with [unit] ([TapToEditValue]). */
+    editKey: Any? = null,
 ) {
     val presetLabel = gate.fmt(presetFmt ?: fmt)
     val fmt = gate.fmt(fmt)
@@ -626,6 +629,7 @@ private fun QcCell(
                         initialText = blank?.editText,
                         onText = onText,
                         commitUnchanged = blank != null,
+                        editKey = listOf(unit, editKey),
                     ) {
                         Text(
                             blank?.text ?: fmt(value),

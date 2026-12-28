@@ -55,7 +55,7 @@ fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifi
     Box(modifier) {
         Surface(
             // Its ↺ change this cup too.
-            onClick = { vm.recipeEditorOpened(); open = true },
+            onClick = { vm.openCupEditor { open = true } },
             shape = RoundedCornerShape(50),
             color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),

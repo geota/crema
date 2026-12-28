@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -13,6 +14,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -34,6 +36,7 @@ import coffee.crema.core.NotificationSource
 import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.RunActionKind
 import coffee.crema.core.WaterFollowKind
+import coffee.crema.core.YieldTarget
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
@@ -153,12 +156,12 @@ class CupShotPageTest {
     }
 
     /** [source]'s scale reads [g] grams for a second and a half. */
-    private fun weigh(g: Float, source: NotificationSource = NotificationSource.DOSE_SCALE_WEIGHT) {
+    private fun weigh(g: Float, source: NotificationSource = NotificationSource.DOSE_SCALE_WEIGHT, readings: Int = 15) {
         val c = (g * 100).toInt()
         val p = ByteArray(20)
         intArrayOf(0x03, 0x0B, 0, 0, 0, 0, '+'.code, c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF).forEachIndexed { i, b -> p[i] = b.toByte() }
         p[19] = p.take(19).fold(0) { x, y -> x xor y.toInt() }.toByte()
-        repeat(15) { VmHarness.advance(100); feed(source, p) }
+        repeat(readings) { VmHarness.advance(100); feed(source, p) }
         shown()
     }
 
@@ -175,14 +178,17 @@ class CupShotPageTest {
         shown()
     }
 
-    /** Type [g] into the dose's own field. */
-    private fun type(g: String) {
+    /** Type [g] into the dose's own field, and leave it there. */
+    private fun typing(g: String) {
         compose.onNode(hasContentDescription(shot.doseLabel)).performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
-        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and hasAnyAncestor(hasTestTag("shot-dose"))).apply {
-            performTextReplacement(g)
-            performImeAction()
-        }
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("shot-dose"))).performTextReplacement(g)
+    }
+
+    /** Type [g] into the dose's own field, with the keyboard's Done. */
+    private fun type(g: String) {
+        typing(g)
+        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("shot-dose"))).performImeAction()
         shown()
     }
 
@@ -384,7 +390,7 @@ class CupShotPageTest {
         compose.waitForIdle()
         assertTrue(says("Save a copy") && says("Espresso (copy)"))
         assertEquals(before, ui.pickerDocRecipes().map { it.id }, "nothing is saved before the name")
-        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement("Example espresso")
+        compose.onNode(hasSetTextAction()).performTextReplacement("Example espresso")
         compose.onNode(hasText("Save") and androidx.compose.ui.test.hasClickAction() and hasAnyAncestor(androidx.compose.ui.test.isDialog())).performClick()
         VmHarness.idleUntil("the copy") { ui.pickerDocRecipes().any { it.name == "Example espresso" } }
         val copy = ui.pickerDocRecipes().single { it.name == "Example espresso" }
@@ -402,6 +408,15 @@ class CupShotPageTest {
 
     /** The hot water behind a running shot would start by itself: opening [open]'s editor makes it wait, and starts nothing. */
     private fun waterWaits(phone: Boolean, open: () -> Unit) {
+        waterFollows(phone)
+        open()
+        shown()
+        assertTrue(run.view?.waterFollow?.kind != WaterFollowKind.Follows, "${run.view?.waterFollow}")
+        assertEquals("s_shot0001", run.view?.current)
+    }
+
+    /** A shot pours, and its hot water comes by itself after it. */
+    private fun waterFollows(phone: Boolean) {
         brew(phone, waterFollows = true) { listOf(shotStep(), water, steam) }
         weigh(0f, NotificationSource.SCALE_WEIGHT)
         start()
@@ -410,10 +425,21 @@ class CupShotPageTest {
         de1(4, 5)
         weigh(0f, NotificationSource.SCALE_WEIGHT)
         assertEquals(WaterFollowKind.Follows, run.view?.waterFollow?.kind)
-        open()
-        shown()
-        assertTrue(run.view?.waterFollow?.kind != WaterFollowKind.Follows, "${run.view?.waterFollow}")
-        assertEquals("s_shot0001", run.view?.current)
+    }
+
+    /** The shot is over and its hot water counts down: the big button is its Stop. */
+    private fun countdown(phone: Boolean) {
+        waterFollows(phone)
+        repeat(80) {
+            VmHarness.advance(150)
+            feed(NotificationSource.DE1_SHOT_SAMPLE, ByteArray(19).also { b -> b[0] = (it / 2).toByte(); b[2] = 0x60; b[4] = 0x20; b[8] = 0x5C; b[11] = 0x5D })
+            weigh(it * 0.45f, NotificationSource.SCALE_WEIGHT, readings = 1)
+        }
+        weigh(36f, NotificationSource.SCALE_WEIGHT)
+        de1(2, 0)
+        weigh(36f, NotificationSource.SCALE_WEIGHT)
+        assertTrue(waterCountingDown(run.view), "${run.view?.waterFollow} ${run.view?.current}")
+        compose.onNodeWithTag("recipe-stop").assertIsDisplayed()
     }
 
     private fun quickControls() = compose.onNode(hasContentDescription("Quick controls", substring = true, ignoreCase = true)).performSemanticsAction(SemanticsActions.OnClick)
@@ -434,8 +460,14 @@ class CupShotPageTest {
 
     @Test
     fun `the Steam row's sheet stops the water that follows, and sets this cup's time`() {
-        waterWaits(phone = false) { compose.onNode(rowEdit).performSemanticsAction(SemanticsActions.OnClick) }
-        compose.onNodeWithTag("steam-step-sheet").assertExists()
+        countdown(phone = false)
+        compose.onNode(rowEdit).performScrollTo().performClick()
+        // It opens once the count is off, and not before.
+        VmHarness.idleUntil("the sheet") { compose.waitForIdle(); there("steam-step-sheet") }
+        assertTrue(!waterCountingDown(run.view) && !there("recipe-stop"), "${run.view?.waterFollow}")
+        VmHarness.advance(20_000)
+        shown()
+        assertTrue(!ui.brewFlows(), "no water by itself")
         vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))
         steamShows { it.step.setS == 30f }
         assertTrue(says("30 s"))
@@ -557,6 +589,144 @@ class CupShotPageTest {
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone the milk is set before Start`() = milkBeforeStart(phone = true)
+
+    /** The milk is still ahead while the shot pours, but its sheet would cover Stop: no row opens one, and an open one goes. */
+    private fun neverOverStop(phone: Boolean) {
+        brew(phone) { listOf(shotStep(), milkStep, hand) }
+        arm()
+        compose.onNode(milkRow).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(there("steam-step-sheet"))
+        // The shot starts at the group head.
+        de1(4, 4)
+        VmHarness.idleUntil("the run has the shot") { run.live }
+        shown()
+        assertNotNull(ui.cupSteam(), "still ahead")
+        assertTrue(!there("steam-step-sheet") && !rowsOpen())
+        compose.onNodeWithTag("recipe-stop").assertIsDisplayed()
+        de1(4, 5)
+        assertTrue(!rowsOpen())
+        pour()
+        de1(2, 0)
+        shown()
+        assertTrue(!there("steam-step-sheet"), "it doesn't come back by itself")
+        VmHarness.idleUntil("the milk can be set again") { compose.waitForIdle(); rowsOpen() }
+    }
+
+    @Test
+    fun `on the tablet no sheet covers a running shot's Stop`() = neverOverStop(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone no sheet covers a running shot's Stop`() = neverOverStop(phone = true)
+
+    private val milkRow = androidx.compose.ui.test.SemanticsMatcher("the milk row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Change milk" }
+
+    /** A number half typed when its unit changes is dropped: 150 g is never 120 s, nor 45 g a ratio. */
+    @Test
+    fun `a half-typed number never changes unit`() {
+        brew(phone = false) { listOf(shotStep(), milkStep, hand) }
+        fun half(sheet: String, number: Pair<String, String>) {
+            compose.onNode(hasText(number.first) and hasText("g") and hasAnyAncestor(hasTestTag(sheet))).performClick()
+            compose.waitForIdle()
+            compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag(sheet))).performTextReplacement(number.second)
+        }
+        fun side(sheet: String, name: String) {
+            compose.onNode(hasText(name, ignoreCase = true) and androidx.compose.ui.test.hasClickAction() and hasAnyAncestor(hasTestTag(sheet))).performClick()
+            shown()
+            compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        }
+        compose.onNode(milkRow).performScrollTo().performClick()
+        compose.waitForIdle()
+        half("steam-step-sheet", "200" to "150")
+        side("steam-step-sheet", "Time")
+        assertTrue(assertNotNull(run.steam).let { it.step.setS == null && it.step.setMilkG == null }, "${run.steam?.step}")
+        dismiss()
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the yield row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == shot.yieldLabel }).performScrollTo().performClick()
+        compose.waitForIdle()
+        half("shot-yield-sheet", "36" to "45")
+        side("shot-yield-sheet", "1:x")
+        assertEquals(36f to YieldTarget.Ratio(2f), shot.yieldG to shot.yieldTarget)
+    }
+
+    private fun dismiss() {
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+    }
+
+    /** Start with the number still in its field, no Done: the shot runs with it. */
+    private fun startTakesTyped(phone: Boolean) {
+        brew(phone)
+        VmHarness.advance(5_000)
+        typing("20")
+        assertEquals(18f, shot.doseG, "not taken yet")
+        // The core is busy as Start is tapped: the dose still gets there first.
+        VmHarness.coreLane(vm).dispatcher.dispatch(kotlin.coroutines.EmptyCoroutineContext) { Thread.sleep(400) }
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
+        shown()
+        assertEquals(20f to 40f, shot.doseG to shot.yieldG)
+        assertEquals(40f, ui.stopTargets?.weightConfiguredG)
+    }
+
+    @Test
+    fun `on the tablet Start takes a dose still being typed`() = startTakesTyped(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone Start takes a dose still being typed`() = startTakesTyped(phone = true)
+
+    /** A hand step before the shot: its dose can still change there, with the chip in its heading. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the chip stays through a hand step before the shot`() {
+        brew(phone = true) { listOf(hand, shotStep()) }
+        type("20")
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the hand step") { run.live && run.view?.current == "s_serve001" }
+        shown()
+        compose.onNodeWithTag("recipe-lead").assertExists()
+        compose.onNode(chip and hasAnyAncestor(hasTestTag("dose-chip")), useUnmergedTree = true).assertExists()
+        // Next takes a typed one too.
+        typing("21")
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the shot's turn") { run.view?.current == "s_shot0001" }
+        shown()
+        assertEquals(21f, shot.doseG)
+    }
+
+    /** The yield is beside the stepper on a normal tablet, and the longest one doesn't move + or −. */
+    private fun yieldBeside(phone: Boolean) {
+        brew(phone)
+        val before = stepperButtons()
+        fun result() = compose.onNodeWithTag("shot-result").fetchSemanticsNode().boundsInRoot
+        val room = result()
+        assertTrue(room.left > before.maxOf { it.right } && room.top < before.maxOf { it.bottom }, "beside: $room, $before")
+        for (unit in listOf("g", "oz")) {
+            vm.setWeightUnit(unit)
+            for (yields in listOf(1005, 360)) {
+                vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Yield(yields.toUShort()))
+                shown()
+                assertEquals(yields / 10f, shot.yieldG)
+                assertTrue(unit in shot.result.split(" "), shot.result)
+                assertEquals(before, stepperButtons(), shot.result)
+                assertEquals(room.width, result().width, shot.result)
+                val laidOut = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                compose.onNode(hasText("→", substring = true) and hasAnyAncestor(hasTestTag("shot-result")), useUnmergedTree = true)
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laidOut) }
+                laidOut.single().run { assertTrue(multiParagraph.intrinsics.maxIntrinsicWidth <= room.width, "cut off: ${shot.result}") }
+            }
+        }
+    }
+
+    @Test
+    fun `on the tablet the yield is beside the stepper, which stays put`() = yieldBeside(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the yield is beside the stepper, which stays put`() = yieldBeside(phone = true)
 
     @Test
     fun `the chip's list stops the water that follows`() = waterWaits(phone = false) {

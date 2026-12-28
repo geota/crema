@@ -411,6 +411,8 @@ class MainActivity : ComponentActivity() {
                 else -> isSystemInDarkTheme()
             }
             CremaTheme(darkTheme = darkTheme, forceDark = false) {
+            // Around the sheets below too: closing one holds Brew's buttons back a moment.
+            CompositionLocalProvider(coffee.crema.ui.brewlog.LocalPressGuard provides viewModel.pressGuard) {
                 val machineConnected = ui.bleState == De1BleManager.State.READY
                 val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
                 val onRailConnect: (String) -> Unit = { which ->
@@ -781,7 +783,6 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(
                     LocalChartExpander provides { c -> fullscreenChart = c },
                     LocalMessageAnchors provides messageAnchors,
-                    coffee.crema.ui.brewlog.LocalPressGuard provides viewModel.pressGuard,
                     coffee.crema.ui.components.LocalScaleButtonPulse provides ui.scaleButtonPress?.seq,
                 ) {
                 Box(Modifier.fillMaxSize()) {
@@ -1159,6 +1160,7 @@ class MainActivity : ComponentActivity() {
                 }
                 }
                 }
+            }
             }
         }
     }

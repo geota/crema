@@ -441,6 +441,7 @@ fun QuickControlsSheet(
                     Column(m, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     CremaStepper(
                         value = stopAt?.stopAtC?.toDouble() ?: steamCell?.value ?: when (steamMode) { SteamMode.Flow -> qcSteamFlowMlS; SteamMode.Temp -> qcSteamTempC; SteamMode.Time -> qcSteamTimeS },
+                        editKey = listOf(steamMode, stopAt != null, cupSteam?.runId, cupSteam?.step?.stepId),
                         unit = if (stopAt != null) "°C" else steamCell?.unit ?: when (steamMode) { SteamMode.Flow -> "ml/s"; SteamMode.Temp -> "°C"; SteamMode.Time -> "s" },
                         min = if (stopAt != null) MilkStopAnswer.LEAST_C.toDouble() else steamCell?.min ?: when (steamMode) { SteamMode.Flow -> QcSteam.MIN_FLOW_ML_S; SteamMode.Temp -> QcSteam.MIN_TEMP_C; SteamMode.Time -> QcSteam.MIN_TIME_S },
                         max = if (stopAt != null) MilkStopAnswer.MOST_C.toDouble() else steamCell?.max ?: when (steamMode) { SteamMode.Flow -> QcSteam.MAX_FLOW_ML_S; SteamMode.Temp -> QcSteam.MAX_TEMP_C; SteamMode.Time -> QcSteam.MAX_TIME_S },
@@ -691,6 +692,8 @@ internal fun YieldStepper(
     /** Another yield than the recipe's, for this cup. */
     changed: Boolean = false,
     dot: @Composable () -> Unit = {},
+    /** Whose yield this is ([CremaStepper]). */
+    editKey: Any? = null,
     onSet: (coffee.crema.core.CupField, Double) -> Unit,
     onMode: (coffee.crema.core.YieldMode) -> Unit,
 ) = CremaStepper(
@@ -709,6 +712,7 @@ internal fun YieldStepper(
     style = CremaStepperStyle.Boxed,
     gate = gate,
     changed = changed,
+    editKey = editKey,
     header = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             dot()

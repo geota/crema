@@ -38,6 +38,8 @@ import coffee.crema.ui.components.CremaSplitLabel
 import coffee.crema.ui.components.CremaStepper
 import coffee.crema.ui.components.CremaStepperStyle
 import coffee.crema.ui.components.SplitOption
+import coffee.crema.ui.brewFlows
+import coffee.crema.ui.brewRun
 import coffee.crema.ui.cupShot
 import coffee.crema.ui.cupSteam
 import coffee.crema.ui.fmt
@@ -45,6 +47,7 @@ import coffee.crema.ui.fromCup
 import coffee.crema.ui.openShot
 import coffee.crema.ui.rememberCupSteamSide
 import coffee.crema.ui.screens.YieldStepper
+import coffee.crema.ui.waterCountingDown
 
 /** What a tap on a step's row changes for this cup, and its [label] for a screen reader. */
 internal class RowEdit(val label: String, val onOpen: () -> Unit)
@@ -62,23 +65,26 @@ internal class CupRows(private val shot: CupShot?, private val steam: CupSteam?,
  * The rows of recipe [recipeId]'s steps that can change now, with its one shot
  * to change or already pulled (the core's `shot`), and the sheet
  * the last tapped one opened. It closes by itself once its value can't
- * change any more, or is another recipe's.
+ * change any more, or is another recipe's or another run's on the hub, and
+ * never covers a Stop: no row opens one while something flows, and a flow or
+ * a count down to one closes it for good.
  */
 @Composable
 internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: String?): CupRows {
-    var opened by remember(recipeId) { mutableStateOf<String?>(null) }
-    val shot = ui.openShot(recipeId)
-    val runs = (if (ui.mirror != null) ui.mirror.recipes?.recipeRun else ui.recipeRun.view)?.recipeId
-    val steam = ui.takeIf { it.cupShot()?.recipeId == recipeId }
-        ?.let { s -> s.cupSteam()?.takeIf { it.gate.editable && runs == recipeId } ?: s.recipeRun.steam.takeIf { s.mirror == null } }
+    val run = ui.brewRun()
+    var opened by remember(recipeId, run?.runId.takeIf { ui.mirror != null }) { mutableStateOf<String?>(null) }
+    val free = !ui.brewFlows()
+    val shot = ui.openShot(recipeId).takeIf { free }
+    val steam = ui.takeIf { free && it.cupShot()?.recipeId == recipeId }
+        ?.let { s -> s.cupSteam()?.takeIf { it.gate.editable && run?.recipeId == recipeId } ?: s.recipeRun.steam.takeIf { s.mirror == null } }
     val close = { opened = null }
-    when (opened) {
-        null -> Unit
+    when (opened.takeUnless { waterCountingDown(run) }) {
+        null -> if (opened != null) androidx.compose.runtime.SideEffect(close)
         shot?.view?.stepId -> ShotYieldSheet(vm, ui, shot!!, close)
         steam?.step?.stepId -> SteamStepSheet(vm, ui, steam!!, close)
         else -> androidx.compose.runtime.SideEffect(close)
     }
-    return CupRows(shot, steam) { vm.recipeEditorOpened(); opened = it }
+    return CupRows(shot, steam) { step -> vm.openCupEditor { opened = step } }
 }
 
 /** The yield of the recipe's shot for this cup: Quick Controls' own stepper. */
@@ -92,7 +98,8 @@ private fun ShotYieldSheet(vm: MainViewModel, ui: MainUiState, of: CupShot, onCl
             shot.doseG.toDouble(), shot.yieldG.toDouble(), ratio = (shot.yieldTarget as? YieldTarget.Ratio)?.value?.toDouble(),
             changed = shot.yieldChanged,
             onSet = { field, v -> vm.setRecipeShot(of, if (field == CupField.Ratio) RelayShotStepSet.Ratio(cupUnits(v, 100)) else RelayShotStepSet.Yield(cupUnits(v, 10))) },
-            onMode = vm::setCupYieldMode,
+            onMode = { vm.setRecipeShotMode(of, it) },
+            editKey = listOf(of.runId, shot.stepId),
         )
         listOfNotNull(shot.water?.line, shot.water?.limit).forEach { Note(it) }
     }
@@ -110,6 +117,7 @@ private fun SteamStepSheet(vm: MainViewModel, ui: MainUiState, cup: CupSteam, on
             onChange = { vm.setSteamStep(cup, cell.set(it)) },
             style = CremaStepperStyle.Boxed,
             changed = cup.isSet,
+            editKey = listOf(cup.runId, cup.step.stepId),
             header = {
                 CremaSplitLabel(
                     prefix = "",

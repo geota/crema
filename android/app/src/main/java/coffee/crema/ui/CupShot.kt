@@ -1,6 +1,8 @@
 package coffee.crema.ui
 
 import coffee.crema.core.CupDoseFrom
+import coffee.crema.core.MachineState
+import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RecipeShotView
 
 /**
@@ -13,6 +15,8 @@ data class CupShot(
     val view: RecipeShotView,
     /** Changed from this remote, and the hub hasn't shown it yet. */
     val waiting: Boolean = false,
+    /** On a remote, the hub's run it is of: an edit is for that one alone. */
+    val runId: String? = null,
 )
 
 /** The dose is another than the recipe's by hand; a weighed one has its badge, upright. */
@@ -30,9 +34,17 @@ fun MainUiState.cupShot(): CupShot? {
     val run = mirror.recipes?.recipeRun ?: return null
     val shot = run.shot ?: return null
     val edit = mirror.shotStep?.takeIf { it.runId == run.runId && it.stepId == shot.stepId && !it.shownBy(shot) }
-    return CupShot(run.recipeId, edit?.over(shot) ?: shot, waiting = edit != null)
+    return CupShot(run.recipeId, edit?.over(shot) ?: shot, waiting = edit != null, runId = run.runId)
 }
 
 /** [cupShot] of recipe [recipeId], while it can change from here. */
 internal fun MainUiState.openShot(recipeId: String?): CupShot? =
     cupShot()?.takeIf { it.recipeId == recipeId && it.view.open && (mirror == null || hubTakesTaps()) }
+
+/** The run on Brew: this device's, or on a remote the hub's. */
+internal fun MainUiState.brewRun(): RecipeRunView? = if (mirror != null) mirror.recipes?.recipeRun else recipeRun.view
+
+private val FLOWS = setOf(MachineState.Espresso, MachineState.HotWater, MachineState.HotWaterRinse, MachineState.Steam)
+
+/** Something flows on the DE1, or was asked for: Stop is what there is to do. Water only counting down can still be called off. */
+internal fun MainUiState.brewFlows(): Boolean = shotStarting || brewRun()?.starting != null || machineStateName in FLOWS

@@ -39,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -520,6 +521,7 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
         RunFoot.Arm, RunFoot.Resume, RunFoot.Wake, RunFoot.Stop, RunFoot.Purge, RunFoot.None -> null
     }
     val control = foot.control(run.press)
+    val focus = LocalFocusManager.current
     vm.pressGuard.Shows(BIG_BUTTON, control.id)
     Row(modifier, horizontalArrangement = Arrangement.Center) {
         key(foot, run.press) {
@@ -531,7 +533,12 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
                 modifier = pressed,
                 label = foot.recovers?.second ?: when (foot) { RunFoot.StartSteam -> "Start steam"; RunFoot.Next -> "Next"; else -> "Start" },
                 tag = "hub-run-main",
-                onClick = { if (vm.pressGuard.takes(BIG_BUTTON, control)) vm.hubRecipeAct(asks, run.press) },
+                onClick = {
+                    if (vm.pressGuard.takes(BIG_BUTTON, control)) {
+                        focus.clearFocus() // A dose still being typed goes first.
+                        vm.hubRecipeAct(asks, run.press)
+                    }
+                },
             )
         }
     }
@@ -737,7 +744,12 @@ private fun RecipeReady(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema
             dose = shot.cup.dose.value.toDouble(), yieldOut = shot.cup.yieldG.value.toDouble(),
             brewTemp = shot.cup.brewTemp.value, preinfS = shot.cup.preinf.value.toDouble(),
             stepper = ui.openShot(recipe.id)?.let { of -> { ShotDoseCard(vm, of) } },
-        ) else readyAmount(first, ui.weightUnit, ui.tempUnit)?.let { Figure(it, tag = "recipe-ready-amount") }
+        ) else {
+            // The dose stands also while the shot's profile isn't known yet ([doseStepperOn] counts on it).
+            val open = ui.openShot(recipe.id)
+            if (open != null) ShotDoseCard(vm, open)
+            else readyAmount(first, ui.weightUnit, ui.tempUnit)?.let { Figure(it, tag = "recipe-ready-amount") }
+        }
     }
     RecipeReadySteps(vm, ui, recipe, named = first == null, onSettings = onSettings)
     // The shot before this one, under the steps: as on the profile's page.
@@ -1185,6 +1197,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
     val press = run.view?.press
     // A start already asked for waits for the DE1.
     val enabled = !run.busy && !run.stopped && run.booted && ui.recipesOffLine() == null && !(foot.startsStep && run.view?.starting != null)
+    val focus = LocalFocusManager.current
     // Before the run moves every Start is the same one, armed or not.
     val atRest = foot.starts && !run.live
     val control = foot.control(press).let { if (atRest) it.copy(id = "start ${recipe.id}") else it }
@@ -1242,7 +1255,9 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                 },
                 tag = "recipe-main",
                 onClick = {
-                    if (vm.pressGuard.takes(BIG_BUTTON, control)) when (foot) {
+                    if (vm.pressGuard.takes(BIG_BUTTON, control)) {
+                        focus.clearFocus() // A dose still being typed goes first.
+                        when (foot) {
                         RunFoot.Arm -> vm.recipeStart(recipe.id)
                         RunFoot.Start -> vm.recipeAct(RunActionKind.Start, pressed = press)
                         // A flow on the DE1: the core refuses it, a message.
@@ -1251,6 +1266,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                         RunFoot.Resume -> vm.recipeAct(RunActionKind.Resume, pressed = press)
                         RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> foot.recovers?.let { (kind) -> vm.recipeAct(kind, pressed = press) }
                         RunFoot.Stop, RunFoot.Purge, RunFoot.Wake, RunFoot.None -> Unit
+                        }
                     }
                 },
             ) }

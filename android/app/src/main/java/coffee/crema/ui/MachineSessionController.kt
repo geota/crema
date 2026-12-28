@@ -946,11 +946,17 @@ internal class MachineSessionController(
     private var shotStartedAtElapsed: Long? = null
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
+    /** The last of this cup's changes on its way to the core. */
+    private var cupWork: kotlinx.coroutines.Job? = null
+
+    /** The core has this cup's changes so far: a Start tapped after one runs with it. At once with none on its way. */
+    suspend fun cupChangesIn() { cupWork?.takeIf { it.isActive }?.join() }
+
     /** Run a cup call on the lane, apply its output, and read the next cup.
      *  One that [changes] the cup says why, when the core refused it. */
     private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, changes: Boolean = false, call: () -> String) {
         val links = lane.currentLinks() // as asked: a later link gets none of it
-        scope.launch(lane.dispatcher) {
+        cupWork = scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
                 appendLog("$label failed: ${it.message}")
                 return@launch

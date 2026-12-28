@@ -101,6 +101,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -1438,6 +1439,7 @@ class MainViewModel @JvmOverloads constructor(
     /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
     fun recipeStart(recipeId: String) {
         viewModelScope.launch {
+            session.cupChangesIn()
             // The pickers' recent ones, and its method's default, follow what was made (as the web).
             if (recipeRun.armAndStart(recipeId)) guided.touchRecipe(recipeId)
         }
@@ -1445,7 +1447,11 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Take [kind] on the run, on [stepId] or the step it lands on; with [pressed], only if the run is still there. */
     fun recipeAct(kind: coffee.crema.core.RunActionKind, stepId: String? = null, pressed: RunPress? = null) {
-        viewModelScope.launch { recipeRun.act(kind, stepId, pressed) }
+        viewModelScope.launch {
+            // A dose typed just before it is the one it takes. Nothing else waits.
+            if (kind == coffee.crema.core.RunActionKind.Start || kind == coffee.crema.core.RunActionKind.StartMachine || kind == coffee.crema.core.RunActionKind.Next) session.cupChangesIn()
+            recipeRun.act(kind, stepId, pressed)
+        }
     }
 
     /**
@@ -1514,10 +1520,11 @@ class MainViewModel @JvmOverloads constructor(
      * Change the recipe's one shot [of] for this cup (#1494), here or on the
      * hub: its dose or its yield, or whether the yield follows the dose. It
      * takes effect at once and starts nothing. The core's refusal is a message.
+     * On a remote it is for the run it was shown for, never the next one.
      */
     fun setRecipeShot(of: CupShot, set: coffee.crema.core.RelayShotStepSet) {
         if (_ui.value.mirror == null) return session.setRecipeShot(of.recipeId, of.view.stepId, set, refused = ::notifyUser)
-        val runId = effectiveState().mirror?.recipes?.recipeRun?.takeIf { it.recipeId == of.recipeId }?.runId ?: return
+        val runId = of.runId?.takeIf { it == effectiveState().brewRun()?.runId } ?: return notifyUser(RecipeRunController.MOVED_ON)
         val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
         var gen = 0L
         _ui.update { s ->
@@ -1530,19 +1537,75 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** The yield of the recipe's shot [of] in [mode], g or 1:x: on a remote, worked out from what it shows. */
+    fun setRecipeShotMode(of: CupShot, mode: coffee.crema.core.YieldMode) {
+        if (_ui.value.mirror == null) return setCupYieldMode(mode)
+        val ratio = (of.view.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
+        if ((ratio != null) == (mode == coffee.crema.core.YieldMode.Ratio)) return
+        val (r, g) = coffee.crema.ui.screens.switchEditorYield(ratio, of.view.doseG.toDouble(), of.view.yieldG.toDouble())
+        val set = if (r != null) coffee.crema.core.RelayShotStepSet.Ratio(coffee.crema.ui.brewlog.cupUnits(r, 100))
+        else coffee.crema.core.RelayShotStepSet.Yield(coffee.crema.ui.brewlog.cupUnits(g, 10))
+        setRecipeShot(of, set)
+    }
+
     /**
      * An editor of this cup's dose, yield or milk opened: hot water that would
      * start by itself (#864) waits for a Start now, here or on the hub. It
      * never starts anything. A remote says so only of a run that has such
-     * water, and nobody is told if the hub had no use for it.
+     * water, and tells the person only when that water still comes.
      */
     fun recipeEditorOpened() {
-        if (_ui.value.mirror == null) return session.recipeEditorOpened()
-        val ui = effectiveState()
-        val run = ui.mirror?.recipes?.recipeRun?.takeIf { it.waterFollow != null && ui.hubTakesTaps() } ?: return
-        val step = run.current ?: run.steps.firstOrNull()?.id ?: return
-        val tappedMs = proxy.hubNowMs() ?: return
-        proxy.tellHub(MachineCommand.RecipeStep(run.runId ?: return, step, coffee.crema.core.RelayRecipeStepAction.EDIT, tappedMs.coerceAtLeast(0).toULong()))
+        if (_ui.value.mirror == null) session.recipeEditorOpened() else viewModelScope.launch { holdHubWater() }
+    }
+
+    /** False, and a message, when the hub's water still comes by itself. */
+    private suspend fun holdHubWater(): Boolean {
+        val shown = effectiveState()
+        val run = shown.brewRun()?.takeIf { it.waterFollow != null && shown.hubTakesTaps() } ?: return true
+        val step = run.current ?: run.steps.firstOrNull()?.id ?: return true
+        val tappedMs = proxy.hubNowMs()?.coerceAtLeast(0)?.toULong()
+        val outcome = if (tappedMs == null) CommandOutcome.Refused(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        else proxy.askHub(MachineCommand.RecipeStep(run.runId ?: return true, step, coffee.crema.core.RelayRecipeStepAction.EDIT, tappedMs))
+        val why = when (outcome) {
+            is CommandOutcome.Refused -> outcome.reason
+            is CommandOutcome.Unknown -> "No reply from ${shown.remoteHubLabel()}"
+            else -> return true
+        }
+        when (effectiveState().brewRun()?.waterFollow?.kind) {
+            coffee.crema.core.WaterFollowKind.Follows -> notifyUser("The hot water still follows the shot: $why")
+            coffee.crema.core.WaterFollowKind.Countdown -> notifyUser("The hot water still comes. Tap Stop to stop it. $why")
+            else -> return true
+        }
+        return false
+    }
+
+    private var cupOpening: kotlinx.coroutines.Job? = null
+
+    /**
+     * Open an editor over Brew (a step's sheet, the chip's list, Quick
+     * Controls) with [open]. It would cover Stop: while water counts down it
+     * opens only once the run, here or the hub's, shows the count is off. If
+     * that doesn't come it stays shut and says why.
+     */
+    fun openCupEditor(open: () -> Unit) {
+        val shown = effectiveState()
+        val run = shown.brewRun()
+        // A view-only remote can't call it off, nor stop it.
+        if (!waterCountingDown(run) || shown.mirror != null && !shown.hubTakesTaps()) {
+            recipeEditorOpened()
+            return open()
+        }
+        if (cupOpening?.isActive == true) return
+        cupOpening = viewModelScope.launch {
+            if (shown.mirror == null) session.recipeEditorOpened() else if (!holdHubWater()) return@launch
+            val now = kotlinx.coroutines.withTimeoutOrNull(WATER_HOLD_MS) { ui.first { it.brewFlows() || !waterCountingDown(it.brewRun()) } }
+            when {
+                now == null -> notifyUser("The hot water still comes. Tap Stop to stop it.")
+                now.brewFlows() -> notifyUser("The hot water has already started. Tap Stop to stop it.")
+                now.brewRun()?.runId != run?.runId -> notifyUser(RecipeRunController.MOVED_ON)
+                else -> open()
+            }
+        }
     }
 
     /** ↺ on the hand brew's typed dose, with Undo (the core's, on the device holding the machine). */
@@ -7082,6 +7145,9 @@ class MainViewModel @JvmOverloads constructor(
     internal companion object {
         /** The live libraries reach the history index this long after their last change: a bean edit's burst writes once. */
         const val LIVE_SETTLE_MS = 250L
+
+        /** An editor waits this long for the hot water's count to be off. */
+        const val WATER_HOLD_MS = 4_000L
 
         /** What Erase all data tells: done, or that some of it stayed, as the web's factory reset does (#428). */
         fun eraseNotice(left: List<String>): String =
