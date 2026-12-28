@@ -50,6 +50,7 @@ import coffee.crema.ui.quickSavePlan
 fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifier = Modifier, /** In a header's line. */ slim: Boolean = false) {
     val chip = view?.chip ?: return
     var open by remember { mutableStateOf(false) }
+    coffee.crema.ui.ClosesForWater(ui) { open = false }
     val plan = ui.quickSavePlan()
     var namePrompt by remember { mutableStateOf(false) }
     Box(modifier) {

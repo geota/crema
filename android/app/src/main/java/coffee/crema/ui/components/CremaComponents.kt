@@ -1283,6 +1283,17 @@ internal fun typedValue(text: String, parse: ((String) -> Double?)?, acceptText:
     return if (acceptText && parse != null && trimmed.isNotEmpty()) TypedValue.Text(trimmed) else null
 }
 
+/**
+ * What becomes of a number still being typed in a sheet as its field goes.
+ * Closing the sheet by hand takes it, as Done does. Once the sheet [mayStay]
+ * no longer, it closes by itself and the number is dropped. Asked then, not
+ * as the sheet was last drawn: the page under it may have gone too.
+ */
+class SheetDrafts(val mayStay: () -> Boolean)
+
+/** The open sheet's, for the numbers in it; null: they are always taken. */
+val LocalSheetDrafts = androidx.compose.runtime.staticCompositionLocalOf<SheetDrafts?> { null }
+
 @Composable
 fun TapToEditValue(
     value: Double,
@@ -1324,6 +1335,7 @@ fun TapToEditValue(
 ) {
     var editing by remember(editKey) { mutableStateOf(false) }
     val keyNow by rememberUpdatedState(editKey)
+    val drafts = LocalSheetDrafts.current
     if (!editing) {
         Box(
             modifier.clickable(
@@ -1352,7 +1364,7 @@ fun TapToEditValue(
         if (!editing) return
         editing = false
         // The field goes with its key, and may still say it lost the focus.
-        if (editKey != keyNow) return
+        if (editKey != keyNow || drafts?.mayStay?.invoke() == false) return
         // Left as it opened, it is no edit: a stored value outside the range
         // is never clamped by a look (#1274).
         if (!commitUnchanged && text.trim() == opened.trim()) return

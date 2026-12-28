@@ -25,3 +25,18 @@ data class WaterFollowUi(
 /** The water is about to start by itself, or was asked for: the big button is Stop. */
 internal fun waterCountingDown(view: RecipeRunView?): Boolean =
     runLive(view) && view?.waterFollow?.kind == WaterFollowKind.Countdown
+
+/** Water is to come by itself: it follows the shot that runs, or counts down. */
+internal fun waterPromised(view: RecipeRunView?): Boolean =
+    runLive(view) && (view?.waterFollow?.kind == WaterFollowKind.Follows || view?.waterFollow?.kind == WaterFollowKind.Countdown)
+
+/** The run's water is asked for, or pours. */
+internal fun MainUiState.waterRuns(): Boolean =
+    runLive(brewRun()) && (brewRun()?.starting == coffee.crema.core.MachineSession.Water || machineStateName == coffee.crema.core.MachineState.HotWater)
+
+/** What covers Brew's Stop goes, with [close], as the run's water begins to count down or is asked for. */
+@androidx.compose.runtime.Composable
+internal fun ClosesForWater(ui: MainUiState, close: () -> Unit) {
+    val comes = waterCountingDown(ui.brewRun()) || ui.waterRuns()
+    androidx.compose.runtime.LaunchedEffect(comes) { if (comes) close() }
+}

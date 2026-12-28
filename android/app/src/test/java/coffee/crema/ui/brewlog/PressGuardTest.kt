@@ -83,6 +83,22 @@ class PressGuardTest {
         assertTrue(press())
     }
 
+    @Test fun `anything but the same button again is moving on`() {
+        shows(START)
+        now += 5_000
+        assertTrue(press())
+        val asked = guard.taps
+        guard.pressBegan(FINGER, "big", big)
+        guard.touched(FINGER)
+        assertEquals(asked, guard.taps, "the same button")
+        guard.pressEnded(FINGER)
+        guard.touched(FINGER)
+        assertEquals(asked + 1, guard.taps, "the page")
+        guard.pressBegan(FINGER, "big", big)
+        guard.touched(FINGER)
+        assertEquals(asked + 2, guard.taps, "that button after the page")
+    }
+
     @Test fun `a double tap on Next leaves one step, not two`() {
         shows(next(1))
         assertTrue(press())

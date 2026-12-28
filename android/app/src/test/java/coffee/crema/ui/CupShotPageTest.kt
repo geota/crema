@@ -87,6 +87,9 @@ class CupShotPageTest {
     }
 
     /** Brew on a linked DE1 without group head controls, with a recipe of [steps] picked. */
+    /** Another page is in front of Brew. */
+    private val left = androidx.compose.runtime.mutableStateOf(false)
+
     private fun brew(phone: Boolean, waterFollows: Boolean = false, byHand: String = "", steps: () -> List<String> = { listOf(shotStep(), hand) }) {
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
@@ -110,7 +113,7 @@ class CupShotPageTest {
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore)
             .update { it.copy(bleState = De1BleManager.State.READY) }
         settle()
-        compose.setContent { CompositionLocalProvider(LocalPressGuard provides vm.pressGuard) { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } } }
+        compose.setContent { CompositionLocalProvider(LocalPressGuard provides vm.pressGuard) { CremaTheme { if (left.value) Unit else if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } } }
         compose.waitForIdle()
     }
 
@@ -766,5 +769,137 @@ class CupShotPageTest {
         steamShows { it.step.setS == 30f }
         assertEquals(WaterFollowKind.Follows, run.view?.waterFollow?.kind, "a value alone")
         compose.onNode(hasText(assertNotNull(vm.cupView()?.chip)) and androidx.compose.ui.test.hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+    }
+
+    /** With a dose just typed and the core busy, a tap on the big button waits; [then] comes before the core is free. */
+    private fun whileHeld(then: () -> Unit) {
+        VmHarness.advance(5_000)
+        typing("20")
+        val busy = java.util.concurrent.CountDownLatch(1)
+        VmHarness.coreLane(vm).post { busy.await() }
+        try {
+            compose.onNodeWithTag("recipe-main").performClick()
+            compose.waitForIdle()
+            assertTrue(!ui.shotStarting && !run.live, "it waits")
+            then()
+        } finally {
+            busy.countDown()
+        }
+        VmHarness.idleUntil("the dose") { shot.doseG == 20f }
+        shown()
+        VmHarness.advance(200)
+        shown()
+    }
+
+    private fun nothingStarted(told: Boolean = true) {
+        assertTrue(!ui.shotStarting && !run.live, "nothing starts")
+        assertEquals(told, ui.userMessages.any { "Tap again" in it }, "${ui.userMessages}")
+    }
+
+    @Test
+    fun `a Start that waits is dropped as a sheet opens`() {
+        brew(phone = false)
+        whileHeld {
+            compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the yield row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == shot.yieldLabel }).performScrollTo().performClick()
+            compose.waitForIdle()
+            assertTrue(there("shot-yield-sheet"))
+        }
+        nothingStarted()
+    }
+
+    /** No finger on this page did it: the guard only sees the page go. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a Start that waits is dropped as Brew is left`() {
+        brew(phone = true)
+        whileHeld { left.value = true; compose.waitForIdle() }
+        nothingStarted()
+    }
+
+    @Test
+    fun `a Start that waits is dropped at a press elsewhere`() {
+        brew(phone = false)
+        whileHeld { compose.onNodeWithTag("shot-result").performClick(); compose.waitForIdle() }
+        nothingStarted()
+    }
+
+    /** Next takes a machine step on too. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a Next that waits is dropped at a press elsewhere`() {
+        brew(phone = true) { listOf(hand, shotStep()) }
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the hand step") { run.live && run.view?.current == "s_serve001" }
+        shown()
+        VmHarness.advance(5_000)
+        typing("20")
+        val busy = java.util.concurrent.CountDownLatch(1)
+        VmHarness.coreLane(vm).post { busy.await() }
+        compose.onNodeWithTag("recipe-main").performClick()
+        compose.onNodeWithTag("recipe-lead").performClick()
+        busy.countDown()
+        VmHarness.idleUntil("told") { ui.userMessages.any { "Tap again" in it } }
+        shown()
+        assertEquals("s_serve001", run.view?.current)
+    }
+
+    @Test
+    fun `a Start that waits is dropped at Stop, without a word`() {
+        brew(phone = false)
+        whileHeld { VmHarness.onMain("Stop") { vm.stopShot() } }
+        nothingStarted(told = false)
+    }
+
+    @Test
+    fun `a Start waits a second at most`() {
+        brew(phone = false)
+        whileHeld {
+            VmHarness.advance(900)
+            assertTrue(ui.userMessages.isEmpty())
+            VmHarness.advance(200)
+            assertTrue(ui.userMessages.any { "Tap again" in it })
+        }
+        nothingStarted()
+        VmHarness.advance(2_000)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the fresh tap starts it") { ui.shotStarting }
+    }
+
+    @Test
+    fun `a second tap on a Start that waits is the same Start`() {
+        brew(phone = false)
+        whileHeld {
+            VmHarness.advance(500)
+            compose.onNodeWithTag("recipe-main").performClick()
+            compose.waitForIdle()
+        }
+        VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
+        assertTrue(ui.userMessages.none { "Tap again" in it }, "${ui.userMessages}")
+    }
+
+    /** The shot starts at the group head with 15 of 150 g typed: the sheet goes, and the milk step keeps its 200 g. */
+    @Test
+    fun `a sheet that closes by itself drops a half-typed number`() {
+        brew(phone = false) { listOf(shotStep(), milkStep, hand) }
+        arm()
+        fun typeMilk(g: String) {
+            compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the milk row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Change milk" }).performScrollTo().performClick()
+            compose.waitForIdle()
+            val now = assertNotNull(ui.cupSteam()).let { it.step.setMilkG ?: it.detail.milkG }?.toInt()
+            compose.onNode(hasText("$now") and hasText("g") and androidx.compose.ui.test.hasClickAction() and hasAnyAncestor(hasTestTag("steam-step-sheet"))).performClick()
+            compose.waitForIdle()
+            compose.onNode(hasSetTextAction()).performTextReplacement(g)
+        }
+        // Closed by hand, it is taken.
+        typeMilk("180")
+        dismiss()
+        steamShows { it.step.setMilkG == 180f }
+        typeMilk("15")
+        de1(4, 4)
+        compose.waitForIdle()
+        shown()
+        assertTrue(!there("steam-step-sheet"))
+        assertEquals(180f, assertNotNull(ui.cupSteam()).step.setMilkG)
     }
 }

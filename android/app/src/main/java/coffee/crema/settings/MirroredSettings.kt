@@ -209,14 +209,22 @@ data class MirroredSettings(
     /** Show Shot step [stepId] of the hub's run [runId] as [set] until the hub answers; with the edit's generation. */
     fun withShotStep(runId: String, stepId: String, set: RelayShotStepSet): Pair<MirroredSettings, Long> {
         val gen = generation + 1
-        return copy(generation = gen, shotStep = ShotStepEdit(runId, stepId, set, gen)) to gen
+        // A yield set right after a dose doesn't hide that the dose is still on its way.
+        val before = shotStep?.takeIf { it.runId == runId && it.stepId == stepId && (set !is RelayShotStepSet.Dose && set != RelayShotStepSet.Reset) }
+        val dose = before?.let { if (it.set is RelayShotStepSet.Dose) it else it.dose }
+        return copy(generation = gen, shotStep = ShotStepEdit(runId, stepId, set, gen, dose = dose)) to gen
     }
 
     /** The hub answered the shot's edit made at [generation], as [steamStepSettled]. */
     fun shotStepSettled(generation: Long, accepted: Boolean): MirroredSettings {
+        shotStep?.dose?.takeIf { it.generation == generation }?.let { dose ->
+            return copy(shotStep = shotStep.copy(dose = dose.copy(answered = true).takeIf { accepted }))
+        }
         val edit = shotStep?.takeIf { it.generation == generation } ?: return this
+        // The dose set before it is another change.
+        if (!accepted) return copy(shotStep = edit.dose)
         val shown = recipes?.recipeRun?.shot?.let(edit::shownBy) == true
-        return copy(shotStep = edit.copy(answered = true).takeIf { accepted && !shown })
+        return copy(shotStep = edit.copy(answered = true).takeIf { !shown })
     }
 
     /** The hub answered the edit of [key] made at [generation]. A later edit of
@@ -263,9 +271,14 @@ data class BrewDoseEdit(val runId: String, val set: RelayBrewDoseSet?, val gener
 }
 
 /** A remote's change of the one shot of the hub's recipe, on its way or waiting for the hub's snapshot. */
-data class ShotStepEdit(val runId: String, val stepId: String, val set: RelayShotStepSet, val generation: Long, val answered: Boolean = false) {
-    /** [shot] with this edit's own number; what follows from it, and the words, are the hub's to say. */
-    fun over(shot: RecipeShotView): RecipeShotView {
+data class ShotStepEdit(
+    val runId: String, val stepId: String, val set: RelayShotStepSet, val generation: Long, val answered: Boolean = false,
+    /** The dose set before this yield, not yet shown by the hub either. */
+    val dose: ShotStepEdit? = null,
+) {
+    /** The hub's shot with this edit's own number; what follows from it, and the words, are the hub's to say. */
+    fun over(hubs: RecipeShotView): RecipeShotView {
+        val shot = dose?.over(hubs) ?: hubs
         val to = when (set) {
             is RelayShotStepSet.Dose -> set.tenthsG?.let { shot.copy(doseG = it.toInt() / 10f, from = CupDoseFrom.Typed) }
             is RelayShotStepSet.Yield -> set.tenthsG?.let { t -> (t.toInt() / 10f).let { shot.copy(yieldG = it, yieldTarget = YieldTarget.Grams(it)) } }
@@ -277,6 +290,7 @@ data class ShotStepEdit(val runId: String, val stepId: String, val set: RelaySho
 
     /** [shot], the hub's, has it. A clear, and Keep or Scale, show no number to tell by. */
     fun shownBy(shot: RecipeShotView): Boolean {
+        if (dose?.shownBy(shot) == false) return false
         fun same(a: Float, b: Float, within: Float) = kotlin.math.abs(a - b) < within
         val yieldTo = shot.yieldTarget
         return when (set) {

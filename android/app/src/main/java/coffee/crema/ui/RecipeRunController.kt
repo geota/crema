@@ -583,14 +583,15 @@ internal class RecipeRunController(
     /**
      * The foot's one Start (#1060): arm [recipeId] and start it in the same
      * tap. A machine first step's Start goes to the machine, as the Coffee
-     * button's does. False when either was refused (with its message).
+     * button's does. False when either was refused (with its message), or the
+     * tap is no longer [wanted] once it is armed.
      */
-    suspend fun armAndStart(recipeId: String): Boolean {
+    suspend fun armAndStart(recipeId: String, wanted: () -> Boolean = { true }): Boolean {
         if (!arm(recipeId)) return false
         refresh()
         // Another recipe may have been picked, or the run begun, while it armed.
         val armed = state().view?.takeIf { it.recipeId == recipeId && it.phase == RunPhase.Armed } ?: return false
-        return act(RunActionKind.Start, pressed = armed.press)
+        return wanted() && act(RunActionKind.Start, pressed = armed.press)
     }
 
     /**
@@ -686,6 +687,9 @@ internal class RecipeRunController(
         coreJson.decodeFromString(ListSerializer(RecipeIssue.serializer()), coffee.crema.core.recipeCall("validate_recipe", input))
             .firstOrNull { it.tier != IssueTier.Info }?.text
     }.getOrElse { "This recipe can't run here." }
+
+    /** The run and step a tap now is for. */
+    fun press(): RunPress? = state().view?.press
 
     /**
      * Take [kind] on the run: on [stepId], or on the step it lands on. Back,

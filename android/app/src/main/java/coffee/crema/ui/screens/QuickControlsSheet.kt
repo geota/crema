@@ -694,6 +694,8 @@ internal fun YieldStepper(
     dot: @Composable () -> Unit = {},
     /** Whose yield this is ([CremaStepper]). */
     editKey: Any? = null,
+    /** Whether g | 1:x can be switched now. */
+    modeEnabled: Boolean = true,
     onSet: (coffee.crema.core.CupField, Double) -> Unit,
     onMode: (coffee.crema.core.YieldMode) -> Unit,
 ) = CremaStepper(
@@ -716,7 +718,7 @@ internal fun YieldStepper(
     header = {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             dot()
-            Row(Modifier.weight(1f)) {
+            Row(Modifier.weight(1f).gated(if (modeEnabled) RowGate.Open else RowGate(editable = false))) {
                 CremaSplitLabel(
                     prefix = "Yield",
                     options = listOf(SplitOption("grams", "g"), SplitOption("ratio", "1:x")),

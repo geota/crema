@@ -134,6 +134,7 @@ import coffee.crema.ui.cupShot
 import coffee.crema.ui.brewlog.Covered
 import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
+import coffee.crema.ui.brewlog.OnPage
 import coffee.crema.ui.brewlog.watchPresses
 import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
@@ -202,6 +203,14 @@ fun PhoneBrewScreen(
     val hubPage = hubRun?.takeIf { !manual && !running }
 
     var quickOpen by remember { mutableStateOf(false) }
+    // Closed by the water, not by hand.
+    var quickEnded by remember { mutableStateOf(false) }
+    val quickDrafts = remember { coffee.crema.ui.components.SheetDrafts { !quickEnded } }
+    coffee.crema.ui.ClosesForWater(ui) {
+        quickEnded = quickOpen
+        quickOpen = false
+    }
+    vm.pressGuard.OnPage()
     var devicesOpen by rememberDevicesSheetOpen(ui)
     var menuOpen by remember { mutableStateOf(false) }
     var swapOpen by remember { mutableStateOf(false) }
@@ -212,7 +221,7 @@ fun PhoneBrewScreen(
                 title = "Brew",
                 actions = listOfNotNull(
                     // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
-                    BarAction("sliders-horizontal") { vm.openCupEditor { quickOpen = true } }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
+                    BarAction("sliders-horizontal") { vm.openCupEditor { quickEnded = false; quickOpen = true } }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -445,12 +454,14 @@ fun PhoneBrewScreen(
 
     if (quickOpen) {
         vm.pressGuard.Covered()
+        androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quickDrafts) {
         PhoneQuickSheet(
             ui = ui,
             active = active,
             vm = vm,
             onDismiss = { quickOpen = false },
         )
+        }
     }
     if (devicesOpen) {
         PhoneDevicesSheet(

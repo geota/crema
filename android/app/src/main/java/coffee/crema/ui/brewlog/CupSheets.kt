@@ -13,6 +13,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,6 +38,8 @@ import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaSplitLabel
 import coffee.crema.ui.components.CremaStepper
 import coffee.crema.ui.components.CremaStepperStyle
+import coffee.crema.ui.components.LocalSheetDrafts
+import coffee.crema.ui.components.SheetDrafts
 import coffee.crema.ui.components.SplitOption
 import coffee.crema.ui.brewFlows
 import coffee.crema.ui.brewRun
@@ -71,20 +74,38 @@ internal class CupRows(private val shot: CupShot?, private val steam: CupSteam?,
  */
 @Composable
 internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: String?): CupRows {
-    val run = ui.brewRun()
-    var opened by remember(recipeId, run?.runId.takeIf { ui.mirror != null }) { mutableStateOf<String?>(null) }
-    val free = !ui.brewFlows()
-    val shot = ui.openShot(recipeId).takeIf { free }
-    val steam = ui.takeIf { free && it.cupShot()?.recipeId == recipeId }
-        ?.let { s -> s.cupSteam()?.takeIf { it.gate.editable && run?.recipeId == recipeId } ?: s.recipeRun.steam.takeIf { s.mirror == null } }
-    val close = { opened = null }
-    when (opened.takeUnless { waterCountingDown(run) }) {
-        null -> if (opened != null) androidx.compose.runtime.SideEffect(close)
-        shot?.view?.stepId -> ShotYieldSheet(vm, ui, shot!!, close)
-        steam?.step?.stepId -> SteamStepSheet(vm, ui, steam!!, close)
-        else -> androidx.compose.runtime.SideEffect(close)
+    var opened by remember { mutableStateOf<OpenedStep?>(null) }
+    val now = ui.cupSteps(recipeId)
+    opened?.let { asked ->
+        val close = { opened = null }
+        val drafts = remember(asked) { SheetDrafts { vm.ui.value.cupSteps(recipeId).stays(asked) } }
+        if (!now.stays(asked)) androidx.compose.runtime.SideEffect(close)
+        else CompositionLocalProvider(LocalSheetDrafts provides drafts) {
+            if (asked.stepId == now.shot?.view?.stepId) ShotYieldSheet(vm, ui, now.shot, close) else SteamStepSheet(vm, ui, now.steam!!, close)
+        }
     }
-    return CupRows(shot, steam) { step -> vm.openCupEditor { opened = step } }
+    return CupRows(now.shot, now.steam) { step -> vm.openCupEditor { opened = OpenedStep(step, now.whose) } }
+}
+
+/** The step whose sheet is open, and [whose] it was as its row was tapped. */
+private data class OpenedStep(val stepId: String, val whose: Any)
+
+/** What of a recipe's steps can change now; [whose]: the recipe, and on a remote the hub's run. */
+private class CupSteps(val shot: CupShot?, val steam: CupSteam?, val whose: Any, private val counting: Boolean) {
+    fun stays(asked: OpenedStep): Boolean =
+        !counting && asked.whose == whose && (asked.stepId == shot?.view?.stepId || asked.stepId == steam?.step?.stepId)
+}
+
+private fun MainUiState.cupSteps(recipeId: String?): CupSteps {
+    val run = brewRun()
+    val free = !brewFlows()
+    return CupSteps(
+        openShot(recipeId).takeIf { free },
+        takeIf { free && it.cupShot()?.recipeId == recipeId }
+            ?.let { s -> s.cupSteam()?.takeIf { it.gate.editable && run?.recipeId == recipeId } ?: s.recipeRun.steam.takeIf { s.mirror == null } },
+        whose = recipeId to run?.runId.takeIf { mirror != null },
+        counting = waterCountingDown(run),
+    )
 }
 
 /** The yield of the recipe's shot for this cup: Quick Controls' own stepper. */
@@ -99,6 +120,8 @@ private fun ShotYieldSheet(vm: MainViewModel, ui: MainUiState, of: CupShot, onCl
             changed = shot.yieldChanged,
             onSet = { field, v -> vm.setRecipeShot(of, if (field == CupField.Ratio) RelayShotStepSet.Ratio(cupUnits(v, 100)) else RelayShotStepSet.Yield(cupUnits(v, 10))) },
             onMode = { vm.setRecipeShotMode(of, it) },
+            // A remote works the other one out from numbers the hub may still change.
+            modeEnabled = !of.waiting,
             editKey = listOf(of.runId, shot.stepId),
         )
         listOfNotNull(shot.water?.line, shot.water?.limit).forEach { Note(it) }

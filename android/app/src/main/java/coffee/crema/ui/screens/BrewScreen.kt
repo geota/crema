@@ -31,6 +31,7 @@ import coffee.crema.ui.brewlog.PressGuard
 import coffee.crema.ui.brewlog.gramsText
 import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
+import coffee.crema.ui.brewlog.OnPage
 import coffee.crema.ui.brewlog.watchPresses
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.waterRunning
@@ -272,6 +273,14 @@ fun BrewScreen(
         onClose = { vesselSheet.sheet = null },
     )
     var quickOpen by remember { mutableStateOf(false) }
+    // Closed by the water, not by hand.
+    var quickEnded by remember { mutableStateOf(false) }
+    val quickDrafts = remember { coffee.crema.ui.components.SheetDrafts { !quickEnded } }
+    coffee.crema.ui.ClosesForWater(ui) {
+        quickEnded = quickOpen
+        quickOpen = false
+    }
+    vm.pressGuard.OnPage()
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.selectedRecipe()
     // The runner brews any recipe, one with no hand-brew form too (#1066).
@@ -358,7 +367,7 @@ fun BrewScreen(
                 beans = ui.beans,
                 roasters = ui.roasters,
                 onSelectBean = vm::setActiveBean,
-                onOpenQuick = { vm.openCupEditor { quickOpen = true } },
+                onOpenQuick = { vm.openCupEditor { quickEnded = false; quickOpen = true } },
                 recipeSteam = ui.cupSteam() != null,
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
@@ -714,6 +723,7 @@ fun BrewScreen(
                 // pre-infusion seed): recomputed when the profile changes.
                 val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
                 val cupSteam = ui.cupSteam()
+                androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quickDrafts) {
                 QuickControlsSheet(
                     brewDial = brewDial,
                     active = active,
@@ -784,6 +794,7 @@ fun BrewScreen(
                     onDismiss = { quickOpen = false },
                     gate = ui::gate,
                 )
+                }
             }
         }
     }

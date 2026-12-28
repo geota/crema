@@ -949,6 +949,9 @@ internal class MachineSessionController(
     /** The last of this cup's changes on its way to the core. */
     private var cupWork: kotlinx.coroutines.Job? = null
 
+    /** A change of this cup is on its way to the core. */
+    val cupChangesWait: Boolean get() = cupWork?.isActive == true
+
     /** The core has this cup's changes so far: a Start tapped after one runs with it. At once with none on its way. */
     suspend fun cupChangesIn() { cupWork?.takeIf { it.isActive }?.join() }
 
