@@ -119,7 +119,7 @@ private fun CupDoseStepper(
     onChange: (Double) -> Unit,
     buttons: @Composable () -> Unit,
 ) {
-    Column(modifier.widthIn(max = 360.dp).padding(top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(modifier.widthIn(max = 360.dp).padding(top = 8.dp, bottom = if (narrow && lines.isEmpty()) 12.dp else 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             CremaStepper(
                 modifier = Modifier.weight(1f),

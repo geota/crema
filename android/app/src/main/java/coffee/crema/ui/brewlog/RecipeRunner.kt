@@ -898,7 +898,8 @@ internal fun RecipeShotSteps(vm: MainViewModel, ui: MainUiState, shot: ShotSteps
                 StepRow(s, row, if (phone) Modifier.height(line) else Modifier.padding(vertical = 7.dp), compact = phone, edit = rows?.edit(s))
             }
         }
-        run?.shot?.lockedLine?.let { BrewDoseLocked(it, "shot-locked") }
+        // On a phone the chart needs its room: the row, and the chip over it, have the numbers.
+        if (!phone) run?.shot?.lockedLine?.let { BrewDoseLocked(it, "shot-locked") }
     }
 }
 

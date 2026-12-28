@@ -201,7 +201,8 @@ class CupShotPageTest {
         start()
         assertEquals(40f, ui.stopTargets?.weightConfiguredG)
         assertTrue(!there("shot-dose") && !there("step-edit"))
-        compose.onNodeWithTag("shot-locked").assertTextContains(assertNotNull(shot.lockedLine))
+        if (phone) assertTrue(!there("shot-locked") && says("20 → 40 g"), "the row says it, and leaves the chart its room")
+        else compose.onNodeWithTag("shot-locked").assertTextContains(assertNotNull(shot.lockedLine))
         // Too late: the core's words, and nothing changes.
         val told = ui.userMessages.size
         vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Dose(170u))
@@ -308,6 +309,32 @@ class CupShotPageTest {
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone the Done card saves what the cup was made with`() = saveAfterDone(phone = true)
+
+    /** A built-in is never written: Done's Save asks for the copy's name. */
+    @Test
+    fun `the Done card of a built-in recipe saves a named copy`() {
+        brew(phone = false)
+        id = ui.pickerDocRecipes().first { it.builtin && it.name == "Espresso" }.id
+        assertTrue(vm.pickRecipe(id))
+        shown()
+        type("20")
+        start()
+        pour()
+        de1(2, 0)
+        VmHarness.idleUntil("the shot is saved") { VmHarness.advance(200); VmHarness.library(vm).recipeInputSettled }
+        if (run.live) { vm.recipeAct(RunActionKind.Next); VmHarness.idleUntil("the recipe ended") { !run.live } }
+        shown()
+        val before = ui.pickerDocRecipes().map { it.id }
+        compose.onNode(hasText("Save") and hasAnyAncestor(hasTestTag("recipe-done-cup"))).performClick()
+        compose.waitForIdle()
+        assertTrue(says("Save a copy") && says("Espresso (copy)"))
+        assertEquals(before, ui.pickerDocRecipes().map { it.id }, "nothing is saved before the name")
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement("Example espresso")
+        compose.onNode(hasText("Save") and androidx.compose.ui.test.hasClickAction() and hasAnyAncestor(androidx.compose.ui.test.isDialog())).performClick()
+        VmHarness.idleUntil("the copy") { ui.pickerDocRecipes().any { it.name == "Example espresso" } }
+        val copy = ui.pickerDocRecipes().single { it.name == "Example espresso" }
+        assertTrue("\"doseG\":20" in assertNotNull(vm.recipeDocJson(copy.id)))
+    }
 
     @Test
     fun `no shot or two of them have no steppers`() {
