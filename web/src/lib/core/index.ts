@@ -599,7 +599,7 @@ export interface CremaCore {
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
 	/** The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose scale takes (#1216). */
-	setPickedRecipe(docJson: string | null): Promise<CoreOutput>;
+	setPickedRecipe(docJson: string | null, shotProfilesJson?: string | null): Promise<CoreOutput>;
 	/** The container library (#670), tombstones included: recognition matches against it. */
 	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
 	/** Pick the vessel on `role`'s scale by hand, or none with `null`. */
@@ -762,9 +762,10 @@ export interface CremaCore {
 	 * cup's changes: the core runs the whole start (sync, guard, pre-flush,
 	 * Espresso) and reports it as `ShotStartProgress` / `ShotStartEnded`
 	 * events. Resolves to whether it was accepted (or why not) and the first
-	 * output.
+	 * output. `picked`: what an armed recipe that follows Brew takes first
+	 * (`{recipeId, shotProfiles}`, #1488).
 	 */
-	startShot(profile: unknown, nowMs: number, tappedHere: boolean): Promise<StartShotResult>;
+	startShot(profile: unknown, nowMs: number, tappedHere: boolean, picked?: unknown): Promise<StartShotResult>;
 	/**
 	 * Set (`value`) or clear (`null`, ↺) one of this cup's values (#659,
 	 * #662): one value at a time, never all of them. `wallMs` is the wall
@@ -1765,8 +1766,8 @@ async function createCore(): Promise<CremaCore> {
 		async setDoseFillEnabled(enabled) {
 			return parseOutput(bridge.set_dose_fill_enabled(enabled));
 		},
-		async setPickedRecipe(docJson) {
-			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, performance.now()));
+		async setPickedRecipe(docJson, shotProfilesJson) {
+			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, shotProfilesJson ?? undefined, performance.now()));
 		},
 		async setContainers(containers) {
 			return parseOutput(bridge.set_containers(JSON.stringify(containers)));
@@ -1889,8 +1890,8 @@ async function createCore(): Promise<CremaCore> {
 			) as ProfileSyncOutput;
 			return { output: sync.output, status: sync.status };
 		},
-		async startShot(profile, nowMs, tappedHere) {
-			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs, tappedHere)) as StartShotResult;
+		async startShot(profile, nowMs, tappedHere, picked) {
+			return JSON.parse(bridge.start_shot(JSON.stringify(profile), nowMs, tappedHere, picked == null ? undefined : JSON.stringify(picked))) as StartShotResult;
 		},
 		async setCupValue(field, value, nowMs, wallMs) {
 			return JSON.parse(

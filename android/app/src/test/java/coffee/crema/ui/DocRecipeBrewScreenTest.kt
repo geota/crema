@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.De1BleManager
@@ -90,9 +91,11 @@ class DocRecipeBrewScreenTest {
         val (vm, id) = session()
         compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
-        // The strip opens the dropdown; the recipe is in its Recipes section.
+        // The strip opens the dropdown; a recipe never made is found by its search (§5.2).
         val profile = VmHarness.ownState(vm).activeProfile()?.name ?: "No profile loaded"
         compose.onNode(hasText(profile) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("dd-search").performTextInput(name.dropLast(1))
         compose.waitForIdle()
         compose.onNodeWithText(name, useUnmergedTree = true).performClick()
         compose.waitForIdle()

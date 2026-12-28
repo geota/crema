@@ -88,7 +88,7 @@
 		<div class="nr-eyebrow">Drinks <span>they open the editor with your profile in the Shot step</span></div>
 		<div class="nr-grid">
 			{#each templates as t (t.slug)}
-				<button class="nr-tile" onclick={() => fromTemplate(t)}>{t.name}</button>
+				<button class="nr-tile" onclick={() => fromTemplate(t)}>{t.name}<span class="nr-sub">{t.description}</span></button>
 			{/each}
 		</div>
 		<div class="nr-eyebrow">Blank</div>
@@ -177,5 +177,10 @@
 		font-size: 14px;
 		text-align: left;
 		cursor: pointer;
+	}
+	.nr-sub {
+		color: var(--fg-3);
+		font-size: 12px;
+		line-height: 1.3;
 	}
 </style>

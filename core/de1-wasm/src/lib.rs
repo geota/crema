@@ -5228,16 +5228,19 @@ impl CremaBridge {
     }
     /// The recipe picked on Brew, a `RecipeDoc` JSON, or none for a profile
     /// (#1216): its hand brew sets how much the dose scale takes. Call it when
-    /// the pick or the recipe changes, and once both are known at start. A
-    /// JSON [`CoreOutput`].
+    /// the pick or the recipe changes, and once both are known at start.
+    /// `shot_profiles` is `{ stepId: CremaProfile }`, what an arm would take
+    /// now, sent again when one changes: a run not started follows. A JSON
+    /// [`CoreOutput`].
     pub fn set_picked_recipe(
         &self,
         doc_json: Option<String>,
+        shot_profiles: Option<String>,
         now_ms: f64,
     ) -> Result<String, String> {
         self.state()
             .core
-            .set_picked_recipe_json(doc_json.as_deref(), now_ms as u64)
+            .set_picked_recipe_json(doc_json.as_deref(), shot_profiles.as_deref(), now_ms as u64)
             .map(json)
     }
     /// What the run says to Home Assistant: a `RecipeStatus` JSON.
@@ -5256,7 +5259,7 @@ impl CremaBridge {
         self.state().core.recipe_shot_preview_json(request)
     }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
-    /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
+    /// `{ doc, units?, shotProfiles? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {
         self.state().core.recipe_ready_view_json(request)
     }
@@ -7543,13 +7546,23 @@ impl CremaBridge {
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// `CremaCore::start_shot`. Returns a JSON `StartShotResult`.
     /// `tapped_here`: false for a remote's start, which never leads to the
-    /// water after a shot (#864).
-    pub fn start_shot(&self, profile_json: &str, now_ms: f64, tapped_here: bool) -> String {
+    /// water after a shot (#864). `picked_json`: what an armed run that
+    /// follows Brew takes first, `{recipeId, shotProfiles}` (#1488).
+    pub fn start_shot(
+        &self,
+        profile_json: &str,
+        now_ms: f64,
+        tapped_here: bool,
+        picked_json: Option<String>,
+    ) -> String {
         let origin = StartOrigin::tapped_here(tapped_here);
-        let result = self
-            .state()
-            .core
-            .start_shot_json(profile_json, None, now_ms as u64, origin);
+        let result = self.state().core.start_shot_json(
+            profile_json,
+            None,
+            picked_json.as_deref(),
+            now_ms as u64,
+            origin,
+        );
         serde_json::to_string(&result).unwrap_or_else(|_| {
             r#"{"accepted":false,"refusal":null,"message":null,"output":{"events":[],"commands":[]}}"#.to_string()
         })

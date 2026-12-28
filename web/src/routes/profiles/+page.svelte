@@ -48,6 +48,7 @@
 	import {
 		getRecipeStore,
 		isBuiltinRecipe,
+		type DocRecipe,
 		recipeEstimateLabel
 	} from '#lib/brew/recipes.svelte.js';
 	import { methodLabel } from '#lib/brew/methods.js';
@@ -648,6 +649,16 @@
 		return [...groups.entries()].sort(([a], [b]) => methodLabel(a).localeCompare(methodLabel(b))).map(([method, recipes]) => ({ method, recipes }));
 	});
 
+	/** Whether the page search finds a recipe only the step editor shows. */
+	function docMatches(r: DocRecipe): boolean {
+		const query = q.trim().toLowerCase();
+		return query === '' || [r.name, r.notes, r.credit, docRecipeLine(r)].some((s) => s?.toLowerCase().includes(query));
+	}
+	const ownDocs = $derived(recipeStore.docOnlyRows.filter(docMatches));
+	const unusableDocs = $derived(recipeStore.unusableRows.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())));
+	/** The built-in drinks (#1488), last: the person's own recipes stay on top. */
+	const drinks = $derived(recipeStore.drinkRows.filter((r) => (showHiddenRecipes || !recipeStore.isHidden(r.id)) && docMatches(r)));
+
 	// ── The one editor, New recipe and recipe import (R11, recipe boot) ──
 	let docEditing = $state<{ doc: RecipeDocJson; isNew: boolean } | null>(null);
 	let newSheet = $state(false);
@@ -719,10 +730,38 @@
 		editDoc(r.id);
 	}
 
+	/** A built-in's Hide or Unhide; `picker` is the page whose picker lists it. */
+	function hideItem(id: string, picker: 'Scale' | 'Brew'): OverflowItem {
+		const hidden = recipeStore.isHidden(id);
+		return {
+			id: 'hide',
+			icon: hidden ? ArrowCounterClockwiseIcon : ArchiveIcon,
+			label: hidden ? 'Unhide recipe' : 'Hide recipe',
+			sub: hidden ? `Show it in the library and the ${picker} picker again` : `Hide it from the library and the ${picker} picker`,
+			dividerAbove: true,
+			onclick: () => (hidden ? recipeStore.unhide(id) : recipeStore.hide(id))
+		};
+	}
+
+	/** The ⋯ of a recipe only the step editor shows, or of a built-in drink. */
+	function docMenuItems(r: DocRecipe): OverflowItem[] {
+		if (r.builtin) {
+			return [
+				{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate to edit', onclick: () => duplicateDoc(r.id) },
+				...shareItems(r.id),
+				hideItem(r.id, 'Brew')
+			];
+		}
+		return [
+			{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
+			{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
+			...shareItems(r.id)
+		];
+	}
+
 	/** A recipe card's ⋯: everything that isn't its Make it now (Android's card menu). */
 	function recipeMenuItems(r: BrewRecipe): OverflowItem[] {
 		const builtin = isBuiltinRecipe(r.id);
-		const hidden = builtin && recipeStore.isHidden(r.id);
 		const items: OverflowItem[] = builtin
 			? [{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate to edit', onclick: () => duplicateRecipe(r) }]
 			: [
@@ -741,14 +780,7 @@
 		items.push(
 			...shareItems(r.id),
 			builtin
-				? {
-						id: 'hide',
-						icon: hidden ? ArrowCounterClockwiseIcon : ArchiveIcon,
-						label: hidden ? 'Unhide recipe' : 'Hide recipe',
-						sub: hidden ? 'Show it in the library and the Scale picker again' : 'Hide it from the library and the Scale picker',
-						dividerAbove: true,
-						onclick: () => (hidden ? recipeStore.unhide(r.id) : recipeStore.hide(r.id))
-					}
+				? hideItem(r.id, 'Scale')
 				: { id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, dividerAbove: true, onclick: () => void removeRecipe(r) }
 		);
 		return items;
@@ -981,38 +1013,12 @@
 					</button>
 				</div>
 			{/if}
-			{#if recipeStore.docOnlyRows.length + recipeStore.unusableRows.length > 0}
+			{#if ownDocs.length + unusableDocs.length > 0}
 				<div class="pp-recipe-group" data-testid="doc-recipes">
 					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
 					<div class="pp-recipes-grid">
-						{#each recipeStore.docOnlyRows as r (r.id)}
-							<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
-							{@const line = docRecipeLine(r)}
-							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="doc-recipe-card">
-								<div class="pp-recipe-head">
-									<RecipeIcon icon={r.icon} method={r.method} size={40} />
-									<div class="pp-recipe-titles">
-										{#if r.method}
-											<div class="pp-recipe-top"><span class="pp-recipe-method">{methodLabel(r.method)}</span></div>
-										{/if}
-										<div class="pp-recipe-name">{r.name || 'New recipe'}</div>
-									</div>
-								</div>
-								{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
-								{@render recipeActions(
-									r.id,
-									r.name || 'New recipe',
-									true,
-									() => [
-										{ id: 'edit', icon: PencilSimpleIcon, label: 'Edit', onclick: () => editDoc(r.id) },
-										{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicateDoc(r.id) },
-										...shareItems(r.id)
-									],
-									r.method ?? 'espresso'
-								)}
-							</div>
-						{/each}
-						{#each recipeStore.unusableRows as r (r.id)}
+						{#each ownDocs as r (r.id)}{@render docCard(r)}{/each}
+						{#each unusableDocs as r (r.id)}
 							{@const name = r.name || 'Untitled recipe'}
 							<!-- A recipe this build can't read: never made, opened or shared. -->
 							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
@@ -1084,7 +1090,16 @@
 						</div>
 					</div>
 				{/each}
-			{:else}
+			{/if}
+			{#if drinks.length > 0}
+				<div class="pp-recipe-group" data-testid="builtin-drinks">
+					<div class="pp-recipe-group-head">Built-in drinks</div>
+					<div class="pp-recipes-grid">
+						{#each drinks as r (r.id)}{@render docCard(r)}{/each}
+					</div>
+				</div>
+			{/if}
+			{#if recipeGroups.length + ownDocs.length + unusableDocs.length + drinks.length === 0}
 				<div class="pp-recipes-empty">No recipes match the current search.</div>
 			{/if}
 		</div>
@@ -1199,6 +1214,38 @@
 
 <!-- A click anywhere else closes a recipe card's menu (the menu stops its own clicks). -->
 <svelte:window onclick={() => (recipeMenu = null)} />
+
+{#snippet docCard(r: DocRecipe)}
+	<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
+	{@const line = docRecipeLine(r)}
+	{@const name = r.name || 'New recipe'}
+	{@const hidden = r.builtin === true && recipeStore.isHidden(r.id)}
+	<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id} data-testid="doc-recipe-card">
+		<div class="pp-recipe-head">
+			<RecipeIcon icon={r.icon} method={r.method} size={40} />
+			<div class="pp-recipe-titles">
+				{#if r.method}
+					<div class="pp-recipe-top"><span class="pp-recipe-method">{methodLabel(r.method)}</span></div>
+				{/if}
+				{#if r.builtin}
+					<div class="pp-recipe-top">
+						<span class="pp-recipe-badges">
+							<span class="pp-recipe-builtin" title="Ships with Crema — read-only; duplicate it to make your own version"
+								>BUILT-IN</span
+							>
+							{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
+						</span>
+					</div>
+				{/if}
+				<div class="pp-recipe-name">{name}</div>
+			</div>
+		</div>
+		<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
+		{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
+		<RecipeNotes notes={r.notes} lines={2} />
+		{@render recipeActions(r.id, name, !hidden, () => docMenuItems(r), r.method ?? 'espresso')}
+	</div>
+{/snippet}
 
 {#snippet recipeActions(id: string, name: string, canBrew: boolean, items: () => OverflowItem[], method: string)}
 	<!-- A recipe card's actions: Make it now, and ⋯ for the rest (Android's card, #1060). -->

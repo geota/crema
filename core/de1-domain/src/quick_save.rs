@@ -104,7 +104,8 @@ pub struct QuickSaveInput {
     /// is one of its steps'.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe: Option<QuickSaveRecipe>,
-    /// "Save to profile instead…" was picked: the plan as with no recipe.
+    /// "Save to profile instead…" was picked: the plan as with no recipe,
+    /// unless that is a built-in drink, which never offers it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to_profile: Option<bool>,
 }
@@ -184,6 +185,9 @@ pub struct QuickSavePlan {
     pub offers_save_to_profile: Option<bool>,
 }
 
+/// What a copy saved from an unfinished drink says after "Saved ‹name›".
+pub(crate) const COPY_KEEPS_RUN: &str = "This drink goes on as it was";
+
 /// The Quick Controls Save plan (REVIEW-CORE M2): see the module docs.
 #[must_use]
 pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
@@ -202,7 +206,7 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
     let recipe = input
         .recipe
         .as_ref()
-        .filter(|_| input.to_profile != Some(true));
+        .filter(|r| r.recipe_only == Some(true) || input.to_profile != Some(true));
     let writes_recipe = recipe_changed && recipe.is_none();
     // Brew's grind as it stands, when only the grinder's settings differ
     // from the row's: Save writes them with it (#1099 review).
@@ -216,10 +220,14 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
     });
     let armed = recipe.filter(|r| r.changed);
     let enabled = grind.is_some() || writes_recipe || armed.is_some();
-    let copy_load = save_load_plan(SaveLoadInput {
+    let mut copy_load = save_load_plan(SaveLoadInput {
         origin: SaveOrigin::QuickControls,
         lock: input.lock,
     });
+    if armed.is_some_and(|r| r.keep_run == Some(true)) {
+        copy_load.load = false;
+        copy_load.note = Some(COPY_KEEPS_RUN.to_owned());
+    }
     let profile_write = match (writes_recipe, profile_kind) {
         (true, QuickSaveProfileKind::Custom) => QuickSaveProfileWrite::InPlace,
         (true, QuickSaveProfileKind::Builtin) => QuickSaveProfileWrite::Copy,
@@ -258,7 +266,9 @@ pub fn quick_save_plan(input: &QuickSaveInput) -> QuickSavePlan {
             None => save_label(profile_write, profile.map(|p| p.name.trim())),
         },
         recipe: armed.cloned(),
-        offers_save_to_profile: (armed.is_some() && recipe_changed).then_some(true),
+        offers_save_to_profile: (armed.is_some_and(|r| r.recipe_only != Some(true))
+            && recipe_changed)
+            .then_some(true),
     }
 }
 
@@ -990,6 +1000,24 @@ mod tests {
             i.recipe = None;
             i.to_profile = None;
             assert_eq!(instead, quick_save_plan(&i), "as with none armed");
+            // A built-in drink's is a copy, or nothing: never the profile (#1488).
+            for (changed, to_profile) in [
+                (true, None),
+                (true, Some(true)),
+                (false, None),
+                (false, Some(true)),
+            ] {
+                i.recipe = Some(QuickSaveRecipe {
+                    copy: true,
+                    recipe_only: Some(true),
+                    ..armed(changed)
+                });
+                i.to_profile = to_profile;
+                let plan = quick_save_plan(&i);
+                assert!(!plan.writes_recipe && plan.offers_save_to_profile.is_none());
+                assert_eq!(plan.profile_write, QuickSaveProfileWrite::None);
+                assert_eq!((plan.needs_name, plan.recipe.is_some()), (changed, changed));
+            }
         }
         // Milk alone: a profile has no place for it.
         let mut i = input(

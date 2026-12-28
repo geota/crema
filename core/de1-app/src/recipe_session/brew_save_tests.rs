@@ -333,6 +333,7 @@ fn a_save_and_its_undo_change_nothing_this_cup_runs() {
             let _ = core.on_notification(Source::De1State, &[0, 0], 3_000);
             let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
             assert_eq!(phase(&core), RunPhase::Parked);
+            pick(&mut core, Some(&doc(steps())));
         }
         while core.take_recipe_session_change().is_some() {}
         let t = crate::duration_to_ms(core.clock) + 1_000;
@@ -658,12 +659,13 @@ fn a_save_leaves_a_big_brews_beans_as_they_were() {
     }
 }
 
-/// A built-in recipe can't be edited: Save does what it does without one.
+/// A built-in drink isn't written: Save asks for a name and stores this cup's
+/// values in the person's own copy, with the profile the drink ran (#1488).
 #[test]
-fn a_built_in_recipe_takes_no_save() {
+fn a_built_in_drinks_save_is_a_copy() {
     let mut core = synced(&profile("profile:daily"));
     let mut stored = doc(json!([shot(STEP, "profile:a", 45.0)]));
-    stored.id = "builtin:stumptown-chemex".into();
+    stored.id = "builtin:drink-espresso".into();
     core.recipe_attributed_arm_with_profiles(
         stored.clone(),
         RunArm::default(),
@@ -678,7 +680,228 @@ fn a_built_in_recipe_takes_no_save() {
     let _ = ack(&mut core, &out, 2_100);
     set(&mut core, CupField::Yield, 40.0);
     assert_eq!(stop_g(&core), 40.0);
-    assert_eq!(core.recipe_quick_save(&stored), None);
+    let plan = plan(&core, &stored);
+    assert!(plan.copy && plan.changed);
+    let copy = RecipeDoc::from_value(plan.doc).unwrap();
+    assert_eq!(yield_of(&copy, STEP), Some(YieldTarget::Grams(40.0)));
+    assert!(matches!(&copy.steps[0].kind, StepKind::Shot(s)
+        if matches!(&s.profile, de1_domain::ProfileChoice::Profile { id, .. } if id == "profile:a")));
+}
+
+/// The general plan with a custom profile on Brew, this cup's values and what
+/// the core gave for the recipe: as a shell asks it.
+fn save_plan(
+    core: &CremaCore,
+    stored: &RecipeDoc,
+    to_profile: Option<bool>,
+) -> de1_domain::QuickSavePlan {
+    de1_domain::quick_save_plan(&de1_domain::QuickSaveInput {
+        profile: Some(de1_domain::QuickSaveProfile {
+            id: "profile:a".into(),
+            name: "Example".into(),
+            kind: de1_domain::QuickSaveProfileKind::Custom,
+        }),
+        recipe_overrides: core.user_session.cup.changes,
+        recipe: core.recipe_quick_save(stored),
+        to_profile,
+        ..Default::default()
+    })
+}
+
+/// The recipe picked on Brew, or none.
+fn pick(core: &mut CremaCore, stored: Option<&RecipeDoc>) {
+    let json = stored.map(|d| serde_json::to_string(d).unwrap());
+    let _ = core
+        .set_picked_recipe_json(json.as_deref(), None, 100)
+        .unwrap();
+}
+
+/// A drink's Shot, as the library has it with `profile_id` on Brew.
+fn drink(profile_id: &str) -> RecipeDoc {
+    let mut stored = doc(json!([shot(STEP, profile_id, 45.0)]));
+    stored.id = "builtin:drink-espresso".into();
+    stored
+}
+
+/// With a built-in drink on Brew, Save is a named copy of it with this cup's
+/// values, armed or only picked, and never writes the profile (#1488).
+#[test]
+fn save_with_a_built_in_drink_never_writes_the_profile() {
+    let copies = |core: &CremaCore, stored: &RecipeDoc, profile_id: &str| {
+        for to_profile in [None, Some(true)] {
+            let plan = save_plan(core, stored, to_profile);
+            assert!(plan.enabled && plan.needs_name && !plan.writes_recipe);
+            assert_eq!(plan.offers_save_to_profile, None);
+            assert_eq!(plan.copy_name_seed, format!("{} (copy)", stored.name));
+            let copy = RecipeDoc::from_value(plan.recipe.unwrap().doc).unwrap();
+            assert_eq!(yield_of(&copy, STEP), Some(YieldTarget::Grams(40.0)));
+            assert!(matches!(&copy.steps[0].kind, StepKind::Shot(s)
+                if matches!(&s.profile, de1_domain::ProfileChoice::Profile { id, .. } if id == profile_id)));
+        }
+    };
+    // Picked, not armed.
+    let stored = drink("profile:a");
+    let mut core = synced(&profile("profile:a"));
+    set(&mut core, CupField::Yield, 40.0);
+    assert!(save_plan(&core, &stored, None).writes_recipe, "no recipe");
+    pick(&mut core, Some(&stored));
+    copies(&core, &stored, "profile:a");
+    let records = [serde_json::to_value(&stored).unwrap()];
+    let hub = core.recipe_relay_fields(&records).recipe_save;
+    assert!(
+        hub.is_some_and(|s| s.copy && s.changed),
+        "a remote hears it"
+    );
+    // The bag links another: the values are on a profile the drink won't run.
+    let linked = drink("profile:b");
+    pick(&mut core, Some(&linked));
+    let plan = save_plan(&core, &linked, None);
+    assert!(!plan.enabled && !plan.writes_recipe);
+    // Back on the profile, Save is its own again.
+    pick(&mut core, None);
+    assert!(save_plan(&core, &stored, None).writes_recipe);
+
+    // Armed: the copy keeps the profile the run took, whatever the bag links.
+    let mut core = synced(&profile("profile:daily"));
+    core.recipe_attributed_arm_with_profiles(
+        stored.clone(),
+        RunArm::default(),
+        [(STEP.to_owned(), profile("profile:a"))].into(),
+        &RecipeFacts::default(),
+        &authority(),
+        now(crate::duration_to_ms(core.clock) + 1),
+    )
+    .expect("armed");
+    let _ = core.on_tick(1_000);
+    let out = core.on_tick(2_000);
+    let _ = ack(&mut core, &out, 2_100);
+    set(&mut core, CupField::Yield, 40.0);
+    copies(&core, &stored, "profile:a");
+    copies(&core, &linked, "profile:a");
+}
+
+/// So is one with no Shot: this cup's values are the selected profile's, and
+/// Save writes neither them nor the profile.
+#[test]
+fn save_with_a_built_in_drink_without_a_shot_never_writes_the_profile() {
+    let mut stored = doc(json!([{"id": "s_steam001", "kind": "steam", "steamS": 40}]));
+    stored.id = "builtin:drink-babyccino".into();
+    let mut core = synced(&profile("profile:a"));
+    set(&mut core, CupField::Yield, 40.0);
+    pick(&mut core, Some(&stored));
+    for to_profile in [None, Some(true)] {
+        let plan = save_plan(&core, &stored, to_profile);
+        assert!(!plan.enabled && !plan.writes_recipe, "{plan:?}");
+    }
+    // The grind is the bag's, and is saved to it.
+    let input = de1_domain::QuickSaveInput {
+        bag: Some(de1_domain::Bean::new(
+            "bean:1".into(),
+            "Example".into(),
+            100,
+        )),
+        recipe: core.recipe_quick_save(&stored),
+        brew_grind: Some("2.5".into()),
+        ..Default::default()
+    };
+    let plan = de1_domain::quick_save_plan(&input);
+    assert!(plan.enabled && plan.includes_grind && !plan.needs_name);
+}
+
+/// A copy saved while the drink isn't finished leaves the drink on Brew; one
+/// saved before it starts is picked.
+#[test]
+fn a_copy_saved_during_a_drink_leaves_it_running() {
+    let mut stored = doc(json!([
+        {"id": "s_note0001", "kind": "instruction", "text": "Example"},
+        shot(STEP, "profile:a", 45.0),
+    ]));
+    stored.id = "builtin:drink-espresso".into();
+    let mut core = synced(&profile("profile:daily"));
+    core.recipe_attributed_arm_with_profiles(
+        stored.clone(),
+        RunArm::default(),
+        [(STEP.to_owned(), profile("profile:a"))].into(),
+        &RecipeFacts::default(),
+        &authority(),
+        now(100),
+    )
+    .expect("armed");
+    let _ = core.on_tick(1_000);
+    set(&mut core, CupField::Yield, 40.0);
+    let armed = save_plan(&core, &stored, None);
+    assert!(armed.needs_name && armed.activate_copy && armed.copy_load_note.is_none());
+    hand(&mut core, RunActionKind::Start, 3_000);
+    set(&mut core, CupField::Yield, 40.0);
+    let going = save_plan(&core, &stored, None);
+    assert!(going.needs_name && !going.activate_copy);
+    assert!(going.copy_load_note.is_some());
+}
+
+/// A parked run is Save's only while its recipe is the one selected.
+#[test]
+fn a_parked_run_takes_no_save_from_another_pick() {
+    for built_in in [false, true] {
+        let mut stored = doc(json!([shot(STEP, "profile:a", 45.0)]));
+        if built_in {
+            stored = drink("profile:a");
+        }
+        let mut core = synced(&profile("profile:daily"));
+        core.recipe_attributed_arm_with_profiles(
+            stored.clone(),
+            RunArm::default(),
+            [(STEP.to_owned(), profile("profile:a"))].into(),
+            &RecipeFacts::default(),
+            &authority(),
+            now(100),
+        )
+        .expect("armed");
+        let _ = core.on_tick(1_000);
+        let _ = core.on_notification(Source::De1State, &[0, 0], 3_000);
+        let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
+        assert_eq!(phase(&core), RunPhase::Parked);
+        set(&mut core, CupField::Yield, 40.0);
+        let mut other = doc(json!([water()]));
+        other.id = "recipe:other".into();
+        for picked in [None, Some(&other)] {
+            pick(&mut core, picked);
+            assert_eq!(core.recipe_quick_save(&stored), None);
+            let records = [&stored, &other].map(|d| serde_json::to_value(d).unwrap());
+            assert_eq!(core.recipe_relay_fields(&records).recipe_save, None);
+        }
+        pick(&mut core, Some(&stored));
+        assert!(core.recipe_quick_save(&stored).unwrap().changed);
+    }
+}
+
+/// A hub sends its stored rows, which hold no built-in: a remote still hears
+/// that a built-in's Save is a copy to name, picked or armed.
+#[test]
+fn a_remote_hears_of_a_built_ins_copy_from_stored_rows_only() {
+    let own = [serde_json::to_value(doc(json!([water()]))).unwrap()];
+    let stored = drink("profile:a");
+    let mut core = synced(&profile("profile:a"));
+    set(&mut core, CupField::Yield, 40.0);
+    pick(&mut core, Some(&stored));
+    let target = Some(de1_domain::RecipeSaveTarget {
+        name: stored.name.clone(),
+        changed: true,
+        copy: true,
+        recipe_only: Some(true),
+    });
+    assert_eq!(core.recipe_relay_fields(&own).recipe_save, target);
+    core.recipe_attributed_arm_with_profiles(
+        stored,
+        RunArm::default(),
+        [(STEP.to_owned(), profile("profile:a"))].into(),
+        &RecipeFacts::default(),
+        &authority(),
+        now(1_000),
+    )
+    .expect("armed");
+    let _ = core.on_tick(2_000);
+    set(&mut core, CupField::Yield, 40.0);
+    assert_eq!(core.recipe_relay_fields(&own).recipe_save, target);
 }
 
 /// A remote's Save button names the recipe while there is something to save.
@@ -693,6 +916,7 @@ fn a_remote_hears_where_save_writes() {
         name: stored.name.clone(),
         changed: true,
         copy: false,
+        recipe_only: None,
     };
     assert_eq!(names(&mut core, &stored), Some(target));
     let (recipe, ..) = save(&mut core, &stored);

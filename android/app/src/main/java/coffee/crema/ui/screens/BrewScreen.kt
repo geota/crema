@@ -339,7 +339,7 @@ fun BrewScreen(
                 onEditRecipe = {
                     manualRecipe?.let(editRecipe) ?: docPick?.let { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, it.id) }
                 },
-                recipeEditIsCopy = manualRecipe?.let { vm.isBuiltinRecipe(it.id) } ?: false,
+                recipeEditIsCopy = (manualRecipe?.id ?: docPick?.id)?.let(vm::isBuiltinRecipe) ?: false,
                 uploading = ui.profileUploading,
                 uploadProgress = ui.profileUploadProgress,
                 weightUnit = ui.weightUnit,
@@ -1035,9 +1035,7 @@ private fun ProfileBlock(
                     q.isEmpty() || it.name.contains(q, ignoreCase = true) ||
                         coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
                 }
-                val shownDocs = docRecipes.filter {
-                    q.isEmpty() || it.name.contains(q, ignoreCase = true) || it.pickerMeta.contains(q, ignoreCase = true)
-                }
+                val shownDocs = docRecipes.filter { it.matches(q) }
                 if (shownProfiles.isEmpty() && shownRecipes.isEmpty() && shownDocs.isEmpty()) {
                     Text(
                         "No profiles or recipes match “$q”",

@@ -108,6 +108,8 @@ internal class MachineSessionController(
     private val json: Json,
     /** The library's raw profile JSON by id. */
     private val profileJson: (String) -> String?,
+    /** What the selection gives an armed recipe's Shots now ([RecipeRunController.startProfiles]). */
+    private val startProfiles: () -> String? = { null },
     /** Re-read the core's hot-water target (its ratio follows the target yield). */
     private val refreshHotWaterTarget: () -> Unit,
     /** Presence: the next Sleep report is the app's own request. */
@@ -1002,14 +1004,22 @@ internal class MachineSessionController(
     @Volatile private var doseSavedFrom: String? = null
     fun brewDoseSavedAway(recipeId: String) { doseSavedFrom = recipeId }
 
-    /** Hand the core Brew's recipe [id], called [name], as [doc]; null for a profile or none. */
-    fun pushPickedRecipe(id: String?, name: String, doc: String?) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
+    /**
+     * Hand the core Brew's recipe [id], called [name], as [doc]; null for a
+     * profile or none. [shotProfiles] is what an arm would freeze for its
+     * Shot steps now: a run that hasn't started follows them (#1488). Null
+     * before they are known.
+     */
+    fun pushPickedRecipe(id: String?, name: String, doc: String?, shotProfiles: String? = null) = cupCall("Picked recipe", applied = {
+        recipeLeft = null
+        updateUi { it.copy(recipeRun = it.recipeRun.copy(pickRev = it.recipeRun.pickRev + 1)) }
+    }) {
         val before = pickedRecipe.takeIf { it != id }
         val saved = before != null && doseSavedFrom == before
         if (before != null) doseSavedFrom = null
         pickedRecipe = id
         recipeLeft = before?.takeUnless { saved || uiState().mirror != null }?.let { it to name }
-        bridge.setPickedRecipe(doc, nowMs())
+        bridge.setPickedRecipe(doc, shotProfiles, nowMs())
     }
 
     /** Type this cup's dose for the hand brew of [recipeId] (#1215); null ends it. [refused] gets the core's words. */
@@ -1226,7 +1236,7 @@ internal class MachineSessionController(
             return
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
-        val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed, it.copy) } else null
+        val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed, it.copy, it.recipeOnly) } else null
         val dose = if (mirror == null) brewDose() else null
         beforeCupShows?.invoke()
         showCup(read, cup, save, dose)
@@ -1321,7 +1331,7 @@ internal class MachineSessionController(
         val result = runCatching {
             json.decodeFromString(
                 StartShotResult.serializer(),
-                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong(), tappedHere),
+                bridge.startShot(cremaJson, SystemClock.elapsedRealtime().toULong(), tappedHere, startProfiles()),
             )
         }.getOrElse {
             appendLog("Start shot failed: ${it.message}")

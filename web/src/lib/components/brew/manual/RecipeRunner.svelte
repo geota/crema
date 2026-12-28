@@ -242,7 +242,7 @@
 	interface Small {
 		id: string;
 		label: string;
-		act: () => Promise<void>;
+		act: () => Promise<unknown>;
 		hand: boolean;
 		undo?: boolean;
 	}

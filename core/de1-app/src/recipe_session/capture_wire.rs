@@ -311,6 +311,9 @@ struct HandRequest {
     input: HandInput,
     #[serde(default)]
     group_evidence: Option<RecipeCaptureGroupEvidence>,
+    /// What the shell's selection gives the run now, with a Start.
+    #[serde(default)]
+    picked: Option<super::shot_prepare::StartProfiles>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -321,6 +324,9 @@ struct RunnerActionRequest {
     at: RunNow,
     action: RunAction,
     group_evidence: Option<RecipeCaptureGroupEvidence>,
+    /// What the shell's selection gives the run now, with a Start.
+    #[serde(default)]
+    picked: Option<super::shot_prepare::StartProfiles>,
 }
 /// A remote's `control` frame on the hub, as it came.
 #[derive(Deserialize)]
@@ -333,6 +339,9 @@ struct RelayedRequest {
     method: String,
     args: String,
     group_evidence: Option<RecipeCaptureGroupEvidence>,
+    /// What the shell's selection gives the run now, with a Start.
+    #[serde(default)]
+    picked: Option<super::shot_prepare::StartProfiles>,
 }
 /// Start on a machine step, with no history facts (X62): it changes no
 /// checkpoint and debits nothing, so the shell needn't take its history cut.
@@ -341,6 +350,9 @@ struct RelayedRequest {
 struct StartMachineRequest {
     at: RunNow,
     action: RunAction,
+    /// What the shell's selection gives the run now, with a Start.
+    #[serde(default)]
+    picked: Option<super::shot_prepare::StartProfiles>,
 }
 /// What a Steam step is set to for this cup, `null` to take it off.
 #[derive(Deserialize)]
@@ -1079,6 +1091,9 @@ impl CremaCore {
         self.recipe_cut_authority(r.facts.as_ref())?;
         let facts = r.facts.as_ref();
         Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), None)?;
+        if let Some(picked) = r.picked {
+            self.recipe_follow_start(picked);
+        }
         let change = self.recipe_live_hand_input_with_evidence(
             r.input.into(),
             r.at,
@@ -1119,6 +1134,9 @@ impl CremaCore {
         self.recipe_cut_authority(r.facts.as_ref())?;
         let facts = r.facts.as_ref();
         Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), Some(&r.action.run_id))?;
+        if let Some(picked) = r.picked {
+            self.recipe_follow_start(picked);
+        }
         let change = self.recipe_action(
             r.action,
             &super::ActionOrigin::LocalTap,
@@ -1151,6 +1169,9 @@ impl CremaCore {
         if self.recipe_write_behind.is_none() {
             self.recipe_nothing_waiting()?;
         }
+        if let Some(picked) = r.picked {
+            self.recipe_follow_start(picked);
+        }
         start_json(self.recipe_action(
             r.action,
             &super::ActionOrigin::LocalTap,
@@ -1177,6 +1198,9 @@ impl CremaCore {
         // That the evidence is the current run's comes after the tap's own
         // run check: a stale tap is a refusal, not a broken cut.
         Self::recipe_cut_evidence(facts, r.group_evidence.as_ref(), None)?;
+        if let Some(picked) = r.picked {
+            self.recipe_follow_start(picked);
+        }
         let change = self.hub_apply_relay_command(
             &r.method,
             &r.args,

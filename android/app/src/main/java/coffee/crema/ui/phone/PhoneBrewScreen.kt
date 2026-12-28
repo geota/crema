@@ -112,6 +112,7 @@ import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.unsavedGrindExplanation
 import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.hubLinkDown
+import coffee.crema.ui.phoneRecipeRows
 import coffee.crema.ui.pickerDocRecipes
 import coffee.crema.ui.pickerHub
 import coffee.crema.ui.hubRunShown
@@ -696,10 +697,9 @@ private fun SwapDropdown(
                         } else {
                             DdSectionHead("Recipes", "All recipes →", onAllRecipes)
                             recipeNotice()
-                            recipes.take(DD_RECENT).forEach { recipeRow(it) }
-                            // The selected one first, so the active row is always in view.
-                            docRecipes.sortedByDescending { it.id == selectedRecipeId }.take(DD_RECENT).forEach { docRow(it) }
-                            if (recipes.isEmpty() && docRecipes.isEmpty()) DdEmpty("No recipes yet — add one in the Library.")
+                            val rows = ui.phoneRecipeRows(recipes, docRecipes, selectedRecipeId)
+                            rows.forEach { anyRecipeRow(it) }
+                            if (rows.isEmpty()) DdEmpty("None pinned or made yet — see All recipes.")
                         }
                         if (hub == null || docRecipes.isNotEmpty()) DdDivider()
                         DdSectionHead("Profiles", "All profiles →", onAllProfiles)
@@ -722,7 +722,7 @@ private fun SwapDropdown(
                         val profiles = visibleProfiles.filter { it.name.contains(q, ignoreCase = true) || it.author.contains(q, ignoreCase = true) }
                         val matchedRecipes: List<Any> = recipes.filter {
                             it.name.contains(q, ignoreCase = true) || coffee.crema.brew.methodLabel(it.method).contains(q, ignoreCase = true)
-                        } + docRecipes.filter { it.name.contains(q, ignoreCase = true) || it.pickerMeta.contains(q, ignoreCase = true) }
+                        } + docRecipes.filter { it.matches(q) }
                         val beanHits = coffee.crema.beans.searchBeans(ui.beans, ui.roasters, q)
                         val beans = liveBeans.filter { beanHits.matches(it.id) }.sortedByDescending { beanHits.score(it.id) }
                         val grinders = grinderRows.filter { it.grinder.name.contains(q, ignoreCase = true) }

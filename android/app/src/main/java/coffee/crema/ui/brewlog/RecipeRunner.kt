@@ -700,7 +700,7 @@ private fun rememberReadyView(vm: MainViewModel, ui: MainUiState, recipe: coffee
 /** What the next shot of [recipe] would start with (its own profile, this cup), read again as either or the run's step changes, not with each weigh; null for no curve. */
 @Composable
 internal fun rememberRecipeShotPreview(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe): coffee.crema.ui.RecipeShot? =
-    remember(recipe.id, ui.brewLibrary, ui.profiles, ui.resolvedCup, ui.brewDefaults(), ui.recipeRun.view?.let { v -> listOf(v.press, v.phase, v.starting, v.steps.map { it.status }) }, ui.recipeRun.dose) { vm.recipeShotPreview(recipe.id) }
+    remember(recipe.id, ui.brewLibrary, ui.profiles, ui.resolvedCup, ui.brewDefaults(), ui.recipeRun.pickRev, ui.recipeRun.view?.let { v -> listOf(v.press, v.phase, v.starting, v.steps.map { it.status }) }, ui.recipeRun.dose) { vm.recipeShotPreview(recipe.id) }
 
 /** The picked recipe's shot, while a wide screen shows it on Brew's own page: before Start, with no card of a finished run up. */
 @Composable

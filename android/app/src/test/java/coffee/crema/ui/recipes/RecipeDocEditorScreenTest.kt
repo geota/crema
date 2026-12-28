@@ -101,7 +101,7 @@ class RecipeDocEditorScreenTest {
         compose.waitForIdle()
         VmHarness.idle()
         assertNull(vm.recipeDocEdit.value, "Save closes the editor")
-        assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.docRecipes.map { it.name })
+        assertEquals(listOf("Sample shot recipe"), vm.ui.value.brewLibrary.ownDocRecipes.map { it.name })
     }
 
     /** #1378: the pick shows and is stored; Automatic gives the icon back to the method; an unknown one marks no choice. */
@@ -206,7 +206,7 @@ class RecipeDocEditorScreenTest {
         compose.onNodeWithTag("recipe-doc-save").assertIsEnabled().performClick()
         compose.waitForIdle()
         VmHarness.idle()
-        val saved = vm.ui.value.brewLibrary.docRecipes.single { it.name == "Sample dose recipe" }
+        val saved = vm.ui.value.brewLibrary.ownDocRecipes.single { it.name == "Sample dose recipe" }
         assertTrue(vm.openRecipeDoc(RecipeDocOwner.PROFILES, saved.id))
         assertTrue(""""doseG":35.0""" in vm.recipeDocEdit.value!!.doc.toString(), "saved as it was")
     }

@@ -79,7 +79,8 @@ internal object RunSections {
     /** Every recipe, deleted ones and built-ins too; null when the library couldn't be read. */
     fun libraryOf(store: RecipeLibraryStore): List<RunDetailRecipe>? = if (store.frozen) null else
         store.views.mapNotNull { v -> v.id?.let { RunDetailRecipe(it, v.name.orEmpty(), v.deletedAt, v.opaque) } } +
-            store.builtins.map { RunDetailRecipe(it.id, it.name) }
+            store.builtins.map { RunDetailRecipe(it.id, it.name) } +
+            store.drinks().mapNotNull { d -> string(d["id"])?.let { RunDetailRecipe(it, string(d["name"]).orEmpty()) } }
 
     /** The section of a row in [runJson]'s run; [shots] are its rows still in the history. */
     fun ofRun(core: (String, String) -> String, rowId: String, runJson: String, shots: List<String>, library: List<RunDetailRecipe>?, units: ViewUnits): RunSection? {

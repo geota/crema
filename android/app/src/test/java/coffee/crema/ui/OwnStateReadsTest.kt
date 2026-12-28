@@ -127,6 +127,8 @@ class OwnStateReadsTest {
             // This device's own picked recipe and its cup (#1215): neither runs on a remote ([ready]).
             "brewDose" to setOf("selectedRecipeId()"),
             "recipeToSave" to setOf("selectedRecipeId()"),
+            // The profiles a shot runs, frozen at an arm on this device (#1488).
+            "shotProfiles" to setOf("drinkProfiles()"),
         ),
         "GrinderController.kt" to mapOf(
             // A recipe pick here or a paired remote's sets this device's own
@@ -155,6 +157,12 @@ class OwnStateReadsTest {
             // T6 (§7.5): leaving compares and adopts into this device's own.
             "leaveRemote" to setOf("adoptableChanges()"),
             "adoptHubSettings" to setOf("adopt()"),
+        ),
+        "GuidedBrewController.kt" to mapOf(
+            // A built-in drink's shot (#1488) runs here, on this device's own
+            // bag and profile: a remote makes the hub's recipes, not these.
+            "recipes" to setOf("drinkProfiles()"),
+            "syncLibrary" to setOf("drinkProfiles()"),
         ),
         "ScaleController.kt" to mapOf(
             // The scale echo fills this device's scale fields (the scale's own

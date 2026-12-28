@@ -459,6 +459,121 @@ class RecipePicksVmTest {
         assertAtRest(vm)
     }
 
+    private fun startsOnTheBeansProfile(bag: String?, linked: Boolean, fallback: Boolean) {
+        val vm = session()
+        val (forBag, kept, onBrew) = state(vm).profiles
+        if (linked) vm.updateBean("a", "") { it.copy(linkedProfileId = forBag.id) }
+        VmHarness.idle()
+        tap(vm) { vm.setActiveBean(bag) }
+        val from = if (fallback) kept.id else "profile:gone"
+        val id = store(vm, "house",
+            """{"id":"s_shot0000","kind":"shot","profile":{"type":"beanProfile","fallbackId":"$from","fallbackName":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}""")
+        tap(vm) { vm.pickProfile(onBrew.id) }
+        tap(vm) { vm.pickRecipe(id) }
+        assertEquals(bag to onBrew.id, state(vm).let { it.activeBeanId to it.activeProfileId })
+        assertTrue(arm(vm, id, startOnPour = false))
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        val want = if (linked) forBag else if (fallback) kept else onBrew
+        VmHarness.idleUntil("the shot's profile is the one Brew has") { state(vm).activeProfileId == want.id }
+        act(vm, RunActionKind.Start)
+        VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
+        assertFalse(state(vm).recipeRun.stopped)
+    }
+
+    /** The profile the run's card names, and the one the core would start its shot on. */
+    private fun shotOn(vm: MainViewModel, id: String): Pair<String?, String?> {
+        val step = run(vm)!!.steps.first { it.detail is coffee.crema.core.StepDetail.Shot }
+        val request = """{"doc":${vm.recipeDocJson(id)},"defaults":{"doseG":18,"ratio":2,"brewTempC":93,"preinfusionS":8}}"""
+        val next = Json.parseToJsonElement(VmHarness.bridge(vm).recipeShotPreviewJson(request)).jsonObject["profile"]
+        return step.secondary to next?.jsonObject?.get("name")?.jsonPrimitive?.content
+    }
+
+    private fun tick(vm: MainViewModel) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onTick(SystemClock.elapsedRealtime().toULong()))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    /** #1488: armed and not started, a shot on the bag's profile follows another bag: what the card names is what starts. */
+    private fun followsTheBag(recipe: (MainViewModel) -> String) {
+        val vm = session()
+        val (onBrew, forBag) = state(vm).profiles
+        vm.updateBean("b", "") { it.copy(linkedProfileId = forBag.id) }
+        tap(vm) { vm.pickProfile(onBrew.id) }
+        val id = recipe(vm)
+        tap(vm) { vm.pickRecipe(id) }
+        assertTrue(arm(vm, id, startOnPour = false))
+        tick(vm)
+        assertEquals(onBrew.name to onBrew.name, shotOn(vm, id))
+        val runId = run(vm)?.runId
+        tap(vm) { vm.setActiveBean("b") }
+        tick(vm)
+        assertEquals(forBag.name to forBag.name, shotOn(vm, id))
+        VmHarness.idleUntil("Brew has the bag's profile") { state(vm).activeProfileId == forBag.id }
+        assertEquals(runId to id, run(vm)?.runId to state(vm).activeRecipeId, "the same run")
+        act(vm, RunActionKind.Start)
+        VmHarness.idleUntil("the core's shot start ran") { vm.live.value.eventLog.any { "weight stop is off for this shot" in it } }
+        assertEquals(forBag.name to forBag.name, shotOn(vm, id))
+        assertFalse(state(vm).recipeRun.stopped)
+    }
+
+    @Test fun `an armed drink follows a bag picked before its Start`() = followsTheBag { "builtin:drink-espresso" }
+
+    @Test fun `an armed shot on the bean's profile follows a bag picked before its Start`() = followsTheBag { vm ->
+        store(vm, "house",
+            """{"id":"s_shot0000","kind":"shot","profile":{"type":"beanProfile","fallbackId":"profile:gone","fallbackName":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}""")
+    }
+
+    @Test fun `with no profile to use Start is refused in words`() {
+        val vm = session()
+        vm.archiveBuiltinProfile(assertNotNull(state(vm).activeProfileId))
+        VmHarness.idle()
+        assertNull(state(vm).activeProfileId, "none on Brew")
+        tap(vm) { vm.pickRecipe("builtin:drink-espresso") }
+        val said = vm.ui.value.userMessages.size
+        assertFalse(arm(vm, "builtin:drink-espresso", startOnPour = false))
+        assertTrue(vm.ui.value.userMessages.drop(said).any { "Pick a profile first" in it }, vm.ui.value.userMessages.toString())
+        assertAtRest(vm)
+    }
+
+    /** A copy saved while the drink isn't finished is stored; the drink goes on, and stays on Brew. */
+    @Test fun `a drink's copy saved during it leaves it running`() {
+        val vm = session()
+        val drink = "builtin:drink-iced-latte"
+        tap(vm) { vm.pickProfile(state(vm).profiles.first().id) }
+        tap(vm) { vm.pickRecipe(drink) }
+        assertTrue(arm(vm, drink, startOnPour = false))
+        tick(vm)
+        act(vm, RunActionKind.Start)
+        val runId = run(vm)!!.runId
+        vm.setCupValue(coffee.crema.core.CupField.Yield, 41.0)
+        VmHarness.settleCup(vm)
+        val said = vm.ui.value.userMessages.size
+        VmHarness.onMain("the save") { vm.quickSave("Example copy", toProfile = false) }
+        VmHarness.settleCup(vm)
+        // The store writes it off Main, and says so once it's in.
+        VmHarness.idleUntil("the copy") {
+            state(vm).brewLibrary.ownDocRecipes.any { it.name == "Example copy" } &&
+                vm.ui.value.userMessages.drop(said).any { it.startsWith("Saved “Example copy”") }
+        }
+        val copy = state(vm).brewLibrary.ownDocRecipes.single { it.name == "Example copy" }
+        assertTrue("41" in assertNotNull(vm.recipeDocJson(copy.id)))
+        assertEquals(Triple(drink, runId, RunPhase.Running), Triple(state(vm).activeRecipeId, run(vm)?.runId, run(vm)?.phase))
+        assertNull(vm.ui.value.loadNowOffer)
+        assertTrue(vm.ui.value.userMessages.drop(said).any { it.startsWith("Saved “Example copy”") }, vm.ui.value.userMessages.toString())
+    }
+
+    /** #1488: these armed with no profile, and Start was refused. */
+    @Test fun `a shot on the bean's profile starts on the bag's linked one`() = startsOnTheBeansProfile("a", linked = true, fallback = true)
+
+    @Test fun `with an unlinked bag it starts on its fallback`() = startsOnTheBeansProfile("a", linked = false, fallback = true)
+
+    @Test fun `with no bag it starts on its fallback`() = startsOnTheBeansProfile(null, linked = false, fallback = true)
+
+    @Test fun `with an unlinked bag and its fallback gone it starts on Brew's`() = startsOnTheBeansProfile("a", linked = false, fallback = false)
+
+    @Test fun `with no bag and its fallback gone it starts on Brew's`() = startsOnTheBeansProfile(null, linked = false, fallback = false)
+
     // ── While something is being made ────────────────────────────────────
 
     /** Every pick is refused with [message], and the selection and the run stay. */

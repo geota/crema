@@ -269,8 +269,8 @@
 	}
 
 	function duplicate(): void {
-		const copy = recipes.duplicate(saved.id);
-		const copyDoc = copy ? recipes.doc(copy.id) : null;
+		const copy = recipes.duplicate(saved.id)?.id ?? recipes.duplicateDoc(saved.id);
+		const copyDoc = copy ? recipes.doc(copy) : null;
 		if (!copyDoc) {
 			toast.error("Couldn't duplicate it");
 			return;

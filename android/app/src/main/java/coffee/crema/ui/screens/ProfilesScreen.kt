@@ -159,7 +159,7 @@ fun ProfilesScreen(
     // separate section, not rows in the machine grid: loading a profile
     // uploads it to the DE1; a recipe never touches the machine.
     var showHiddenRecipes by rememberListBool("profiles/showHiddenRecipes", false)
-    val hiddenRecipeCount = ui.builtinRecipes.count { it.id in ui.hiddenBuiltinRecipes }
+    val hiddenRecipeCount = ui.brewLibrary.hiddenRecipeCount
     val recipes = visibleBrewRecipes(
         ui.brewRecipes,
         query,
@@ -167,6 +167,12 @@ fun ProfilesScreen(
         hidden = ui.hiddenBuiltinRecipes,
         showHidden = showHiddenRecipes && hiddenRecipeCount > 0,
     )
+    // Recipes only the step editor can show (R11: made there, saved from a
+    // shot or imported; no legacy projection to draw a card from), then the
+    // built-in drinks (#1488).
+    val docRecipes = (if (showHiddenRecipes) ui.brewLibrary.docRecipes else ui.brewLibrary.visibleDocRecipes).filter { it.matches(query) }
+    val unusableRecipes = ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
+    val recipeRowCount = recipes.size + docRecipes.size + unusableRecipes.size
     val builtinRecipeIds = ui.builtinRecipes.map { it.id }.toSet()
     // The effective per-method default (pointer, else the built-in default).
     val defaultRecipeIds = recipes.map { it.method }.distinct()
@@ -293,13 +299,14 @@ fun ProfilesScreen(
             val showRecipes = section.showsRecipes && (recipesOnly || effectiveFilter != "hidden")
             val notice = ui.recipeMigrationNotice
             val recipeLead = 2 + (if (notice != null) 1 else 0)
-            val recipeRows = if (showRecipes) recipeLead + recipes.size + (if (hiddenRecipeCount > 0) 1 else 0) + (if (recipes.isEmpty()) 1 else 0) else 0
+            val recipeRows = if (showRecipes) recipeLead + recipeRowCount + (if (hiddenRecipeCount > 0) 1 else 0) + (if (recipeRowCount == 0) 1 else 0) else 0
             val profileLead = recipeRows + if (showRecipes && shownProfiles.isNotEmpty()) 1 else 0
             val gridState = rememberGridMemoryState(
                 profilesListKey(effectiveFilter, facet, sort, sortDesc, showHiddenRecipes) + "|" + section.id,
-                shownProfiles.size + recipes.size,
+                shownProfiles.size + recipeRowCount,
             ) { k ->
                 recipes.indexOfFirst { it.id == k }.takeIf { it >= 0 && showRecipes }?.plus(recipeLead)
+                    ?: docRecipes.indexOfFirst { "doc:" + it.id == k }.takeIf { it >= 0 && showRecipes }?.plus(recipeLead + recipes.size)
                     ?: shownProfiles.indexOfFirst { it.id == k }.takeIf { it >= 0 }?.plus(profileLead)
             }
             LazyVerticalGrid(
@@ -370,18 +377,18 @@ fun ProfilesScreen(
                             onShare = { vm.shareRecipe(r.id) },
                         )
                     }
-                    // Recipes only the step editor can show (R11: made there, saved
-                    // from a shot or imported) — no legacy projection to draw a card from.
-                    items(ui.brewLibrary.docRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                    items(docRecipes, key = { "doc:" + it.id }) { r ->
                         coffee.crema.ui.recipes.DocRecipeCard(
                             r,
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                             onDuplicate = { vm.duplicateStoredRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) },
                             onDelete = { vm.deleteBrewRecipe(r.id) },
                             onShare = { vm.shareRecipe(r.id) },
+                            isHidden = r.id in ui.hiddenBuiltinRecipes,
+                            onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
                         ) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
                     }
-                    items(ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }, key = { "doc:" + it.id }) { r ->
+                    items(unusableRecipes, key = { "doc:" + it.id }) { r ->
                         coffee.crema.ui.recipes.UnusableRecipeCard(r, onDelete = { vm.deleteBrewRecipe(r.id) })
                     }
                     if (hiddenRecipeCount > 0) {
@@ -395,7 +402,7 @@ fun ProfilesScreen(
                             )
                         }
                     }
-                    if (recipes.isEmpty()) {
+                    if (recipeRowCount == 0) {
                         item(key = "recipes-empty", span = { GridItemSpan(maxLineSpan) }) {
                             Text(
                                 if (query.isBlank()) {

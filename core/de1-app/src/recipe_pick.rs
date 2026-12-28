@@ -152,11 +152,15 @@ impl CremaCore {
     /// Whether the recipe keeps its profile, armed or between steps: its next
     /// Shot step names its own (X69 (6), #1307), or its shots are done and it
     /// still holds the last one's. A bag's linked profile isn't loaded then,
-    /// and the recipe goes on (§3.4). A "bean's profile" step follows the bag.
-    fn recipe_keeps_profile(&self) -> bool {
+    /// and the recipe goes on (§3.4). A "bean's profile" step follows the bag,
+    /// and so does a built-in drink's until its run starts.
+    pub(crate) fn recipe_keeps_profile(&self) -> bool {
         let run = self.user_session.recipe_run.as_ref();
         match run.and_then(|run| run.pending_shot()) {
-            Some(shot) => matches!(shot.step.profile, ProfileChoice::Profile { .. }),
+            Some(shot) => {
+                matches!(shot.step.profile, ProfileChoice::Profile { .. })
+                    && !self.recipe_shot_follows(&shot.step)
+            }
             None => self.recipe_held_profile().is_some(),
         }
     }
