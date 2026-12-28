@@ -1756,7 +1756,7 @@ impl Scale {
     }
 
     /// The query that reads the mode a shot's timer commands depend on, sent
-    /// at the shot's start: a Bookoo Ultra's
+    /// at the shot's start: a Bookoo's
     /// ([`bookoo::BookooScale::ask_timer_mode`]). `None` for every other
     /// scale.
     pub fn ask_timer_mode(&mut self) -> Option<Vec<u8>> {
@@ -1766,8 +1766,16 @@ impl Scale {
         }
     }
 
+    /// The shot is over: a question still open
+    /// ([`ask_timer_mode`](Self::ask_timer_mode)) takes no later reply.
+    pub fn stop_waiting_for_timer_mode(&mut self) {
+        if let Inner::Bookoo(state) = &mut self.inner {
+            state.stop_waiting_for_timer_mode();
+        }
+    }
+
     /// Whether the scale is known to ignore timer commands in the mode it is
-    /// in: a Bookoo Ultra in weight mode
+    /// in: a Bookoo in weight mode
     /// ([`bookoo::BookooScale::ignores_timer_commands`]).
     #[must_use]
     pub fn ignores_timer(&self) -> bool {
@@ -1831,8 +1839,8 @@ impl Scale {
 
     /// The link dropped, and the same scale is expected back: what it was
     /// doing then is no longer known (a Bookoo Ultra's mode and automatic
-    /// phase). What it is stays: firmware, a Mini's mode, the Decent tare
-    /// counter.
+    /// phase). What it is stays: firmware, the Mini's mode its tare fallback
+    /// goes by, the Decent tare counter.
     pub fn link_lost(&mut self) {
         if let Inner::Bookoo(state) = &mut self.inner {
             state.link_lost();
