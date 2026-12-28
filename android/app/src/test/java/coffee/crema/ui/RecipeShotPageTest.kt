@@ -3,7 +3,11 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -15,7 +19,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -41,6 +47,7 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -117,7 +124,7 @@ class RecipeShotPageTest {
      */
     private fun start() {
         VmHarness.idleUntil("the last shot is saved") { VmHarness.library(vm).recipeInputSettled }
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
         settle()
         compose.waitForIdle()
@@ -134,16 +141,22 @@ class RecipeShotPageTest {
         compose.waitForIdle()
     }
 
+    /** A start in another recipe button's place takes a new press, a second later ([coffee.crema.ui.brewlog.PressGuard]). */
+    private fun tapBig() {
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+    }
+
     private fun there(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
 
     private fun shotPage(at: String) {
         compose.onNodeWithTag("recipe-shot-steps").assertIsDisplayed()
-        assertTrue(!there("recipe-run-card") && !there("recipe-run-clock") && !there("recipe-run-ready"), "$at: not the step page")
+        assertTrue(!there("recipe-lead") && !there("recipe-run-ready"), "$at: not the step page")
         compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
     }
 
     private fun stepPage(at: String, curve: Boolean) {
-        assertTrue(!there("recipe-shot-steps") && there("recipe-run-card"), "$at: the step page")
+        assertTrue(!there("recipe-shot-steps") && there("recipe-lead"), "$at: the step page")
         assertEquals(curve, there("recipe-curve"), "$at: the curve")
     }
 
@@ -170,28 +183,36 @@ class RecipeShotPageTest {
         // The current row: its number and NOW; the profile's name too where there is room.
         fun inRow(text: String) = compose.onAllNodes(hasTextExactly(text) and hasAnyAncestor(hasTestTag("recipe-run-step-current")), useUnmergedTree = true)
             .fetchSemanticsNodes().size
-        for (text in listOf("1", "Shot  17 → 31 g", "NOW")) assertEquals(1, inRow(text), text)
+        for (text in listOf("Shot", "17 → 31 g", "NOW")) assertEquals(1, inRow(text), text)
         assertEquals(if (phone) 0 else 1, inRow(assertNotNull(run.view!!.steps.first().secondary)), "the profile")
         de1(2, 0)
         assertEquals(StepStatus.Done, run.view!!.steps.first().status)
-        stepPage("after the shot", curve = !phone)
+        stepPage("after the shot", curve = true)
         // Another flow on a later step: its curve stays.
         de1(6, 5)
-        stepPage("hot water", curve = !phone)
+        stepPage("hot water", curve = true)
         de1(2, 0)
         vm.recipeAct(RunActionKind.Next)
         VmHarness.idleUntil("the recipe ended") { !run.live }
         compose.waitForIdle()
-        assertTrue(!there("recipe-curve"), "the curve goes with the recipe")
+        assertTrue(there("recipe-run-done") && there("recipe-curve"), "the curve stays under the Done card")
+        vm.dismissRecipeDone()
+        settle()
+        compose.waitForIdle()
+        assertTrue(!there("recipe-curve"), "and goes with it")
+        assertNotNull(ui.lastShot)
+        // The ready page has the shot before this one, as the profile's page does.
+        if (phone) compose.onNodeWithText("Last shot", substring = true, ignoreCase = true).performScrollTo().assertIsDisplayed()
+        else seen("Last shot")
     }
 
     private fun flashes(phone: Boolean) {
         brew(phone) { _ -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Serve")) }
         arm()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("running") { run.live }
         compose.waitForIdle()
-        assertTrue(there("recipe-run-card") && !there("recipe-step-flash"), "no cue yet")
+        assertTrue(there("recipe-lead") && !there("recipe-step-flash"), "no cue yet")
         compose.mainClock.autoAdvance = false
         vm.recipeAct(RunActionKind.Next)
         VmHarness.idleUntil("the next step") { run.view?.current == "s_two00001" }
@@ -199,7 +220,7 @@ class RecipeShotPageTest {
         compose.mainClock.advanceTimeByFrame()
         assertTrue(there("recipe-step-flash"), "the card flashes")
         compose.mainClock.advanceTimeBy(1_000)
-        assertTrue(there("recipe-run-card") && !there("recipe-step-flash"), "and stops")
+        assertTrue(there("recipe-lead") && !there("recipe-step-flash"), "and stops")
     }
 
     @Test
@@ -214,14 +235,14 @@ class RecipeShotPageTest {
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `on the phone a recipe's shot is on the espresso page, then the step page without its curve`() = shotThenWater(phone = true)
+    fun `on the phone a recipe's shot is on the espresso page, then under the step page's lead`() = shotThenWater(phone = true)
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone two steps show, following the current one, and the whole chart fits`() {
         brew(phone = true) { shot -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Grind"), shot("s_shot0001", 31), hand("s_serve001", "Serve"), hand("s_tidy0001", "Tidy")) }
         arm()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("running") { run.live }
         for (next in listOf("s_two00001", "s_shot0001")) {
             vm.recipeAct(RunActionKind.Next)
@@ -234,7 +255,7 @@ class RecipeShotPageTest {
         pour()
         shotPage("pouring")
         fun line(text: String) = compose.onNode(hasText(text, substring = true) and hasAnyAncestor(hasTestTag("recipe-shot-steps")), useUnmergedTree = true)
-        line("Shot  17 → 31 g").assertIsDisplayed()
+        line("17 → 31 g").assertIsDisplayed()
         line("NOW").assertIsDisplayed()
         line("Serve").assertIsDisplayed()
         for (gone in listOf("Grind", "Tidy")) assertTrue(runCatching { line(gone).assertIsDisplayed() }.isFailure, "$gone is out of view")
@@ -327,13 +348,149 @@ class RecipeShotPageTest {
     fun `a recipe a hub armed says so, with an Undo, on the phone`() = armedByHub(phone = true)
 
     /** The curve is the run's own shot's, whatever its step says. */
+    // ── Hot water with no recipe ──
+
+    /** Plain hot water counts up to its target in the page's own card, as a recipe's does. */
+    private fun plainWater(phone: Boolean) {
+        brew(phone) { shot -> listOf(shot("s_shot0001", 31)) }
+        vm.pickProfile(ui.profiles.first().id)
+        settle()
+        compose.waitForIdle()
+        assertTrue(!there("water-amount"))
+        de1(6, 5)
+        repeat(20) {
+            VmHarness.advance(250)
+            feed(NotificationSource.DE1_SHOT_SAMPLE, ByteArray(19).also { b -> b[0] = (it / 2).toByte(); b[1] = if (it % 2 == 0) 0 else 127; b[2] = 0x10; b[4] = 0x20 })
+        }
+        compose.waitForIdle()
+        val pour = assertNotNull(vm.live.value.waterPour)
+        assertTrue(assertNotNull(pour.addedG) > 0f)
+        val words = assertNotNull(ui.waterRunning(vm.live.value))
+        assertTrue(words.about, "no scale: an estimate")
+        val shown = compose.onNodeWithTag("water-amount", useUnmergedTree = true).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].joinToString("")
+        assertTrue(words.number in shown && assertNotNull(words.of) in shown.replace('\u00a0', ' '), shown)
+        de1(2, 0)
+        assertTrue(!there("water-amount"), "gone with the pour")
+        assertNull(vm.live.value.waterPour)
+    }
+
+    @Test
+    fun `on the tablet plain hot water shows how much is in`() = plainWater(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone plain hot water shows how much is in`() = plainWater(phone = true)
+
+    /** The phone's largest text: the number, the small actions and the big button all show, whatever is under them scrolls. */
+    @Test
+    @Config(qualifiers = "w411dp-h891dp", fontScale = 2f)
+    fun `at the largest text the lead and the big button stay on the phone's screen`() {
+        brew(phone = true) { shot -> listOf(hand("s_one00001", "First step"), shot("s_shot0001", 31)) }
+        compose.onNodeWithTag("recipe-main").assertIsDisplayed()
+        start0()
+        compose.onNodeWithTag("recipe-lead-title", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("recipe-act-end").assertIsDisplayed()
+        compose.onNodeWithTag("recipe-main").assertIsDisplayed()
+    }
+
+    private fun pausedAndDoubleTapped(phone: Boolean) {
+        brew(phone) { _ -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Serve")) }
+        start0()
+        VmHarness.advance(1_000)
+        compose.onNodeWithTag("recipe-act-pause").performClick()
+        VmHarness.idleUntil("paused") { run.view?.phase == RunPhase.Paused && !run.busy }
+        settle()
+        compose.waitForIdle()
+        // The second tap finds End where Pause was.
+        compose.onNodeWithTag("recipe-act-end").performClick()
+        settle()
+        assertEquals(RunPhase.Paused, run.view?.phase)
+        compose.onNode(hasText("Tap Resume to go on.") and SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).assertExists()
+        seen("Paused")
+    }
+
+    @Test
+    fun `on the tablet a double tap on Pause only pauses, and says how to go on`() = pausedAndDoubleTapped(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a double tap on Pause only pauses, and says how to go on`() = pausedAndDoubleTapped(phone = true)
+
+    /** Start on a recipe that begins by hand. */
+    private fun start0() {
+        tapBig()
+        VmHarness.idleUntil("the first step") { run.live && !run.busy }
+        settle()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `a shot taken out of the recipe takes its curve along`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        start()
+        pour()
+        de1(2, 0)
+        stepPage("after the shot", curve = true)
+        // It can go once it is saved.
+        VmHarness.idleUntil("the shot is saved") { VmHarness.advance(200); VmHarness.library(vm).recipeInputSettled && VmHarness.rows(vm).any { it.run != null } }
+        settle()
+        compose.waitForIdle()
+        VmHarness.advance(400)
+        // Not while water or steam runs: the core would refuse it.
+        for (flow in listOf(6, 5)) {
+            de1(flow, if (flow == 6) 5 else 7)
+            compose.onNodeWithTag("recipe-detach").assertIsNotEnabled()
+            de1(2, 0)
+        }
+        VmHarness.advance(400)
+        compose.onNodeWithTag("recipe-detach").assertIsEnabled().assertTextContains("Don’t count that shot").performClick()
+        VmHarness.idleUntil("taken out") { !run.busy && VmHarness.rows(vm).none { it.run != null } }
+        compose.waitForIdle()
+        assertTrue(run.live)
+        assertTrue(!there("recipe-curve") && !there("recipe-detach"))
+    }
+
+    @Test
+    fun `an aborted shot's curve goes with it, and comes back with its Undo`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        start()
+        de1(4, 4)
+        de1(4, 5)
+        repeat(4) {
+            VmHarness.advance(250)
+            feed(NotificationSource.DE1_SHOT_SAMPLE, ByteArray(19).also { b -> b[0] = it.toByte(); b[2] = 0x60; b[4] = 0x20; b[8] = 0x5C; b[11] = 0x5D })
+        }
+        de1(2, 0)
+        VmHarness.idleUntil("the discard") { ui.discardToastMessage != null }
+        compose.waitForIdle()
+        assertNull(run.shotRunId)
+        assertTrue(run.live && !there("recipe-curve"))
+        VmHarness.idleUntil("kept") { VmHarness.onMain("undo") { vm.undoDiscardShot() }; VmHarness.idle(); ui.lastShot != null }
+        compose.waitForIdle()
+        assertEquals(run.view?.runId, run.shotRunId)
+    }
+
+    /** Nothing can start: the ready page says why, beside the shot it would pull. */
+    @Test
+    fun `the tablet's ready page says why Start is off`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31)) }
+        val store = MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore
+        store.update { it.copy(recipeRun = it.recipeRun.copy(off = RecipesOff.entries.first(), stopped = true)) }
+        compose.waitForIdle()
+        assertTrue(there("recipe-plan") && there("recipes-off") && there("recipe-run-stopped"))
+        // The drink it plans, whatever rests on the scale.
+        compose.onNodeWithText("1:1.8", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("17 g → 31 g", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("recipe-main").assertIsNotEnabled()
+    }
+
     @Test
     fun `a Shot step skipped shows no earlier shot's curve`() {
         brew(phone = false) { shot -> listOf(hand("s_one00001", "Warm"), shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
         pour()
         de1(2, 0)
         arm()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("running") { run.live }
         vm.recipeAct(RunActionKind.Next)
         VmHarness.idleUntil("at the shot") { run.view?.current == "s_shot0001" }
@@ -365,7 +522,7 @@ class RecipeShotPageTest {
     fun `a tap goes through while the store is busy, and is written after`() {
         brew(phone = false, steps)
         arm()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("running") { run.live && !run.busy }
         // Next on a hand step, Skip on the machine's, then Back.
         for ((kind, then) in listOf(RunActionKind.Next to "s_water001", RunActionKind.Skip to "s_shot0001", RunActionKind.Skip to "s_serve001",
@@ -410,7 +567,7 @@ class RecipeShotPageTest {
         for (kind in listOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Pause, RunActionKind.End)) {
             if (kind == RunActionKind.Next) brew(phone = false, steps)
             arm()
-            compose.onNodeWithTag("recipe-main").performClick()
+            tapBig()
             VmHarness.idleUntil("running") { run.live && !run.busy && run.view?.current == "s_one00001" }
             val told = ui.userMessages.count { it == "That has already moved on" }
             // The recipe's hot water, poured at the group head meanwhile: done
@@ -439,9 +596,9 @@ class RecipeShotPageTest {
     fun `a press held while the step changes is no press on the next one`() {
         brew(phone = false) { _ -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Grind"), hand("s_serve001", "Serve")) }
         arm()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("running") { run.live && !run.busy }
-        for ((tag, then) in listOf("recipe-act-next" to "s_two00001", "recipe-main" to "s_serve001")) {
+        for ((tag, then) in listOf("recipe-act-end" to "s_two00001", "recipe-main" to "s_serve001")) {
             val told = ui.userMessages
             compose.onNodeWithTag(tag).performTouchInput { down(center) }
             VmHarness.onMain("moved on") { vm.recipeRun.act(RunActionKind.Skip) }
@@ -504,7 +661,7 @@ class RecipeShotPageTest {
     fun `a recipe without a Shot step keeps its page while a shot runs`() {
         brew(phone = false) { listOf(hand("s_one00001", "Warm"), hand("s_serve001", "Serve")) }
         arm()
-        compose.onNodeWithTag("recipe-main").performClick()
+        tapBig()
         VmHarness.idleUntil("running") { run.live }
         pour()
         stepPage("a shot at the group head", curve = false)

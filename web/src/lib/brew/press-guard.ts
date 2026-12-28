@@ -163,10 +163,9 @@ export class PressGuard {
 		// A finger down since before the start appeared holds it back until it lifts.
 		if (shown.starts && (press.at < this.#startsFrom || this.#fingers().some((p) => p.at <= this.#appearedAt))) return false;
 		if (shown.ends && press.at - this.#shiftedAt < DOUBLE_TAP_MS) return false;
-		if (shown.hand) {
-			if (press.at - this.#handActedAt < DOUBLE_TAP_MS) return false;
-			this.#handActedAt = this.#now();
-		}
+		if (shown.hand && press.at - this.#handActedAt < DOUBLE_TAP_MS) return false;
+		// A double tap on Start doesn't take the first step's Next with it.
+		if (shown.hand || shown.starts) this.#handActedAt = this.#now();
 		this.#shiftedAt = this.#now();
 		return true;
 	}

@@ -49,9 +49,9 @@ class WaterFollowUiTest {
     }
 
     @Test
-    fun `Skip is the countdown's one action, and a waiting water keeps Back and Skip`() {
+    fun `Skip is the countdown's one action, and a waiting water keeps Back, Skip and End`() {
         assertEquals(listOf(RunActionKind.Skip), stepActions(ui(run("countdown")).recipeRun).map { it.first })
-        assertEquals(listOf(RunActionKind.Back, RunActionKind.Skip), stepActions(ui(run("waiting")).recipeRun).map { it.first })
+        assertEquals(listOf(RunActionKind.Back, RunActionKind.Skip, RunActionKind.End), stepActions(ui(run("waiting")).recipeRun).map { it.first })
     }
 
     @Test

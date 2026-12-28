@@ -959,7 +959,7 @@ class MainActivity : ComponentActivity() {
                         vm = viewModel,
                         onConnect = onRailConnect,
                         brewContent = { navTo ->
-                            PhoneBrewScreen(viewModel, onNav = navTo, onConnect = onRailConnect)
+                            PhoneBrewScreen(viewModel, onNav = navTo, onConnect = onRailConnect, onSettings = { settingsSection = it; navTo("settings") })
                         },
                         scaleContent = { navTo ->
                             PhoneScaleScreen(viewModel, onNav = navTo, onConnect = onRailConnect)
@@ -1026,7 +1026,7 @@ class MainActivity : ComponentActivity() {
                     scaleConnected = scaleConnected,
                     onRailConnect = openDevices,
                     brewContent = { navTo ->
-                        BrewScreen(viewModel, onNav = navTo, onConnect = openDevices)
+                        BrewScreen(viewModel, onNav = navTo, onConnect = openDevices, onSettings = { settingsSection = it; navTo("settings") })
                     },
                     profilesContent = { navTo, filter ->
                         ProfilesScreen(viewModel, onNav = navTo, onConnect = openDevices, filter = filter)

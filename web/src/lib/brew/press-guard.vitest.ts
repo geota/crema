@@ -33,6 +33,16 @@ test('Next, then Next: a double tap is one, a later tap is the next step’s', (
 	expect(tap(next('b'))).toBe(true);
 });
 
+test('a double tap on Start leaves the first step alone; a later tap is its Next', () => {
+	guard.shows(start);
+	expect(tap(start)).toBe(true);
+	guard.shows(next('a'));
+	now += DOUBLE_TAP_MS - 100;
+	expect(tap(next('a'))).toBe(false);
+	now += DOUBLE_TAP_MS;
+	expect(tap(next('a'))).toBe(true);
+});
+
 test('a double tap on Next before a machine step starts nothing; a fresh press later does', () => {
 	guard.shows(next('a'));
 	expect(tap(next('a'))).toBe(true);

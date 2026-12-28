@@ -925,8 +925,7 @@ internal class MachineSessionController(
 
     /** Settings › Brew defaults, as the core's `BrewDefaults`: the level under
      *  a profile, and what Brew shows with none (never 18 g, × 2, 93 °C). */
-    private fun brewDefaults(s: MainUiState = uiState()): BrewDefaults =
-        BrewDefaults(doseG = s.defaultDoseG, ratio = s.defaultRatio, brewTempC = s.defaultBrewTempC, preinfusionS = s.defaultPreinfuseS)
+    private fun brewDefaults(s: MainUiState = uiState()): BrewDefaults = s.brewDefaults()
 
     private fun nowMs(): ULong = SystemClock.elapsedRealtime().toULong()
 
@@ -1011,7 +1010,10 @@ internal class MachineSessionController(
      * Shot steps now: a run that hasn't started follows them (#1488). Null
      * before they are known.
      */
-    fun pushPickedRecipe(id: String?, name: String, doc: String?, shotProfiles: String? = null) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
+    fun pushPickedRecipe(id: String?, name: String, doc: String?, shotProfiles: String? = null) = cupCall("Picked recipe", applied = {
+        recipeLeft = null
+        updateUi { it.copy(recipeRun = it.recipeRun.copy(pickRev = it.recipeRun.pickRev + 1)) }
+    }) {
         val before = pickedRecipe.takeIf { it != id }
         val saved = before != null && doseSavedFrom == before
         if (before != null) doseSavedFrom = null
@@ -1182,7 +1184,14 @@ internal class MachineSessionController(
         val run = uiState().recipeRun
         val runId = run.view?.runId?.takeIf { run.armedOrLive && run.pullsShot }
         val cup = if (runId != null && uiState().mirror == null) coreCup() else null
-        updateUi { it.copy(recipeRun = it.recipeRun.copy(shotCup = cup, shotRunId = if (poured) runId else it.recipeRun.shotRunId)) }
+        updateUi { s ->
+            val now = s.recipeRun.copy(shotCup = cup)
+            s.copy(recipeRun = if (!poured) now else now.copy(
+                shotRunId = runId,
+                shotStepId = run.view?.takeIf { runId != null }?.activeStep()?.takeIf { it.kind == coffee.crema.core.StepKindName.Shot }?.id,
+                discardedShotRunId = null,
+            ))
+        }
         if (cup != null) readStopTargets()
     }
 
@@ -1471,7 +1480,7 @@ internal class MachineSessionController(
             profileUploading = false,
             profileUploadProgress = null,
             // The curve goes below.
-            recipeRun = it.recipeRun.copy(shotRunId = null),
+            recipeRun = it.recipeRun.copy(shotRunId = null, discardedShotRunId = null),
         ) }
         // Drop the live telemetry so the Brew cards clear to "—" for the next
         // connection rather than freezing on the last machine's values. After

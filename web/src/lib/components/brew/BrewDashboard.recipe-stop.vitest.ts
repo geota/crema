@@ -239,7 +239,7 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		let release!: () => void;
 		const held = new Promise<void>((r) => (release = r));
 		const startMachine = app.localRecipeStartMachine.bind(app);
-		vi.spyOn(app, 'localRecipeStartMachine').mockImplementation(async (a) => {
+		const startMachineSpy = vi.spyOn(app, 'localRecipeStartMachine').mockImplementation(async (a) => {
 			const refused = await startMachine(a);
 			await held;
 			return refused;
@@ -247,12 +247,19 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		await tap();
 		expect(label()).toBe('Start');
 		expect(big().getAttribute('aria-disabled')).toBe('true');
+		// Asked for, whatever the runner is busy with: dimmed until it begins.
+		release();
+		await settle();
+		expect(view().starting).toBe('water');
+		expect(label()).toBe('Start');
+		expect(big().getAttribute('aria-disabled')).toBe('true');
+		await tap();
+		expect(startMachineSpy).toHaveBeenCalledTimes(1);
 		await machine(6, 5);
 		expect(label()).toBe('Stop');
 		expect(big().disabled).toBe(false);
 		await tap();
 		expect(asked.mock.calls).toEqual([[MachineState.Idle]]);
-		release();
 		await settle();
 
 		// The link back but not all read yet: the water's Stop answers, as
