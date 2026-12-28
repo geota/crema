@@ -116,7 +116,7 @@ impl CremaCore {
     /// library has it: the cup that is Done, from the run's own record of it
     /// ([`DoneCup`](de1_domain::DoneCup)). What was set or weighed since is the
     /// next cup's, and no part of it. `None` when it has nothing to write, once
-    /// the card has gone, and for a recipe with no Shot step or several.
+    /// that cup has gone ([`RecipeRun::done_cup`]), and for a recipe with no Shot step or several.
     #[must_use]
     pub fn recipe_done_save(&self, stored: &RecipeDoc) -> Option<QuickSaveRecipe> {
         let run = self.recipe_selected_run().filter(|_| !self.read_only)?;
@@ -227,6 +227,9 @@ impl CremaCore {
         self.note_wall_clock(now, at.wall_ms);
         self.clock = now;
         let mut output = CoreOutput::default();
+        if armed_run_id.as_deref() == Some(cup.run_id.as_str()) {
+            self.change_recipe_run(|run| run.done_cup_saved(!undo));
+        }
         if cup.done && armed_run_id.as_deref() == Some(cup.run_id.as_str()) {
             // The last cup's values: the one armed since is of the new recipe.
             let (doc, profiles) = (&recipe, &shot_profiles);
