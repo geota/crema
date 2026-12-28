@@ -647,6 +647,7 @@ fun CremaSplitButton(
                 PhIcon("caret-down", sizeDp = 13, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        if (open) coffee.crema.ui.brewlog.CoversBrew()
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
@@ -821,6 +822,7 @@ fun CremaConfirmDialog(
     /** False keeps the confirm button disabled, whatever else allows it. */
     armed: Boolean = true,
 ) {
+    coffee.crema.ui.brewlog.CoversBrew()
     val gate = remember(action) { action?.let(::confirmGate) }
     val word = gate?.level?.typedWord()
     val isDanger = gate?.danger == true
@@ -996,6 +998,7 @@ fun CremaAnchoredPopup(
     content: @Composable () -> Unit,
 ) {
     if (!expanded) return
+    coffee.crema.ui.brewlog.CoversBrew()
     val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { gap.roundToPx() }
     val provider = remember(gapPx) {
         object : PopupPositionProvider {

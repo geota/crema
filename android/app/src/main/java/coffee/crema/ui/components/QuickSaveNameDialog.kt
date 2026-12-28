@@ -40,6 +40,7 @@ fun QuickSaveNameDialog(
     onDismiss: () -> Unit,
     label: String = "Profile name",
 ) {
+    coffee.crema.ui.brewlog.CoversBrew()
     var name by remember { mutableStateOf(seed) }
     AlertDialog(
         onDismissRequest = onDismiss,

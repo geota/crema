@@ -2,10 +2,13 @@ package coffee.crema.ui
 
 import android.app.Application
 import android.os.SystemClock
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
@@ -35,6 +38,7 @@ import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
 import coffee.crema.ui.screens.BrewScreen
+import coffee.crema.ui.brewlog.LocalPressGuard
 import coffee.crema.ui.theme.CremaTheme
 import org.junit.After
 import org.junit.Before
@@ -103,7 +107,7 @@ class CupShotPageTest {
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore)
             .update { it.copy(bleState = De1BleManager.State.READY) }
         settle()
-        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        compose.setContent { CompositionLocalProvider(LocalPressGuard provides vm.pressGuard) { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } } }
         compose.waitForIdle()
     }
 
@@ -182,12 +186,22 @@ class CupShotPageTest {
         shown()
     }
 
+    private val chip = hasText("This cup", substring = true)
+
+    /** Where − and + are, with what the card has at that height. */
+    private fun stepperButtons() = compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and hasAnyAncestor(hasTestTag("shot-dose")))
+        .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.width == it.height }.also { assertEquals(2, it.size) }
+
     private fun doseChanges(phone: Boolean) {
         brew(phone)
         compose.onNodeWithTag("shot-dose").assertIsDisplayed()
         val start = compose.onNodeWithTag("recipe-main").getUnclippedBoundsInRoot()
         assertTrue(!says("Yield follows") && !says("Back to 18 g"))
+        val steppers = stepperButtons()
         type("20")
+        // The chip came, in the heading or the header, and longer numbers: nothing moved.
+        assertEquals(steppers, stepperButtons())
+        compose.onNode(chip and hasAnyAncestor(hasTestTag(if (phone) "dose-chip" else "header-chip")), useUnmergedTree = true).assertExists()
         assertEquals(20f to 40f, shot.doseG to shot.yieldG)
         assertTrue(says("Typed") && says("Yield follows: 40 g · 1:2") && says("20 → 40 g"), "the card and the row")
         assertEquals(start, compose.onNodeWithTag("recipe-main").getUnclippedBoundsInRoot(), "Start stays where it was")
@@ -238,6 +252,15 @@ class CupShotPageTest {
         compose.onNode(hasText("Reset") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))).performClick()
         shown()
         assertEquals(36f, shot.yieldG)
+        val reset = hasText("Reset") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))
+        compose.onNode(reset).assertIsNotEnabled()
+        // The same 36 g as a ratio is a change too.
+        vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Ratio(200u))
+        shown()
+        assertTrue(!shot.yieldChanged)
+        compose.onNode(reset).assertIsEnabled().performClick()
+        shown()
+        compose.onNode(reset).assertIsNotEnabled()
         vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Ratio(250u))
         shown()
         assertEquals(45f, shot.yieldG)
@@ -273,6 +296,20 @@ class CupShotPageTest {
         start()
     }
 
+    /** The second tap of a double beside the yield's sheet can land on Hot water, which starts the DE1 (BrewModeButtonsTest has the taps). */
+    @Test
+    fun `a closing sheet holds Hot water back for a second`() {
+        brew(phone = false)
+        VmHarness.advance(5_000)
+        compose.onNode(rowEdit).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+        assertTrue(!there("shot-yield-sheet") && !vm.pressGuard.takesUncovered("brew-water"))
+        VmHarness.advance(1_100)
+        assertTrue(vm.pressGuard.takesUncovered("brew-water"))
+    }
+
     /** Weighed on the way to Start is the cup's dose; after it, the shot stays what it began with. */
     @Test
     fun `a dose weighed late never changes the running shot`() {
@@ -281,6 +318,7 @@ class CupShotPageTest {
         weigh(19f)
         assertEquals(CupDoseFrom.Scale, shot.from)
         assertTrue(says("Weighed"))
+        assertTrue(shot.doseChanged && !shot.doseTyped, "upright, with its badge")
         val yields = shot.yieldG
         start()
         weigh(22f)
@@ -306,6 +344,18 @@ class CupShotPageTest {
         shown()
         val saved = assertNotNull(VmHarness.guidedBrew(vm).recipeDocJson(id))
         assertTrue("\"doseG\":20" in saved && "\"value\":40" in saved, saved)
+        assertTrue(there("recipe-run-done") && !says("Back to"), "saved: no old number")
+        // Too late: it says so.
+        val told = ui.userMessages.size
+        vm.saveDone()
+        VmHarness.idleUntil("the refusal") { ui.userMessages.size > told }
+        // Another recipe picked: this Done card is over, also when it's picked again.
+        val other = ui.pickerDocRecipes().first { it.id != id }.id
+        VmHarness.onMain("another recipe") { vm.pickRecipe(other) }
+        shown()
+        VmHarness.onMain("and back") { vm.pickRecipe(id) }
+        shown()
+        assertTrue(!there("recipe-run-done") && there("shot-dose"))
     }
 
     @Test
@@ -343,7 +393,9 @@ class CupShotPageTest {
 
     @Test
     fun `no shot or two of them have no steppers`() {
-        brew(phone = false) { listOf(shotStep(), shotStep("s_shot0002"), hand) }
+        brew(phone = false) { listOf(shotStep(), shotStep("s_shot0002"), steam, hand) }
+        arm()
+        assertNotNull(ui.cupSteam())
         assertNull(ui.cupShot())
         assertTrue(!there("shot-dose") && !rowsOpen())
     }

@@ -3500,6 +3500,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Profile, profileId),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
+        recipeRun.dismissFinishedOfOther(null)
         persistPrefs()
     }
 
@@ -3620,6 +3621,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
+        recipeRun.dismissFinishedOfOther(id)
         // A hand brew's method opens on it from the pick; any other recipe is recent once made ([recipeStart]).
         if (recipe != null) guided.setDefaultBrewRecipe(recipe)
         persistPrefs()
@@ -3646,6 +3648,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Save [doneSave], a built-in's as a copy called [copyName]. */
     fun saveDone(copyName: String? = null) {
+        if (doneSave() == null) return notifyUser("Nothing to save")
         viewModelScope.launch {
             val outcome = library.quickSave(copyName, toProfile = false, done = true)
             if (outcome is CommandOutcome.Refused) notifyUser(outcome.reason)

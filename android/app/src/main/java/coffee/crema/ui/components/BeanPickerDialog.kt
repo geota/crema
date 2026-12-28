@@ -78,6 +78,7 @@ fun BeanPickerDialog(
     val rows = remember(beans, roasters, currentBeanId, includeArchived, query) {
         beanPickerRows(beans, roasters, currentBeanId, includeArchived, query)
     }
+    coffee.crema.ui.brewlog.CoversBrew()
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             Modifier

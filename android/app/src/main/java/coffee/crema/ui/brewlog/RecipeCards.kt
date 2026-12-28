@@ -70,6 +70,7 @@ import coffee.crema.ui.components.changedForCup
 import coffee.crema.ui.components.warningColor
 import coffee.crema.ui.convertPressure
 import coffee.crema.ui.cupShot
+import coffee.crema.ui.doseTyped
 import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.flowRunning
@@ -309,7 +310,7 @@ internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?
 
 /** Whether this cup has another amount for [s] than the recipe: the core's word for its shot, the water that follows that, or a Steam step set. */
 private fun MainUiState.changedForCup(s: StepView): Boolean = when (val d = s.detail) {
-    is StepDetail.Shot -> cupShot()?.view?.let { it.stepId == s.id && (it.doseChanged || it.yieldChanged) } == true
+    is StepDetail.Shot -> cupShot()?.view?.let { it.stepId == s.id && (it.doseTyped || it.yieldChanged) } == true
     is StepDetail.Water -> d.content.mode == WaterMode.TimesShot && cupShot()?.view?.yieldChanged == true
     is StepDetail.Steam -> steamMilk.view?.step?.let { it.stepId == s.id && (it.setMilkG != null || it.setS != null) } == true
     else -> false

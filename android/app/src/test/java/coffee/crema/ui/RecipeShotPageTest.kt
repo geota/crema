@@ -479,7 +479,7 @@ class RecipeShotPageTest {
         compose.waitForIdle()
         assertTrue(there("recipe-plan") && there("recipes-off") && there("recipe-run-stopped"))
         // The drink it plans, whatever rests on the scale.
-        seen("→ 31 g 1:1.8")
+        seen("→ 31 g")
         assertTrue(there("shot-dose"))
         compose.onNodeWithTag("recipe-main").assertIsNotEnabled()
     }

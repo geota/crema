@@ -874,6 +874,23 @@ internal fun cupChipShown(vm: MainViewModel, ui: MainUiState, view: coffee.crema
 }
 
 /**
+ * The dose stepper a phone's page of [recipe], or of the [hub]'s run, has now,
+ * for the "This cup" chip in its heading: true the shot's, false the hand
+ * brew's; null when there is none, so the chip stands over the page.
+ */
+internal fun doseStepperOn(ui: MainUiState, recipe: coffee.crema.ui.DocRecipe?, hub: RecipeRunView?): Boolean? {
+    val run = ui.recipeRun
+    val at = when {
+        hub != null -> hub.recipeId
+        run.live -> run.view?.recipeId
+        recipe == null || run.finishedOf(recipe.id) != null -> null
+        else -> recipe.id
+    } ?: return null
+    val hand = if (hub != null) hubDose(ui) != null else run.dose?.let { it.recipeId == at && it.view.open } == true
+    return if (ui.openShot(at) != null) true else false.takeIf { hand }
+}
+
+/**
  * The recipe's steps beside its shot (#856, X56), in the Phase card's place on
  * the espresso page; the list follows the current step. On a phone each step
  * is one line and two show, so the whole chart fits under them.

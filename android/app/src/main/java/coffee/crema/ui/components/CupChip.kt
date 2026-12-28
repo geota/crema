@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coffee.crema.core.CupLine
 import coffee.crema.core.CupLineAction
@@ -30,6 +31,7 @@ import coffee.crema.core.CupView
 import coffee.crema.core.QuickSaveRecipe
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.brewlog.CoversBrew
 import coffee.crema.ui.hasCupChanges
 import coffee.crema.ui.quickSaveInput
 import coffee.crema.ui.quickSavePlan
@@ -45,7 +47,7 @@ import coffee.crema.ui.quickSavePlan
 
 /** The chip and its list; nothing when this cup has no changes. */
 @Composable
-fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifier = Modifier) {
+fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifier = Modifier, /** In a header's line. */ slim: Boolean = false) {
     val chip = view?.chip ?: return
     var open by remember { mutableStateOf(false) }
     val plan = ui.quickSavePlan()
@@ -60,11 +62,14 @@ fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifi
         ) {
             Text(
                 chip,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = if (slim) 1.dp else 4.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelLarge.copy(fontStyle = FontStyle.Italic),
                 color = MaterialTheme.colorScheme.primary,
             )
         }
+        if (open) CoversBrew()
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Column(Modifier.widthIn(min = 260.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 view.brewItem?.let { item -> CupItemRow(item.label, item.value) { vm.resetBrewDose(item) } }
@@ -142,7 +147,7 @@ fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modif
                     line.kind == CupLineKind.Grind -> vm.saveBrewGrind()
                     done?.copy == true -> made = done
                     done != null -> vm.saveDone()
-                    vm.cupIsRecipes() -> Unit // Its card has gone, and the line with it.
+                    vm.cupIsRecipes() -> vm.saveDone() // Its cup has gone: says so.
                     // When nothing came back (the window passed), nothing is
                     // saved later on its own (#806 review).
                     else -> { pendingSave = true; vm.undoCupEnd { restored -> if (!restored) pendingSave = false } }

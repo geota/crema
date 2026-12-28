@@ -577,6 +577,7 @@ fun RecipeDocEditorSheet(vm: MainViewModel, owner: String) {
     val d = draft ?: return
     if (d.owner != owner) return
     val confirmLeave = rememberConfirmLeave(dirty = d.dirty, handleBack = false, onLeave = vm.recipeDocEdits::close)
+    coffee.crema.ui.brewlog.CoversBrew()
     Dialog(
         onDismissRequest = confirmLeave,
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = !d.dirty),

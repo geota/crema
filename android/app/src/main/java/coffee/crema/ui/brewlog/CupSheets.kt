@@ -13,7 +13,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,8 +38,10 @@ import coffee.crema.ui.components.CremaSplitLabel
 import coffee.crema.ui.components.CremaStepper
 import coffee.crema.ui.components.CremaStepperStyle
 import coffee.crema.ui.components.SplitOption
+import coffee.crema.ui.cupShot
 import coffee.crema.ui.cupSteam
 import coffee.crema.ui.fmt
+import coffee.crema.ui.fromCup
 import coffee.crema.ui.openShot
 import coffee.crema.ui.rememberCupSteamSide
 import coffee.crema.ui.screens.YieldStepper
@@ -58,7 +59,8 @@ internal class CupRows(private val shot: CupShot?, private val steam: CupSteam?,
 }
 
 /**
- * The rows of recipe [recipeId]'s steps that can change now, with the sheet
+ * The rows of recipe [recipeId]'s steps that can change now, with its one shot
+ * to change or already pulled (the core's `shot`), and the sheet
  * the last tapped one opened. It closes by itself once its value can't
  * change any more, or is another recipe's.
  */
@@ -67,11 +69,11 @@ internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: Strin
     var opened by remember(recipeId) { mutableStateOf<String?>(null) }
     val shot = ui.openShot(recipeId)
     val runs = (if (ui.mirror != null) ui.mirror.recipes?.recipeRun else ui.recipeRun.view)?.recipeId
-    val steam = ui.cupSteam()?.takeIf { it.gate.editable && runs == recipeId }
+    val steam = ui.cupSteam()?.takeIf { it.gate.editable && runs == recipeId && ui.cupShot()?.recipeId == recipeId }
     val close = { opened = null }
     when (opened) {
         null -> Unit
-        shot?.view?.stepId -> ShotYieldSheet(vm, shot!!, close)
+        shot?.view?.stepId -> ShotYieldSheet(vm, ui, shot!!, close)
         steam?.step?.stepId -> SteamStepSheet(vm, ui, steam!!, close)
         else -> androidx.compose.runtime.SideEffect(close)
     }
@@ -80,10 +82,10 @@ internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: Strin
 
 /** The yield of the recipe's shot for this cup: Quick Controls' own stepper. */
 @Composable
-private fun ShotYieldSheet(vm: MainViewModel, of: CupShot, onClose: () -> Unit) {
+private fun ShotYieldSheet(vm: MainViewModel, ui: MainUiState, of: CupShot, onClose: () -> Unit) {
     val shot = of.view
-    // One that only follows the dose goes back with the dose.
-    val set = shot.yieldChanged && shot.yieldAction?.keepYield != true
+    // One that only follows the dose goes back with the dose. The same grams as a ratio are a change too.
+    val set = if (shot.yieldChanged) shot.yieldAction?.keepYield != true else ui.fromCup(CupField.Yield)
     CupSheet(vm, "Shot yield", "shot-yield-sheet", onReset = { vm.setRecipeShot(of, RelayShotStepSet.Yield(null)) }.takeIf { set }, onClose) {
         YieldStepper(
             shot.doseG.toDouble(), shot.yieldG.toDouble(), ratio = (shot.yieldTarget as? YieldTarget.Ratio)?.value?.toDouble(),
@@ -137,7 +139,3 @@ private fun CupSheet(vm: MainViewModel, title: String, tag: String, onReset: (()
         }
     }
 }
-
-/** While this is drawn, a sheet covers Brew's buttons: a tap meant for it that comes as it goes away is none of theirs. */
-@Composable
-internal fun PressGuard.Covered() = DisposableEffect(this) { onDispose { uncovered() } }

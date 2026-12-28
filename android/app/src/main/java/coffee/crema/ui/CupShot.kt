@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.core.CupDoseFrom
 import coffee.crema.core.RecipeShotView
 
 /**
@@ -13,6 +14,9 @@ data class CupShot(
     /** Changed from this remote, and the hub hasn't shown it yet. */
     val waiting: Boolean = false,
 )
+
+/** The dose is another than the recipe's by hand; a weighed one has its badge, upright. */
+internal val RecipeShotView.doseTyped: Boolean get() = doseChanged && from != CupDoseFrom.Scale
 
 /** What the recipe on Brew has for this cup: its hand brew's dose, and its shot. */
 data class RecipeCupValues(val dose: BrewDose? = null, val shot: CupShot? = null)

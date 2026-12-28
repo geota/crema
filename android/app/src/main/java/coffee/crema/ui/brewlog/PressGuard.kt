@@ -4,9 +4,11 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -31,8 +33,9 @@ internal const val START_AFTER_MS = 1_000L
  * - Next, Pause and the other hand actions take a double tap as one, also one that began on Start.
  * - A button that ends the drink ignores a press begun within a double tap of
  *   the last action, or of the small buttons changing places.
- * - After a sheet over them closes, none takes a press begun within
- *   [START_AFTER_MS]: it was meant for the sheet.
+ * - After a sheet, dialog or menu over them closes, none takes a press begun
+ *   within [START_AFTER_MS]: it was meant for the sheet. The DE1's own mode
+ *   buttons ask this alone ([takesUncovered]).
  * - Stop is never asked: it always goes.
  *
  * It is the session's, not a button's, so drawing another button in the same
@@ -124,13 +127,19 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
 
     fun keyEnded(press: Any) { if (presses[KEY] === press) pressEnded(KEY) }
 
+    /** The press on the button at [place] whose click is handled now. */
+    private fun lifting(place: String): Press? = presses.values.filter { it.lifting && it.place == place }.minByOrNull { it.at }
+
+    /** Whether the click now handled on the start at [place] began with no sheet over it, nor just after one. */
+    fun takesUncovered(place: String): Boolean = (lifting(place)?.at ?: clock()) >= uncoveredFrom
+
     /**
      * Whether the click now handled does what the button at [place] shows,
      * [control]. One with no press of its own is TalkBack's: a press of this
      * moment.
      */
     fun takes(place: String, control: Control): Boolean {
-        val own = presses.values.filter { it.lifting && it.place == place }.minByOrNull { it.at }
+        val own = lifting(place)
         if (own != null && own.control?.id != control.id) return false
         val now = clock()
         val began = own?.at ?: now
@@ -208,3 +217,14 @@ internal fun Modifier.pressOf(guard: PressGuard, place: String, control: PressGu
 /** [place] shows [control] from this composition on. */
 @Composable
 internal fun PressGuard.Shows(place: String, control: Any, kind: PressGuard.Kind = PressGuard.Kind.Run) = SideEffect { shows(place, control, kind) }
+
+/** While this is drawn, a sheet covers Brew's buttons: a tap meant for it that comes as it goes away is none of theirs. */
+@Composable
+internal fun PressGuard.Covered() = DisposableEffect(this) { onDispose { uncovered() } }
+
+/** The session's guard, for the sheets, dialogs and menus that may stand over Brew. */
+internal val LocalPressGuard = staticCompositionLocalOf<PressGuard?> { null }
+
+/** In an open sheet, dialog or menu: [Covered] on the session's guard. */
+@Composable
+internal fun CoversBrew() { LocalPressGuard.current?.Covered() }

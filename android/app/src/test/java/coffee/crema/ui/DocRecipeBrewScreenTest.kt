@@ -567,7 +567,8 @@ class DocRecipeBrewScreenTest {
         vm.pickRecipe(id)
         VmHarness.idle()
         compose.waitForIdle()
-        compose.onNodeWithTag("recipe-run-done").assertExists()
+        // Over for good: a cup from before is no news now.
+        compose.onNodeWithTag("recipe-run-done").assertDoesNotExist()
     }
 
     /** What the foot does, by the requests and runner actions its taps cause. */

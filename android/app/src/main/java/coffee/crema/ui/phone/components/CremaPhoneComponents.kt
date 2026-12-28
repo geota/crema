@@ -348,6 +348,7 @@ fun CremaOverflowSheet(
     items: List<SheetItem>,
     onDismiss: () -> Unit,
 ) {
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,

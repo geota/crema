@@ -49,6 +49,7 @@ fun NewRecipeSheet(vm: MainViewModel, owner: String, onClose: () -> Unit, onOpen
         onOpened()
     }
     val screen = LocalConfiguration.current
+    coffee.crema.ui.brewlog.CoversBrew()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,

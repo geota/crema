@@ -497,6 +497,11 @@ internal class RecipeRunController(
         update { it.copy(finished = null) }
     }
 
+    /** [recipeId] was picked, or a profile (null): another recipe's Done card is over, and stays so when it's picked again. */
+    fun dismissFinishedOfOther(recipeId: String?) {
+        if (state().finished?.let { recipeId == null || it.recipeId != recipeId } == true) dismissFinished()
+    }
+
     /** `holds.screen`, or a timed hold (Q1's armed start-on-first-pour) not yet over. */
     private fun screenHeld(view: RecipeRunView?): Boolean {
         val holds = view?.holds ?: return false

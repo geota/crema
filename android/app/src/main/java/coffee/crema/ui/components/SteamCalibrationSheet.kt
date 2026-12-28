@@ -97,6 +97,7 @@ internal fun SheetFrame(
             foot()
         }
     }
+    coffee.crema.ui.brewlog.CoversBrew()
     if (wide) Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             Modifier.widthIn(max = 560.dp).padding(24.dp),

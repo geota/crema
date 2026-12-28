@@ -80,10 +80,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -313,8 +315,12 @@ fun BrewScreen(
             doseScaleConnected = ui.doseScale.link == coffee.crema.ble.ScaleBleManager.State.READY,
         )
         Column(Modifier.weight(1f).fillMaxHeight().watchPresses(vm.pressGuard)) {
+            val chipShown = coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)
+            // A recipe's is in the header, where it moves nothing.
+            val chipInHeader = manualRecipe != null || docPick != null || hubRun != null
             BrewHeader(
                 active = active,
+                chip = if (chipShown && chipInHeader && cupView?.chip != null) { { coffee.crema.ui.components.CupChip(cupView, ui, vm, slim = true) } } else null,
                 run = ui.effectiveBrew(),
                 preinfS = ui.effectivePreinf(),
                 profiles = ui.profiles,
@@ -378,7 +384,7 @@ fun BrewScreen(
                 },
                 grinderBlock = { GrinderBlock(vm, ui, onNav) },
             )
-            if (coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manualRecipe != null || runnerRecipe != null, runnerRecipe, hubPage)) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
+            if (chipShown && !chipInHeader) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(start = 20.dp, top = 2.dp, bottom = 2.dp))
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp, bottom = 4.dp))
             // The espresso page has no banner of its own for a lost hub.
             if (hubRun != null && hubPage == null && ui.hubLinkDown()) Box(Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) { coffee.crema.ui.brewlog.HubRunBanner(ui) }
@@ -703,7 +709,7 @@ fun BrewScreen(
                 )
             }
             if (quickOpen) {
-                if (runnerRecipe != null || hubPage != null) vm.pressGuard.Covered()
+                vm.pressGuard.Covered()
                 // The core's dial for the profile on screen (range, anchor,
                 // pre-infusion seed): recomputed when the profile changes.
                 val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
@@ -797,6 +803,8 @@ private fun ratioWeight(lastYieldG: Float?, scaleWeightG: Float?, running: Boole
 @Composable
 private fun BrewHeader(
     active: CremaProfile?,
+    /** This cup's changes, in a recipe's line. */
+    chip: (@Composable () -> Unit)?,
     /** The next cup's dose / yield / brew temp, and its pre-infusion (#662). */
     run: coffee.crema.ui.EffectiveBrew,
     preinfS: Double,
@@ -858,6 +866,7 @@ private fun BrewHeader(
         // Profile | Grinder | Bean, evenly spaced, today's divider between each.
         Box(Modifier.weight(1f)) { ProfileBlock(
             active = active,
+            chip = chip,
             run = run,
             preinfS = preinfS,
             profiles = profiles,
@@ -914,9 +923,23 @@ private fun BrewHeader(
     }
 }
 
+/** The "This cup" chip before a block's one [line], and no higher than it: the page under it stays. */
+@Composable
+private fun HeaderChipLine(line: String?, chip: @Composable () -> Unit) {
+    val height = with(LocalDensity.current) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+    // Clear of the title's descenders.
+    Row(Modifier.height(height).offset(y = 2.dp).testTag("header-chip"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Box(Modifier.wrapContentHeight(unbounded = true)) { chip() }
+        line?.let {
+            Text(it, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
 @Composable
 private fun ProfileBlock(
     active: CremaProfile?,
+    chip: (@Composable () -> Unit)?,
     run: coffee.crema.ui.EffectiveBrew,
     preinfS: Double,
     profiles: List<CremaProfile>,
@@ -957,16 +980,19 @@ private fun ProfileBlock(
                 title = summary.name,
                 openTint = open,
                 onClick = { open = !open },
-                lines = listOf(HeaderBlockLine(summary.withDose(brewDose).headerLine())),
+                lines = listOf(HeaderBlockLine(summary.withDose(brewDose).headerLine())).filter { chip == null },
+                extra = chip?.let { { HeaderChipLine(summary.withDose(brewDose).headerLine(), it) } },
             )
         } else if (docRecipe != null) {
+            // Its hand brew's numbers, else its steps (the core's summary).
+            val docLine = docRecipe.brewLine(brewDose) ?: docRecipe.stepChain.ifBlank { null }
             CremaHeaderBlock(
                 eyebrow = docRecipe.methodName?.let { "Recipe · $it" } ?: "Recipe",
                 title = docRecipe.name.ifBlank { "Untitled recipe" },
                 openTint = open,
                 onClick = { open = !open },
-                // Its hand brew's numbers, else its steps (the core's summary).
-                lines = listOfNotNull(docRecipe.brewLine(brewDose) ?: docRecipe.stepChain.ifBlank { null }).map { HeaderBlockLine(it) },
+                lines = listOfNotNull(docLine).filter { chip == null }.map { HeaderBlockLine(it) },
+                extra = chip?.let { { HeaderChipLine(docLine, it) } },
             )
         } else if (hubRun != null) {
             CremaHeaderBlock(
@@ -974,7 +1000,8 @@ private fun ProfileBlock(
                 title = hubRun.recipeName.ifBlank { "Untitled recipe" },
                 openTint = open,
                 onClick = { open = !open },
-                lines = listOf(HeaderBlockLine(listOfNotNull("On $hub", active?.name).joinToString(" · "))),
+                lines = listOf(HeaderBlockLine(listOfNotNull("On $hub", active?.name).joinToString(" · "))).filter { chip == null },
+                extra = chip?.let { { HeaderChipLine(listOfNotNull("On $hub", active?.name).joinToString(" · "), it) } },
             )
         } else CremaHeaderBlock(
             eyebrow = "Profile",
@@ -2651,11 +2678,11 @@ private fun BrewFoot(
                 val steamHot = steamAtTemperature(steamTemp, targets.steamTempC)
                 val groupHot = groupAtTemperature(machineSubstate)
                 if (manualControls == null) {
-                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, tag = "brew-steam", onTap = onSteam)
+                    ModeChip("Steam", steamSub, "cloud", CremaTheme.telemetry.modeSteam, active = steaming, enabled = connected, atTemperature = steamHot, tag = "brew-steam", guard = pressGuard, onTap = onSteam)
                 }
-                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, tag = "brew-water", onTap = onHotWater)
+                ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, tag = "brew-water", guard = pressGuard, onTap = onHotWater)
                 if (manualControls == null) {
-                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, tag = "brew-flush", onTap = onFlush)
+                    ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, tag = "brew-flush", guard = pressGuard, onTap = onFlush)
                     if (coffeePlace != null) coffeePlace() else CoffeeCta(shows = coffeeShows, uploading = profileUploading, enabled = connected, onTap = onCoffee, guard = pressGuard)
                 } else {
                     manualControls()
@@ -2765,6 +2792,8 @@ private fun ModeChip(
      *  opposite meanings would be worse than none. */
     atTemperature: Boolean,
     tag: String,
+    /** Its start takes no press meant for a sheet that just closed; its Stop always goes. */
+    guard: PressGuard,
     /** True when the chip showed its run's Stop (`active`) at the touch (X60). */
     onTap: (Boolean) -> Unit,
 ) {
@@ -2781,8 +2810,9 @@ private fun ModeChip(
             .background(bg)
             .border(1.5.dp, border, RoundedCornerShape(999.dp))
             .testTag(tag)
+            .pressOf(guard, tag, PressGuard.Control(active, starts = !active))
             .recordPressShown(shown)
-            .clickable(enabled = enabled) { onTap(shown.take()) }
+            .clickable(enabled = enabled) { shown.take().let { if (it || guard.takesUncovered(tag)) onTap(it) } }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

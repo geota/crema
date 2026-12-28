@@ -152,6 +152,7 @@ fun PhoneQuickSheet(
     var savePrompt by remember { mutableStateOf<QuickSavePrompt?>(null) }
     val onSave = { if (quickSave.needsName) savePrompt = savePromptOf(quickSave) else vm.quickSave() }
 
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -814,6 +815,7 @@ fun PhoneDevicesSheet(
     /** The grinder row's readings and actions; the row shows only with [MainUiState.showGrinderDevice]. */
     grinder: GrinderDeviceHooks? = null,
 ) {
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -972,6 +974,7 @@ fun TabletDevicesSheet(
     /** The grinder tile's readings and actions; the tile shows only with [MainUiState.showGrinderDevice]. */
     grinder: GrinderDeviceHooks? = null,
 ) {
+    coffee.crema.ui.brewlog.CoversBrew()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
