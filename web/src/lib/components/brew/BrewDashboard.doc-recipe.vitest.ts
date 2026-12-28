@@ -104,10 +104,11 @@ it('a built-in drink names its profile before Start, follows Brew’s, and is ed
 	profiles.activeId = first.id;
 	getBrewSelectionStore().pickRecipe('builtin:drink-flat-white');
 	const target = await open();
-	expect(target.querySelector('[data-testid="recipe-runner"] .ms-step')?.textContent).toContain(first.name);
+	const shot = () => [...target.querySelectorAll('[data-testid="recipe-runner"] .ms-step')].find((row) => row.textContent?.includes('Shot'))?.textContent;
+	expect(shot()).toContain(first.name);
 	profiles.activeId = second.id;
 	flushSync();
-	expect(target.querySelector('[data-testid="recipe-runner"] .ms-step')?.textContent).toContain(second.name);
+	expect(shot()).toContain(second.name);
 
 	const own = () => getRecipeStore().docOnlyRows.filter((r) => r.name === 'Flat white (copy)');
 	expect(own()).toEqual([]);

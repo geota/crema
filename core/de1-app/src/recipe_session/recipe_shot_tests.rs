@@ -652,6 +652,44 @@ fn a_built_in_saves_a_copy_and_the_profile_never_takes_them() {
     assert_eq!(core.cup().changes.dose, Some(20.0));
 }
 
+/// Saved between the shot and the milk, the copy waits in the library: picking
+/// it doesn't end the drink, whose cup keeps its values.
+#[test]
+fn a_copy_saved_mid_drink_leaves_the_cup_as_it_is() {
+    let mut core = synced(&a());
+    let mut steps = grams();
+    steps.as_array_mut().unwrap().truncate(1);
+    let milk = json!({"id": MILK, "kind": "steam", "milkG": 150, "targetC": 60});
+    steps.as_array_mut().unwrap().push(milk);
+    let mut doc = doc(steps);
+    doc.id = "builtin:drink-latte".into();
+    let _ = pick(&mut core, Some(&doc));
+    armed(&mut core, &doc);
+    let (t, w) = (at(&core), wall(&core));
+    let _ = core.set_cup_value(CupField::Dose, Some(20.0), t, w);
+    pull(&mut core);
+    assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Running);
+    let saves = plan(&core, &doc);
+    assert_eq!((saves.copy, saves.keep_run), (true, Some(true)));
+    assert_eq!(
+        saved_shot(&saves),
+        (Some(20.0), Some(YieldTarget::Grams(40.0)))
+    );
+    let copy = PickRequest {
+        origin: PickOrigin::SaveAsNew,
+        ..pick_of(PickTarget::Recipe, "recipe:copy")
+    };
+    let t = crate::duration_to_ms(at(&core));
+    let (verdict, out) = core.commit_pick(&copy, now(t)).unwrap();
+    assert!(
+        matches!(verdict, PickVerdict::Refused { .. }),
+        "{verdict:?}"
+    );
+    assert!(!ended(&out));
+    assert_eq!(core.cup().changes.dose, Some(20.0));
+    assert_eq!(core.recipe_run_view().unwrap().phase, RunPhase::Running);
+}
+
 /// A drink on the bag's profile, picked or armed: another bag brings another
 /// profile (#1488), and this cup's dose stays the drink's.
 #[test]
@@ -728,6 +766,131 @@ fn a_typed_dose_scales_the_new_profiles_yield() {
             assert_eq!(stop_g(&core), 50.0);
         }
     }
+}
+
+/// A long black on the bean's profile, its dose and yield that profile's:
+/// 18 g to 36 g on profile A.
+fn on_the_bags() -> Value {
+    let mut steps = grams();
+    steps[0] = json!({
+        "id": STEP, "kind": "shot",
+        "profile": {"type": "beanProfile", "fallbackId": "profile:a", "fallbackName": "A"}
+    });
+    steps
+}
+
+/// Start, with what the shell's selection gives the shot at that moment.
+fn start_bringing(core: &mut CremaCore, profiles: &Value) -> Value {
+    let request = json!({
+        "at": now(crate::duration_to_ms(at(core))),
+        "action": {"runId": run_id(core), "stepId": STEP, "action": "startMachine"},
+        "picked": {"recipeId": RECIPE, "shotProfiles": profiles},
+    });
+    let answer = core.recipe_start_machine_outcome_json(&request.to_string());
+    serde_json::from_str(&answer.unwrap()).unwrap()
+}
+
+/// The Start itself brings another profile, or an edit of the same one: this
+/// cup's dose and yield stay the shot's, what follows from the dose is worked
+/// out from the new body, and the lock holds from there.
+#[test]
+fn a_start_that_brings_another_body_keeps_this_cups_values() {
+    let body = |id: &str, yield_out: f32| CremaProfile {
+        dose: 18.0,
+        yield_out,
+        ..profile(id)
+    };
+    for (to, typed_yield, runs) in [
+        (body("profile:b", 45.0), None, 50.0),
+        (body("profile:a", 27.0), None, 30.0),
+        (body("profile:b", 45.0), Some(42.0), 42.0),
+        (body("profile:a", 27.0), Some(42.0), 42.0),
+    ] {
+        let why = format!("{} {} {typed_yield:?}", to.id, to.yield_out);
+        let (mut core, doc) = ready(on_the_bags());
+        let _ = set(&mut core, CupField::Dose, 20.0);
+        if typed_yield.is_some() {
+            let _ = set(&mut core, CupField::Yield, typed_yield);
+        }
+        let _ = start_bringing(&mut core, &json!({ STEP: to }));
+        assert!(core.shot_starting(), "{why}");
+        assert_eq!(shows(&core, &doc), (20.0, runs), "{why}");
+        assert_eq!(desired(&core).0, to.id, "{why}");
+        assert_eq!(stop_g(&core), runs, "{why}");
+        let water = format!("\u{d7} 3 the shot \u{b7} {} g", runs * 3.0);
+        assert_eq!(row(&card(&core, &doc), "s_water001"), water, "{why}");
+
+        let dose = |value| RecipeShotSet::Value {
+            field: CupField::Dose,
+            value,
+        };
+        assert!(put(&mut core, dose(Some(15.0))).is_err(), "{why}");
+        // The shell's own word, behind it, and one older still.
+        for late in [to.clone(), a()] {
+            let shots = json!({ STEP: late }).to_string();
+            let json = serde_json::to_string(&doc).unwrap();
+            let now = crate::duration_to_ms(at(&core));
+            let out = core
+                .set_picked_recipe_json(Some(&json), Some(&shots), now)
+                .unwrap();
+            assert!(!ended(&out), "{why}");
+        }
+        assert!(core.cup_change_refusal().is_some(), "{why}");
+        assert_eq!(shows(&core, &doc), (20.0, runs), "{why}");
+        assert_eq!(stop_g(&core), runs, "{why}");
+
+        let saved = saved_shot(&plan(&core, &doc));
+        assert_eq!(saved.0, Some(20.0), "{why}");
+        assert_eq!(saved.1, Some(YieldTarget::Grams(runs)), "{why}");
+    }
+}
+
+/// The hot water's limit goes by the yield the Start brought.
+#[test]
+fn the_water_limit_follows_what_a_start_brings() {
+    let (mut core, doc) = ready(on_the_bags());
+    let _ = set(&mut core, CupField::Dose, 20.0);
+    let limit = |core: &CremaCore| card(core, &doc).shot.unwrap().water.unwrap().limit;
+    assert!(limit(&core).is_none());
+    let long = CremaProfile {
+        dose: 18.0,
+        yield_out: 90.0,
+        ..profile("profile:b")
+    };
+    let _ = start_bringing(&mut core, &json!({ STEP: long }));
+    assert_eq!(shows(&core, &doc), (20.0, 100.0));
+    assert!(limit(&core).is_some());
+}
+
+/// The profile was deleted and there is none to use: Start is refused, with
+/// this cup's values kept for when there is one again.
+#[test]
+fn a_start_that_brings_no_profile_keeps_this_cups_values() {
+    let (mut core, doc) = ready(on_the_bags());
+    let _ = set(&mut core, CupField::Dose, 20.0);
+    let answer = start_bringing(&mut core, &json!({}));
+    assert!(!core.shot_starting());
+    assert!(
+        answer.to_string().contains(de1_domain::NO_PROFILE_ISSUE),
+        "{answer}"
+    );
+    assert!(card(&core, &doc).shot.is_none());
+    // Nothing set now is the recipe's, nor takes the place of what is.
+    let now = at(&core);
+    let _ = core.set_cup_value(CupField::Dose, Some(15.0), now, WALL0);
+    assert_eq!(core.cup().changes.dose, Some(20.0));
+    let refusal = core.cup_change_refusal();
+    assert_eq!(refusal.as_deref(), Some(de1_domain::NO_PROFILE_ISSUE));
+    let keep = RecipeShotSet::KeepYield { keep: true };
+    assert_eq!(
+        put(&mut core, keep).unwrap_err(),
+        de1_domain::NO_PROFILE_ISSUE
+    );
+    let _ = pick(&mut core, Some(&doc));
+    assert_eq!(shows(&core, &doc), (20.0, 40.0));
+    let _ = start_bringing(&mut core, &json!({ STEP: a() }));
+    assert!(core.shot_starting());
+    assert_eq!(stop_g(&core), 40.0);
 }
 
 // ── Milk ────────────────────────────────────────────────────────────────

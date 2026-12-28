@@ -1306,7 +1306,7 @@ class RecipeCaptureVmTest {
                 runCatching { VmHarness.idleUntil("the inbox") { controller.recipeInboxKindsForTest.also { inbox = it } == listOf("shot", "session") } }
                 assertEquals(listOf("shot", "session"), inbox, "the espresso queued for saving")
             } else assertEquals("shot", core.recipePendingKind(), "the espresso's completion is on its way")
-            val answer = VmHarness.onMain("Start on the water step") { controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000) }
+            val answer = VmHarness.onMain("Start on the water step") { controller.recipeStartMachine(runId, "s_water001", 14_000, 114_000) { null } }
             assertNull(answer["refused"], "$answer")
             VmHarness.deliverCoreOutput(vm, answer.getValue("output").toString())
             VmHarness.deliverCoreOutput(vm, core.onNotification(NotificationSource.DE1_STATE, byteArrayOf(6, 5), 15_000uL))

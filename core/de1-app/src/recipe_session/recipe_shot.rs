@@ -219,9 +219,43 @@ impl CremaCore {
     /// all, and a remote's `adjustCup` and `resetCup`.
     #[must_use]
     pub fn cup_change_refusal(&self) -> Option<String> {
+        if self.cup_locked() {
+            Some(SHOT_DOSE_LOCKED.to_owned())
+        } else if self.no_profile_for_shot() {
+            Some(de1_domain::NO_PROFILE_ISSUE.to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// This cup's values are what the recipe's shot started with.
+    pub(crate) fn cup_locked(&self) -> bool {
         self.recipe_shot_scope()
             .is_some_and(|scope| self.recipe_shot_locked(&scope))
-            .then(|| SHOT_DOSE_LOCKED.to_owned())
+    }
+
+    /// The recipe on Brew has one Shot that takes Brew's profile, and there is
+    /// none. Its Start is refused, and so is a value: it would be a change of
+    /// a profile's cup, in place of the recipe's.
+    pub(crate) fn no_profile_for_shot(&self) -> bool {
+        if self.read_only {
+            return false;
+        }
+        let (doc, profiles) = if let Some(run) = self.run_on_brew() {
+            (run.doc(), &self.user_session.recipe_shot_profiles)
+        } else if let Some(super::PickedRecipe {
+            doc,
+            shot_profiles: Some(profiles),
+        }) = self.recipe_picked.as_deref()
+        {
+            (doc, profiles)
+        } else {
+            return false;
+        };
+        one_shot_step(doc).is_some_and(|step| {
+            matches!(&step.kind, StepKind::Shot(shot) if shot_prepare::takes_brews_profile(doc, shot))
+                && !profiles.contains_key(&step.id)
+        })
     }
 
     /// This cup's changes are for `scope`'s step.
@@ -350,7 +384,13 @@ impl CremaCore {
         let scope = self
             .recipe_shot_scope()
             .filter(|s| s.recipe_id == recipe_id && s.step_id == step_id)
-            .ok_or(SHOT_DOSE_OTHER_RECIPE)?;
+            .ok_or_else(|| {
+                if self.no_profile_for_shot() {
+                    de1_domain::NO_PROFILE_ISSUE
+                } else {
+                    SHOT_DOSE_OTHER_RECIPE
+                }
+            })?;
         if self.recipe_shot_locked(&scope) {
             return Err(SHOT_DOSE_LOCKED.to_owned());
         }

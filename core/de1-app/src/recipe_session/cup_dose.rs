@@ -85,10 +85,12 @@ impl CremaCore {
     ///
     /// `shot_profiles` is each Shot step's profile by step id, as an arm of
     /// the recipe now would take them. Shells send it again when one changes
-    /// (the bag, its link, Brew's profile): a run that hasn't started follows
-    /// ([`CremaCore::recipe_follow_picked`]). `None` changes no run. With them
-    /// a recipe of one Shot takes this cup's dose and yield before it is armed
-    /// (#1494); values set for another recipe or a profile end then, with Undo.
+    /// (the bag, its link, Brew's profile, an edit of one): a run that hasn't
+    /// started follows ([`CremaCore::recipe_follow_picked`]). A step missing
+    /// from it has none to use. `None` (not known yet) changes no run.
+    /// With them a recipe of one Shot takes this cup's dose and yield before it
+    /// is armed (#1494); values set for another recipe or a profile end then,
+    /// with Undo.
     ///
     /// # Errors
     /// On malformed input, or a recipe that needs a newer Crema.
@@ -104,17 +106,17 @@ impl CremaCore {
                 RecipeDoc::from_value(v).map_err(|e| e.to_string())
             })
             .transpose()?;
-        let shot_profiles: BTreeMap<_, _> = shot_profiles
+        let shot_profiles: Option<BTreeMap<_, _>> = shot_profiles
             .map(|p| serde_json::from_str(p).map_err(|e| e.to_string()))
-            .transpose()?
-            .unwrap_or_default();
+            .transpose()?;
         self.drop_replaced_brew_dose();
         self.picked_brew = doc.as_ref().and_then(any_brew_of);
         let same = self.recipe_picked.as_ref().map(|p| &p.doc.id) == doc.as_ref().map(|d| &d.id);
         let was = self.picked_shot.take();
         self.picked_shot = doc
             .as_ref()
-            .and_then(|d| Self::picked_shot_of(d, &shot_profiles));
+            .zip(shot_profiles.as_ref())
+            .and_then(|(d, profiles)| Self::picked_shot_of(d, profiles));
         self.recipe_picked = doc
             .clone()
             .map(|doc| Box::new(super::PickedRecipe { doc, shot_profiles }));

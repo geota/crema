@@ -446,7 +446,7 @@ export class RecipeRun {
 	/**
 	 * The foot's one Start (Android's `armAndStart`, #1060): arm `recipeId`
 	 * and start it in the same tap. A machine first step's Start goes to the
-	 * machine. False when the arm didn't take.
+	 * machine. False when either was refused, with its message.
 	 */
 	async armAndStart(recipeId: string): Promise<boolean> {
 		if (!(await this.arm(recipeId))) return false;
@@ -457,27 +457,25 @@ export class RecipeRun {
 			toast.info("This recipe can't run here.");
 			return false;
 		}
-		await this.act(RunActionKind.Start);
-		return true;
+		return this.act(RunActionKind.Start);
 	}
 
 	/**
 	 * Take `action` on the run (on `stepId`, or the current step). With
 	 * `press`, what its button showed when pressed, only while the run is
-	 * still on that step.
+	 * still on that step. False when it was refused, with its message.
 	 */
-	async act(action: RunActionKind, stepId?: string, press: FootPress | null = null): Promise<void> {
+	async act(action: RunActionKind, stepId?: string, press: FootPress | null = null): Promise<boolean> {
 		const app = this.#in.app();
 		const runId = this.view?.runId;
-		if (!app || !runId) return;
+		if (!app || !runId) return false;
 		if (press && (press.runId !== runId || press.stepId !== this.press.stepId)) {
 			movedOn();
-			return;
+			return false;
 		}
 		// Start on a machine step is the core's start for its flow (as Android).
 		if (action === RunActionKind.StartMachine || (action === RunActionKind.Start && startsMachine(activeStep(this.view)))) {
-			await this.startMachine(stepId);
-			return;
+			return this.startMachine(stepId);
 		}
 		// The step shown: the core refuses the tap if the run left it while
 		// this waited its turn. Start names none.
@@ -491,6 +489,7 @@ export class RecipeRun {
 		});
 		// The core refused, changing nothing: only a message.
 		if (refused) toast.info(refused);
+		return refused === null;
 	}
 
 	/**
@@ -536,21 +535,27 @@ export class RecipeRun {
 			case 'wake':
 				return this.#in.wake?.();
 			case 'start':
-				return this.act(RunActionKind.Start);
+				await this.act(RunActionKind.Start);
+				return;
 			case 'startMachine':
 			case 'startSteam':
 				await this.startMachine(press.stepId ?? undefined);
 				return;
 			case 'resume':
-				return this.act(RunActionKind.Resume, undefined, press);
+				await this.act(RunActionKind.Resume, undefined, press);
+				return;
 			case 'next':
-				return this.act(RunActionKind.Next, undefined, press);
+				await this.act(RunActionKind.Next, undefined, press);
+				return;
 			case 'markDone':
-				return this.act(RunActionKind.MarkDone, undefined, press);
+				await this.act(RunActionKind.MarkDone, undefined, press);
+				return;
 			case 'redo':
-				return this.act(RunActionKind.Redo, undefined, press);
+				await this.act(RunActionKind.Redo, undefined, press);
+				return;
 			case 'skip':
-				return this.act(RunActionKind.Skip, undefined, press);
+				await this.act(RunActionKind.Skip, undefined, press);
+				return;
 			default:
 				press.foot satisfies never;
 		}

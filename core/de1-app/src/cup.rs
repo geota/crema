@@ -140,7 +140,7 @@ impl CremaCore {
     ///
     /// Refused (no change, no output) on a maintenance profile: the cup is
     /// set aside there, and a Cleaning run takes no one-offs. And once a
-    /// recipe's shot was started ([`cup_change_refusal`](Self::cup_change_refusal)
+    /// recipe's shot was started, or has no profile ([`cup_change_refusal`](Self::cup_change_refusal)
     /// has the words).
     pub fn set_cup_value(
         &mut self,
@@ -154,6 +154,9 @@ impl CremaCore {
             return self
                 .set_recipe_shot(&shot.recipe_id, &shot.step_id, set, now, wall_ms)
                 .unwrap_or_default();
+        }
+        if self.no_profile_for_shot() {
+            return CoreOutput::default();
         }
         let desired = self.profile_sync.desired_profile().map(|(p, _)| p);
         if desired.is_some_and(is_maintenance) {
@@ -454,7 +457,7 @@ impl CremaCore {
     /// Once the recipe's shot was started its values stay: they are what it
     /// runs ([`cup_change_refusal`](Self::cup_change_refusal)).
     pub fn reset_cup(&mut self, now: Duration) -> CoreOutput {
-        let locked = self.cup_change_refusal().is_some();
+        let locked = self.cup_locked();
         let mut out = if locked {
             CoreOutput::default()
         } else {

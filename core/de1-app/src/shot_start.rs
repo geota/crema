@@ -553,12 +553,15 @@ impl CremaCore {
     }
 
     /// [`start_shot`](Self::start_shot) from JSON (a library `CremaProfile`
-    /// and an optional `CupChanges`), for the bridges. A malformed payload
-    /// is one [`Event::DecodeError`] and no start.
+    /// and an optional `CupChanges`), for the bridges. `picked_json`: what the
+    /// shell's selection gives Brew's recipe now, `{recipeId, shotProfiles}`,
+    /// which an armed run that follows it takes first. A malformed payload is
+    /// one [`Event::DecodeError`] and no start.
     pub fn start_shot_json(
         &mut self,
         profile_json: &str,
         qc_json: Option<&str>,
+        picked_json: Option<&str>,
         now_ms: u64,
         origin: StartOrigin,
     ) -> StartShotResult {
@@ -568,9 +571,19 @@ impl CremaCore {
                 de1_domain::parse_cup_changes(qc_json)
                     .map(|qc| (p, qc))
                     .map_err(|e| format!("overrides JSON parse failed: {e}"))
+            })
+            .and_then(|(p, qc)| {
+                picked_json
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map(|picked| (p, qc, picked))
+                    .map_err(|e| format!("picked recipe JSON parse failed: {e}"))
             });
         match parsed {
-            Ok((profile, qc)) => {
+            Ok((profile, qc, picked)) => {
+                if let Some(picked) = picked {
+                    self.recipe_follow_start(picked);
+                }
                 self.start_shot_from(&profile, &qc, ms_to_duration(now_ms), origin)
             }
             Err(message) => {

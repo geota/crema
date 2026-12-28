@@ -12,6 +12,7 @@ import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { freshFile, memoryDetails, memoryDisk } from '#lib/history-source/sqlite-kit.js';
+import { getToasts } from '#lib/components/shared/toast.svelte.js';
 import { drive, explicitTicks, journalFile } from '#lib/state/local-recipe-kit.js';
 import { ghcInfoReply } from '#lib/testing/mmr-replies.js';
 
@@ -29,7 +30,9 @@ const recipe = (id: string, fallbackId: string) => ({ v: 1, id, name: 'Example',
 	{ id: 's_setup001', kind: 'instruction', body: 'Prepare the cup' },
 	{ id: 's_shot0001', kind: 'shot', profile: { type: 'beanProfile', fallbackId, fallbackName: 'Example' }, doseG: 18, yieldTarget: { mode: 'grams', value: 36 } }
 ] });
-const DOCS = [recipe('recipe:kept', 'profile:fallback'), recipe('recipe:gone', 'profile:gone')];
+/** The shot alone: its Start is the machine's. */
+const SHOT = { ...recipe('recipe:shot', 'profile:gone'), steps: recipe('', 'profile:gone').steps.slice(1) };
+const DOCS = [recipe('recipe:kept', 'profile:fallback'), recipe('recipe:gone', 'profile:gone'), SHOT];
 
 test("a shot on the bean's profile starts with a linked bean, an unlinked one and none", async () => {
 	journalFile();
@@ -140,6 +143,40 @@ test("a shot on the bean's profile starts with a linked bean, an unlinked one an
 		await drive(run.act(RunActionKind.Next));
 		expect(run.current?.id).toBe('s_shot0001');
 		expect(await drive(run.startMachine())).toBe(false);
+		await drive(run.act(RunActionKind.End));
+
+		// Arm and Start in one tap: refused, it isn't one that was made.
+		getRecipeStore().putDoc(SHOT as unknown as Parameters<ReturnType<typeof getRecipeStore>['putDoc']>[0]);
+		getBrewSelectionStore().pickRecipe('recipe:shot');
+		flushSync();
+		expect(await drive(run.armAndStart('recipe:shot'))).toBe(false);
+		expect(getToasts().at(-1)?.message).toBe('Pick a profile first: the shot needs one');
+
+		// Armed on the bag's; edited, the shot has the new body.
+		beans.setActiveBean('bean:linked');
+		flushSync();
+		expect(await drive(run.arm('recipe:shot'))).toBe(true);
+		const uploaded = () => (app as unknown as { localRecipe: { core: { recipe_shot_preview_json(r: string): string } } }).localRecipe.core
+			.recipe_shot_preview_json(JSON.stringify({ doc: SHOT, defaults: { doseG: 18, ratio: 2, brewTempC: 93, preinfusionS: 5 } }));
+		const temp = () => JSON.parse(uploaded()).profile.segments[0].temp as number;
+		await drive(core.onTick(performance.now()).then(apply));
+		const bag = profiles.get('profile:bag')!;
+		const before = temp();
+		profiles.save({ ...bag, segments: bag.segments.map((x) => ({ ...x, temp: x.temp + 3 })) });
+		flushSync();
+		await vi.advanceTimersByTimeAsync(100);
+		expect(temp()).toBe(before + 3);
+
+		// A Start tapped while the pick still waits to reach the core runs the pick.
+		beans.upsertBean({ ...blankBean('bean:other'), name: 'Example other', linkedProfileId: 'profile:fallback' });
+		const pushed = vi.spyOn(core, 'setPickedRecipe').mockReturnValue(new Promise(() => {}));
+		beans.setActiveBean('bean:other');
+		flushSync();
+		expect(pushed).toHaveBeenCalled();
+		expect(run.view?.steps[0].secondary).toBe('profile:bag');
+		expect(await drive(run.startMachine())).toBe(true);
+		await drive(core.onTick(performance.now()).then(apply));
+		expect(run.view?.steps[0].secondary).toBe('profile:fallback');
 	} finally {
 		stop();
 		app.dispose?.();

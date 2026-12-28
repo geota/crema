@@ -38,6 +38,7 @@ import {
 	DeviceRole,
 	FollowStatus,
 	ForgetKind,
+	RunActionKind,
 	RunPhase,
 	StepGroup,
 	MachineState,
@@ -93,7 +94,7 @@ import {
 	type StoredShot
 } from '#lib/history/index.js';
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type SteamSetTo } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type StartProfiles, type SteamSetTo } from '#lib/history/recipe-capture.js';
 import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { withinHistoryWait } from './app-boot.svelte.js';
 import { RecipesNotOpen } from './boot-admission.js';
@@ -1740,7 +1741,7 @@ export class CremaApp {
 
 	/** A run or hand-step action; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeHandAction(action: RunAction): Promise<string | null> {
-		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.hand(this.#recipeNow(), { kind: 'action', action })));
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.hand(this.#recipeNow(), { kind: 'action', action }, this.#startProfiles(action))));
 	}
 
 	/**
@@ -1765,7 +1766,7 @@ export class CremaApp {
 
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
-		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action)));
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action, this.#startProfiles(action))));
 	}
 
 	/**
@@ -3494,10 +3495,22 @@ export class CremaApp {
 		return recipeId == null ? null : (getRecipeStore().docJson(recipeId) ?? undefined);
 	}
 
-	/** The profiles an arm of Brew's recipe would freeze now, by step id, as JSON; null for none picked. */
+	/** The profiles an arm of Brew's recipe would freeze now, by step id, as JSON; null for none picked, or before they are read. */
 	#pickedShotProfiles(): string | null {
 		const doc = this.#pickedRecipeDoc();
-		return doc ? JSON.stringify(shotProfiles(doc)) : null;
+		return doc && getProfileStore().loaded ? JSON.stringify(shotProfiles(doc)) : null;
+	}
+
+	/**
+	 * What Brew's selection gives the run's Shot steps now, which every Start
+	 * brings: a pick just made may still wait its turn, and the Start must not
+	 * run the one before it (#1488). None for any other `action`.
+	 */
+	#startProfiles(action?: RunAction): StartProfiles | undefined {
+		if (action && action.action !== RunActionKind.Start && action.action !== RunActionKind.StartMachine) return undefined;
+		const recipeId = this.localRecipeView?.recipeId;
+		const doc = recipeId && getProfileStore().loaded ? getRecipeStore().docJson(recipeId) : null;
+		return recipeId && doc ? { recipeId, shotProfiles: shotProfiles(doc) } : undefined;
 	}
 
 	/** The recipe whose typed dose went into a copy, about to be left for it. */
@@ -4768,7 +4781,7 @@ export class CremaApp {
 		await this.pushStartSettings();
 		// Only this page's own Coffee button gets here: a remote starts no shot
 		// on a web hub.
-		const result = await this.core.startShot(profile, performance.now(), true);
+		const result = await this.core.startShot(profile, performance.now(), true, this.#startProfiles());
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };
