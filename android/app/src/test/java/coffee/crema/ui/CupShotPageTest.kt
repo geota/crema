@@ -457,8 +457,8 @@ class CupShotPageTest {
         val icons = compose.onAllNodes(androidx.compose.ui.test.hasClickAction())
         val bar = icons.fetchSemanticsNodes().withIndex().filter { it.value.boundsInRoot.bottom <= 64f }.minBy { it.value.boundsInRoot.left }
         icons[bar.index].performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitForIdle()
-        assertTrue(says("Quick controls"))
+        // It opens once the recipe's own thread has called the water off.
+        VmHarness.idleUntil("Quick Controls") { compose.waitForIdle(); says("Quick controls") }
     }
 
     @Test
