@@ -35,6 +35,7 @@ use crate::recipe_shot_cup::RecipeShotView;
 use crate::recipe_validate::{
     IssueTier, RecipeFacts, RecipeIssue, SuggestedName, suggested_name, validate_recipe,
 };
+use crate::steam_input::SteamStepView;
 use crate::yield_target::YieldTarget;
 
 /// The units the words are in: the user's weight (`g` or `oz`) and
@@ -1166,6 +1167,11 @@ pub struct RecipeRunView {
     /// isn't known here, and from an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot: Option<RecipeShotView>,
+    /// The recipe's first Steam step in this cup, on a ready view alone: as
+    /// Start would give it, with what waits for that (#1494). A run's is
+    /// `SteamMilkView.step`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steam: Option<SteamStepView>,
     /// The hot water that follows the shot by itself (#864): that it will,
     /// its countdown, or why it waits for a tap. `None` otherwise, and from
     /// an older hub: the step then shows with Start.
@@ -1324,6 +1330,7 @@ pub fn recipe_armed_view(
         flow_running: false,
         starting: None,
         shot: None,
+        steam: None,
         water_follow: None,
         lead: None,
         waits_for_next: false,

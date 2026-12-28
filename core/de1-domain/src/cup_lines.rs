@@ -19,7 +19,7 @@ use crate::cup_end::{CupEndReason, CupField, EndedCup};
 use crate::effective_profile::CupChanges;
 use crate::recipe_quick_save::SavedSteam;
 use crate::recipe_shot_cup::shot_keeps;
-use crate::steam_input::SteamSetTo;
+use crate::steam_input::{SteamSetTo, SteamStepView};
 use crate::units::{celsius_to_fahrenheit, grams_to_oz};
 use crate::yield_target::YieldTarget;
 
@@ -225,6 +225,10 @@ pub struct CupViewInput {
     /// The recipe's Steam steps set for this cup (#1494).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub milk: Vec<CupMilkItem>,
+    /// On a remote, the hub's pending Steam step (`SteamMilkView.step`): what
+    /// is set on it joins `milk`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_steam: Option<SteamStepView>,
     /// Now, Unix ms.
     #[typeshare(serialized_as = "U64")]
     pub now_ms: u64,
@@ -439,7 +443,13 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
             value: format!("{} s", num(p, 0)),
         });
     }
-    let milk_items = input.milk.clone();
+    let mut milk_items = input.milk.clone();
+    if let Some(step) = &input.hub_steam
+        && let Some(set) = step.set_to()
+        && milk_items.iter().all(|m| m.step_id != step.step_id)
+    {
+        milk_items.push(CupMilkItem::of(&step.step_id, set, &input.weight_unit));
+    }
     let any = brew_item.is_some() || !items.is_empty() || !milk_items.is_empty();
     let chip = any.then(|| {
         let brewed = brew_item.iter().map(|i| i.value.clone());
@@ -679,6 +689,7 @@ mod view_tests {
         });
         cup_view(&CupViewInput {
             milk: Vec::new(),
+            hub_steam: None,
             brew: None,
             cup,
             changed_at_ms: changed_at,
@@ -764,6 +775,7 @@ mod view_tests {
         });
         input_view = cup_view(&CupViewInput {
             milk: Vec::new(),
+            hub_steam: None,
             brew: None,
             cup,
             changed_at_ms: Some(late),
@@ -918,6 +930,7 @@ mod view_tests {
         });
         let v = cup_view(&CupViewInput {
             milk: Vec::new(),
+            hub_steam: None,
             brew: None,
             cup,
             changed_at_ms: None,
@@ -930,5 +943,55 @@ mod view_tests {
             weight_unit: "g".into(),
         });
         assert_eq!(v.chip, None);
+    }
+
+    /// A remote has the hub's Steam step (#1494): milk or seconds alone make
+    /// the chip, and a step as the recipe has it makes none.
+    #[test]
+    fn a_remotes_chip_has_the_hubs_milk() {
+        use crate::steam_input::{SteamStepTime, SteamTimeSource};
+        let of = |set_milk_g, set_s| {
+            let step = SteamStepView {
+                step_id: "s_steam001".into(),
+                milk_g: None,
+                container_id: None,
+                set_milk_g,
+                set_s,
+                time: SteamStepTime {
+                    seconds: Some(29.0),
+                    source: SteamTimeSource::Planned,
+                    not_set: None,
+                    needed_s: None,
+                    finish_c: 60.0,
+                    backstop_s: None,
+                },
+                on_de1: true,
+            };
+            let v = cup_view(&CupViewInput {
+                milk: Vec::new(),
+                hub_steam: Some(step),
+                brew: None,
+                cup: resolve_cup(&CupInputs {
+                    profile: Some(profile()),
+                    ..CupInputs::default()
+                }),
+                changed_at_ms: None,
+                ended: None,
+                ended_milk: Vec::new(),
+                grind: None,
+                now_ms: NOW,
+                tz_offset_min: 0,
+                temp_unit: "C".into(),
+                weight_unit: "g".into(),
+            });
+            let ids: Vec<String> = v.milk_items.into_iter().map(|m| m.step_id).collect();
+            (v.chip, ids)
+        };
+        let id = vec!["s_steam001".to_owned()];
+        let milk = Some("This cup \u{b7} 150 g milk".to_owned());
+        assert_eq!(of(Some(150.0), None), (milk, id.clone()));
+        let steam = Some("This cup \u{b7} 25 s steam".to_owned());
+        assert_eq!(of(None, Some(25.0)), (steam, id));
+        assert_eq!(of(None, None), (None, Vec::new()));
     }
 }

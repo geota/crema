@@ -107,8 +107,10 @@ impl CremaCore {
             return Err(RecipeActionError::refused(MOVED_ON));
         };
         let doc = picked.doc.clone();
-        let run = RecipeRun::with_waiting_steam(doc, new_run_id(), old, step_id, to, at)
-            .map_err(RecipeActionError::refused)?;
+        let standing_g = self.standing_milk_g();
+        let run =
+            RecipeRun::with_waiting_steam(doc, new_run_id(), old, step_id, to, standing_g, at)
+                .map_err(RecipeActionError::refused)?;
         self.attribute_locally();
         self.set_recipe_run(Some(run));
         Ok(RecipeHandChange::Observed(Vec::new()))

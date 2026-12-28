@@ -805,7 +805,10 @@ pub use steam_calc::{
     SteamCalibration, SteamCalibrationDoc, SteamStopBy, SteamStopRecord, SteamTime, SteamTimeModel,
     steam_time, steam_time_needed,
 };
-pub use steam_input::{NEW_WEIGH_G, SteamInput, SteamRan, SteamSetTo, SteamTimeSource, SteamWeigh};
+pub use steam_input::{
+    NEW_WEIGH_G, SteamInput, SteamNotSet, SteamRan, SteamSetTo, SteamStepTime, SteamStepView,
+    SteamTimeSource, SteamWeigh,
+};
 pub use step_weight::{SKIP_EVIDENCE_MAX_AGE, SKIP_RETRY_AFTER, SKIP_RETRY_MAX, StepWeightExit};
 pub use stolen_serials::{
     STOLEN_SERIALS_REFRESH_MS, STOLEN_SERIALS_URL, parse_stolen_serials, serial_on_stolen_list,
