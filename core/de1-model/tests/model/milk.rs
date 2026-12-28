@@ -34,7 +34,7 @@ fn weigh(milk_g: f32, hold_ms: u64) -> Vec<Op> {
 
 /// An idle DE1 with the jug in the library and a calibration of 0.2 s/g at
 /// the sweep's flow.
-fn milk_world() -> World {
+pub(super) fn milk_world() -> World {
     let mut world = plain_world();
     world.apply(&Op::MilkSetup);
     world.apply(&Op::Advance { ms: 2_000 });

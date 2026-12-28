@@ -108,3 +108,44 @@ fn a_hot_water_packet_behind_an_idle_only_one_is_a_race() {
     let broken = unlisted(&case);
     assert!(broken.is_empty(), "{broken:#?}");
 }
+
+/// Milk weighed and a steam edit leave two idle-only packets queued, and hot
+/// water starts at the group head: the first is refused, so the pour's own
+/// packet goes for its dose, with the timeout the DE1 holds, behind the
+/// second. The pour ends before the second leaves the queue, so both land,
+/// and the DE1 holds the old time until the next Idle's packet, right behind
+/// them, writes the wanted one (#1508).
+#[test]
+fn a_pours_packet_after_a_refusal_races_the_next_idle_only_one() {
+    use Op::*;
+    let mut world = super::milk::milk_world();
+    for op in [
+        LinkDown { ms: 500 },
+        Load {
+            grams: 0.0,
+            ms: None,
+        },
+        Advance { ms: 1_500 },
+        Load {
+            grams: 320.0,
+            ms: None,
+        },
+        Advance { ms: 3_000 },
+        Load {
+            grams: 397.31757,
+            ms: Some(3_000),
+        },
+        Advance { ms: 2_000 },
+        De1Reset,
+        GroupHead(HotWater),
+        SetSteamTarget(0.0),
+        UserStop,
+        Advance { ms: 5_000 },
+    ] {
+        world.apply(&op);
+    }
+    assert!(world.coverage.idle_writes_held >= 1, "one was refused");
+    assert!(world.violations.is_empty(), "{:?}", world.violations);
+    assert_eq!(world.de1.state, Idle);
+    assert_eq!(world.de1_steam_timeout(), Some(60.0), "the user's time");
+}
