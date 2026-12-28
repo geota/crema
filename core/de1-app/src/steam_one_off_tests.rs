@@ -993,7 +993,9 @@ fn the_ready_views_steam_step_is_the_armed_one() {
         let _ = core.set_steam_from_milk(false);
     };
     type Does<'a> = &'a dyn Fn(&mut CremaCore);
-    let cases: [(&str, &[Does], Option<f32>, Option<f32>); 9] = [
+    // Named, what is done, then the seconds and grams shown as set.
+    type Case<'a> = (&'a str, &'a [Does<'a>], Option<f32>, Option<f32>);
+    let cases: [Case; 9] = [
         ("as stored", &[], None, None),
         ("seconds", &[&seconds], Some(25.0), None),
         ("grams", &[&grams], None, Some(150.0)),
