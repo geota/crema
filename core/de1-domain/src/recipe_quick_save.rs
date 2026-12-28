@@ -47,6 +47,10 @@ pub struct QuickSaveRecipe {
     /// offered, and nothing here writes the profile. Absent is `false`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub recipe_only: Option<bool>,
+    /// A copy, and this drink isn't finished: the copy is stored, and Brew
+    /// stays on the drink. Absent is `false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_run: Option<bool>,
     /// What the core is told once it is stored, and once it is undone: a
     /// [`RecipeCupSave`], passed back as it is.
     #[typeshare(serialized_as = "Json")]
@@ -209,6 +213,7 @@ pub fn recipe_quick_save(
         changed,
         copy,
         recipe_only: None,
+        keep_run: None,
         cup: serde_json::to_value(&cup).ok()?,
     })
 }

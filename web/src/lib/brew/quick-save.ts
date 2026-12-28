@@ -218,8 +218,11 @@ export function runQuickSave(
 		const id = deps.recipes.saveCopy(toRecipe.doc as RecipeRow, name!);
 		if (id === null) throw new Error("Couldn't write the library");
 		parts.push(`Saved “${name}”`);
-		copyHeld = deps.pickRecipeCopy?.(id, name!, toRecipe.id) ?? null;
-		if (copyHeld !== null) loadNow = { recipeId: id };
+		// A drink that isn't finished goes on: picking the copy would end it.
+		if (toRecipe.keepRun !== true) {
+			copyHeld = deps.pickRecipeCopy?.(id, name!, toRecipe.id) ?? null;
+			if (copyHeld !== null) loadNow = { recipeId: id };
+		}
 	} else if (toRecipe && deps.recipes) {
 		const before = deps.recipes.doc(toRecipe.id);
 		if (!before) return null;
@@ -303,7 +306,7 @@ export function runQuickSave(
 	}
 	if (parts.length === 0) return null;
 	// Why the copy wasn't loaded, last: "Saved “X” · grind … · Finish the current shot first".
-	if (loadNow && copyHeld) parts.push(copyHeld);
+	if ((loadNow || toRecipe?.keepRun) && copyHeld) parts.push(copyHeld);
 	return { message: parts.join(' · '), undo, loadNow, savedInPlace, savedRecipe };
 }
 

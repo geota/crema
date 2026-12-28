@@ -31,6 +31,12 @@
 //!   start, a deleted profile. The step's body stays, and
 //!   [`Event::StoreSelection`] says so again ([`recipe_held_profile`]
 //!   (CremaCore::recipe_held_profile), #1396). A parked run holds nothing.
+//! - **Until it starts, a run follows Brew** (#1488). "The bean's profile" and
+//!   a built-in drink's Shot are the bag's linked profile, else Brew's: while
+//!   the run is only armed, for the next cup and after a restart too, a change
+//!   the shell sends with the pick replaces the frozen profile
+//!   ([`CremaCore::recipe_follow_picked`]), and is prepared as any other.
+//!   From the first accepted start it stays.
 //! - **Nothing is uploaded unattended (M10).** A step is prepared once. A
 //!   resume restores the owner record from the snapshot (a step whose shot
 //!   is done included) and puts the layered body back as state alone: the
@@ -45,6 +51,27 @@ use de1_domain::{BrewDefaults, CremaProfile, CupInputs, RecipeShotPreview, Store
 pub(crate) struct PreparedShot {
     pub(crate) step_id: String,
     pub(crate) profile_id: String,
+}
+
+/// The recipe picked on Brew, with the profile an arm would give each of its
+/// Shot steps now, by step id (none: not known, or none to use).
+#[derive(Debug, Clone)]
+pub(crate) struct PickedRecipe {
+    pub(crate) doc: RecipeDoc,
+    pub(crate) shot_profiles: BTreeMap<String, CremaProfile>,
+}
+
+/// How long a run that follows Brew waits for the shell's word on a profile
+/// the shell shows and the run doesn't hold: the bag's comes with the pick.
+const FOLLOW_WAIT: Duration = Duration::from_secs(1);
+
+/// Each profile's id and name, by step id.
+pub(super) fn profile_names(
+    profiles: &BTreeMap<String, CremaProfile>,
+) -> BTreeMap<String, (String, String)> {
+    let named =
+        |(step, p): (&String, &CremaProfile)| (step.clone(), (p.id.clone(), p.name.clone()));
+    profiles.iter().map(named).collect()
 }
 
 /// Every frozen profile is for a Shot step of `doc`, and the one it names.
@@ -107,6 +134,71 @@ impl CremaCore {
                 && run.phase() != RunPhase::Ended
                 && !self.recipe_close_waits()
         })
+    }
+
+    /// Whether the run's Shot step `step` still follows Brew: it is "the
+    /// bean's profile" or a built-in drink's, and the run hasn't started
+    /// (armed, or parked by the DE1's sleep).
+    pub(crate) fn recipe_shot_follows(&self, step: &de1_domain::ShotStep) -> bool {
+        self.recipe_selected_run().is_some_and(|run| {
+            matches!(run.phase(), RunPhase::Armed | RunPhase::Parked)
+                && (matches!(step.profile, ProfileChoice::BeanProfile { .. })
+                    || de1_domain::is_builtin_drink(&run.doc().id))
+        })
+    }
+
+    /// The run takes the profiles the picked recipe's Shot steps have now,
+    /// where it follows them. A step with none to use keeps its own. Not
+    /// while anything runs or starts on the DE1: the next drive does it then.
+    /// State alone; what the DE1 hears follows on the drive.
+    pub(super) fn recipe_follow_picked(&mut self) {
+        let (Some(picked), Some(run)) = (&self.recipe_picked, self.recipe_selected_run()) else {
+            return;
+        };
+        if self.read_only || picked.doc.id != run.doc().id {
+            return;
+        }
+        let frozen = &self.user_session.recipe_shot_profiles;
+        let changed: BTreeMap<_, _> = run
+            .doc()
+            .steps
+            .iter()
+            .filter_map(|step| {
+                let StepKind::Shot(shot) = &step.kind else {
+                    return None;
+                };
+                let to = picked.shot_profiles.get(&step.id)?;
+                let moved = frozen.get(&step.id).map(|p| &p.id) != Some(&to.id);
+                (moved && self.recipe_shot_follows(shot)).then(|| (step.id.clone(), to.clone()))
+            })
+            .collect();
+        if changed.is_empty() || self.pick_facts().making.is_some() {
+            return;
+        }
+        let names = profile_names(&changed);
+        let mut profiles = frozen.clone();
+        profiles.extend(changed);
+        if let Some(run) = self.user_session.recipe_run.following() {
+            run.name_shot_profiles(&names);
+        }
+        if self.profile_sync.is_quiet() {
+            // Nobody has acted since the resume (M10): as it puts back its own.
+            self.user_session.recipe_shot_profiles = profiles;
+            self.recipe_resumed_prepared(None);
+        } else {
+            self.recipe_took_profiles(profiles);
+        }
+    }
+
+    /// The shell sent the picked recipe as it is now: the run follows it, and
+    /// what changed is prepared at once.
+    pub(super) fn recipe_picked_changed(&mut self, out: &mut CoreOutput) {
+        self.recipe_follow_picked();
+        if self.user_session.recipe_other_shown.take().is_some() {
+            self.user_session.recipe_selection_due = true;
+        }
+        self.drive_recipe_prepare(out);
+        self.emit_wake(out);
     }
 
     /// Step `step_id`'s layered body: its frozen profile with the step's
@@ -339,7 +431,22 @@ impl CremaCore {
         if held.is_some() {
             // The shell shows another one: it stores the recipe's again.
             let shown = saved.or(profile).map(|p| &p.id);
-            self.user_session.recipe_selection_due |= shown != Some(&id);
+            let other = shown != Some(&id);
+            let run_id = self.recipe_selected_run().map(|run| &run.doc().id);
+            let picked = self.recipe_picked.as_ref().map(|p| &p.doc.id);
+            // Before the shell's first word, at start, it may still say.
+            let follows = picked.is_none_or(|id| Some(id) == run_id)
+                && self
+                    .recipe_selected_run()
+                    .and_then(RecipeRun::pending_shot)
+                    .is_some_and(|shot| self.recipe_shot_follows(&shot.step));
+            if follows {
+                // The bag's, say: what the recipe takes now is on its way.
+                let since = self.user_session.recipe_other_shown.unwrap_or(self.clock);
+                self.user_session.recipe_other_shown = other.then_some(since);
+            } else {
+                self.user_session.recipe_selection_due |= other;
+            }
             return held;
         }
         if profile.is_some_and(|p| p.id == id) {
@@ -395,6 +502,12 @@ impl CremaCore {
     /// changed. Run before anything uploads: on every tick and on every
     /// desired-profile change.
     pub(crate) fn drive_recipe_prepare(&mut self, out: &mut CoreOutput) {
+        self.recipe_follow_picked();
+        let waited = self.user_session.recipe_other_shown;
+        if waited.is_some_and(|since| self.clock >= since + FOLLOW_WAIT) {
+            self.user_session.recipe_other_shown = None;
+            self.user_session.recipe_selection_due = true;
+        }
         self.prepare_recipe_shot(out);
         if std::mem::take(&mut self.user_session.recipe_layer_left) {
             // The next cup has the profile's own values again.

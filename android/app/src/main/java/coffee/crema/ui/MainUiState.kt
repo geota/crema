@@ -576,6 +576,8 @@ data class BrewLibraryUi(
      *  lists them, the recipe editor opens them, Brew runs them (#1066). The
      *  person's own, then the built-in drinks, hidden ones included (#1488). */
     val docRecipes: List<DocRecipe> = emptyList(),
+    /** Brew's phone picker as the core ranks it: pinned, then made last ([phoneRecipeRows]). Null: it couldn't say. */
+    val phonePicker: List<String>? = null,
     /** What the built-in drinks' shots use now: a change changes the recipe Brew would start. */
     val drinkProfiles: coffee.crema.core.DrinkProfiles = coffee.crema.core.DrinkProfiles(),
     /** Stored recipes this build can't read (from a newer Crema, or a kind it
@@ -618,7 +620,7 @@ data class DocRecipe(
     /** Where a built-in drink's amounts come from. */
     val credit: String? = null,
     val sourceUrl: String? = null,
-    /** When a built-in drink was last picked on this device. */
+    /** When a built-in drink was last made on this device. */
     val lastUsedAt: Long? = null,
 ) {
     /** Its method: the core's (from its hand brew), else the stored one; null for a recipe with no hand brew. */

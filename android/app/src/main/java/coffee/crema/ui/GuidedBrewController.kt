@@ -147,6 +147,7 @@ internal class GuidedBrewController(
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
                 docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) } + drinkCards(),
+                phonePicker = recipes.phonePicker(),
                 drinkProfiles = drinkProfiles(it),
                 unusableRecipes = recipes.unusable().map { UnusableRecipe(it.id.orEmpty(), it.name.orEmpty(), it.unusable.orEmpty()) },
             ))
@@ -268,7 +269,7 @@ internal class GuidedBrewController(
         syncLibrary()
     }
 
-    /** Remember recipe [id], one with no hand-brew form, as just picked. */
+    /** Remember recipe [id] as just made: one with no hand-brew form is recent from its Start, as on the web. */
     fun touchRecipe(id: String) {
         recipes.touch(id)
         syncLibrary()

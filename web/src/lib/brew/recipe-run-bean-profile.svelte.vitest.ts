@@ -4,9 +4,10 @@
  * its Start is taken. Its own file: the local recipe session is one per module
  * load.
  */
+import { flushSync } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
-import type { CremaCore } from '#lib/core/index.js';
+import type { CoreOutput, CremaCore } from '#lib/core/index.js';
 import { recipeJournal } from '#lib/history-db/recipe-capture.js';
 import { Env, openTab } from '#lib/history-db/test-kit.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
@@ -100,6 +101,45 @@ test("a shot on the bean's profile starts with a linked bean, an unlinked one an
 			expect(run.phase, what).not.toBe(RunPhase.Running);
 		}
 		expect(app.localRecipeStopped).toBe(false);
+
+		// Armed and not started, it follows a bag picked meanwhile: the card
+		// names the profile Brew then has and the shot starts on.
+		const { getBrewSelectionStore } = await import('./selection.svelte.js');
+		beans.setActiveBean('bean:plain');
+		profiles.setActive('profile:brew');
+		getRecipeStore().putDoc(DOCS[1]);
+		getBrewSelectionStore().pickRecipe('recipe:gone');
+		flushSync();
+		expect(run.ready('recipe:gone')?.steps[1].secondary).toBe('profile:brew');
+		expect(await drive(run.arm('recipe:gone'))).toBe(true);
+		const apply = (out: CoreOutput) => (app as unknown as { applyCoreOutput(o: CoreOutput): void }).applyCoreOutput(out);
+		const named = () => run.view?.steps[1].secondary;
+		await drive(core.onTick(performance.now()).then(apply));
+		expect([named(), profiles.activeId]).toEqual(['profile:brew', 'profile:brew']);
+		beans.setActiveBean('bean:linked');
+		flushSync();
+		await vi.advanceTimersByTimeAsync(100);
+		await drive(core.onTick(performance.now()).then(apply));
+		expect([named(), profiles.activeId]).toEqual(['profile:bag', 'profile:bag']);
+		expect(run.ready('recipe:gone')?.steps[1].secondary).toBe('profile:bag');
+		await drive(run.act(RunActionKind.Start));
+		await drive(run.act(RunActionKind.Next));
+		expect(await drive(run.startMachine())).toBe(true);
+		expect(named()).toBe('profile:bag');
+		await drive(run.act(RunActionKind.End));
+		await vi.advanceTimersByTimeAsync(5_100);
+		await drive(core.onTick(performance.now()));
+
+		// No bag's, no fallback, none on Brew: it says so and Start is refused.
+		beans.setActiveBean('bean:plain');
+		profiles.setActive(null);
+		flushSync();
+		expect(run.ready('recipe:gone')?.steps[1].secondary).toBe('No profile');
+		expect(await drive(run.arm('recipe:gone'))).toBe(true);
+		await drive(run.act(RunActionKind.Start));
+		await drive(run.act(RunActionKind.Next));
+		expect(run.current?.id).toBe('s_shot0001');
+		expect(await drive(run.startMachine())).toBe(false);
 	} finally {
 		stop();
 		app.dispose?.();

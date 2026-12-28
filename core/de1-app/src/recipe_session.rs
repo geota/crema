@@ -33,7 +33,7 @@ pub(crate) use origins::ArmedBy;
 pub(crate) use origins::StartBinding;
 pub use origins::{ActionOrigin, HeadlessArm, RelayToken};
 pub(crate) use run_slot::RunSlot;
-pub(crate) use shot_prepare::PreparedShot;
+pub(crate) use shot_prepare::{PickedRecipe, PreparedShot};
 
 use de1_domain::{
     AbortedGroundEffect, BrewDebitBag, BrewDebitPlan, CaptureAuthority, CaptureCheckpoint,
@@ -42,7 +42,7 @@ use de1_domain::{
     PickLock, PickLockReason, ProfileChoice, RecipeDoc, RecipeFacts, RecipeRun, RecipeRunView,
     ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow, RunPhase,
     RunReading, RunScaleState, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
-    StoredShot, new_run_id, validate_recipe,
+    StoredShot, name_bean_profiles, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1698,6 +1698,10 @@ impl CremaCore {
                 starting: self.flow_starting(),
                 ..r.view_with_previews(now, self.recipe_shot_previews())
             };
+            if self.user_session.recipe_attribution && !self.read_only {
+                let frozen = &self.user_session.recipe_shot_profiles;
+                name_bean_profiles(&mut view.steps, &shot_prepare::profile_names(frozen));
+            }
             if !self.recipe_close_waits() {
                 let flow = self.flow_on_machine();
                 r.put_lead(&mut view, |on| self.run_scale_reads(on), flow, now);
@@ -1840,6 +1844,10 @@ impl CremaCore {
         self.note_wall_clock(now, at.wall_ms);
         self.clock = now;
         self.attribute_locally();
+        // What the arm brings is newer than what was last picked.
+        if let Some(picked) = &mut self.recipe_picked {
+            picked.shot_profiles.clear();
+        }
         self.user_session.recipe_reading_seq = None;
         self.user_session.recipe_brew_selections = doc
             .brew

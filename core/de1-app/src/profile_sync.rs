@@ -241,6 +241,11 @@ impl ProfileSync {
         self.quiet = None;
     }
 
+    /// The desired profile is one put back with nobody there, still.
+    pub(crate) fn is_quiet(&self) -> bool {
+        self.quiet.is_some()
+    }
+
     /// Upload without waiting for the settle: a shot start.
     fn settle_now(&mut self) {
         self.settle_at = None;

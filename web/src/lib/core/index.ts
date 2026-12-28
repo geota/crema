@@ -591,7 +591,7 @@ export interface CremaCore {
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
 	/** The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose scale takes (#1216). */
-	setPickedRecipe(docJson: string | null): Promise<CoreOutput>;
+	setPickedRecipe(docJson: string | null, shotProfilesJson?: string | null): Promise<CoreOutput>;
 	/** The container library (#670), tombstones included: recognition matches against it. */
 	setContainers(containers: readonly Container[]): Promise<CoreOutput>;
 	/** Pick the vessel on `role`'s scale by hand, or none with `null`. */
@@ -1751,8 +1751,8 @@ async function createCore(): Promise<CremaCore> {
 		async setDoseFillEnabled(enabled) {
 			return parseOutput(bridge.set_dose_fill_enabled(enabled));
 		},
-		async setPickedRecipe(docJson) {
-			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, performance.now()));
+		async setPickedRecipe(docJson, shotProfilesJson) {
+			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, shotProfilesJson ?? undefined, performance.now()));
 		},
 		async setContainers(containers) {
 			return parseOutput(bridge.set_containers(JSON.stringify(containers)));

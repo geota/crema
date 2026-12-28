@@ -1003,14 +1003,18 @@ internal class MachineSessionController(
     @Volatile private var doseSavedFrom: String? = null
     fun brewDoseSavedAway(recipeId: String) { doseSavedFrom = recipeId }
 
-    /** Hand the core Brew's recipe [id], called [name], as [doc]; null for a profile or none. */
-    fun pushPickedRecipe(id: String?, name: String, doc: String?) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
+    /**
+     * Hand the core Brew's recipe [id], called [name], as [doc]; null for a
+     * profile or none. [shotProfiles] is what an arm would freeze for its
+     * Shot steps now: a run that hasn't started follows them (#1488).
+     */
+    fun pushPickedRecipe(id: String?, name: String, doc: String?, shotProfiles: String? = null) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
         val before = pickedRecipe.takeIf { it != id }
         val saved = before != null && doseSavedFrom == before
         if (before != null) doseSavedFrom = null
         pickedRecipe = id
         recipeLeft = before?.takeUnless { saved || uiState().mirror != null }?.let { it to name }
-        bridge.setPickedRecipe(doc, nowMs())
+        bridge.setPickedRecipe(doc, shotProfiles, nowMs())
     }
 
     /** Type this cup's dose for the hand brew of [recipeId] (#1215); null ends it. [refused] gets the core's words. */

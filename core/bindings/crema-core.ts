@@ -9345,6 +9345,11 @@ export interface QuickSaveRecipe {
 	 */
 	recipeOnly?: boolean;
 	/**
+	 * A copy, and this drink isn't finished: the copy is stored, and Brew
+	 * stays on the drink. Absent is `false`.
+	 */
+	keepRun?: boolean;
+	/**
 	 * What the core is told once it is stored, and once it is undone: a
 	 * [`RecipeCupSave`], passed back as it is.
 	 */

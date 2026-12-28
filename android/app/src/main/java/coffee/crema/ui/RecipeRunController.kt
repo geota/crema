@@ -573,7 +573,7 @@ internal class RecipeRunController(
      * for it ("the bean's profile" follows the active bag). A step with none
      * of them has its Start refused.
      */
-    private fun shotProfiles(doc: String): JsonObject = buildJsonObject {
+    internal fun shotProfiles(doc: String): JsonObject = buildJsonObject {
         val input = buildJsonObject {
             put("doc", coreJson.parseToJsonElement(doc))
             put("profiles", coreJson.encodeToJsonElement(coffee.crema.core.DrinkProfiles.serializer(), drinkProfiles(uiFlow.value)))
@@ -590,8 +590,10 @@ internal class RecipeRunController(
     fun readyView(recipeId: String): RecipeRunView? {
         val s = uiFlow.value
         return runCatching {
+            val doc = recipeDocJson(recipeId) ?: return null
             val request = buildJsonObject {
-                put("doc", kotlinx.serialization.json.Json.parseToJsonElement(recipeDocJson(recipeId) ?: return null))
+                put("doc", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                put("shotProfiles", shotProfiles(doc))
                 putJsonObject("units") { put("weight", s.weightUnit); put("temp", s.tempUnit) }
             }
             coreJson.decodeFromString(RecipeRunView.serializer(), bridge.recipeReadyViewJson(request.toString()))
