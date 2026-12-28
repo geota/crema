@@ -31,7 +31,7 @@
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import { CupField, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, WaterFollowKind, type CupLine, type RecipeRunView, type SteamRunView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
+	import { CupField, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, WaterFollowKind, type CupLine, type RecipeRunView, type SteamRunView, type SteamStepView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import { waterCountdownText } from '#lib/wasm/de1_wasm.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
@@ -144,7 +144,7 @@
 		/** An editor of this cup's values is in use. */
 		onEditor?: () => void;
 		/** The steps whose row opens this cup's yield or milk now, and what opens it. */
-		edits?: { shot: string | null; milk: string | null; open: (what: 'yield' | 'milk') => void } | null;
+		edits?: { shot: string | null; milk: string | null; steam: SteamStepView | null; open: (what: 'yield' | 'milk') => void } | null;
 		/** "Back to 18 g → 36 g for next cup", on the Done card of a recipe with one shot; null once nothing is left to save, undefined for the others. */
 		backTo?: CupLine | null;
 		onSaveDone?: (line: CupLine) => void;
@@ -535,7 +535,7 @@
 {/snippet}
 
 {#snippet readyStepsPart()}
-	{#if readySteps.length > 0}<ManualSteps items={editable(readySteps, stepRows({ steps: readySteps, current: undefined, waterFollow: next?.waterFollow, shot: next?.shot }), next?.shot?.yieldLabel)} />{/if}
+	{#if readySteps.length > 0}<ManualSteps items={editable(readySteps, stepRows({ steps: readySteps, current: undefined, waterFollow: next?.waterFollow, shot: next?.shot, steam: edits?.steam }), next?.shot?.yieldLabel)} />{/if}
 {/snippet}
 
 <!-- What the cup was (§3.12), until the next run moves or it is closed. -->
