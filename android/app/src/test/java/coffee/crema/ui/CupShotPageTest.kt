@@ -519,6 +519,36 @@ class CupShotPageTest {
 
     private val milkStep = """{"id":"s_milk0001","kind":"steam","milkG":200}"""
 
+    /** The time shown before Start follows the DE1's calibration, and the recipe's own fallback seconds, set by hand, are a change (#1509). */
+    @Test
+    fun `the recipe's own seconds set before Start are what the run steams for`() {
+        brew(phone = false) { listOf(shotStep(), """{"id":"s_milk0001","kind":"steam","milkG":200,"steamS":20}""", hand) }
+        steamShows { it.step.time.seconds == 20f }
+        // A DE1 with its steam flow known, and then a point for it: no value of this cup's changed.
+        for ((register, value) in listOf(0x000C to 1, 0x3830 to 4242, 0x3828 to 120)) {
+            feed(NotificationSource.DE1_MMR_READ, ByteArray(20).also {
+                it[0] = 4
+                it[1] = 0x80.toByte(); it[2] = (register shr 8).toByte(); it[3] = register.toByte()
+                for (i in 0..3) it[4 + i] = (value shr (8 * i)).toByte()
+            })
+        }
+        assertNull(vm.steamMilk.addPoint(coffee.crema.core.CalibrationPoint(flowMlS = 1.2f, milkG = 142f, seconds = 34f, finishC = 60f, atMs = 7, source = coffee.crema.core.CalibrationSource.Guided)))
+        steamShows { (it.step.time.seconds ?: 0f) > 40f && !it.isSet }
+
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the milk row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Change milk" }).performScrollTo().performClick()
+        compose.waitForIdle()
+        val sheet = hasAnyAncestor(hasTestTag("steam-step-sheet"))
+        compose.onNode(hasText("Time", ignoreCase = true) and sheet and androidx.compose.ui.test.hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("20") and sheet and androidx.compose.ui.test.hasClickAction()).performClick()
+        steamShows { it.step.setS == 20f && it.step.time.seconds == 20f }
+        compose.onNode(hasText("Reset") and sheet).assertIsEnabled()
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+        start()
+        assertEquals(20f, assertNotNull(ui.cupSteam()).step.time.seconds, "the run has it")
+    }
+
     /** Another recipe ends the milk that waits for Start; that pick's Undo brings it back, and Reset all takes it off. */
     @Test
     fun `another pick ends the milk set before Start, and its Undo brings it back`() {

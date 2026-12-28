@@ -269,8 +269,8 @@ internal class RecipeRunController(
     private val notify: (String) -> Unit,
     /** The run changed: what is read beside it (its next Steam step) may have too. */
     private val runChanged: () -> Unit = {},
-    /** How long a stored Steam step steams on this DE1 ([SteamMilkController.stepPreview]). */
-    private val steamTime: (String) -> coffee.crema.core.SteamStepTime? = { null },
+    /** A recipe's steps as saved ([coffee.crema.ui.recipes.RecipeDocEdits.previewSteps]). */
+    private val storedSteps: (String) -> List<StepView>? = { null },
     private val log: (String) -> Unit,
     private val monoClock: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
@@ -666,9 +666,7 @@ internal class RecipeRunController(
         if (!ready()) return RecipeCupValues()
         val run = state().view?.takeIf { runArmedOrLive(it) }
         val view = run ?: uiFlow.value.selectedRecipeId()?.let(::readyView) ?: return RecipeCupValues()
-        val steam = if (run != null || view.shot == null) null else recipeDocJson(view.recipeId)?.let { doc ->
-            (kotlinx.serialization.json.Json.parseToJsonElement(doc) as? JsonObject)?.let { pickedSteam(view, it, steamTime) }
-        }
+        val steam = if (run != null || view.shot == null) null else readyCupSteam(view, storedSteps(view.recipeId))
         return RecipeCupValues(view.brewDose?.let { BrewDose(view.recipeId, it) }, view.shot?.let { CupShot(view.recipeId, it) }, steam)
     }
 

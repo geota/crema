@@ -1211,7 +1211,7 @@ internal class MachineSessionController(
                 val input = coffee.crema.core.CupViewInput(
                     cup = cup, grind = null, nowMs = System.currentTimeMillis(), tzOffsetMin = tz,
                     tempUnit = s.tempUnit, weightUnit = s.weightUnit,
-                    brew = s.hubBrewInput(),
+                    brew = s.hubBrewInput(), hubSteam = s.steamMilk.view?.step,
                 )
                 coffee.crema.core.cupViewJson(json.encodeToString(coffee.crema.core.CupViewInput.serializer(), input))
             }

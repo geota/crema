@@ -833,6 +833,47 @@ class RemoteRecipesTest {
         assertTrue(fixture.handled.none { it.first.startsWith("setQcSteam") || it.first == "setSteamTime" }, "${fixture.handled}")
     }
 
+    /** [steaming] with nothing else set for the hub's cup. */
+    private fun milkOnly(set: Float?) = steaming(set).copy(cup = RemoteFixture.hubCupWith(null, coffee.crema.core.CupChanges()))
+
+    /** Milk alone set on the hub has a chip here too; its \u21ba names the step, and the chip goes at once. */
+    @Test
+    fun `the chip on a remote has the hub's milk, and takes it off there`() {
+        val (vm, _) = remote()
+        vm.setWeightUnit("g")
+        fixture.push(milkOnly(null))
+        show(phone = false, vm)
+        val chip = hasText("This cup", substring = true) and hasClickAction()
+        compose.onNode(chip).assertDoesNotExist()
+        fixture.push(milkOnly(140f))
+        compose.waitForIdle()
+        compose.onNode(chip).assertTextContains("140 g", substring = true).performClick()
+        compose.waitForIdle()
+        fixture.holdReplies = true
+        compose.onNode(hasClickAction() and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.isPopup()) and androidx.compose.ui.test.SemanticsMatcher("\u21ba") { androidx.compose.ui.semantics.SemanticsProperties.Text !in it.config }).performClick()
+        compose.waitForIdle()
+        compose.onNode(chip).assertDoesNotExist()
+        fixture.holdReplies = false
+        VmHarness.idleUntil("the reset at the hub") { setSteams().isNotEmpty() }
+        assertEquals(listOf("run:two,s_steam001,reset"), setSteams())
+    }
+
+    /** Reset all names the shot of the hub's run: the hub's core takes the milk off with it. */
+    @Test
+    fun `Reset all on a remote with only milk set goes to the hub`() {
+        val (vm, _) = remote()
+        fixture.push(milkOnly(140f).let { s ->
+            s.copy(recipeRun = JsonObject(shotRun(18f, 36f, open = false).jsonObject + hubRun("running", "s_wait0001").jsonObject.filterKeys { it == "phase" || it == "current" || it == "steps" }))
+        })
+        show(phone = false, vm)
+        compose.onNode(hasText("This cup", substring = true) and hasClickAction()).performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("Reset all")).performClick()
+        VmHarness.idleUntil("the reset at the hub") { shotSets().isNotEmpty() }
+        assertEquals(listOf("run:two,s_shot0001,reset"), shotSets())
+        assertTrue(vm.ui.value.userMessages.isEmpty(), "${vm.ui.value.userMessages}")
+    }
+
     @Test
     fun `an older hub's steam step is only shown`() {
         val (vm, _) = remote()

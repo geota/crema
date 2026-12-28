@@ -26,6 +26,8 @@ internal class SteamMilkController(
     private val store: SteamCalibrationStore,
     private val uiState: () -> MainUiState,
     private val updateUi: ((MainUiState) -> MainUiState) -> Unit,
+    /** The view or the calibrated flows changed: what a Steam step's time comes from. */
+    private val changed: () -> Unit = {},
     private val log: (String) -> Unit,
     private val elapsedMs: () -> Long = SystemClock::elapsedRealtime,
     private val wallMs: () -> Long = System::currentTimeMillis,
@@ -62,7 +64,12 @@ internal class SteamMilkController(
 
     private fun remote() = uiState().mirror != null
 
-    private fun update(edit: (SteamMilkUi) -> SteamMilkUi) = updateUi { it.copy(steamMilk = edit(it.steamMilk)) }
+    private fun update(edit: (SteamMilkUi) -> SteamMilkUi) {
+        val was = uiState().steamMilk
+        updateUi { it.copy(steamMilk = edit(it.steamMilk)) }
+        val now = uiState().steamMilk
+        if (now.view != was.view || now.calibration != was.calibration) changed()
+    }
 
     /** Read the recipe's next Steam step again: a tap on the run or its end sends no event for it (#1207). */
     fun runChanged() {

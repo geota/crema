@@ -1386,7 +1386,7 @@ class MainViewModel @JvmOverloads constructor(
             // What Save would write to it too.
             session.refreshCup()
         },
-        steamTime = { steamMilk.stepPreview(it) },
+        storedSteps = { guided.docEdits.previewSteps(it) },
         log = { appendLog(it) },
     ).also { run ->
         lane.on<coffee.crema.core.Event.ScaleReading> { e -> run.onReading(coffee.crema.core.DeviceRole.CupScale, e.content.weight, e.content.flow) }
@@ -2305,6 +2305,8 @@ class MainViewModel @JvmOverloads constructor(
         store = steamCalibrationStore,
         uiState = { _ui.value },
         updateUi = { transform -> _ui.update(transform) },
+        // The picked recipe's Steam step takes its time from these before Start.
+        changed = { if (_ui.value.recipeRun.steam != null) session.refreshCup() },
         log = { appendLog(it) },
     )
 
@@ -5001,10 +5003,11 @@ class MainViewModel @JvmOverloads constructor(
     private fun cupLocked(): Boolean =
         _ui.value.mirror == null && session.cupChangeRefusal()?.also(::notifyUser) != null
 
-    /** ↺ on the recipe's milk or steam time set for this cup (#1494). */
+    /** ↺ on the recipe's milk or steam time set for this cup (#1494), here or on the hub. */
     fun resetCupMilk(item: coffee.crema.core.CupMilkItem) {
+        if (_ui.value.mirror != null) return effectiveState().cupSteam()?.takeIf { it.step.stepId == item.stepId }?.let { setSteamStep(it, null) } ?: Unit
         val runId = _ui.value.recipeRun.view?.runId ?: return
-        if (_ui.value.mirror == null) viewModelScope.launch { recipeRun.setSteamStep(runId, item.stepId, null) }
+        viewModelScope.launch { recipeRun.setSteamStep(runId, item.stepId, null) }
     }
 
     private var cupResetUndo: Pair<coffee.crema.core.CupField, Double>? = null
