@@ -1815,9 +1815,24 @@ class ProxyController(
 
     /** Push the primary's session config to attached mirrors — called when the
      *  single-owner config changes (T2). No-op off-primary. */
-    fun pushConfig() {
-        synchronized(relayPushLock) { relayHub?.pushConfig(snapshotConfig()) }
+    fun pushConfig() = pushConfig(ifChanged = false)
+
+    /** [pushConfig] for a change that another push may have carried already: nothing goes when the last one said the same. */
+    fun pushConfigIfChanged() = pushConfig(ifChanged = true)
+
+    private fun pushConfig(ifChanged: Boolean) {
+        synchronized(relayPushLock) {
+            val hub = relayHub ?: return
+            val json = snapshotConfig()
+            val said = json.replaceFirst(SNAPSHOT_REV, "")
+            if (ifChanged && said == lastPushed) return
+            lastPushed = said
+            hub.pushConfig(json)
+        }
     }
+
+    /** The last pushed snapshot without its number ([relayPushLock]). */
+    private var lastPushed: String? = null
 
     /** Push only the hub's grinder block to attached mirrors — called when
      *  the grinder alone changed (grinder-ble §6.2). No-op off-primary. */
@@ -1955,6 +1970,9 @@ private const val OUTDATED_NOTICE_COOLDOWN_MS = 60_000L
 
 /** How long the hub's code dialog waits for a remote's next attempt after a wrong code. */
 private const val WRONG_CODE_GRACE_MS = 15_000L
+
+/** A snapshot's own number, in its JSON. */
+private val SNAPSHOT_REV = Regex("\"rev\":\\d+,?")
 
 private val gateJson = Json { ignoreUnknownKeys = true }
 
