@@ -21,7 +21,6 @@
 		elapsedSec,
 		unit,
 		phone = false,
-		bare = false,
 		onSooner,
 		onStop
 	}: {
@@ -30,8 +29,6 @@
 		elapsedSec: number;
 		unit: WeightUnit;
 		phone?: boolean;
-		/** Inside the recipe runner's step card (#856). */
-		bare?: boolean;
 		onSooner: () => void;
 		onStop: () => void;
 	} = $props();
@@ -46,7 +43,7 @@
 	/** "142 g milk · 23 s so far · timer backstop at 44 s". */
 	const behind = $derived(
 		[
-			run.milkG == null || phone || bare ? null : `${milkText(run.milkG, unit)} milk`,
+			run.milkG == null || phone ? null : `${milkText(run.milkG, unit)} milk`,
 			`${Math.floor(elapsedSec)} s so far`,
 			stopsAt === null ? null : `${run.appStop || lead?.firmware ? 'timer backstop' : 'the timer stops it'} at ${secondsText(stopsAt)}`
 		]
@@ -63,7 +60,7 @@
 		{#if lead?.stopNow}
 			<div class="sm-do">{run.appStop ? 'Tap Stop.' : 'Stop at the group head.'} If you don’t, the timer stops it{stopsAt === null ? '' : ` at ${secondsText(stopsAt)}`}.</div>
 		{:else if lead}
-			{#if !lead.warn}<div class="sm-sub">{behind}{#if phone || bare}{' '}<BetaChip label="Alpha" small />{/if}</div>{/if}
+			{#if !lead.warn}<div class="sm-sub">{behind}{#if phone}{' '}<BetaChip label="Alpha" small />{/if}</div>{/if}
 			{#if lead.sooner}<div class="sm-sub">{lead.sooner}</div>{/if}
 			{#if lead.note}<div class={['sm-sub', { warn: lead.warn }]}>{lead.note}</div>{/if}
 			{#if !run.appStop}
@@ -88,7 +85,7 @@
 		children={lines}
 	/>
 {:else}
-	<ModeCard label="Steam" icon="cloud" color="var(--mc-steam)" {elapsedSec} targetSec={stopsAt} {pct} {bare} alpha={probe !== null} cue={lead?.stopNow ? 'Stop now' : undefined} live={lead ? { now: lead.reading, to: lead.stopNow ? null : lead.to } : undefined}>
+	<ModeCard label="Steam" icon="cloud" color="var(--mc-steam)" {elapsedSec} targetSec={stopsAt} {pct} alpha={probe !== null} cue={lead?.stopNow ? 'Stop now' : undefined} live={lead ? { now: lead.reading, to: lead.stopNow ? null : lead.to } : undefined}>
 		<div class="wide">
 			{@render lines()}
 			{#if run.appStop}

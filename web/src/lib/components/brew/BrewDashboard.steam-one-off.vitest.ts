@@ -64,14 +64,14 @@ test('the Steam card sets this cup, and a weigh after it is stored with no tap',
 		expect(label()).toBe('Start steam');
 		await hold(0, 1_500);
 		await hold(JUG_G, 1_500);
-		expect(text()).toContain('Add 150 g milk');
+		expect(text()).toContain('Add milk to the jug 0 g of 150 g milk');
 
 		// Only scale readings from here: the weigh is stored and shown.
 		expect(await stored()).toMatchObject({ set: { cup: { milkG: 150 } }, weigh: null });
 		const taps = vi.spyOn(recipe, 'action');
 		const checkpoints = vi.spyOn(recipe, 'checkpoint');
 		await hold(JUG_G + 142, 3_000);
-		expect(text()).toContain('142 g milk in Small jug');
+		expect(text()).toContain('31 s for 142 g milk');
 		expect(await stored()).toMatchObject({ set: { cup: { milkG: 150 } }, weigh: { milkG: 142 }, weighedSince: true });
 		expect(taps).not.toHaveBeenCalled();
 		expect(checkpoints).not.toHaveBeenCalled();
@@ -80,7 +80,7 @@ test('the Steam card sets this cup, and a weigh after it is stored with no tap',
 		await click('time');
 		await click('20 s');
 		expect(line()).toBe('20 s for this cup · Example flat white’s 130 g milk');
-		expect(text()).toContain('Steam for 20 s Set for this cup.');
+		expect(text()).toContain('20 s the time set for this cup');
 		await click('Back to Example flat white’s 130 g milk');
 		expect(steam.view?.step).toMatchObject({ milkG: 142, time: { seconds: 31 } });
 		expect(line()).toBe('142 g milk · 31 s');

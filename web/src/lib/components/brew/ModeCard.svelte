@@ -1,5 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
+	import type { PourWords } from '#lib/brew/water-pour.js';
 	import BetaChip from '#lib/components/shared/BetaChip.svelte';
 	import Icon from '#lib/icons/Icon.svelte';
 	/**
@@ -32,10 +34,10 @@
 		pct,
 		targetValue,
 		targetUnit,
-		bare = false,
 		alpha = false,
 		live,
 		cue,
+		pour = null,
 		children
 	}: {
 		/** Mode noun — "Steam" | "Hot water" | "Flush", matching the foot chips. */
@@ -54,29 +56,29 @@
 		targetValue?: string;
 		/** Unit suffix for [targetValue], e.g. `°C`, `ml`. */
 		targetUnit?: string;
-		/** Only its row and what is under it, inside another card (a recipe's Steam step, #856). */
-		bare?: boolean;
 		/** An "Alpha" chip on the card's head (a milk probe, #857). */
 		alpha?: boolean;
 		/** In place of the seconds: what is read now, and where it stops. */
 		live?: { now: string; to: string | null };
 		/** In place of the label, and louder: "Stop now". */
 		cue?: string;
+		/** The hot water poured, in place of the seconds, which go under the bar. */
+		pour?: PourWords | null;
 		/** Under the bar, in place of the target (steam's lines and buttons, #848). */
 		children?: Snippet;
 	} = $props();
 </script>
 
-<div class={bare ? undefined : 'crema-target crema-stopcond'}>
-	{#if !bare}<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span>{#if alpha}<BetaChip label="Alpha" small />{/if}</div>{/if}
+<div class="crema-target crema-stopcond">
+	<div class="crema-stopcond-head"><span class="t-eyebrow">Mode</span>{#if alpha}<BetaChip label="Alpha" small />{/if}</div>
 	<div class="crema-stopcond-row">
-		<div class="crema-stopcond-top">
+		<div class={['crema-stopcond-top', { 'is-pour': pour }]}>
 			<span class="crema-stopcond-label">
 				<Icon cls={'ph ph-' + icon} style="color:{color}" aria-hidden="true" />
 				{#if cue}<b class="cue">{cue}</b>{:else}{label}{/if}
 			</span>
-			<span class={['crema-stopcond-val', { big: live }]}>
-				{#if live}<span class="crema-stopcond-live">{live.now}</span>{#if live.to}{' '}→ {live.to}{/if}{:else}<span class="crema-stopcond-live">{elapsedSec.toFixed(1)}</span>
+			<span class={['crema-stopcond-val', { big: live || pour }]}>
+				{#if pour}{#if pour.about}about{' '}{/if}<span class="crema-stopcond-live">{pour.value}</span>{#if pour.unit}{' '}{pour.unit}{/if}{#if pour.of}{' '}{pour.of}{/if}{:else if live}<span class="crema-stopcond-live">{live.now}</span>{#if live.to}{' '}→ {live.to}{/if}{:else}<span class="crema-stopcond-live">{elapsedSec.toFixed(1)}</span>
 				{#if targetSec !== null}/ {targetSec.toFixed(0)}{/if}<em>s</em>{/if}
 			</span>
 		</div>
@@ -84,7 +86,11 @@
 			<span style="width:{Math.min(100, pct)}%; background:{color}"></span>
 		</div>
 	</div>
-	{#if children}
+	{#if pour}
+		{#if pour.side}<div class="crema-stopcond-top mode-target"><span class="crema-stopcond-val">{pour.side}</span></div>{/if}
+		{#if pour.status}<div class="sm-sub status"><WarningIcon aria-hidden="true" /><span>{pour.status}</span></div>{/if}
+		<div class="sr-only" role="status">{pour.status ?? ''}</div>
+	{:else if children}
 		{@render children()}
 	{:else}
 	<!-- The mode's configured target, unlabelled and right-aligned under the
@@ -111,6 +117,27 @@
 		font-size: 19px;
 		white-space: nowrap;
 		color: var(--fg-1);
+	}
+	.status {
+		display: flex;
+		gap: 8px;
+		margin-top: 6px;
+		color: var(--warning);
+	}
+	.status > :global(svg) {
+		flex: none;
+		margin-top: 2px;
+		font-size: 15px;
+	}
+	/* In a narrow column the amount goes under the label. */
+	.is-pour {
+		flex-wrap: wrap;
+	}
+	.is-pour .crema-stopcond-label {
+		white-space: nowrap;
+	}
+	.is-pour .big {
+		margin-left: auto;
 	}
 	/* `.crema-stopcond-top` is `space-between` for its label/value pair; with
 	   the label gone the lone value would sit left. */
