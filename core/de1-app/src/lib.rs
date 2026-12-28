@@ -3735,8 +3735,8 @@ impl CremaCore {
         self.scale.codec.as_ref().is_some_and(Scale::ignores_timer)
     }
 
-    /// A shot starts: reset the scale's timer, and ask a Bookoo Ultra its
-    /// mode, since weight mode ignores timer commands.
+    /// A shot starts: reset the scale's timer, and ask a Bookoo its mode,
+    /// since weight mode ignores timer commands.
     ///
     /// The reset can't wait for the answer without coming later than it must
     /// on a scale that never answers, so it goes by the last mode read on
@@ -8182,6 +8182,9 @@ impl CremaCore {
                 // Stop the scale's built-in timer alongside the auto-stop.
                 if !self.shot_began_unseen {
                     self.stop_shot_timer(out);
+                }
+                if let Some(scale) = &mut self.scale.codec {
+                    scale.stop_waiting_for_timer_mode();
                 }
                 // `record.duration` is the domain `Duration`; narrow to the
                 // u32 ms the FFI `ShotCompleted` event carries.

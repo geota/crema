@@ -4,7 +4,7 @@
 //! not zero the scale (Auto *done*) and only on V1.4.2 and later. An Ultra
 //! gets `07` then `01` only on a fresh Done, and never a fallback. Every tare
 //! path watches for the landing. The scale timer is stopped before its reset,
-//! and checked after the shot's reset and start. An Ultra is asked its mode at
+//! and checked after the shot's reset and start. A Bookoo is asked its mode at
 //! the shot's start, and gets no timer commands in weight mode.
 
 use de1_domain::{HotWaterDose, HotWaterMode};
@@ -757,15 +757,17 @@ fn a_finished_brew_heard_before_the_drop_is_forgotten() {
     }
 }
 
-// ── A Bookoo Ultra's mode at a shot's start ─────────────────────────
+// ── A Bookoo's mode at a shot's start ───────────────────────────────
 
-/// The Ultra's modes as its `03 0e` reply numbers them.
+/// The modes as the `03 0e` reply numbers them: 0 and 1 on both models, 2 is
+/// ratio on an Ultra and automatic on a Mini.
 const WEIGHT: u8 = 0;
 const TIMING: u8 = 1;
 const RATIO: u8 = 2;
+const AUTO: u8 = 2;
 
-/// A simulated Bookoo: its timer follows the commands except in an Ultra's
-/// weight mode, and it answers `0F` with its mode `answers_after` ms later.
+/// A simulated Bookoo: its timer follows the commands except in weight
+/// mode, and it answers `0F` with its mode `answers_after` ms later.
 struct Sim {
     mode: u8,
     ignores_timer: bool,
@@ -1145,15 +1147,176 @@ fn a_dropped_de1_stops_no_timer_in_weight_mode() {
     }
 }
 
-/// A Mini, a Bookoo whose firmware is unknown and another make are never
-/// asked, and get what they always got, index 0 and all.
+/// Minis from before and after `05` ended an automatic run (V1.0.2) and `07`
+/// tared a done one (V1.4.2).
+const MINIS: [u16; 3] = [101, 141, 143];
+
+/// A Mini in weight mode: the tare alone, whatever mode was read before.
 #[test]
-fn only_an_ultra_is_asked_its_mode() {
-    for mode in [Some(0), Some(1), Some(2), None] {
-        let mut core = bookoo_core(143, mode);
-        let (sent, _) = whole_shot(&mut core, &mut Sim::new(1, Some(60)));
-        assert_eq!(sent, plain_shot(), "mini, mode {mode:?}");
+fn a_mini_in_weight_mode_gets_no_timer_commands() {
+    for fw in MINIS {
+        let mut core = bookoo_core(fw, Some(WEIGHT));
+        let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
+        assert_eq!(sent, vec![(PREHEAT, "query"), (TARED, "tare")], "fw {fw}");
+        assert!(events.is_empty(), "fw {fw}");
+        for last in [Some(TIMING), Some(AUTO), None] {
+            let mut core = bookoo_core(fw, last);
+            let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
+            assert_eq!(
+                sent,
+                vec![
+                    (PREHEAT, "stop"),
+                    (PREHEAT, "reset"),
+                    (PREHEAT, "query"),
+                    (TARED, "tare"),
+                ],
+                "fw {fw}, last {last:?}"
+            );
+            assert!(events.is_empty(), "fw {fw}, last {last:?}");
+        }
     }
+}
+
+/// A Mini in timing or automatic mode, or whose mode stays unknown: every
+/// frame as before. Only a mode read as timing before the shot gets the retry
+/// on a timer that doesn't move, whatever the answer.
+#[test]
+fn a_mini_in_any_other_mode_gets_the_same_commands() {
+    for fw in MINIS {
+        for last in [Some(TIMING), Some(AUTO), None] {
+            // Timing, automatic, an index with no known meaning, no answer.
+            for (mode, answers) in [
+                (TIMING, Some(60)),
+                (AUTO, Some(60)),
+                (3, Some(60)),
+                (TIMING, None),
+                (AUTO, None),
+            ] {
+                for stuck in [false, true] {
+                    let case = format!("fw {fw}, {last:?}, {mode}, {answers:?}, {stuck}");
+                    let mut core = bookoo_core(fw, last);
+                    let mut sim = Sim::new(mode, answers);
+                    sim.stuck = stuck;
+                    let (sent, events) = whole_shot(&mut core, &mut sim);
+                    assert_eq!(queries(&sent), vec![PREHEAT], "{case}");
+                    let retried = stuck && last == Some(TIMING);
+                    let expected = if retried {
+                        retried_shot()
+                    } else {
+                        plain_shot()
+                    };
+                    assert_eq!(commands(&sent), expected, "{case}");
+                    assert_eq!(events.len(), usize::from(retried), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A Mini last read in weight mode, then switched: the held stop and reset go
+/// out with the answer, or at first flow without one, the rest as before. No
+/// retry, as before: that goes by the mode read before the shot.
+#[test]
+fn a_mini_switched_from_weight_mode_gets_the_same_commands() {
+    for mode in [TIMING, AUTO] {
+        for stuck in [false, true] {
+            for (answers, held_until) in [(Some(60), PREHEAT + 60), (None, FLOW)] {
+                let mut core = bookoo_core(143, Some(WEIGHT));
+                let mut sim = Sim::new(mode, answers);
+                sim.stuck = stuck;
+                let (sent, events) = whole_shot(&mut core, &mut sim);
+                let mut expected = plain_shot();
+                expected[0].0 = held_until;
+                expected[1].0 = held_until;
+                expected.sort_by_key(|(t, _)| *t);
+                assert_eq!(commands(&sent), expected, "{mode}, {answers:?}, {stuck}");
+                assert!(events.is_empty(), "{mode}, {answers:?}, {stuck}");
+            }
+        }
+    }
+}
+
+/// A Mini's answer after the start: weight mode ends the retry and the start
+/// keeps its stop; any other changes nothing.
+#[test]
+fn a_minis_late_answer_ends_the_retry_only_in_weight_mode() {
+    let late = Some(FLOW - PREHEAT + 500);
+    for mode in [WEIGHT, TIMING, AUTO] {
+        let mut core = bookoo_core(143, Some(TIMING));
+        let mut sim = Sim::new(mode, late);
+        sim.stuck = true;
+        let (sent, events) = whole_shot(&mut core, &mut sim);
+        let retried = mode != WEIGHT;
+        let expected = if retried {
+            retried_shot()
+        } else {
+            plain_shot()
+        };
+        assert_eq!(commands(&sent), expected, "mode {mode}");
+        assert_eq!(events.len(), usize::from(retried), "mode {mode}");
+    }
+}
+
+/// The link drops between a Mini's question and its answer: the next link
+/// gets the start and the stop it always got.
+#[test]
+fn a_minis_link_lost_before_the_answer_leaves_the_mode_unknown() {
+    for again in SHELLS {
+        for last in [WEIGHT, TIMING, AUTO] {
+            let mut core = bookoo_core(143, Some(last));
+            core.on_notification(Source::De1State, &[2, 0], 900);
+            core.on_notification(Source::De1State, &[4, 1], 1_000);
+            lose_link(&mut core, again);
+            link_back(&mut core, again, 2_000);
+            let flow = core.on_notification(Source::De1State, &[4, 4], 2_500);
+            let end = core.on_notification(Source::De1State, &[2, 0], 9_000);
+            let case = format!("again {again}, last {last}");
+            assert_eq!(timer_writes(&flow), [bookoo::TIMER_START], "{case}");
+            assert_eq!(timer_writes(&end), [bookoo::TIMER_STOP], "{case}");
+        }
+    }
+}
+
+/// A shot-start tare that doesn't land on a Mini gets its fallback by the mode
+/// read before the shot, as before, whatever the shot's answer says.
+#[test]
+fn a_minis_answer_changes_no_tare_fallback() {
+    for last in [WEIGHT, TIMING, AUTO] {
+        for answer in [WEIGHT, TIMING, AUTO] {
+            let mut core = bookoo_core(143, Some(last));
+            core.on_notification(Source::ScaleWeight, &grams(250.0), 700);
+            preheat(&mut core);
+            core.on_notification(Source::ScaleCommand, &settings(answer), 1_060);
+            let at = settle_until_tare(&mut core, 250.0, 1_100);
+            let outs = feed(&mut core, 250.0, at + 100, at + 3_100);
+            let expected = if last == AUTO {
+                vec![at + 1_500]
+            } else {
+                vec![]
+            };
+            let fallback = sent_at(&outs, bookoo::TARE_AND_START);
+            assert_eq!(fallback, expected, "last {last}, answer {answer}");
+        }
+    }
+}
+
+/// A question lost in one shot takes no reply after it: a mode the user sets
+/// then decides the tare fallback, as before.
+#[test]
+fn a_question_with_no_answer_ends_with_the_shot() {
+    let mut core = bookoo_core(143, Some(TIMING));
+    whole_shot(&mut core, &mut Sim::new(TIMING, None));
+    core.on_notification(Source::ScaleCommand, &settings(AUTO), 20_000);
+    core.on_notification(Source::ScaleWeight, &grams(250.0), 20_100);
+    let _ = core.tare_scale();
+    let outs = feed(&mut core, 250.0, 20_200, 23_000);
+    assert_eq!(sent_at(&outs, bookoo::TARE_AND_START).len(), 1);
+}
+
+/// A Bookoo whose firmware is unknown and another make are never asked, and
+/// get what they always got, index 0 and all.
+#[test]
+fn only_a_known_bookoo_is_asked_its_mode() {
     let mut core = CremaCore::new();
     core.connect_scale("BOOKOO_SC", &[]);
     core.on_notification(Source::ScaleCommand, &settings(0), 200);
@@ -1171,13 +1334,15 @@ fn only_an_ultra_is_asked_its_mode() {
 /// The user's own timer buttons send what they always did, in weight mode too.
 #[test]
 fn the_timer_buttons_still_send_in_weight_mode() {
-    let mut core = bookoo_core(310, Some(WEIGHT));
-    let start = bookoo::TIMER_START.to_vec();
-    let stop = bookoo::TIMER_STOP.to_vec();
-    let reset = bookoo::TIMER_RESET.to_vec();
-    assert_eq!(writes(&core.start_timer()), vec![start]);
-    assert_eq!(writes(&core.stop_timer()), vec![stop.clone()]);
-    assert_eq!(writes(&core.reset_timer()), vec![stop, reset]);
+    for fw in [310, 143] {
+        let mut core = bookoo_core(fw, Some(WEIGHT));
+        let start = bookoo::TIMER_START.to_vec();
+        let stop = bookoo::TIMER_STOP.to_vec();
+        let reset = bookoo::TIMER_RESET.to_vec();
+        assert_eq!(writes(&core.start_timer()), vec![start]);
+        assert_eq!(writes(&core.stop_timer()), vec![stop.clone()]);
+        assert_eq!(writes(&core.reset_timer()), vec![stop, reset]);
+    }
 }
 
 /// The answer changes no tare: an Ultra V4 heard finishing its automatic brew
