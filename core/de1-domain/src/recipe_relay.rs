@@ -30,6 +30,7 @@ use crate::recipe_view::{
     ClockCounts, RecipePage, RecipeRunView, RunClock, RunPhase, StepActions, StepClock, StepStatus,
     StepView, UNKNOWN_GLYPH, recipe_needs,
 };
+use crate::water_pour::{WaterPourSource, WaterPourView};
 
 /// Anchors closer than this are the same one: the hub reads its monotonic and
 /// wall clocks one after the other on every tick, so they jitter.
@@ -82,6 +83,9 @@ pub struct RecipeSaveTarget {
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
+///
+/// The profile a Shot step would run isn't among them, and the snapshot's
+/// active profile can be another: a remote's ready card draws no curve.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,6 +109,10 @@ pub struct RecipeRelayFields {
     /// Save is the profile's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe_save: Option<RecipeSaveTarget>,
+    /// The hot water pouring on the hub, a recipe's or not. Its amount moves
+    /// about once a second. `None` = none pours, or an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_pour: Option<WaterPourView>,
 }
 
 impl RecipeRelayFields {
@@ -318,8 +326,8 @@ fn text(v: &Value, key: &str) -> Option<String> {
 /// Read the hub's recipe fields, whatever their version.
 ///
 /// `fields` is an object with any of the snapshot's `recipeMenu`,
-/// `recipeRun`, `lastRun`, `pickLock` and `recipeSave`, as received. What this build can't
-/// read is dropped at the smallest level it can be: a step of an unknown kind
+/// `recipeRun`, `lastRun`, `pickLock`, `recipeSave` and `waterPour`, as
+/// received. What this build can't read is dropped at the smallest level it can be: a step of an unknown kind
 /// keeps its words and shows as "made on a newer Crema"; a run in an unknown
 /// phase shows its steps, with nothing to do on them; a run is dropped only
 /// without its recipe or its steps. A lock always stays a lock.
@@ -345,6 +353,22 @@ pub fn recipe_relay_read(fields: &Value) -> RecipeRelayFields {
             .filter(|l| l.is_object())
             .map(read_lock),
         recipe_save: soft(fields, "recipeSave"),
+        water_pour: fields
+            .get("waterPour")
+            .filter(|w| w.is_object())
+            .map(read_water_pour),
+    }
+}
+
+/// An amount from a source this build doesn't know is an estimate.
+fn read_water_pour(v: &Value) -> WaterPourView {
+    let added_g: Option<f32> = soft(v, "addedG");
+    WaterPourView {
+        target_g: soft(v, "targetG"),
+        target_s: soft(v, "targetS"),
+        added_g,
+        source: added_g.map(|_| soft(v, "source").unwrap_or(WaterPourSource::Estimate)),
+        status: soft(v, "status"),
     }
 }
 
@@ -424,7 +448,10 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         start_note: text(v, "startNote"),
         armed_by: soft(v, "armedBy"),
         flow_running: soft(v, "flowRunning").unwrap_or_default(),
+        starting: soft(v, "starting"),
         water_follow: soft(v, "waterFollow"),
+        lead: soft(v, "lead"),
+        waits_for_next: soft(v, "waitsForNext").unwrap_or_default(),
     })
 }
 
@@ -463,6 +490,10 @@ fn read_step(index: usize, v: &Value) -> StepView {
         note: text(v, "note"),
         issues: soft(v, "issues").unwrap_or_default(),
         detail: soft(v, "detail"),
+        weighs_from_g: soft(v, "weighsFromG"),
+        water_g: soft(v, "waterG"),
+        target_met: soft(v, "targetMet").unwrap_or_default(),
+        result: soft(v, "result"),
     }
 }
 
@@ -539,6 +570,64 @@ mod tests {
             let last = recipe_relay_read(&f).last_run.expect("the run stays");
             assert_eq!(last.ended_at_ms, read, "{sent}");
         }
+    }
+
+    /// The lead and what it stands on: an older hub sends none, and a newer
+    /// one's costs that value alone.
+    #[test]
+    fn the_lead_and_the_pour_are_optional() {
+        let old = recipe_relay_read(&fields());
+        let run = old.recipe_run.unwrap();
+        assert_eq!((run.lead, run.waits_for_next), (None, false));
+        assert_eq!(run.starting, None);
+        let step = &run.steps[0];
+        assert_eq!(
+            (step.weighs_from_g, step.target_met, step.result),
+            (None, false, None)
+        );
+        assert_eq!(step.water_g, None);
+        assert_eq!(old.water_pour, None);
+        // Nor does this hub say it when there is nothing to say.
+        let text = fields().to_string();
+        for key in [
+            "lead",
+            "waitsForNext",
+            "starting",
+            "weighsFromG",
+            "targetMet",
+            "result",
+        ] {
+            assert!(!text.contains(&format!("\"{key}\"")), "{key}");
+        }
+
+        let mut f = fields();
+        f["recipeRun"]["lead"] = json!("weight");
+        f["recipeRun"]["waitsForNext"] = json!(true);
+        f["recipeRun"]["starting"] = json!("water");
+        f["recipeRun"]["steps"][0]["waterG"] = json!(109.0);
+        f["recipeRun"]["steps"][0]["result"] = json!({"weightG": 36.5, "seconds": 28.0});
+        f["waterPour"] = json!({"targetG": 165.0, "addedG": 62.0, "source": "scale"});
+        let read = recipe_relay_read(&f);
+        let run = read.recipe_run.unwrap();
+        assert_eq!(run.lead, Some(crate::RunLead::Weight));
+        assert!(run.waits_for_next);
+        assert_eq!(run.starting, Some(crate::MachineSession::Water));
+        assert_eq!(run.steps[0].water_g, Some(109.0));
+        assert_eq!(run.steps[0].result.unwrap().weight_g, Some(36.5));
+        let pour = read.water_pour.unwrap();
+        assert_eq!((pour.target_g, pour.added_g), (Some(165.0), Some(62.0)));
+        assert_eq!(pour.source, Some(WaterPourSource::Scale));
+
+        f["recipeRun"]["lead"] = json!("grind");
+        f["waterPour"]["source"] = json!("float");
+        f["waterPour"]["status"] = json!("later");
+        let read = recipe_relay_read(&f);
+        let run = read.recipe_run.unwrap();
+        assert_eq!((run.lead, run.waits_for_next), (None, true));
+        assert_eq!(run.steps[0].result.unwrap().seconds, Some(28.0));
+        let pour = read.water_pour.unwrap();
+        assert_eq!((pour.added_g, pour.status), (Some(62.0), None));
+        assert_eq!(pour.source, Some(WaterPourSource::Estimate));
     }
 
     /// Ext F6: what a newer hub adds costs that value, not the run.

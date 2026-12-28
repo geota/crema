@@ -147,6 +147,22 @@ pub struct ResolvedCup {
     pub last_weighed_g: Option<f32>,
 }
 
+/// What a recipe's next Shot step would start with now, for the ready card's
+/// preview: its own profile, not the one picked on Brew.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecipeShotPreview {
+    /// The Shot step.
+    pub step_id: String,
+    /// The profile its shot runs: the step's, with the step's values and
+    /// this cup's in it.
+    #[typeshare(serialized_as = "Json")]
+    pub profile: CremaProfile,
+    /// The shot's values, each with its source.
+    pub cup: ResolvedCup,
+}
+
 /// The hub's cup as its config snapshot carries it to a paired remote
 /// (#663): this cup's changes, and the next cup they resolve to with each
 /// value's source. A remote shows `resolved` and lays its unanswered edits

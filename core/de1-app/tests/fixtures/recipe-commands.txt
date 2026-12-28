@@ -1,0 +1,27 @@
+Scale [3, 10, 10, 0, 0, 3]
+Scale [3, 10, 15, 0, 0, 6]
+De1ShotSettings [0, 148, 12, 80, 250, 60, 200, 93, 0]
+De1ProfileHeader [1, 4, 1, 0, 96]
+De1ProfileFrame [0, 110, 64, 186, 80, 64, 4, 0]
+De1ProfileFrame [1, 96, 144, 186, 40, 0, 4, 0]
+De1ProfileFrame [2, 64, 144, 186, 120, 0, 4, 0]
+De1ProfileFrame [3, 96, 96, 186, 80, 0, 4, 0]
+De1ProfileFrame [32, 128, 16, 0, 0, 0, 0, 0]
+De1ProfileFrame [33, 128, 16, 0, 0, 0, 0, 0]
+De1ProfileFrame [34, 128, 16, 0, 0, 0, 0, 0]
+De1ProfileFrame [35, 128, 16, 0, 0, 0, 0, 0]
+De1ProfileFrame [4, 0, 0, 0, 0, 0, 0, 0]
+CancelStop
+Scale [3, 10, 5, 0, 0, 12]
+Scale [3, 10, 6, 0, 0, 15]
+Scale [3, 10, 1, 0, 0, 8]
+Scale [3, 10, 4, 0, 0, 13]
+Stop
+CancelStop
+CancelStop
+Scale [3, 10, 5, 0, 0, 12]
+De1ShotSettingsWhenIdle [0, 148, 12, 85, 156, 60, 200, 93, 0]
+De1RequestedState [6]
+Scale [3, 10, 1, 0, 0, 8]
+CancelStop
+De1ShotSettingsWhenIdle [0, 148, 12, 80, 250, 60, 200, 93, 0]

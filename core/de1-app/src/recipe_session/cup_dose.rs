@@ -401,12 +401,18 @@ impl CremaCore {
     /// The run's hand brew is still to take the weigh that this cup holds as
     /// its own dose. Beans over a shot's range are never that.
     pub(crate) fn brew_waits_on_cup_dose(&self) -> bool {
-        self.user_session.recipe_run.as_ref().is_some_and(|run| {
-            run.brew_dose_open()
-                && self.brew_typed(run.doc()).is_none()
-                && self.brew_only_weigh(run.doc()).is_none()
-                && self.cup_weigh_dose().is_some()
-        })
+        self.user_session
+            .recipe_run
+            .as_ref()
+            .is_some_and(|run| self.brew_takes_cup_dose(run))
+    }
+
+    /// The same of `run`, which need not be the one armed.
+    pub(super) fn brew_takes_cup_dose(&self, run: &de1_domain::RecipeRun) -> bool {
+        run.brew_dose_open()
+            && self.brew_typed(run.doc()).is_none()
+            && self.brew_only_weigh(run.doc()).is_none()
+            && self.cup_weigh_dose().is_some()
     }
 
     /// The weigh in a shot's range as a hand brew's dose, grams. Past its

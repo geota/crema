@@ -5244,6 +5244,17 @@ impl CremaBridge {
     pub fn recipe_status_json(&self) -> Result<String, String> {
         self.state().core.recipe_status_json()
     }
+    /// The hot-water pour now running: a `WaterPourView` JSON, `null` for
+    /// none. A pure read; ask after each output and on the UI's own clock.
+    pub fn water_pour_view_json(&self) -> Result<String, String> {
+        self.state().core.water_pour_view_json()
+    }
+    /// What the next Shot step of a recipe would start with now, its own
+    /// profile and this cup, armed or only picked: `{ doc, shotProfiles?,
+    /// defaults }` JSON in, a `RecipeShotPreview` JSON or `null` out.
+    pub fn recipe_shot_preview_json(&self, request: &str) -> Result<String, String> {
+        self.state().core.recipe_shot_preview_json(request)
+    }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
     /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: &str) -> Result<String, String> {

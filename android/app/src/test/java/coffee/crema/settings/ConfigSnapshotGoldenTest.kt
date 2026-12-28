@@ -237,6 +237,22 @@ class ConfigSnapshotGoldenTest {
         }
     }
 
+    /** The hub's hot-water pour rides it too; an older hub sends none, and its run no lead. */
+    @Test
+    fun `the hub's water pour reaches a remote, and an older hub has none`() {
+        val pour = coffee.crema.core.WaterPourView(targetG = 165f, addedG = 62f, source = coffee.crema.core.WaterPourSource.Scale)
+        val sent = coreJson.encodeToString(ConfigSnapshot.serializer(), snapshot.copy(waterPour = coreJson.encodeToJsonElement(coffee.crema.core.WaterPourView.serializer(), pour)))
+        val read = coffee.crema.ui.readHubRecipes(coreJson.decodeFromString(ConfigSnapshot.serializer(), sent))
+        assertEquals(pour, read?.waterPour)
+        assertEquals(coffee.crema.core.RunLead.Time, read?.recipeRun?.lead)
+
+        val run = JsonObject(snapshot.recipeRun!!.jsonObject - "lead")
+        val older = coffee.crema.ui.readHubRecipes(snapshot.copy(recipeRun = run))
+        assertEquals("run:two", older?.recipeRun?.runId)
+        assertEquals(null, older?.recipeRun?.lead)
+        assertEquals(null, older?.waterPour)
+    }
+
     /** #859: the core's recipe fields ride the snapshot under the names it
      *  gives them, value for value, and the core reads them back. */
     @Test

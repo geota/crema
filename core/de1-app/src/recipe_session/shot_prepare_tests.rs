@@ -2794,3 +2794,130 @@ fn a_runner_start_runs_the_cup_and_leaves_none_of_it_behind() {
     let _ = core.on_tick(30_000);
     assert_eq!(stop_g(&core), 30.0, "the next step's own");
 }
+
+/// The ready card's preview of `doc`, with `profiles` as an arm takes them.
+fn preview(
+    core: &CremaCore,
+    doc: &RecipeDoc,
+    profiles: &[(&str, &CremaProfile)],
+) -> Option<de1_domain::RecipeShotPreview> {
+    let profiles: BTreeMap<_, _> = profiles.iter().copied().collect();
+    let request =
+        json!({"doc": doc, "shotProfiles": profiles, "defaults": BrewDefaults::default()});
+    let answer = core.recipe_shot_preview_json(&request.to_string()).unwrap();
+    serde_json::from_str(&answer).unwrap()
+}
+
+/// What the preview says is what the shot starts with: the step's own profile
+/// and this cup, not the profile picked on Brew. Picked, armed and prepared
+/// alike, and with a dose weighed or a yield changed for this cup.
+#[test]
+fn the_preview_is_the_shot_that_starts() {
+    let latte = dosed("profile:latte", 18.0);
+    for weighed in [None, Some(19.0)] {
+        let mut core = synced(&dosed("profile:daily", 15.0));
+        // Typed on the picked profile: ends when the recipe's step is up.
+        let _ = core.adjust_cup(
+            &CupChanges {
+                yield_g: Some(50.0),
+                ..CupChanges::default()
+            },
+            ms(200),
+            WALL0,
+        );
+        if let Some(g) = weighed {
+            weigh(&mut core, g, 300);
+        }
+        let steps = json!([ratio_shot("s_shot0001", "profile:latte", None), water()]);
+        let profiles = [("s_shot0001", &latte)];
+        let picked = preview(&core, &doc(steps.clone()), &profiles).unwrap();
+        assert_eq!(picked.step_id, "s_shot0001");
+        assert_eq!(picked.profile.id, "profile:latte");
+        let dose_g = weighed.unwrap_or(18.0);
+        assert_eq!(picked.cup.dose.value, dose_g);
+        assert_eq!(picked.cup.yield_g.value, dose_g * 2.0);
+
+        arm(&mut core, steps.clone(), &profiles);
+        let armed = preview(&core, &doc(steps.clone()), &[]);
+        assert_eq!(armed.as_ref(), Some(&picked), "armed");
+        let _ = core.on_tick(1_000);
+        let prepared = preview(&core, &doc(steps.clone()), &[]);
+        assert_eq!(prepared.as_ref(), Some(&picked), "prepared");
+        assert_eq!(picked.cup, core.resolved_cup(&BrewDefaults::default()));
+        assert_eq!(core.desired_target_yield(), Some(picked.profile.yield_out));
+
+        let _ = core.adjust_cup(
+            &CupChanges {
+                yield_g: Some(41.0),
+                ..CupChanges::default()
+            },
+            ms(1_500),
+            WALL0,
+        );
+        let changed = preview(&core, &doc(steps), &[]).unwrap();
+        assert_eq!(changed.cup.yield_g.value, 41.0);
+        assert_eq!(changed.profile.yield_out, 41.0);
+        assert_eq!(core.desired_target_yield(), Some(41.0));
+    }
+}
+
+/// The step's own values are in it, and its temperature is on every step of
+/// the profile.
+#[test]
+fn the_preview_has_the_steps_values() {
+    let latte = dosed("profile:latte", 18.0);
+    let core = synced(&profile("profile:daily"));
+    let steps = json!([shot("s_shot0001", "profile:latte", 42.0)]);
+    let shown = preview(&core, &doc(steps), &[("s_shot0001", &latte)]).unwrap();
+    let RecipeDoc { steps, .. } = doc(json!([shot("s_shot0001", "profile:latte", 42.0)]));
+    let de1_domain::StepKind::Shot(step) = &steps[0].kind else {
+        unreachable!()
+    };
+    let layered = de1_domain::effective_crema_profile(&latte, &step.cup_changes(&latte));
+    assert_eq!(shown.profile, layered);
+    assert_eq!(
+        (shown.cup.dose.value, shown.cup.yield_g.value),
+        (20.0, 42.0)
+    );
+}
+
+/// Beans weighed for the hand brew before the shot are never the shot's.
+#[test]
+fn the_preview_leaves_the_hand_brew_its_dose() {
+    let mut core = brew_and_shot(None, Some(true));
+    let run = core.user_session.recipe_run.as_ref().unwrap();
+    let recipe = run.doc().clone();
+    let armed = preview(&core, &recipe, &[]).unwrap();
+    assert_eq!(
+        (armed.cup.dose.value, armed.cup.yield_g.value),
+        (18.0, 36.0)
+    );
+    hand(&mut core, RunActionKind::Start, 2_000);
+    hand(&mut core, RunActionKind::Next, 30_000);
+    let next = preview(&core, &recipe, &[]).unwrap();
+    assert_eq!((next.cup.dose.value, next.cup.yield_g.value), (18.0, 36.0));
+}
+
+/// No Shot step, none left, or a profile that isn't known: nothing to show.
+/// A profile that isn't the step's is refused, as an arm of it is.
+#[test]
+fn the_preview_says_nothing_it_does_not_know() {
+    let mut core = synced(&profile("profile:daily"));
+    assert_eq!(preview(&core, &doc(json!([water()])), &[]), None);
+    let steps = json!([shot("s_shot0001", "profile:latte", 42.0), water()]);
+    assert_eq!(preview(&core, &doc(steps.clone()), &[]), None);
+    let request = json!({
+        "doc": doc(steps.clone()),
+        "shotProfiles": {"s_shot0001": profile("profile:other")},
+        "defaults": BrewDefaults::default(),
+    });
+    assert!(core.recipe_shot_preview_json(&request.to_string()).is_err());
+    arm(
+        &mut core,
+        steps.clone(),
+        &[("s_shot0001", &profile("profile:latte"))],
+    );
+    let _ = core.on_tick(1_000);
+    let _ = real_shot(&mut core, 40_000);
+    assert_eq!(preview(&core, &doc(steps), &[]), None);
+}

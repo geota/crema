@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use de1_domain::idle_sleep::IdleSleepInput;
 use de1_domain::{
-    CremaProfile, CupChanges, HotWaterDose, HotWaterMode, RunActionKind, ShotCaptureContext,
-    WaterFollowKind, WaterFollowView,
+    CremaProfile, CupChanges, HotWaterDose, HotWaterMode, RunAction, RunActionKind,
+    ShotCaptureContext, WaterFollowKind, WaterFollowView,
 };
 use de1_protocol::{MachineState, MmrRegister, ShotSettings, requested_state};
 use serde_json::{Value, json};
@@ -72,6 +72,8 @@ struct Rig {
     log: Vec<String>,
     /// How many times the shells were told that the card changed.
     told: usize,
+    /// Every display read is asked at every step.
+    asked: bool,
 }
 
 fn shot() -> Value {
@@ -151,6 +153,7 @@ impl Rig {
             let_out: Vec::new(),
             log: Vec::new(),
             told: 0,
+            asked: false,
         };
         rig.run(200);
         arm_local(&mut rig.core, steps.clone(), latte);
@@ -159,6 +162,9 @@ impl Rig {
     }
 
     fn take(&mut self, out: &CoreOutput) {
+        if self.asked {
+            crate::recorded_commands_tests::read_all(&mut self.core);
+        }
         self.told += out
             .events
             .iter()
@@ -1847,4 +1853,85 @@ fn an_untared_cup_is_compared_with_its_own_zero() {
         rig.cup_g += moved_g;
         assert_eq!(rig.waters(), waters, "{moved_g} g");
     }
+}
+
+/// The water that starts late shows the amount it was let out for, whatever
+/// is asked for by then, and counts from its own tare.
+#[test]
+fn a_late_water_shows_what_it_was_let_out_for() {
+    let mut rig = Rig::new();
+    rig.shot();
+    rig.run(4_000);
+    assert_eq!(rig.let_out.len(), 1);
+    assert_eq!(rig.core.water_pour_view(), None, "asked for, not pouring");
+    // The scale goes: a new pour would be the DE1's to stop.
+    rig.core.disconnect_scale();
+    rig.run(9_000);
+    rig.state(HOT_WATER, 5);
+    let view = rig.core.water_pour_view().unwrap();
+    assert_eq!((view.target_g, view.added_g), (Some(109.0), None));
+}
+
+/// Asked for and not begun, the card says what starts; then it runs.
+#[test]
+fn a_start_on_its_way_is_told_until_it_runs() {
+    let mut rig = Rig::new();
+    let run = |rig: &Rig| {
+        let view = rig.core.recipe_run_view().unwrap();
+        (view.starting, view.flow_running, view.lead)
+    };
+    rig.shot();
+    let shot = Some(de1_domain::RunLead::Shot);
+    assert_eq!(run(&rig), (None, true, shot), "it settles");
+    rig.run(2_000);
+    let water = Some(de1_domain::RunLead::Water);
+    assert_eq!(run(&rig), (None, false, water), "it waits");
+    rig.run(2_000);
+    assert_eq!(rig.let_out.len(), 1);
+    let asked = Some(de1_domain::MachineSession::Water);
+    assert_eq!(run(&rig), (asked, false, water));
+    rig.state(HOT_WATER, 5);
+    assert_eq!(run(&rig), (None, true, water));
+}
+
+/// A recipe through its hand step, its shot and the water that follows, with
+/// steam from the group head during the hand step: every command, as recorded
+/// before the display reads existed (`recorded_commands_tests`).
+#[test]
+fn a_recipes_commands_are_as_recorded() {
+    let steps = json!([
+        {"id": "s_add00001", "kind": "add", "advance": "manual",
+         "target": {"mode": "add", "g": 50, "on": "cupScale"}},
+        shot(),
+        {"id": "s_water001", "kind": "water",
+         "amount": {"mode": "timesShot", "value": 3}, "tempC": 85}
+    ]);
+    let mut rig = Rig::with(&steps, |core| facts(core, 0, 1333, 1));
+    rig.asked = true;
+    for kind in [RunActionKind::Start, RunActionKind::Next] {
+        let run = rig.core.user_session.recipe_run.as_ref().unwrap();
+        let action = RunAction {
+            run_id: run.run_id().to_owned(),
+            step_id: (kind == RunActionKind::Next).then(|| "s_add00001".to_owned()),
+            action: kind,
+        };
+        let now = rig.core.recipe_now(ms(rig.t));
+        let _ = rig.core.change_recipe_run(|run| run.action(&action, now));
+        rig.run(1_000);
+        if kind == RunActionKind::Start {
+            rig.state(STEAM, 5);
+            rig.run(8_000);
+            rig.state(IDLE, 0);
+            rig.run(2_000);
+        }
+    }
+    rig.shot();
+    rig.run(4_000);
+    rig.state(HOT_WATER, 5);
+    rig.run(3_000);
+    rig.state(IDLE, 0);
+    rig.run(5_000);
+    assert_eq!(rig.let_out.len(), 1);
+    let log: String = rig.log.iter().flat_map(|line| [line, "\n"]).collect();
+    crate::recorded_commands_tests::assert_recorded("recipe-commands.txt", &log);
 }

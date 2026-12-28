@@ -407,3 +407,142 @@ fn the_status_names_the_run_its_step_and_how_the_last_one_closed() {
     arm(&mut core, hand_brew(), "run:hand", 40_000);
     assert_eq!(core.recipe_status().name, None);
 }
+
+/// A pour in a drink: the card leads with the weight while the scale reads,
+/// from the step's own zero. Only what happens is relayed, not each reading.
+#[test]
+fn a_pour_relays_its_lead_and_not_each_reading() {
+    let mut core = hub();
+    core.connect_scale("BOOKOO_SC", &[]);
+    let mut doc = library().remove(0);
+    doc["steps"][0] = json!({
+        "id": "s_add00001", "kind": "add", "advance": "manual",
+        "target": {"mode": "add", "g": 50, "on": "cupScale"}
+    });
+    let weigh = |core: &mut CremaCore, g: f32, at: u64| {
+        let packet = crate::scale_trust_tests::bookoo(g);
+        let _ = core.on_notification(Source::ScaleWeight, &packet, at);
+        // The shell hands the run each reading.
+        let reading = de1_domain::RunReading {
+            role: de1_domain::DeviceRole::CupScale,
+            weight_g: g,
+            flow_g_s: None,
+        };
+        let now = core.recipe_now(ms_to_duration(at));
+        let _ = core.change_recipe_run(|run| run.reading(&reading, now));
+    };
+    for at in 0..10 {
+        weigh(&mut core, 20.0, at * 100);
+    }
+    arm(&mut core, doc, "run:pour", 1_000);
+    for at in 10..20 {
+        weigh(&mut core, 20.0, at * 100);
+    }
+    act(&mut core, RunActionKind::Start, 2_000);
+    weigh(&mut core, 20.0, 2_100);
+    let first = run_of(&mut core);
+    assert_eq!(first.lead, Some(de1_domain::RunLead::Weight));
+    assert_eq!(first.steps[0].weighs_from_g, Some(20.0));
+    for at in 0..10_u8 {
+        weigh(&mut core, 20.0 + f32::from(at), 2_200 + u64::from(at) * 100);
+        assert_eq!(run_of(&mut core), first, "{at}");
+    }
+    let _ = core.on_tick(9_000);
+    let lost = run_of(&mut core);
+    assert_eq!(lost.lead, Some(de1_domain::RunLead::Instruction));
+    assert_eq!(lost.steps[0].weighs_from_g, None);
+    assert!(lost.waits_for_next);
+}
+
+/// Steam from the group head during a hand step, and with the recipe only
+/// armed: it leads while it runs, and changes neither step nor phase.
+#[test]
+fn steam_outside_its_step_leads_while_it_runs() {
+    const STEAM: u8 = de1_protocol::MachineState::Steam as u8;
+    for started in [true, false] {
+        let mut core = hub();
+        let _ = core.on_notification(Source::De1State, &[2, 0], 100);
+        arm(&mut core, library().remove(0), "run:one", 1_000);
+        if started {
+            act(&mut core, RunActionKind::Start, 2_000);
+        }
+        let before = run_of(&mut core);
+        assert_eq!(before.lead.is_some(), started);
+        assert_ne!(before.lead, Some(de1_domain::RunLead::Steam));
+        let _ = core.on_notification(Source::De1State, &[STEAM, 5], 2_500);
+        let steaming = run_of(&mut core);
+        assert_eq!(steaming.lead, Some(de1_domain::RunLead::Steam));
+        assert_eq!(
+            (&steaming.current, steaming.phase),
+            (&before.current, before.phase)
+        );
+        // A purge: nothing counted.
+        let _ = core.on_notification(Source::De1State, &[2, 0], 4_000);
+        let after = run_of(&mut core);
+        assert_eq!((after.lead, after.phase), (before.lead, before.phase));
+        assert_eq!(after.current, before.current);
+    }
+}
+
+/// The card goes by whether the scale reads. A dose scale gone quiet leaves
+/// a timed bloom its clock, still connected; a cup scale too slow for a
+/// weight stop still leads, and still ends the step.
+#[test]
+fn the_lead_goes_by_the_scales_readings() {
+    let start = |on: &str, more: Value| {
+        let mut core = hub();
+        core.connect_scale("BOOKOO_SC", &[]);
+        let _ = core.connect_dose_scale("BOOKOO_SC", &[]);
+        let mut step = json!({
+            "id": "s_bloom001", "kind": "bloom", "target": {"mode": "total", "g": 50, "on": on}
+        });
+        let more = more.as_object().unwrap().clone();
+        step.as_object_mut().unwrap().extend(more);
+        let mut doc = hand_brew();
+        doc["steps"] = json!([step, {"id": "s_wait0001", "kind": "wait", "durationS": 90}]);
+        arm(&mut core, doc, "run:hand", 1_000);
+        act(&mut core, RunActionKind::Start, 2_000);
+        core
+    };
+    let reads = |core: &mut CremaCore, dose: bool, g: f32, at: u64| {
+        let (source, role) = if dose {
+            (Source::DoseScaleWeight, de1_domain::DeviceRole::DoseScale)
+        } else {
+            (Source::ScaleWeight, de1_domain::DeviceRole::CupScale)
+        };
+        let _ = core.on_notification(source, &crate::scale_trust_tests::bookoo(g), at);
+        let reading = de1_domain::RunReading {
+            role,
+            weight_g: g,
+            flow_g_s: None,
+        };
+        let now = core.recipe_now(ms_to_duration(at));
+        let _ = core.change_recipe_run(|run| run.reading(&reading, now));
+        let _ = core.on_tick(at + 1);
+    };
+    let lead = |core: &CremaCore| core.recipe_run_view().unwrap().lead.unwrap();
+
+    let mut core = start("doseScale", json!({"durationS": 45, "advance": "manual"}));
+    for i in 0..10 {
+        reads(&mut core, true, 20.0, 2_100 + i * 100);
+    }
+    assert_eq!(lead(&core), de1_domain::RunLead::Weight);
+    let quiet = core.on_tick(4_200);
+    assert!(quiet.events.contains(&crate::Event::DoseScaleStale));
+    assert!(core.run_scale_state().is_none(), "still connected");
+    assert_eq!(lead(&core), de1_domain::RunLead::Time);
+    reads(&mut core, true, 25.0, 4_300);
+    assert_eq!(lead(&core), de1_domain::RunLead::Weight);
+
+    let mut core = start("cupScale", json!({}));
+    for i in 0..8 {
+        reads(&mut core, false, 20.0, 2_100 + i * 900);
+    }
+    assert!(!core.scale_operational(), "too slow to stop a shot");
+    let view = core.recipe_run_view().unwrap();
+    assert_eq!(view.lead, Some(de1_domain::RunLead::Weight));
+    assert!(!view.waits_for_next);
+    reads(&mut core, false, 51.0, 9_300);
+    let view = core.recipe_run_view().unwrap();
+    assert_eq!(view.current.as_deref(), Some("s_wait0001"), "by itself");
+}

@@ -10250,6 +10250,16 @@ sealed class StepDetail {
 	data class Hand(val content: StepDetailHandInner): StepDetail()
 }
 
+/// What a finished step recorded.
+@Serializable
+data class StepResult (
+	/// Grams: what a hand step reached (Add: from its start), or what a shot
+	/// weighed.
+	val weightG: Float? = null,
+	/// Seconds: how long a hand step took, or a machine step's flow ran.
+	val seconds: Float? = null
+)
+
 /// One step, as any shell draws it (§3.2, Ext F6).
 @Serializable
 data class StepView (
@@ -10287,7 +10297,23 @@ data class StepView (
 	val note: String? = null,
 	/// Its issues, in tier order (the editor's row).
 	val issues: List<RecipeIssue>,
-	val detail: StepDetail? = null
+	val detail: StepDetail? = null,
+	/// The current step's zero on its scale, grams: what it has measured is
+	/// the scale's reading less this. For an Add target that is the weight as
+	/// the step began, for a total 0. `None` for a step that watches no
+	/// weight, with no reading to trust, and from an older hub.
+	val weighsFromG: Float? = null,
+	/// The current step's weight reached its target and its cue has fired:
+	/// "Stop pouring".
+	val targetMet: Boolean? = null,
+	/// A Water step's grams for this cup, as they would run: × the shot as
+	/// poured, or as targeted before it. `None` for × a shot with no known
+	/// weight, any other step, outside a run's or a ready card's view, and
+	/// from an older hub.
+	val waterG: Float? = null,
+	/// What was recorded of a finished step, never its target. `None` when
+	/// nothing was.
+	val result: StepResult? = null
 )
 
 /// The Usually with group (A18).
@@ -10574,6 +10600,20 @@ enum class HeadlessSource(val string: String) {
 	Widget("widget"),
 }
 
+/// The machine session that ends a machine step.
+@Serializable
+enum class MachineSession(val string: String) {
+	/// `ShotCompleted`, and the shot is kept, whoever started it (§3.9).
+	@SerialName("shot")
+	Shot("shot"),
+	/// `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam.
+	@SerialName("steam")
+	Steam("steam"),
+	/// `WaterSessionCompleted`.
+	@SerialName("water")
+	Water("water"),
+}
+
 /// Where the hot water after a shot is (#864).
 @Serializable
 enum class WaterFollowKind(val string: String) {
@@ -10609,6 +10649,33 @@ data class WaterFollowView (
 	/// Wall-clock ms the countdown ends at.
 	val endsAtMs: Long? = null
 )
+
+/// What leads the runner's card: the one measure its big number shows. The
+/// words, units and layout are the shells'.
+/// 
+/// A shot, water or steam running on the DE1 leads whatever step is current,
+/// its own or not (steam from the group head during a hand step): `Shot`,
+/// `Water` or `Steam` then, and the step is still the current one.
+@Serializable
+enum class RunLead(val string: String) {
+	/// What to do. A step with a weight target and no reading to trust leads
+	/// with this too: the amount to add ([`StepView::target`]), never an old
+	/// reading. So does a machine step whose flow was lost.
+	@SerialName("instruction")
+	Instruction("instruction"),
+	/// The weight on the step's scale, from [`StepView::weighs_from_g`].
+	@SerialName("weight")
+	Weight("weight"),
+	/// The step's clock.
+	@SerialName("time")
+	Time("time"),
+	@SerialName("shot")
+	Shot("shot"),
+	@SerialName("water")
+	Water("water"),
+	@SerialName("steam")
+	Steam("steam"),
+}
 
 /// A run as both shells and the relay draw it (§3.2). The runner
 /// (`recipe_run`) fills it; before a run it is the armed view of the recipe,
@@ -10656,10 +10723,24 @@ data class RecipeRunView (
 	/// still settling: Pause and Skip wait for it. A start only asked for
 	/// doesn't count. It says nothing about whether a pick is allowed.
 	val flowRunning: Boolean? = null,
+	/// The shot, water or steam asked for that the DE1 hasn't begun: it waits
+	/// for the profile, or for the machine. The card then says it starts, not
+	/// what to tap. `None` once it runs or the start is given up, and from an
+	/// older hub.
+	val starting: MachineSession? = null,
 	/// The hot water that follows the shot by itself (#864): that it will,
 	/// its countdown, or why it waits for a tap. `None` otherwise, and from
 	/// an older hub: the step then shows with Start.
-	val waterFollow: WaterFollowView? = null
+	val waterFollow: WaterFollowView? = null,
+	/// What leads the runner's card, while the run runs or is paused. An
+	/// armed run has one only while a shot, water or steam runs on the DE1.
+	/// `None` else, and from an older hub: the remote then goes by the step's
+	/// kind.
+	val lead: RunLead? = null,
+	/// The current step won't end by itself from here, only on Next: a step
+	/// ended by a tap, one whose time or weight is up but holds for one, or a
+	/// weight with no scale to read it.
+	val waitsForNext: Boolean? = null
 )
 
 /// The hub's last closed run.
@@ -10792,8 +10873,58 @@ data class RecipeSaveTarget (
 	val copy: Boolean? = null
 )
 
+/// What [`WaterPourView::added_g`] was read from.
+@Serializable
+enum class WaterPourSource(val string: String) {
+	/// The scale, zeroed for this water.
+	@SerialName("scale")
+	Scale("scale"),
+	/// The DE1's measured flow, or the last trusted reading plus the flow
+	/// since: shown as "about".
+	@SerialName("estimate")
+	Estimate("estimate"),
+}
+
+/// What stands in for the weight stop. It says nothing of where the DE1
+/// itself would stop, which Crema can't promise.
+@Serializable
+enum class WaterPourStatus(val string: String) {
+	/// Crema stops on its estimate, or at the measured volume: "Using
+	/// estimated water. The scale's weight can't be used."
+	@SerialName("estimatedStop")
+	EstimatedStop("estimatedStop"),
+	/// Crema has no stop of its own at the target: "Check the cup. Stop by
+	/// hand if needed."
+	@SerialName("checkCup")
+	CheckCup("checkCup"),
+}
+
+/// The hot-water pour now running. There is none unless the DE1 reports hot
+/// water. It sits beside the recipe run, so plain hot water has it too.
+/// 
+/// [`source`](Self::source) and [`status`](Self::status) are separate facts:
+/// the amount can be an estimate while the weight stop works, and the reverse.
+@Serializable
+data class WaterPourView (
+	/// The grams asked for, fixed when the pour began. `None` in time mode.
+	val targetG: Float? = null,
+	/// The seconds asked for in time mode, fixed when the pour began. With
+	/// neither target the pour has no limit, or none is known.
+	val targetS: Float? = null,
+	/// Water added by this pour, grams: never what else is in the cup.
+	/// `None` before any is known, and for a pour first seen midway.
+	val addedG: Float? = null,
+	/// Where [`Self::added_g`] comes from; `None` without one.
+	val source: WaterPourSource? = null,
+	/// The line under the amount, if any.
+	val status: WaterPourStatus? = null
+)
+
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
+/// 
+/// The profile a Shot step would run isn't among them, and the snapshot's
+/// active profile can be another: a remote's ready card draws no curve.
 @Serializable
 data class RecipeRelayFields (
 	/// The hub's pinned and recent recipes that need the DE1, at most
@@ -10809,7 +10940,10 @@ data class RecipeRelayFields (
 	val pickLock: PickLock? = null,
 	/// The recipe Brew's Save on the hub writes to now (#1390); `None` =
 	/// Save is the profile's.
-	val recipeSave: RecipeSaveTarget? = null
+	val recipeSave: RecipeSaveTarget? = null,
+	/// The hot water pouring on the hub, a recipe's or not. Its amount moves
+	/// about once a second. `None` = none pours, or an older hub.
+	val waterPour: WaterPourView? = null
 )
 
 /// What one row of "In the file" is, for its icon.
@@ -10862,6 +10996,19 @@ data class RecipeShareSheet (
 	val formats: List<ShareFormat>,
 	/// The line under them.
 	val note: String? = null
+)
+
+/// What a recipe's next Shot step would start with now, for the ready card's
+/// preview: its own profile, not the one picked on Brew.
+@Serializable
+data class RecipeShotPreview (
+	/// The Shot step.
+	val stepId: String,
+	/// The profile its shot runs: the step's, with the step's values and
+	/// this cup's in it.
+	val profile: kotlinx.serialization.json.JsonElement,
+	/// The shot's values, each with its source.
+	val cup: ResolvedCup
 )
 
 /// A template in the New recipe sheet: its slug, name, cup and chain.
@@ -15787,20 +15934,6 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("AlreadyStarting")
 	object AlreadyStarting: MachineRequestRefusal()
-}
-
-/// The machine session that ends a machine step.
-@Serializable
-enum class MachineSession(val string: String) {
-	/// `ShotCompleted`, and the shot is kept, whoever started it (§3.9).
-	@SerialName("shot")
-	Shot("shot"),
-	/// `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam.
-	@SerialName("steam")
-	Steam("steam"),
-	/// `WaterSessionCompleted`.
-	@SerialName("water")
-	Water("water"),
 }
 
 /// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum
