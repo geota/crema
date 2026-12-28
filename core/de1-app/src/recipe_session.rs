@@ -41,12 +41,13 @@ use de1_domain::{
     IssueTier, LiveBrewSummaryDraft, MachineSession, OpenRunProjection, OwnedShot, OwnerRelease,
     PickLock, PickLockReason, ProfileChoice, RecipeDoc, RecipeFacts, RecipeRun, RecipeRunView,
     ResumeFacts, RunAction, RunActionKind, RunArm, RunEvent, RunHolds, RunNow, RunPhase,
-    RunReading, ShotCaptureContext, ShotDisposition, StepGroup, StepKind, StoredShot, new_run_id,
-    validate_recipe,
+    RunReading, RunScaleState, ShotCaptureContext, ShotDisposition, StepGroup, StepKind,
+    StoredShot, new_run_id, validate_recipe,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use de1_domain::scale_trust::ScaleLink;
 use de1_domain::session::ActiveMode;
 
 use crate::{CaptureOwner, CoreOutput, CremaCore, Event, duration_to_ms, ms_to_duration};
@@ -329,6 +330,16 @@ pub(crate) fn mode_lock(mode: ActiveMode) -> PickLockReason {
         ActiveMode::Steam | ActiveMode::SteamRinse => PickLockReason::Steam,
         ActiveMode::HotWater => PickLockReason::Water,
         ActiveMode::Flush => PickLockReason::Flush,
+    }
+}
+
+/// The flow a step can wait for that runs in `mode`, if it is one.
+fn mode_session(mode: ActiveMode) -> Option<MachineSession> {
+    match mode {
+        ActiveMode::Espresso => Some(MachineSession::Shot),
+        ActiveMode::Steam => Some(MachineSession::Steam),
+        ActiveMode::HotWater => Some(MachineSession::Water),
+        ActiveMode::SteamRinse | ActiveMode::Flush => None,
     }
 }
 
@@ -1635,17 +1646,61 @@ impl CremaCore {
         })
     }
 
+    /// Whether the run's last weight from `on` is one to show now: its scale
+    /// hasn't gone quiet (`ScaleStale`, `DoseScaleStale`) nor come back with
+    /// another zero. A scale too slow for a weight stop still reads: the run
+    /// takes its weights all the same.
+    fn run_scale_reads(&self, on: DeviceRole) -> bool {
+        let link = match on {
+            DeviceRole::CupScale => self.scale_link(),
+            DeviceRole::DoseScale
+                if !matches!(self.run_scale_state(), Some(RunScaleState::Rezeroed { .. })) =>
+            {
+                self.dose_scale
+                    .watch
+                    .link(self.clock, self.dose_scale.dormant())
+            }
+            _ => return false,
+        };
+        matches!(link, ScaleLink::Fresh { .. } | ScaleLink::TooSlow { .. })
+    }
+
+    /// The shot, water or steam running on the DE1, whoever started it and
+    /// whatever it counts for. A flush, and the rinse after a steam, are none.
+    fn flow_on_machine(&self) -> Option<MachineSession> {
+        match self.last_state.and_then(|s| ActiveMode::of(s.state)) {
+            Some(mode) => mode_session(mode),
+            // A shot still settling.
+            None => self.flow_lock().map(|_| MachineSession::Shot),
+        }
+    }
+
+    /// The shot, water or steam asked for that the DE1 hasn't begun, the
+    /// water that follows a shot by itself included.
+    fn flow_starting(&self) -> Option<MachineSession> {
+        if self.flow_lock().is_some() {
+            return None;
+        }
+        self.starting_mode()
+            .and_then(mode_session)
+            .or_else(|| self.follow_requested().then_some(MachineSession::Water))
+    }
+
     /// The runner's view, without a shell-side clock or step state machine.
     #[must_use]
     pub fn recipe_run_view(&self) -> Option<RecipeRunView> {
         self.user_session.recipe_run.as_ref().map(|r| {
-            let view = RecipeRunView {
+            let now = self.recipe_now(self.clock);
+            let mut view = RecipeRunView {
                 armed_by: self.recipe_armed_by(r.run_id()),
                 scale_note: self.run_scale_state().map(|s| r.dose_scale_note(s)),
                 flow_running: self.flow_lock().is_some(),
-                ..r.view_with_previews(self.recipe_now(self.clock), self.recipe_shot_previews())
+                starting: self.flow_starting(),
+                ..r.view_with_previews(now, self.recipe_shot_previews())
             };
             if !self.recipe_close_waits() {
+                let flow = self.flow_on_machine();
+                r.put_lead(&mut view, |on| self.run_scale_reads(on), flow, now);
                 return RecipeRunView {
                     water_follow: self.water_follow_view(&view, r.doc(), r.units()),
                     ..view
@@ -1657,6 +1712,7 @@ impl CremaCore {
                 phase: RunPhase::Ended,
                 holds: RunHolds::default(),
                 next_wake_ms: None,
+                starting: None,
                 ..view
             }
         })

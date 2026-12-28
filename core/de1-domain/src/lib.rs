@@ -213,6 +213,7 @@ pub mod wake_schedule;
 pub mod warmup;
 pub mod water;
 pub mod water_follow;
+pub mod water_pour;
 pub mod webhook;
 pub mod weight_chip;
 pub mod weight_gate;
@@ -354,8 +355,8 @@ pub use brew_dose::{
     recipe_brew_step, typed_brew_dose,
 };
 pub use brew_layers::{
-    CupInputs, DoseReading, HubCup, Level, ResolvedCup, SourceNote, Sourced, cup_dose, resolve_cup,
-    resolve_cup_json,
+    CupInputs, DoseReading, HubCup, Level, RecipeShotPreview, ResolvedCup, SourceNote, Sourced,
+    cup_dose, resolve_cup, resolve_cup_json,
 };
 pub use brew_selection::{
     BrewMode, BrewPickInput, BrewPickLock, BrewPickLockInput, BrewPickLockReason, BrewSelection,
@@ -686,12 +687,12 @@ pub use recipe_validate::{
 };
 pub use recipe_view::{
     AddStepView, ChainLink, ClockCounts, DetachOffer, DetailsView, DoneCard, HandBrewView,
-    RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
-    RunScaleNoteKind, StepActions, StepClock, StepDetail, StepStatus, StepView, UsuallyView,
-    ViewUnits, WaterFollowKind, WaterFollowView, WaterMode, recipe_armed_view,
-    recipe_armed_view_json, recipe_brew_dose_step, recipe_chain, recipe_doc_summary,
-    recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page, recipe_weighs_on,
-    step_views, water_countdown_line, water_countdown_text,
+    RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunLead, RunPhase,
+    RunScaleNote, RunScaleNoteKind, StepActions, StepClock, StepDetail, StepResult, StepStatus,
+    StepView, UsuallyView, ViewUnits, WaterFollowKind, WaterFollowView, WaterMode,
+    recipe_armed_view, recipe_armed_view_json, recipe_brew_dose_step, recipe_chain,
+    recipe_doc_summary, recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page,
+    recipe_weighs_on, step_views, water_countdown_line, water_countdown_text,
 };
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,
@@ -872,6 +873,7 @@ pub use warmup::{
     typical_warmup_s,
 };
 pub use water::{WaterEvent, WaterMonitor, WaterRecord, WaterSessionKind};
+pub use water_pour::{WaterPourSource, WaterPourStatus, WaterPourView};
 pub use webhook::{
     HeldWebhook, WebhookEvents, WebhookTargetInput, WebhookUrlVerdict, webhook_restore_hold,
     webhook_restore_hold_json, webhook_target, webhook_target_json, webhook_url_verdict,

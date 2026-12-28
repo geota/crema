@@ -369,6 +369,7 @@ mod tests {
                 copy: false,
                 recipe_only: None,
             }),
+            water_pour: None,
         };
         let message = |fields: &de1_domain::RecipeRelayFields| {
             let json = serde_json::to_string(fields).unwrap();
