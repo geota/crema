@@ -16,6 +16,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { finger } from '#lib/testing/pointers.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { MachineState, RunActionKind, RunPhase } from '#lib/core/crema-core.js';
@@ -86,18 +87,18 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 	};
 	const label = () => big().textContent?.trim();
 	const settle = () => drive(new Promise<void>((r) => setTimeout(r, 200)));
-	const down = (b: HTMLElement) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+	const { down, up: lift } = finger(1);
 	const up = async (b: HTMLElement) => {
-		b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		lift(b);
 		await settle();
 	};
 	const tap = async () => {
 		flushSync();
 		// A start that took another button's place takes a press after 1 s.
 		await vi.advanceTimersByTimeAsync(1_000);
-		const b = big();
-		down(b);
-		await up(b);
+		// Another finger than `down`'s, which may still be on the glass.
+		finger(2).tap(big());
+		await settle();
 	};
 	const machine = async (state: number, sub: number) => {
 		await drive(core.onNotification('De1State', new Uint8Array([state, sub]), performance.now()));
@@ -245,7 +246,7 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		});
 		await tap();
 		expect(label()).toBe('Start');
-		expect(big().disabled).toBe(true);
+		expect(big().getAttribute('aria-disabled')).toBe('true');
 		await machine(6, 5);
 		expect(label()).toBe('Stop');
 		expect(big().disabled).toBe(false);

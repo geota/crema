@@ -11,6 +11,7 @@ import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 import RecipeRunner from './RecipeRunner.svelte';
+import { finger } from '#lib/testing/pointers.js';
 import { stepRows } from './step-rows.js';
 
 const preview = vi.hoisted(() => ({ steps: [] as unknown[], weighsOn: 'cupScale' }));
@@ -175,7 +176,8 @@ describe('RecipeRunner', () => {
 		expect(rows(t)).toEqual(['Done Step s1 18.2 g', 'Step s2 Now 60 g', 'Step s3 60 g']);
 		expect(lead(t)?.textContent).toContain('Pour slowly');
 		expect(figure(t)).toBe('12 g of 60 g');
-		expect(squash(t.querySelector('[data-testid="recipe-so-far"]'))).toBe('This drink so far: 1:05');
+		// Once: a wide page has the drink's clock among its readings.
+		expect(t.querySelector('[data-testid="recipe-so-far"]')).toBeNull();
 		expect(names(t)).toEqual(['Pause', 'Next', 'Back', 'Skip', 'End']);
 		buttons(t).find((b) => b.textContent === 'Skip')!.click();
 		expect(act).toHaveBeenCalledWith(RunActionKind.Skip);
@@ -188,7 +190,24 @@ describe('RecipeRunner', () => {
 		expect(names(t)).toEqual(['Pause', 'Skip', 'End']);
 		const live = [...t.querySelectorAll('[aria-live], [role="status"], [role="alert"]')];
 		expect(live).toHaveLength(1);
-		expect(live[0].textContent, 'never the figure').toBe('Step s1. Tap Next when you’ve done it.');
+		expect([...live[0].children].map(squash), 'never the figure').toEqual(['Step s1.', 'Tap Next when you’ve done it.']);
+	});
+
+	it('a phone has the drink’s clock in the lead card', () => {
+		const { run } = fakeRun({ current: 's1', lead: RunLead.Instruction, steps: [step('s1', 1, StepStatus.Current)] });
+		expect(squash(render(run, { phone: true }).querySelector('[data-testid="recipe-so-far"]'))).toBe('This drink so far: 1:05');
+	});
+
+	it('says a pause, a preparation, a refusal and the scale’s news, and keeps what it has said', () => {
+		const at = (extra: Partial<StepView>, v: Partial<RecipeRunView> = {}) =>
+			fakeRun({ current: 's1', lead: RunLead.Instruction, steps: [step('s1', 1, StepStatus.Current, extra)], ...v }).run;
+		const said = (t: HTMLElement) => [...t.querySelectorAll('[aria-live] p')].map((p) => p.textContent);
+		const t = render(at({ prep: 'Rinse the filter' }, { phase: RunPhase.Paused }));
+		expect(said(t)).toEqual(['Paused.', 'Step s1.', 'Tap Resume to go on.', 'Rinse the filter.']);
+		expect(t.querySelector('[aria-live]')?.getAttribute('aria-atomic')).toBe('false');
+		unmount(component!);
+		const u = render(at({ refusalNote: 'Finish steaming first' }, { scaleNote: { kind: RunScaleNoteKind.Lost, title: 'The scale is gone.', body: 'Tap Next yourself.' } as never }));
+		expect(said(u)).toEqual(['Step s1.', 'Last step. Tap Next when you’ve done it.', 'Finish steaming first.', 'The scale is gone. Tap Next yourself.']);
 	});
 
 	it('leaves out only the shot, for as long as the core offers it', () => {
@@ -223,7 +242,8 @@ describe('RecipeRunner', () => {
 			expect(scroll).not.toHaveBeenCalled();
 			unmount(component!);
 			expect(cardFirst(render(run))).toBe(true);
-			expect(scroll).toHaveBeenCalled();
+			// Nor on a wide one: only the list itself scrolls.
+			expect(scroll).not.toHaveBeenCalled();
 		} finally {
 			Element.prototype.scrollIntoView = had;
 		}
@@ -234,8 +254,9 @@ describe('RecipeRunner', () => {
 		const steps = [step('s1', 1, StepStatus.Current, { actions: { next: false, skip: true, back: false, redo: false, markDone: false } })];
 		const { run, act } = fakeRun({ current: 's1', lead: RunLead.Instruction, steps }, { press });
 		const skip = buttons(render(run)).find((b) => b.textContent === 'Skip')!;
-		const down = () => skip.dispatchEvent(new Event('pointerdown', { bubbles: true }));
-		const click = () => skip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		const one = finger();
+		const down = () => one.down(skip);
+		const click = () => one.up(skip);
 		down();
 		(run as { press: unknown }).press = { ...press, stepId: 's2' };
 		click();
@@ -459,7 +480,16 @@ describe('RecipeRunner', () => {
 			expect(squash(lead(t))).toContain('Waiting for you Wand in the milk, then start steam 28 s for 128 g milk Set on the DE1 from the milk weight.');
 			expect(names(t)).toEqual(['Back', 'Skip', 'End']);
 			unmount(component!);
-			expect(text(render(run, { steam: bundle({ groupHead: true }) }))).toContain('Press Steam on the group head');
+			expect(text(render(run, { steam: bundle({ groupHead: true }) }))).toContain('Tap Start, then press Steam on the group head');
+		});
+
+		it('the row has this cup’s own amount: weighed, else set, else the recipe’s', () => {
+			const amount = (own: Record<string, unknown> | null) => {
+				seen({ step: own && { ...set, milkG: undefined, ...own } });
+				return stepRows({ steps: onSteam.steps, current: 's2' })[1].amount;
+			};
+			expect([amount(null), amount({}), amount({ setMilkG: 150 }), amount({ setMilkG: 150, milkG: 151 }), amount({ setS: 25 })]).toEqual(['130 g', '130 g', '150 g', '151 g', '25 s']);
+			expect(amount({ stepId: 'another', setMilkG: 150 })).toBe('130 g');
 		});
 
 		it('steaming, the card is the steam, and nothing moves the recipe', () => {
@@ -475,11 +505,17 @@ describe('RecipeRunner', () => {
 			expect(names(ghc)).toEqual(['End']);
 		});
 
-		it('with the jug off for the steam, the tile shows no negative milk', () => {
+		it('with the jug off for the steam, the milk weighed stays and only the live scale is blank', () => {
 			seen({ step: set, running });
-			const t = render(fakeRun(onSteam, { foot: 'stop' }).run, { weightG: -226, machine: MACHINE, steam: bundle({ run: running, elapsedSec: 12, rest: false, vessel: { number: '-226.0', muted: false } }) });
-			expect(text(t)).toContain('MILK — g');
+			const props = { weightG: -226, machine: MACHINE, steam: bundle({ run: running, elapsedSec: 12, rest: false, vessel: { number: '-226.0', muted: false } }) };
+			const t = render(fakeRun(onSteam, { foot: 'stop' }).run, props);
+			expect(text(t)).toContain('MILK 128 g');
 			expect(text(t)).not.toContain('-226');
+			expect(rows(t).at(-1)).toContain('128 g');
+			unmount(component!);
+			const phone = text(render(fakeRun(onSteam, { foot: 'stop' }).run, { ...props, phone: true }));
+			expect(phone).toMatch(/Scale ?—/);
+			expect(phone).not.toContain('-226');
 		});
 
 		it('the tile is the scale the jug is on, and either scale weighs the milk', () => {

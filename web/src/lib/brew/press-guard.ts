@@ -1,13 +1,16 @@
 /**
  * What a press on Brew's buttons may do (`planning/specs/recipe-brew-page.md`
- * §4). A gesture belongs to what its button showed when it began: if that
- * changed before the release, it does nothing.
+ * §4). A gesture belongs to its own pointer and to what its button showed when
+ * it began: if that changed before the release, it does nothing, and another
+ * finger's press or release says nothing about it.
  *
  * Where the big button becomes one that can start the machine (Next, then
  * Start), only a new press counts that begins {@link START_HOLD_MS} after the
- * last press ended and the new button appeared. A second tap of a double tap
- * on Next is a real tap on the next step's Start: only its time gives it away.
- * Stop never waits.
+ * new button appeared and after every press from before it ended. A second tap
+ * of a double tap on Next is a real tap on the next step's Start: only its
+ * time gives it away. A small button that ends the drink ignores a double tap
+ * the same way, as it can take the place of the one just tapped (Pause, then
+ * End). Stop never waits.
  *
  * One guard for the page, not one per button: swapping the button, or the
  * recipe's for Coffee, can't reset it.
@@ -15,7 +18,7 @@
 
 /** How long after it appears a start takes no press, ms: as the mode chips' own hold (`MODE_START_HOLD_MS`). */
 export const START_HOLD_MS = 1000;
-/** A second tap this soon after one on a hand step is the same double tap, ms: the platforms' own. */
+/** A second tap this soon after one is the same double tap, ms: the platforms' own. */
 export const DOUBLE_TAP_MS = 300;
 
 /** What a button shows: `id` is its whole identity (action, recipe, run and step). */
@@ -25,27 +28,37 @@ export interface Control {
 	starts: boolean;
 	/** It moves a recipe's hand steps on: Next, Skip, Back. */
 	hand: boolean;
+	/** It ends the drink or drops its shot, for good: End, "Don't count that shot". */
+	ends?: boolean;
 }
 
 interface Press {
 	control: Control;
 	at: number;
-	button: Node | null;
-	/** A key's, whose click has `detail` 0. */
-	key: boolean;
+	button: EventTarget | null;
+	/** The pointer or the key is still down. */
+	held: boolean;
+	/** Its click still counts: not cancelled, dragged off or left by the focus. */
+	valid: boolean;
+	/** Its pointer's type; null for a key. */
+	type: string | null;
 }
 
+/** The key's place among the pointers. */
+const KEY = 'key';
+
 export class PressGuard {
-	/** The press under way, or released and not clicked yet. */
-	#press: Press | null = null;
-	/** A pointer or key is down. */
-	#held = false;
+	/** Each pointer's press, under way or released and not clicked yet. */
+	readonly #presses = new Map<number | typeof KEY, Press>();
 	/** The big button now. */
 	#main: string | null = null;
 	/** When a start took the big button's place, and from when it takes presses. */
 	#appearedAt = -Infinity;
 	#startsFrom = -Infinity;
 	#handActedAt = -Infinity;
+	/** When the small buttons last changed places, or a press last did something. */
+	#shiftedAt = -Infinity;
+	#row: string | null = null;
 	readonly #now: () => number;
 
 	constructor(now: () => number = () => performance.now()) {
@@ -62,42 +75,81 @@ export class PressGuard {
 		this.#startsFrom = this.#appearedAt + START_HOLD_MS;
 	}
 
-	/** A press begins on a button that shows `control`. */
-	down(control: Control, button: EventTarget | null = null, key = false): void {
-		this.#press = { control, at: this.#now(), button: button instanceof Node ? button : null, key };
-		if (this.#held) return;
-		this.#held = true;
+	/** The small buttons are `row` now, in order: any may stand where another did. Call it as {@link shows}. */
+	places(row: string): void {
+		if (this.#row !== null && row !== this.#row) this.#shiftedAt = this.#now();
+		this.#row = row;
+	}
+
+	/** A pointer goes down on a button that shows `control`. */
+	down(control: Control, e: Pick<PointerEvent, 'currentTarget' | 'pointerId' | 'pointerType' | 'isPrimary' | 'button'>): void {
+		// The mouse's other buttons press nothing, and may never report their release.
+		if (e.button) return;
+		for (const [id, p] of this.#presses) {
+			// Released long since with no click; or its release never came: a first finger means no other is down.
+			if (!p.held || id === e.pointerId || (e.isPrimary && p.type === e.pointerType)) this.#drop(id);
+		}
+		this.#presses.set(e.pointerId, { control, at: this.#now(), button: e.currentTarget, held: true, valid: true, type: e.pointerType });
 		window.addEventListener('pointerup', this.#up, { capture: true });
 		window.addEventListener('pointercancel', this.cancel, { capture: true });
 	}
 
-	/** The gesture is over: a start that appeared under it counts from here. */
-	#end(): void {
+	/** `press` is over: a start that appeared under it counts from here. */
+	#release(press: Press): void {
+		if (!press.held) return;
+		press.held = false;
+		// Only a press from before it: an early tap on the start itself doesn't put it off again.
+		if (press.at <= this.#appearedAt) this.#startsFrom = this.#now() + START_HOLD_MS;
+		if (this.#fingers().length > 0) return;
 		window.removeEventListener('pointerup', this.#up, { capture: true });
 		window.removeEventListener('pointercancel', this.cancel, { capture: true });
-		if (!this.#held) return;
-		this.#held = false;
-		// Only a press from before it: an early tap on the start itself doesn't put it off again.
-		if (this.#press && this.#press.at <= this.#appearedAt) this.#startsFrom = this.#now() + START_HOLD_MS;
+	}
+
+	/** The pointers still down. */
+	#fingers(): Press[] {
+		return [...this.#presses.values()].filter((p) => p.held && p.type !== null);
+	}
+
+	#drop(id: number | typeof KEY): void {
+		const press = this.#presses.get(id);
+		if (!press) return;
+		this.#presses.delete(id);
+		this.#release(press);
 	}
 
 	#up = (e: PointerEvent): void => {
-		this.#end();
+		const press = this.#presses.get(e.pointerId);
+		if (!press) return;
+		this.#release(press);
 		// Released off its button, it has no click.
-		const button = this.#press?.button;
-		if (button && !(e.target instanceof Node && button.contains(e.target))) this.#press = null;
+		if (!press.valid || (press.button instanceof Node && !(e.target instanceof Node && press.button.contains(e.target)))) this.#presses.delete(e.pointerId);
 	};
 
-	/** The press is over with no click: cancelled, or dragged off. */
-	cancel = (): void => {
-		this.#end();
-		this.#press = null;
+	/** The browser took this pointer's press for something else, a scroll: no click comes. */
+	cancel = (e: Pick<PointerEvent, 'pointerId'>): void => this.#drop(e.pointerId);
+
+	/** The focus left a button: its presses do nothing. A finger still on it is down all the same. */
+	blur = (e: Pick<FocusEvent, 'currentTarget'>): void => {
+		for (const [id, p] of this.#presses) {
+			if (p.button !== e.currentTarget) continue;
+			p.valid = false;
+			if (id === KEY || !p.held) this.#drop(id);
+		}
 	};
 
-	/** The focus left a button: its press is over. The button pressed next has begun its own by then. */
-	blur = (e: FocusEvent): void => {
-		if (this.#press?.button === e.currentTarget) this.cancel();
-	};
+	/** The press a click ends: its own pointer's, or where the browser doesn't name it the last one released on this button. */
+	#own(e: ClickLike): Press | null {
+		const own = (id: number | typeof KEY): Press | null => {
+			const press = this.#presses.get(id) ?? null;
+			this.#drop(id);
+			return press?.valid ? press : null;
+		};
+		if (e.detail === 0) return own(KEY);
+		if (e.pointerId !== undefined && this.#presses.has(e.pointerId)) return own(e.pointerId);
+		const here = [...this.#presses].filter(([id, p]) => id !== KEY && (e.currentTarget == null || p.button === e.currentTarget));
+		const last = here.filter(([, p]) => !p.held).at(-1) ?? here.at(-1);
+		return last ? own(last[0]) : null;
+	}
 
 	/**
 	 * Whether this click does what its button shows now (`shown`). A click with
@@ -105,17 +157,17 @@ export class PressGuard {
 	 * acts on what is shown; from a pointer it is a press this page never saw
 	 * begin, and does nothing.
 	 */
-	take(e: Pick<MouseEvent, 'detail'>, shown: Control): boolean {
-		this.#end();
-		const own = this.#press?.key === (e.detail === 0) ? this.#press : null;
-		const press = own ?? (e.detail === 0 ? { control: shown, at: this.#now() } : null);
-		this.#press = null;
+	take(e: ClickLike, shown: Control): boolean {
+		const press = this.#own(e) ?? (e.detail === 0 ? { control: shown, at: this.#now() } : null);
 		if (!press || press.control.id !== shown.id) return false;
-		if (shown.starts && press.at < this.#startsFrom) return false;
+		// A finger down since before the start appeared holds it back until it lifts.
+		if (shown.starts && (press.at < this.#startsFrom || this.#fingers().some((p) => p.at <= this.#appearedAt))) return false;
+		if (shown.ends && press.at - this.#shiftedAt < DOUBLE_TAP_MS) return false;
 		if (shown.hand) {
 			if (press.at - this.#handActedAt < DOUBLE_TAP_MS) return false;
 			this.#handActedAt = this.#now();
 		}
+		this.#shiftedAt = this.#now();
 		return true;
 	}
 
@@ -127,6 +179,9 @@ export class PressGuard {
 	key(e: KeyboardEvent, control: Control): void {
 		if (e.key !== 'Enter' && e.key !== ' ') return;
 		if (e.repeat) e.preventDefault();
-		else if (e.key === ' ') this.down(control, e.currentTarget, true);
+		else if (e.key === ' ') this.#presses.set(KEY, { control, at: this.#now(), button: e.currentTarget, held: true, valid: true, type: null });
 	}
 }
+
+/** What a click says of itself. Not every browser gives it a `pointerId`. */
+type ClickLike = Pick<MouseEvent, 'detail'> & { pointerId?: number; currentTarget?: EventTarget | null };

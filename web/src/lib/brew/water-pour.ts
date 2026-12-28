@@ -69,7 +69,7 @@ export function pourWords(view: WaterPourView, elapsedS: number, unit: WeightUni
 			pct: share(view.addedG ?? 0, view.targetG),
 			status,
 			chip: `${lead}${added.value} of ${asked}`,
-			phoneChip: about ? `about ${added.value} ${added.unit}` : `${added.value} / ${asked}`
+			phoneChip: `${lead}${added.value} / ${asked}`
 		};
 	}
 	// Poured until stopped: what is in it, else the time alone.

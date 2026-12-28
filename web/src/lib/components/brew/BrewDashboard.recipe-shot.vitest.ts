@@ -16,6 +16,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { finger } from '#lib/testing/pointers.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
@@ -93,8 +94,7 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		flushSync();
 		// A start that took another button's place takes a press after 1 s.
 		await vi.advanceTimersByTimeAsync(1_000);
-		big().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-		big().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		finger().tap(big());
 		await settle();
 	};
 	const machine = async (state: number, sub: number) => {

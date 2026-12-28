@@ -159,7 +159,7 @@
 	</section>
 {:else}
 <div class="crema-target ls-card">
-	<div class="t-eyebrow">Last shot</div>
+	<div class="t-eyebrow">Last shot{#if stored}{' '}· {relativeAgo(wallClockAt)}{/if}</div>
 	<div class="ls-grid">
 		<div class="ls-stat">
 			<span class="ls-v">{time}<em>s</em></span>
@@ -264,9 +264,14 @@
 		color: var(--fg-3);
 	}
 	.pls-stats {
-		display: grid;
-		grid-template-columns: repeat(5, minmax(0, 1fr));
+		display: flex;
+		flex-wrap: wrap;
 		gap: 6px;
+	}
+	/* Five across, on two rows once large text no longer fits. */
+	.pls-stats > :global(*) {
+		flex: 0 0 calc((100% - 24px) / 5);
+		min-width: max-content;
 	}
 
 	/* `.crema-target` (web-kit.css) gives the card chrome — background, border,

@@ -72,7 +72,8 @@
 		MachineState,
 		MmrRegister,
 		ShotPhase,
-		SourceNote
+		SourceNote,
+		type StopReason
 	} from '#lib/core/crema-core.js';
 	import {
 		hotWaterRestingAmount,
@@ -176,7 +177,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, StartPolicy, StepGroup, StepKindName, WaterFollowKind, type WaterPourView } from '#lib/core/crema-core.js';
+	import { DeviceRole, StartPolicy, StepGroup, StepKindName, StepStatus, WaterFollowKind, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import {
 		brewPickLock,
@@ -209,7 +210,7 @@
 		dialInPlan,
 		dialInShot
 	} from '#lib/brew/dial-in-plan.js';
-	import { getHistoryStore, type AnyShot } from '#lib/history/index.js';
+	import { getHistoryStore, peaksOf, yieldOf, type AnyShot } from '#lib/history/index.js';
 	import { bagRows, getHistoryReads, lastGrinds, newestRow, runRow, runStepRow } from '#lib/history/reads.svelte.js';
 	import PowerButton from '#lib/components/PowerButton.svelte';
 	import { goto } from '$app/navigation';
@@ -1248,6 +1249,19 @@
 		return newest && lastShot && newest.record.duration === lastShot.duration ? newest : null;
 	});
 	/**
+	 * The shot before the cup a recipe is about to make: this session's, else on
+	 * a wide page, whose card draws no curve, the newest pulled one in History.
+	 */
+	const previousShot = $derived.by(() => {
+		if (showLastShot && lastShot) return { shot: lastShot, dose: lastStoredShot?.metadata.dose ?? p.dose, stopReason: ui.lastStopReason, stored: lastStoredShot, series: ui.shotTelemetry };
+		const row = newestShot.value;
+		if (phoneLayout.current || !row || row.brewMethod || row.runOnly) return null;
+		const peaks = peaksOf(row);
+		const shot = { duration: row.record.duration, yieldOut: yieldOf(row, peaks), peakPressure: peaks.peakPressure, peakTemp: peaks.peakTemp, completedAt: performance.now() - (Date.now() - row.completedAt) };
+		return { shot, dose: row.metadata.dose ?? 0, stopReason: (row.stopReason as StopReason | null | undefined) ?? null, stored: row, series: [] };
+	});
+
+	/**
 	 * Show the dial-in card when idle — but yield to the session Last-shot
 	 * card right after a pull, so the same shot is never described twice.
 	 */
@@ -1672,12 +1686,13 @@
 		wake: () => tapCoffee(CoffeeButton.Wake)
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
-	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
+	const doneRun = $derived(recipeRun.finished?.card.runId ?? null);
+	const recipeDoneRow = historyReads.watch(() => (doneRun === null ? null : runRow(doneRun)), null);
 	/** The History row of the shot a run can still leave out: "Don't count that shot". */
-	const recipeShotRow = historyReads.watch(() => {
-		const offer = recipeRun.view?.detachOffer;
-		return offer ? runStepRow(offer.runId, offer.stepId) : null;
-	}, null);
+	// By its ids alone: the run's view is a new object with every reading.
+	const offerRun = $derived(recipeRun.view?.detachOffer?.runId ?? null);
+	const offerStep = $derived(recipeRun.view?.detachOffer?.stepId ?? null);
+	const recipeShotRow = historyReads.watch(() => (offerRun !== null && offerStep !== null ? runStepRow(offerRun, offerStep) : null), null);
 	/** Why no recipe can start in this page. */
 	const recipesOff = $derived(recipesOffLine());
 	/** The big button stops a flow now, where the recipe hides Brew's own Stop: red. */
@@ -1709,15 +1724,23 @@
 	const recipeCurve = $derived(
 		recipeRun.live && recipeRun.view?.runId === app?.shotRecipeRun &&
 			ui.shotTelemetry.length > 0 &&
-			recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
+			hasShotMade(recipeSteps.steps)
 	);
+	/** A Shot step that has run: "Don't count that shot" puts it back among those to come. */
+	function hasShotMade(steps: readonly StepView[]): boolean {
+		return steps.some((s) => s.kind === StepKindName.Shot && s.status !== StepStatus.Pending && s.status !== StepStatus.NotRun);
+	}
 	/** The run on the page, or the one its Done card is of, made the shot on the chart. */
-	const shotOfRun = $derived(recipeCurve || (recipeRun.finished != null && recipeRun.finished.card.runId === app?.shotRecipeRun && ui.shotTelemetry.length > 0));
+	const shotOfRun = $derived(recipeCurve || (doneRun !== null && doneRun === app?.shotRecipeRun && ui.shotTelemetry.length > 0 && (recipeRun.finished?.steps === undefined || hasShotMade(recipeRun.finished.steps))));
 	/** What the next Shot step would start with: its own profile, and this cup's numbers. */
-	const recipePreview = $derived.by(() => {
+	// In steps, so a run's clocks and weights ask the core for nothing again.
+	const previewDoc = $derived.by(() => {
 		const id = recipeRun.live ? recipeRun.view?.recipeId : selection.runnerRecipe?.id;
-		const doc = manual && id ? recipeStore.docJson(id) : null;
-		const next = doc ? app?.recipeShotPreview?.(doc, shotProfiles(doc)) : null;
+		return manual && id ? recipeStore.docJson(id) : null;
+	});
+	const previewProfiles = $derived(previewDoc ? shotProfiles(previewDoc) : {});
+	const recipePreview = $derived.by(() => {
+		const next = previewDoc ? app?.recipeShotPreview?.(previewDoc, previewProfiles) : null;
 		return next ? { cup: next.cup, profile: next.profile as CremaProfile } : null;
 	});
 	/** Before Start with no shot, what the machine makes first: its water, or its milk. */
@@ -1885,7 +1908,8 @@
 	const pressGuard = new PressGuard();
 	const footControl = $derived<Control>({ id: pressId(recipeRun.press), starts: STARTS.has(recipeRun.foot), hand: HAND_FEET.has(recipeRun.foot) });
 	function footClick(e: MouseEvent): void {
-		if (pressGuard.take(e, footControl)) void manualAction(recipeRun.press);
+		// Not `disabled` while it waits: that would drop the keyboard's place.
+		if (pressGuard.take(e, footControl) && !footWaits) void manualAction(recipeRun.press);
 	}
 	function coffeeClick(e: MouseEvent): void {
 		const showed = coffeePress.take(e);
@@ -1937,8 +1961,11 @@
 		const { foot } = recipeRun;
 		if (footStops) return stoppable && !modeReady;
 		if (foot === 'wake') return false;
-		return !recipeRun.enabled || recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe);
+		return !recipeRun.enabled || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe);
 	});
+
+	/** The last press is still on its way: another does nothing. A Stop never waits. */
+	const footWaits = $derived(recipeRun.busy && !footStops && recipeRun.foot !== 'wake');
 
 	async function manualAction(press: FootPress): Promise<void> {
 		try {
@@ -3076,6 +3103,20 @@
 		</div>
 	{/if}
 {/snippet}
+<!-- The shot before this cup (designs/recipe-brew): this session's, else the newest in History. -->
+{#snippet recipeLastShot()}
+	{#if previousShot}
+		<LastShotCard
+			shot={previousShot.shot}
+			dose={previousShot.dose}
+			stopReason={previousShot.stopReason}
+			stored={previousShot.stored}
+			series={previousShot.series}
+			onOpen={(id) => void goto(resolve(`history?shot=${encodeURIComponent(id)}`))}
+			onRate={(id, n) => historyStore.setRating(id, n)}
+		/>
+	{/if}
+{/snippet}
 {#snippet modeChips()}
 	{#if !manual}
 	<ModeChip
@@ -3126,7 +3167,8 @@
 		class="crema-bigbtn"
 		class:running={footStops}
 		disabled={manualDisabled}
-		onpointerdown={(e) => pressGuard.down(footControl, e.currentTarget)}
+		aria-disabled={footWaits || undefined}
+		onpointerdown={(e) => pressGuard.down(footControl, e)}
 		onkeydown={(e) => pressGuard.key(e, footControl)}
 		onblur={pressGuard.blur}
 		onclick={footClick}
@@ -3148,7 +3190,7 @@
 		disabled={!modeReady}
 		onpointerdown={(e) => {
 			coffeePress.down(e);
-			pressGuard.down(coffeeControl, e.currentTarget);
+			pressGuard.down(coffeeControl, e);
 		}}
 		onpointercancel={coffeePress.forget}
 		onkeydown={(e) => pressGuard.key(e, coffeeControl)}
@@ -3285,6 +3327,7 @@
 							phone
 						>
 							{#snippet ready()}{@render recipeReadyCard()}{/snippet}
+							{#snippet last()}{@render recipeLastShot()}{/snippet}
 						</RecipeRunner>
 				</div>
 			{:else}
@@ -3545,6 +3588,7 @@
 					chart={shotOfRun ? chartPanel : recipePlan ? planPanel : undefined}
 				>
 					{#snippet ready()}{@render recipeReadyWide()}{/snippet}
+					{#snippet last()}{@render recipeLastShot()}{/snippet}
 				</RecipeRunner>
 			{:else}
 			<!-- Main grid: timer + targets | readouts + chart -->

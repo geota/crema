@@ -9,6 +9,7 @@ import { mss, readingText, stepTitle, targetText } from '#lib/brew/lead-card.js'
 import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 import { milkName, milkText, secondsText, tempText } from '#lib/steam/copy.js';
 import { jugName } from '#lib/steam/jug.js';
+import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
 /** One row as drawn. */
 export interface StepRow {
@@ -50,8 +51,13 @@ function asked(s: StepView): Pick<StepRow, 'amount' | 'note'> {
 	}
 	if (d?.type === 'steam') {
 		const { milkG, steamS, milk, finishC, vesselId, texture } = d.content;
+		// This cup's own: what was weighed for it, else what the person set, else the recipe's.
+		const own = getSteamMilkStore().view?.step;
+		const cup = own?.stepId === s.id ? own : null;
+		const forMilk = cup?.setS == null && (cup?.setMilkG ?? milkG) != null;
+		const seconds = cup?.setS ?? steamS;
 		return {
-			amount: milkG != null ? milkText(milkG, weight) : steamS != null ? secondsText(steamS) : '',
+			amount: forMilk ? milkText(cup?.milkG ?? cup?.setMilkG ?? milkG, weight) : seconds != null ? secondsText(seconds) : '',
 			// A plain milk goes without saying.
 			note: joined(finishC != null && `to about ${tempText(finishC, temp)}`, milk != null && milkName(milk), jugName(vesselId), texture)
 		};

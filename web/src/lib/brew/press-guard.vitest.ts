@@ -16,9 +16,10 @@ beforeEach(() => {
 });
 afterEach(() => button.remove());
 
-const down = (c: Control) => guard.down(c, button);
-const up = (target: Element = button) => target.dispatchEvent(new Event('pointerup', { bubbles: true }));
-const click = (c: Control, detail = 1) => guard.take({ detail }, c);
+const down = (c: Control, pointerId = 1, on = button) => guard.down(c, { currentTarget: on, pointerId, pointerType: 'touch', isPrimary: pointerId === 1, button: 0 });
+const up = (target: Element = button, pointerId = 1) => target.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId }));
+/** A click; Safari's names no pointer. */
+const click = (c: Control, detail = 1, pointerId?: number, on = button) => guard.take({ detail, pointerId, currentTarget: on }, c);
 /** A whole tap, as the browser sends it. */
 const tap = (c: Control) => (down(c), up(), click(c));
 
@@ -90,7 +91,7 @@ test('released or dragged off, or with no press of its own, a click does nothing
 	expect(click(next('a'))).toBe(false);
 	expect(click(next('a')), 'a pointer click never seen to begin').toBe(false);
 	down(next('a'));
-	window.dispatchEvent(new Event('pointercancel'));
+	window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 }));
 	expect(click(next('a'))).toBe(false);
 	// A keyboard's or a screen reader's click has no pointer.
 	expect(click(next('a'), 0)).toBe(true);
@@ -130,4 +131,66 @@ test('a held key’s repeats press nothing, and Space acts on what it was presse
 	expect(repeat.defaultPrevented).toBe(true);
 	guard.key(key({ key: ' ' }), next('a'));
 	expect(click(next('b'), 0)).toBe(false);
+});
+
+test.each([['the browser names the click’s pointer', true], ['it doesn’t', false]])('a finger held since Next holds Start back from every other finger: %s', (_, named) => {
+	const id = named ? 2 : undefined;
+	guard.shows(next('a'));
+	down(next('a'), 1);
+	guard.shows(start);
+	now += 1_500;
+	down(start, 2);
+	up(button, 2);
+	expect(click(start, 1, id), 'the first finger is still down').toBe(false);
+	expect(click(start, 0), 'nor for a keyboard').toBe(false);
+	up(document.body, 1);
+	now += START_HOLD_MS - 1;
+	down(start, 2);
+	up(button, 2);
+	expect(click(start, 1, id)).toBe(false);
+	now += 1;
+	down(start, 2);
+	up(button, 2);
+	expect(click(start, 1, id)).toBe(true);
+});
+
+test('another finger’s press, release or cancel leaves a Stop’s press alone', () => {
+	const other = document.body.appendChild(document.createElement('button'));
+	guard.shows(stop);
+	down(stop, 1);
+	down(next('a'), 2, other);
+	up(other, 2);
+	window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 3 }));
+	up(button, 1);
+	expect(click(stop, 1, 1)).toBe(true);
+	// And with that finger down throughout.
+	down(next('a'), 2, other);
+	down(stop, 1);
+	up(button, 1);
+	expect(click(stop)).toBe(true);
+	other.remove();
+});
+
+test('a release that never came holds Start back no longer than the next touch', () => {
+	guard.shows(next('a'));
+	down(next('a'));
+	guard.shows(start);
+	now += 5_000;
+	expect(tap(start)).toBe(false);
+	now += START_HOLD_MS;
+	expect(tap(start)).toBe(true);
+});
+
+test('End where Pause was ignores the double tap’s second, and Stop there doesn’t', () => {
+	const pause: Control = { id: 'pause', starts: false, hand: true };
+	const end: Control = { id: 'end', starts: false, hand: false, ends: true };
+	guard.places('pause,skip,end');
+	expect(tap(pause)).toBe(true);
+	now += 100; // the core's answer moves End along
+	guard.places('end');
+	now += DOUBLE_TAP_MS - 1;
+	expect(tap(end)).toBe(false);
+	expect(tap(stop)).toBe(true);
+	now += DOUBLE_TAP_MS;
+	expect(tap(end)).toBe(true);
 });

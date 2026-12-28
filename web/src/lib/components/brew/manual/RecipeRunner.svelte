@@ -42,7 +42,7 @@
 	import type { VesselReadout } from '#lib/scale/vessel.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import type { TelemetrySample } from '#lib/state/index.js';
-	import { secondsText } from '#lib/steam/copy.js';
+	import { milkText, secondsText } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { probeDone } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
@@ -79,6 +79,7 @@
 		onBrewDose,
 		phone = false,
 		ready,
+		last,
 		channels,
 		chart
 	}: {
@@ -131,6 +132,8 @@
 		phone?: boolean;
 		/** What it starts with, as the profile page's ready card: a recipe with a machine step. */
 		ready?: Snippet;
+		/** Before Start, the shot before this one: under the steps, on a wide page where there's room. */
+		last?: Snippet;
 		/** Wide, before Start: the profile page's four readouts, for a recipe with a shot. */
 		channels?: Snippet;
 		/** Wide: the planned curve, then this drink's. */
@@ -158,6 +161,11 @@
 	const jugOff = $derived(steamDetail !== null && parseFloat(jug?.number ?? String(tileScale.g ?? 0)) < 0);
 	const tileM = $derived(convertWeight(tileScale.connected && !jugOff ? tileScale.g : null, prefs.weightUnit));
 	const tileValue = $derived(jugOff ? '—' : (jug?.number ?? tileM.value));
+	/** The milk weighed for this step, while the jug is off for the steam: the wide tile keeps it. */
+	const weighedMilk = $derived.by(() => {
+		const g = jugOff ? (steam?.run?.milkG ?? steamStep?.milkG) : null;
+		return g == null ? null : milkText(g, prefs.weightUnit).split(' ');
+	});
 	const doseM = $derived(convertWeight(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null, prefs.weightUnit));
 	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
 	const scaleNote = $derived(run.live ? (view?.scaleNote ?? null) : null);
@@ -239,6 +247,7 @@
 		undo?: boolean;
 	}
 	const step = (kind: RunActionKind, label: string, hand = true): Small => ({ id: kind, label, hand, act: () => run.act(kind) });
+	const detachShot: Small = { id: RunActionKind.Detach, label: 'Don’t count that shot', hand: false, undo: true, act: () => run.detach() };
 	/** The current step's actions, as the core allows them; the big button's own isn't repeated. */
 	const actions = $derived.by<Small[]>(() => {
 		const a = current?.actions;
@@ -260,14 +269,29 @@
 			['redo', a.redo, step(RunActionKind.Redo, 'Redo')],
 			['skip', a.skip, step(RunActionKind.Skip, 'Skip')],
 			[null, true, end],
-			[null, run.detachable, { id: RunActionKind.Detach, label: 'Don’t count that shot', hand: false, undo: true, act: () => run.detach() }]
+			[null, run.detachable, detachShot]
 		];
 		return all.filter(([is, allowed]) => allowed && (is === null || is !== foot)).map(([, , s]) => s);
 	});
 	/** A small action's identity: the recipe, run and step it shows on. */
-	const control = (s: Small): Control => ({ id: `${s.id}|${pressId({ ...run.press, foot: 'none' })}`, starts: false, hand: s.hand });
+	const control = (s: Small): Control => ({ id: `${s.id}|${pressId({ ...run.press, foot: 'none' })}`, starts: false, hand: s.hand, ends: !s.hand });
 
 	const g = untrack(() => guard);
+	$effect.pre(() => g.places(actions.map((s) => s.id).join()));
+
+	/** What the notes say that must be heard ({@link LeadCard}). */
+	const said = $derived.by((): string[] => {
+		if (!current) return [];
+		const both = (n: { title?: string; body?: string }): string => [n.title, n.body].filter(Boolean).join(' ');
+		return [
+			current.prep,
+			current.body !== stepTitle(current) ? current.body : null,
+			current.note,
+			current.refusalNote,
+			scaleNote && both(scaleNote),
+			follow?.kind === WaterFollowKind.Waiting ? both(follow) : null
+		].filter((x): x is string => !!x);
+	});
 </script>
 
 {#snippet small(list: readonly Small[])}
@@ -277,12 +301,13 @@
 				<button
 					type="button"
 					class="rr-btn"
-					disabled={run.busy}
-					onpointerdown={(e) => g.down(control(s), e.currentTarget)}
+					aria-disabled={run.busy}
+					onpointerdown={(e) => g.down(control(s), e)}
 					onkeydown={(e) => g.key(e, control(s))}
 					onblur={g.blur}
 					onclick={(e) => {
-						if (g.take(e, control(s))) void s.act();
+						// Not `disabled` while it waits: that would drop the keyboard's place.
+						if (g.take(e, control(s)) && !run.busy) void s.act();
 					}}
 				>
 					{#if s.undo}<ArrowCounterClockwiseIcon aria-hidden="true" />{/if}{s.label}
@@ -321,8 +346,9 @@
 
 {#snippet leadPart()}
 	{#if lead}
-		<LeadCard card={lead} flash={run.flash} onCalibrate={steamMilk.openSheet} notes={run.live ? notes : undefined}>
-			{#if soFar}<p class="sm-sub rr-sofar" data-testid="recipe-so-far">This drink so far: <span>{soFar}</span></p>{/if}
+		<LeadCard card={lead} flash={run.flash} stepId={run.live ? `${view?.runId}|${current?.id}` : null} {said} onCalibrate={steamMilk.openSheet} notes={run.live ? notes : undefined}>
+			<!-- A wide page has it among its readings. -->
+			{#if soFar && phone}<p class="sm-sub rr-sofar" data-testid="recipe-so-far">This drink so far: <span>{soFar}</span></p>{/if}
 			{#if run.live && steam?.rest && steamMilk.view?.topUp}
 				<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
 			{/if}
@@ -366,14 +392,14 @@
 			{/if}
 			<ChannelReadout
 				icon="scales"
-				label={tileOnDose ? 'DOSE SCALE' : jug ? 'MILK' : 'WEIGHT'}
-				value={tileValue}
-				unit={tileM.unit}
+				label={weighedMilk ? 'MILK' : tileOnDose ? 'DOSE SCALE' : jug ? 'MILK' : 'WEIGHT'}
+				value={weighedMilk?.[0] ?? tileValue}
+				unit={weighedMilk?.[1] ?? tileM.unit}
 				color="var(--tel-weight)"
 				dimmed={jug?.muted ?? false}
 				note={jug?.muted ? jug.line : null}
-				secondaryLabel={jug ? undefined : 'FLOW'}
-				secondaryValue={jug ? undefined : tileScale.connected && tileScale.flow != null && Number.isFinite(tileScale.flow) ? tileScale.flow.toFixed(1) : '—'}
+				secondaryLabel={jug || weighedMilk ? undefined : 'FLOW'}
+				secondaryValue={jug || weighedMilk ? undefined : tileScale.connected && tileScale.flow != null && Number.isFinite(tileScale.flow) ? tileScale.flow.toFixed(1) : '—'}
 				secondaryUnit="g/s"
 				secondaryColor="var(--tel-weight-2)"
 			/>
@@ -430,7 +456,7 @@
 		</p>
 	{/if}
 	{#if run.detachable}
-		{@render small([{ id: RunActionKind.Detach, label: 'Don’t count that shot', hand: false, undo: true, act: () => run.detach() }])}
+		{@render small([detachShot])}
 	{/if}
 {/snippet}
 
@@ -523,6 +549,7 @@
 		</div>
 		{#if run.live || finished}{@render shotCard()}{/if}
 		{#if run.live || finished || !byHand}{@render tiles()}{/if}
+		{#if hasShot && !run.live && !finished}{@render last?.()}{/if}
 		{@render stopped()}
 	</div>
 {:else}
@@ -533,6 +560,7 @@
 		<div class="crema-dash-timercol" data-testid={run.live || finished ? undefined : 'recipe-run-ready'}>
 			{@render top()}
 			{#if curve || alone}{@render stepsPart()}{/if}
+			{#if last && hasShot && !run.live && !finished}<div class="rr-last"><div>{@render last()}</div></div>{/if}
 			{@render stopped()}
 		</div>
 		{#if !alone}
@@ -553,6 +581,20 @@
 	/* Steps to do by hand, before Start: one column, as wide as they read well. */
 	.rr-alone {
 		grid-template-columns: minmax(0, 640px);
+	}
+	/* The height the steps leave: the last shot's card shows only where all of it fits. */
+	.rr-last {
+		flex: 1 1 0;
+		min-height: 0;
+		container-type: size;
+	}
+	.rr-last > div {
+		display: none;
+	}
+	@container (min-height: 132px) {
+		.rr-last > div {
+			display: block;
+		}
 	}
 	.rr-sofar {
 		margin: 0;
@@ -743,7 +785,8 @@
 	.rr-actions {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 8px;
+		/* Two rows of 44 px touch areas don't meet. */
+		gap: 14px 8px;
 	}
 	.rr-btn {
 		position: relative;
@@ -771,7 +814,7 @@
 		outline: none;
 		box-shadow: var(--shadow-focus);
 	}
-	.rr-btn:disabled {
+	.rr-btn[aria-disabled='true'] {
 		opacity: 0.5;
 		cursor: default;
 	}

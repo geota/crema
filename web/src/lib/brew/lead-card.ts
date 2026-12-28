@@ -5,7 +5,7 @@
  * into the words and units of the mocks (`designs/recipe-brew/`), for Android's
  * card to match.
  */
-import { ClockCounts, RunLead, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, StepStatus, TargetMode, type MilkProbeView, type RecipeRunView, type SteamRunView, type SteamStepView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
+import { ClockCounts, MachineSession, RunLead, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, StepStatus, TargetMode, type MilkProbeView, type RecipeRunView, type SteamRunView, type SteamStepView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 import { convertWeight, type TempUnit, type WeightUnit } from '#lib/settings/index.js';
 import { milkText, secondsText, stepLead, stepMilkG, tempText, type StepCardFacts, type SteamStepDetail } from '#lib/steam/copy.js';
 import { backstopText, milkTemp, probeRun } from '#lib/steam/probe.js';
@@ -27,6 +27,8 @@ export interface LeadCardView {
 	eyebrow: string;
 	/** What to do; none while a flow says it all. */
 	title: string | null;
+	/** Said aloud in place of a title that ticks. */
+	say?: string;
 	/** One measure; `null` for a step without one. */
 	figure: { about: boolean; value: string; unit: string; of: string } | null;
 	/** At the eyebrow's end: "12 s · 90 °C". */
@@ -34,7 +36,7 @@ export interface LeadCardView {
 	/** The bar, 0 to 100; `null` for none. */
 	pct: number | null;
 	lines: LeadLine[];
-	/** Said aloud when it changes; the ticking figure never is. */
+	/** Said aloud after the title when it changes; the ticking figure never is. */
 	status: string;
 }
 
@@ -140,7 +142,8 @@ function handCard(view: RecipeRunView, step: StepView, lead: RunLead, f: LeadFac
 		const g = Math.max(0, f.scaleG - (step.weighsFromG ?? 0));
 		const pouring = isOne(step.kind, StepKindName.Pour, StepKindName.Bloom);
 		const timed = step.ends.rule.type === 'timer' && f.stepClockMs !== null ? `${mss(Math.ceil(f.stepClockMs / 1000))} left` : null;
-		const ends = timed ?? (view.waitsForNext || !byItself ? null : `${pouring ? 'moves' : 'Moves'} on by itself at ${targetText(target.g, f.weight)}`);
+		// The core's word that it waits comes before the clock's: at 0:00 only Next moves it on.
+		const ends = view.waitsForNext ? null : (timed ?? (byItself ? `${pouring ? 'moves' : 'Moves'} on by itself at ${targetText(target.g, f.weight)}` : null));
 		const flow = pouring && f.flowGs !== null ? `${f.flowGs.toFixed(1)} g/s` : null;
 		const text = pouring ? [flow, ends].filter(Boolean).join(' · ') : ends && `${ends}.`;
 		return {
@@ -169,7 +172,8 @@ function handCard(view: RecipeRunView, step: StepView, lead: RunLead, f: LeadFac
 			: { about: false, value: mss(doneS), unit: '', of: s === null ? '' : `${guide ?? 'of'} ${mss(s)}` };
 		const waits = isOne(step.kind, StepKindName.Wait, StepKindName.Steep);
 		const stop = step.targetMet && target ? [{ text: `${targetText(target.g, f.weight)} is in. Stop pouring.` }] : [];
-		const goes = view.waitsForNext || guide !== null ? nextWords(step) : waits ? 'Crema tells you when it’s done.' : byItself ? 'Moves on by itself.' : nextWords(step);
+		// Held for a tap with time left, it isn't waiting for Next yet.
+		const goes = view.waitsForNext ? nextWords(step) : byItself && !waits ? 'Moves on by itself.' : 'Crema tells you when it’s done.';
 		return {
 			...card,
 			figure,
@@ -193,16 +197,27 @@ function handCard(view: RecipeRunView, step: StepView, lead: RunLead, f: LeadFac
 	}
 	if (step.group === StepGroup.Machine) return { ...card, eyebrow: 'Waiting for you' }; // its flow was lost: the step's note says so
 	const last = view.steps.at(-1) === step;
-	return { ...card, eyebrow: 'Waiting for you', lines: [{ text: `${last ? 'Last step. ' : ''}${nextWords(step)}` }, ...thenLine(view, step)] };
+	const todo = `${last ? 'Last step. ' : ''}${nextWords(step)}`;
+	return { ...card, eyebrow: 'Waiting for you', lines: [{ text: todo }, ...thenLine(view, step)], status: todo };
 }
 
 type Figure = LeadCardView['figure'];
 
+/**
+ * What to do at a machine step's start. A DE1 that starts only at its group
+ * head has to be asked first: Start lights its button, and the press starts it.
+ */
+function pressTitle(view: RecipeRunView, name: keyof typeof PRESSES): string {
+	return view.starting === PRESSES[name] ? `Press ${name} on the group head` : `Tap Start, then press ${name} on the group head`;
+}
+/** The group head's buttons, and what each makes. */
+const PRESSES = { Espresso: MachineSession.Shot, Water: MachineSession.Water, Steam: MachineSession.Steam };
+
 /** A machine step that waits for its press, or whose start is on its way. */
 function waitingCard(view: RecipeRunView, name: 'Espresso' | 'Water', what: string, f: LeadFacts, figure: Figure, line: string): LeadCardView {
 	const card: LeadCardView = { tone: 'accent', eyebrow: 'Waiting for you', title: null, figure, side: '', pct: null, lines: line ? [{ text: line }] : [], status: '' };
-	if (view.starting != null && !f.groupHead) return { ...card, eyebrow: 'Starting', title: `Starting the ${what}` };
-	return { ...card, title: f.groupHead ? `Press ${name} on the group head` : `Start the ${what}` };
+	if (f.groupHead) return { ...card, title: pressTitle(view, name) };
+	return view.starting === PRESSES[name] ? { ...card, eyebrow: 'Starting', title: `Starting the ${what}` } : { ...card, title: `Start the ${what}` };
 }
 
 function waterCard(view: RecipeRunView | null, step: StepView | undefined, f: LeadFacts): LeadCardView | null {
@@ -222,7 +237,7 @@ function waterCard(view: RecipeRunView | null, step: StepView | undefined, f: Le
 		};
 	}
 	if (!view || !step || !detail) return null;
-	if (f.countdown !== null) return { tone: 'water', eyebrow: 'Hot water', title: f.countdown, figure: null, side: '', pct: null, lines: view.waterFollow?.body ? [{ text: view.waterFollow.body }] : [], status: '' };
+	if (f.countdown !== null) return { tone: 'water', eyebrow: 'Hot water', title: f.countdown, say: 'Hot water', figure: null, side: '', pct: null, lines: view.waterFollow?.body ? [{ text: view.waterFollow.body }] : [], status: view.waterFollow?.body ?? '' };
 	const at = detail.tempC == null ? '' : tempText(detail.tempC, f.temp);
 	if (step.waterG == null) return waitingCard(view, 'Water', 'hot water', f, null, [step.primary, at].filter(Boolean).join(' · '));
 	const [value, unit] = targetText(Math.round(step.waterG), f.weight).split(' ');
@@ -234,22 +249,25 @@ function steamCard(view: RecipeRunView | null, step: StepView | undefined, f: Le
 	const s = f.steam;
 	if (s?.run) return steamingCard(s.run, f, s.jug);
 	if (!view || !step || !detail) return null;
-	const title = f.groupHead ? 'Press Steam on the group head' : 'Wand in the milk, then start steam';
+	const asked = view.starting === MachineSession.Steam;
+	const title = f.groupHead ? pressTitle(view, 'Steam') : 'Wand in the milk, then start steam';
 	const card: LeadCardView = { tone: 'accent', eyebrow: 'Waiting for you', title, figure: null, side: '', pct: null, lines: [], status: '' };
-	if (view.starting != null && !f.groupHead) return { ...card, eyebrow: 'Starting', title: 'Starting the steam' };
+	if (asked && !f.groupHead) return { ...card, eyebrow: 'Starting', title: 'Starting the steam' };
 	if (!s?.step) return { ...card, lines: step.primary ? [{ text: step.primary }] : [] };
 	const l = stepLead(s.step, detail as SteamStepDetail, s.facts);
 	const line: LeadLine[] = l.line ? [{ text: l.line, warn: l.warn, calibrate: l.calibrate }] : [];
 	if (l.weigh) {
-		const asked = stepMilkG(s.step, detail as SteamStepDetail) ?? 0;
+		const wanted = stepMilkG(s.step, detail as SteamStepDetail) ?? 0;
 		const milk = Math.max(0, s.milkG ?? 0);
 		const [value, unit] = milkText(milk, f.weight).split(' ');
-		return { ...card, tone: 'weight', eyebrow: 'Steam milk', title: l.title, figure: { about: false, value, unit, of: l.of }, pct: share(milk, asked), lines: line };
+		return { ...card, tone: 'weight', eyebrow: 'Steam milk', title: l.title, figure: { about: false, value, unit, of: l.of }, pct: share(milk, wanted), lines: line };
 	}
 	const probe = s.probeStops && s.probe;
 	const figure = l.seconds === null ? null : { about: false, value: String(l.seconds), unit: 's', of: l.of };
 	const stops: LeadLine[] = probe ? [{ text: `Milk ${milkTemp(probe.milkC, f.temp)} · the probe stops it at ${milkTemp(probe.targetC, f.temp)} · ${backstopText(probe).toLowerCase()}`, alpha: true }] : [];
-	return { ...card, figure, lines: [...line, ...stops], status: l.warn ? l.line : '' };
+	// Too little milk, say: that leads, not the press. Once steam is asked for the press leads again, with the reason under it.
+	const [head, lines] = l.why !== null && !asked ? [l.why, [{ text: `${l.unset}.`, warn: true }]] : [title, line];
+	return { ...card, title: head, figure, lines: [...lines, ...stops], status: l.warn ? lines[0].text : '' };
 }
 
 function steamingCard(run: SteamRunView, f: LeadFacts, jug: string | null): LeadCardView {
@@ -307,6 +325,6 @@ export function leadCard(view: RecipeRunView | null, f: LeadFacts): LeadCardView
 		if (lead === RunLead.Shot) return waitingCard(view, 'Espresso', 'shot', f, null, [step.primary, step.secondary].filter(Boolean).join(' · '));
 		return handCard(view, step, lead, f);
 	})();
-	if (card && view?.phase === RunPhase.Paused && !flowing) return { ...card, tone: 'paused', eyebrow: 'Paused', lines: [{ text: 'Tap Resume to go on.' }], status: '' };
+	if (card && view?.phase === RunPhase.Paused && !flowing) return { ...card, tone: 'paused', eyebrow: 'Paused', lines: [{ text: 'Tap Resume to go on.' }], status: 'Tap Resume to go on.' };
 	return card;
 }

@@ -1624,6 +1624,12 @@ export class CremaApp {
 			return null;
 		}
 	}
+	/** What of the run says which shot comes next and what it is, not its clocks and weights: the preview's part of it. */
+	readonly #shotLeft = $derived.by(() => {
+		const v = this.localRecipeView;
+		const shots = v?.steps.filter((s) => s.detail?.type === 'shot').map((s) => [s.id, s.status, s.primary, s.secondary]);
+		return JSON.stringify([v?.runId, v?.recipeId, v?.phase, v?.current, shots]);
+	});
 	/**
 	 * The shot recipe `docJson` would pull next, on the profile and with the
 	 * numbers its Start would use: Brew's ready card. `null` with no Shot step
@@ -1631,7 +1637,7 @@ export class CremaApp {
 	 */
 	recipeShotPreview(docJson: string, shotProfiles: Record<string, unknown>): RecipeShotPreview | null {
 		void this.resolvedCup;
-		void this.#recipeRev;
+		void this.#shotLeft;
 		try {
 			const request = { doc: JSON.parse(docJson), shotProfiles, defaults: this.brewDefaults() };
 			const out = this.core.recipeShotPreview?.(JSON.stringify(request));
@@ -1793,8 +1799,11 @@ export class CremaApp {
 	}
 
 	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */
-	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<string | null> {
-		return this.#recipeTap((recipe) => recipe.detach(this.#recipeNow(), action, shotId)?.refused ?? null);
+	async detachLocalRecipeShot(action: RunAction, shotId: string): Promise<string | null> {
+		const refused = await this.#recipeTap((recipe) => recipe.detach(this.#recipeNow(), action, shotId)?.refused ?? null);
+		// Its curve is no longer this run's.
+		if (refused === null && this.shotRecipeRun === action.runId) this.shotRecipeRun = null;
+		return refused;
 	}
 
 	// ---- CoreOutput plumbing ----------------------------------------------

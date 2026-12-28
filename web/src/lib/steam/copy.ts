@@ -253,6 +253,10 @@ export interface StepLead {
 	line: string;
 	/** The line says why the milk set no time. */
 	warn: boolean;
+	/** Why it isn't ready to steam, to lead with ("Steam is off"); null when it is, or while the milk is weighed. */
+	why: string | null;
+	/** What that leaves undone: "Steam time not set". */
+	unset: string;
 	calibrate: boolean;
 }
 
@@ -263,14 +267,16 @@ export function stepLead(step: SteamStepView, d: SteamStepDetail, f: StepCardFac
 	const seconds = time.seconds == null ? null : Math.round(time.seconds);
 	const milk = `${milkText(step.milkG ?? stepMilkG(step, d), f.weight)} milk`;
 	const whose = time.source === SteamTimeSource.Typed ? 'the time set for this cup' : time.source === SteamTimeSource.Machine ? 'the machine’s time' : 'this recipe’s time';
-	const lead: StepLead = { weigh: false, title: null, seconds, of: '', line: card.sub, warn: false, calibrate: card.calibrate };
+	const lead: StepLead = { weigh: false, title: null, seconds, of: '', line: card.sub, warn: false, why: null, unset: '', calibrate: card.calibrate };
 	switch (card.kind) {
 		case 'weigh':
 			return { ...lead, weigh: true, title: 'Add milk to the jug', seconds: null, of: `of ${milk}` };
 		case 'notSet': {
 			const off = time.notSet === SteamNotSet.SteamOff;
-			const line = card.calibrate && time.notSet === SteamNotSet.NotCalibrated ? 'Not set from the milk: steam isn’t calibrated yet.' : `${card.title}. ${noteText({ milkG: step.milkG ?? stepMilkG(step, d) ?? 0, containerId: '', notSet: time.notSet! }, f.jug, f.flowMlS, f.weight).reason}`;
-			return { ...lead, seconds: off ? null : seconds, of: off || seconds === null ? '' : whose, line, warn: true };
+			const { reason } = noteText({ milkG: step.milkG ?? stepMilkG(step, d) ?? 0, containerId: '', notSet: time.notSet! }, f.jug, f.flowMlS, f.weight);
+			const line = card.calibrate && time.notSet === SteamNotSet.NotCalibrated ? 'Not set from the milk: steam isn’t calibrated yet.' : `${card.title}. ${reason}`;
+			const why = card.ready ? null : (reason?.replace(/\.$/, '') ?? card.title);
+			return { ...lead, seconds: off ? null : seconds, of: off || seconds === null ? '' : whose, line, warn: true, why, unset: card.title };
 		}
 		case 'set':
 		case 'time':

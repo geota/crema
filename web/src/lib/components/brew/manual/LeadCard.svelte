@@ -4,8 +4,9 @@
 	 * (recipe-brew-page.md §3): what to do now, one large figure against its
 	 * target, and what makes it move on. Its words are `lead-card.ts`'s.
 	 *
-	 * What to do and the status line are said aloud when they change. The
-	 * figure is there to read, and never announced.
+	 * What to do, the status line and the step's own notes are said aloud, each
+	 * once, when they appear or the step changes. The figure is there to read,
+	 * and never announced.
 	 */
 	import type { Snippet } from 'svelte';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
@@ -16,6 +17,8 @@
 	let {
 		card,
 		flash = null,
+		stepId = null,
+		said = [],
 		onCalibrate,
 		notes,
 		children
@@ -23,6 +26,10 @@
 		card: LeadCardView;
 		/** The step cue to flash on. */
 		flash?: StepCueKind | null;
+		/** The step it is for: another step says its lines again, even in the same words. */
+		stepId?: string | null;
+		/** What `notes` shows that must be heard: how to prepare, a refusal, the scale. */
+		said?: readonly string[];
 		onCalibrate?: () => void;
 		/** The step's own words, between its title and its figure's lines. */
 		notes?: Snippet;
@@ -30,6 +37,14 @@
 	} = $props();
 
 	const label = $derived(card.title ?? card.eyebrow);
+	const paused = $derived(card.tone === 'paused');
+	const sentence = (s: string): string => (/[.!?]$/.test(s) ? s : `${s}.`);
+	/** Each line by the step it belongs to: a new one is a new node, which alone is read. */
+	const spoken = $derived.by(() => {
+		const own = [paused && card.title ? 'Paused' : '', card.say ?? label, card.status].filter(Boolean).map((s) => [`${stepId}|${paused}|${s}`, sentence(s)] as const);
+		const notes = said.map((s) => [`${stepId}|note|${s}`, sentence(s)] as const);
+		return [...new Map([...own, ...notes])];
+	});
 </script>
 
 <section
@@ -62,7 +77,9 @@
 		</p>
 	{/each}
 	{@render children?.()}
-	<div class="sr-only" role="status" aria-live="polite">{[label, card.status].filter(Boolean).join('. ')}</div>
+	<div class="sr-only" role="status" aria-live="polite" aria-atomic="false" aria-relevant="additions">
+		{#each spoken as [key, text] (key)}<p>{text}</p>{/each}
+	</div>
 </section>
 
 <style>

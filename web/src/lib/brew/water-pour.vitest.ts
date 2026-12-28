@@ -27,7 +27,7 @@ it.each<[string, WaterPourView, (string | number)[]]>([
 it('has the line of what stops it, and the chips', () => {
 	const est = pourWords({ targetG: 109, addedG: 62, source: Estimate, status: WaterPourStatus.EstimatedStop }, 12, 'g');
 	expect(est.status).toBe('Using estimated water. The scale’s weight can’t be used.');
-	expect([est.chip, est.phoneChip]).toEqual(['about 62 of 109 g', 'about 62 g']);
+	expect([est.chip, est.phoneChip]).toEqual(['about 62 of 109 g', 'about 62 / 109 g']);
 	expect(pourWords({ targetG: 109, status: WaterPourStatus.CheckCup }, 12, 'g').status).toBe('Check the cup. Stop by hand if needed.');
 	expect(pourWords({ targetG: 108, addedG: 62, source: Scale }, 12, 'g')).toMatchObject({ status: null, phoneChip: '62 / 108 g' });
 });

@@ -43,7 +43,7 @@
 	<div class="sm-btns"><button
 			type="button"
 			class="sm-btn"
-			onpointerdown={(e) => guard.down(start, e.currentTarget)}
+			onpointerdown={(e) => guard.down(start, e)}
 			onkeydown={(e) => guard.key(e, start)}
 			onblur={guard.blur}
 			onclick={(e) => {

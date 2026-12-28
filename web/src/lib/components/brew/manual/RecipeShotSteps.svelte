@@ -12,7 +12,7 @@
 </script>
 
 <div class={['rss', { 'is-phone': phone }]} data-testid="recipe-shot-steps">
-	<ManualSteps items={stepRows(view)} current={currentRow(view)} />
+	<ManualSteps items={stepRows(view)} current={currentRow(view)} shown={phone ? 2 : null} />
 </div>
 
 <style>
@@ -38,17 +38,11 @@
 	.rss:not(.is-phone) > :global(.ms) {
 		max-height: 100%;
 	}
-	/* Two lines of 29 px, and the list's own 4 px above and below. */
-	.is-phone {
-		max-height: 66px;
-	}
 	.is-phone :global(.ms-list) {
 		padding: 4px 0;
 	}
 	.is-phone :global(.ms-step) {
 		padding: 5px 16px;
-		/* The current step comes into view with the next one under it. */
-		scroll-margin-block: 4px 33px;
 	}
 	.is-phone :global(.ms-body) {
 		overflow: hidden;

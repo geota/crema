@@ -12,23 +12,45 @@
 	let {
 		items,
 		current = null,
-		follow = true
+		follow = true,
+		shown = null
 	}: {
 		items: readonly StepRow[];
 		/** The current step's index; `null` = none (the brew finished). */
 		current?: number | null;
-		/** Keep the current step in view. Off under the step's card, where it would scroll that card away. */
+		/** Keep the current step in view, inside the list. */
 		follow?: boolean;
+		/** How many rows show at a time, from the current one, however tall the text; null for all that fit. */
+		shown?: number | null;
 	} = $props();
 
-	/** Keep the current step in view as the brew moves on. */
+	/**
+	 * Keep the current step in view as the brew moves on. Only the list
+	 * scrolls: `scrollIntoView` would take the page along, and with it what the
+	 * page shows over the list.
+	 */
 	function followCurrent(list: HTMLOListElement) {
-		if (!follow) return;
-		const i = current;
-		const el = i == null ? null : list.children[i];
-		if (el instanceof HTMLElement && typeof el.scrollIntoView === 'function') {
-			el.scrollIntoView({ block: 'nearest' });
-		}
+		const rows = [...list.children].slice(0, items.length) as HTMLElement[];
+		const i = Math.max(0, current ?? 0);
+		const place = () => {
+			const n = shown === null ? 1 : Math.min(shown, rows.length);
+			const seen = rows.slice(Math.min(i, rows.length - n)).slice(0, n);
+			if (seen.length === 0) return;
+			const { paddingTop, paddingBottom } = getComputedStyle(list);
+			const pad = [parseFloat(paddingTop) || 0, parseFloat(paddingBottom) || 0];
+			if (shown !== null) list.style.maxHeight = `${seen.reduce((h, r) => h + r.getBoundingClientRect().height, pad[0] + pad[1])}px`;
+			if (!follow || current === null || current < 0) return;
+			const box = list.getBoundingClientRect();
+			const top = seen[0].getBoundingClientRect().top - pad[0] - box.top;
+			const bottom = seen[n - 1].getBoundingClientRect().bottom + pad[1] - box.bottom;
+			if (top < 0) list.scrollTop += top;
+			else if (bottom > 0) list.scrollTop += Math.min(bottom, top);
+		};
+		place();
+		if (shown === null || typeof ResizeObserver === 'undefined') return;
+		const sizes = new ResizeObserver(place);
+		for (const row of rows) sizes.observe(row);
+		return () => sizes.disconnect();
 	}
 </script>
 
