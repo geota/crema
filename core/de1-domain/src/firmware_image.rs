@@ -63,7 +63,8 @@ use sha2::{Digest, Sha256};
 use typeshare::typeshare;
 
 use crate::firmware_builds::{
-    FirmwareChannel, KNOWN_FIRMWARE_BUILDS, KnownFirmwareBuild, newest_pre_release_in,
+    FirmwareChannel, KNOWN_FIRMWARE_BUILDS, KnownFirmwareBuild, newer_than_official_in,
+    newest_pre_release_in,
 };
 
 /// Length of the `.dat` header.
@@ -266,10 +267,10 @@ const PINNED: &[PinnedImage] = &[
         sha256: "4b9ed1c16ee4c015052765505404a4c5fb54a6c4e20063faf44b4b06dbd1cc81",
         body_byte_count: 462_848,
         cpu_byte_count: 299_584,
-        release_notes: "Pre-release. For hot water right after a shot on a DE1 that starts water only at its \
-                        group head: for 5 seconds after the shot, an app can start it without a \
-                        press. An early build Decent made for the Decenza app. It isn't on \
-                        Decent's own channels, so Crema downloads it from Decenza's GitHub.",
+        release_notes: "Lets Crema start hot water within 5 seconds after a shot, on a DE1 that \
+                        otherwise needs a press at the group head. An early build Decent made for \
+                        the Decenza app. It isn't on Decent's channels, so Crema downloads it \
+                        from Decenza's GitHub.",
         provenance: "Decenza 6f81941b resources/firmware/de1/de1-1359.bin, downloaded and \
                      hashed 2026-12-28; identical to its resources/firmware/manifest.json \
                      entry. Delivered by Decent 2026-10-30 as fwupdate-1C5874E1-1359.dat",
@@ -337,19 +338,26 @@ pub fn firmware_artifact_for_channel(channel: FirmwareChannel) -> Option<Firmwar
 }
 
 /// The image the updater selects when it opens: the newest on Decent's own
-/// channels above the `installed` build, else the newest there. Never one from
-/// another channel: 1359 is only ever the user's own choice.
+/// channels. `None` when the `installed` build is newer than all of those, so the
+/// updater never opens on a downgrade. Never an image from another channel: 1359
+/// is only ever the user's own choice.
 #[must_use]
 pub fn preselected_firmware(installed: Option<u32>) -> Option<FirmwareArtifact> {
-    preselected_in(PINNED, installed).map(artifact)
+    preselected_in(PINNED, KNOWN_FIRMWARE_BUILDS, installed).map(artifact)
 }
 
-fn preselected_in(images: &[PinnedImage], installed: Option<u32>) -> Option<&PinnedImage> {
-    let official = || images.iter().filter(|p| p.channel.is_official());
-    official()
-        .filter(|p| installed.is_some_and(|b| p.build > b))
+fn preselected_in<'a>(
+    images: &'a [PinnedImage],
+    rows: &[KnownFirmwareBuild],
+    installed: Option<u32>,
+) -> Option<&'a PinnedImage> {
+    if installed.is_some_and(|build| newer_than_official_in(rows, build)) {
+        return None;
+    }
+    images
+        .iter()
+        .filter(|p| p.channel.is_official())
         .max_by_key(|p| p.build)
-        .or_else(|| official().max_by_key(|p| p.build))
 }
 
 fn le_u32(bytes: &[u8], at: usize) -> u32 {
@@ -605,17 +613,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn build_1359_is_never_preselected_whatever_is_installed() {
-        let known = KNOWN_FIRMWARE_BUILDS.iter().map(|row| row.build);
-        let others = [0, 1, 1238, 1332, 1356, 1357, 1360, 1362, 1364, u32::MAX];
-        for installed in known.chain(others).map(Some).chain([None]) {
-            // 1358 is the newest on Decent's channels, and nothing there is
-            // above it, so every machine gets it.
+    fn the_updater_opens_on_decents_newest_and_never_on_a_downgrade() {
+        // The withdrawn 1363 is numbered higher, but it isn't newer.
+        let on_1358 = [0, 1, 1238, 1332, 1333, 1352, 1356, 1357, 1358, 1363];
+        for installed in on_1358.map(Some).into_iter().chain([None]) {
             assert_eq!(
                 preselected_firmware(installed).map(|a| a.build),
                 Some(1358),
                 "installed {installed:?}"
             );
+        }
+        for installed in [1359, 1360, 1362, 1364, u32::MAX] {
+            assert_eq!(preselected_firmware(Some(installed)), None, "{installed}");
         }
     }
 
@@ -653,6 +662,8 @@ pub(crate) mod tests {
                 .collect();
             assert_eq!(offered, [(1333, Stable), (build, Nightly)]);
         }
+        // Validation and a restored flash go by the manifest, whatever is offered.
+        assert!(firmware_manifest().iter().any(|a| a.build == 1359));
     }
 
     #[test]
@@ -664,10 +675,12 @@ pub(crate) mod tests {
 
     #[test]
     fn a_de1_on_1359_gets_decents_newer_build_preselected() {
+        use crate::firmware_builds::tests::with_nightly_on;
         let images = images_with_nightly_on(1360);
+        let rows = with_nightly_on(1360);
         for installed in [None, Some(1333), Some(1358), Some(1359), Some(1363)] {
             assert_eq!(
-                preselected_in(&images, installed).map(|p| p.build),
+                preselected_in(&images, &rows, installed).map(|p| p.build),
                 Some(1360),
                 "installed {installed:?}"
             );

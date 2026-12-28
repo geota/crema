@@ -21,7 +21,7 @@ export const ALPHA_POINTS: readonly string[] = [
 	"You'll need to switch the DE1 off and on at the end."
 ];
 
-/** "Stable" / "Nightly (early access)" / "Nightly (Decenza)". */
+/** "Stable" / "Nightly (early access)" / "Nightly (Decenza) · Pre-release". */
 export function channelLabel(channel: FirmwareChannel): string {
 	switch (channel) {
 		case FirmwareChannel.Stable:
@@ -31,7 +31,7 @@ export function channelLabel(channel: FirmwareChannel): string {
 		case FirmwareChannel.Nightly:
 			return 'Nightly (early access)';
 		case FirmwareChannel.NightlyDecenza:
-			return 'Nightly (Decenza)';
+			return 'Nightly (Decenza) · Pre-release';
 	}
 }
 

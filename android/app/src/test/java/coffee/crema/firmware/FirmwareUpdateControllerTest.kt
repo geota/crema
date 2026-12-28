@@ -174,7 +174,9 @@ class FirmwareUpdateControllerTest {
         val builds = listOf(1238u, 1333u, 1337u, 1341u, 1342u, 1346u, 1352u, 1356u, 1358u, 1359u, 1363u, 1400u)
         for (installed in builds + null) {
             val c = controller(installed = installed); c.open(); runCurrent()
-            assertEquals(1358u, c.ui.value.selected?.build, "$installed")
+            // Nothing selected on a build newer than all of Decent's.
+            val opensOn = if (installed == 1359u || installed == 1400u) null else 1358u
+            assertEquals(opensOn, c.ui.value.selected?.build, "$installed")
             assertTrue(decenza in c.ui.value.artifacts)
         }
     }
@@ -182,8 +184,8 @@ class FirmwareUpdateControllerTest {
     @Test
     fun beforeItIsChosen1359SaysWhatItIsAndWhereItComesFrom() {
         val pinned = Json.decodeFromString(ListSerializer(FirmwareArtifact.serializer()), offeredFirmware()).last()
-        assertEquals("Build 1359 · Nightly (Decenza)", "Build ${pinned.build} · ${channelLabel(pinned.channel)}")
-        for (words in listOf("Pre-release.", "hot water", "early build", "Decent made for the Decenza app", "isn't on Decent's own channels", "Decenza's GitHub")) {
+        assertEquals("Build 1359 · Nightly (Decenza) · Pre-release", "Build ${pinned.build} · ${channelLabel(pinned.channel)}")
+        for (words in listOf("start hot water within 5 seconds after a shot", "early build", "Decent made for the Decenza app", "isn't on Decent's channels", "Decenza's GitHub")) {
             assertContains(pinned.releaseNotes, words)
         }
     }

@@ -31,7 +31,7 @@ describe('firmwareBuildReport (wasm bridge)', () => {
 describe('firmwareCardCopy', () => {
 	it('1359 is the newest pre-release, from Decenza', () => {
 		const c = copy(1359);
-		expect(c.title).toBe('Build 1359 · newest, pre-release');
+		expect(c.title).toBe('Build 1359 · newest pre-release');
 		expect(c.note).toBe(
 			"Nightly (Decenza): a build Decent made for the Decenza app. Newest on Decent's own channels: build 1358 (nightly)."
 		);
@@ -46,19 +46,18 @@ describe('firmwareCardCopy', () => {
 		expect(c.offerUpdate).toBe(true);
 	});
 
-	it("1358 is Decent's newest, with a newer pre-release and no update", () => {
+	it("1358 is Decent's newest, no update offered", () => {
 		const c = copy(1358);
 		expect(c.title).toBe("Build 1358 · Decent's newest");
-		expect(c.note).toBe(
-			"Decent's stable channel is on build 1333. A newer pre-release, build 1359 (Decenza), is available."
-		);
+		expect(c.note).toBe('Decent has no newer build. Its stable channel is on build 1333.');
 		expect(c.offerUpdate).toBe(false);
-		const none = firmwareCardCopy({ ...firmwareBuildReport(1358), newestPreRelease: undefined }, true);
-		expect(none.note).toBe("Decent's stable channel is on build 1333. There is no newer build.");
 	});
 
-	it('no older build is pointed at the pre-release', () => {
-		for (const b of [1320, 1333, 1352, 1363]) expect(copy(b).note).not.toContain('1359');
+	it('no other build is pointed at the pre-release outside the updater', () => {
+		for (const b of [1320, 1333, 1352, 1358, 1363, 1370]) {
+			const c = copy(b);
+			expect(`${c.title} ${c.note}`).not.toMatch(/1359|pre-release/i);
+		}
 	});
 
 	it('1333 is Decent stable, never "up to date", and offers 1358', () => {

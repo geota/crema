@@ -41,7 +41,7 @@ class FirmwareBuildCopyTest {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.Newest, 1358, listOf(FirmwareChannel.Nightly)), connected = true)
         assertEquals("Build 1358 · Decent’s newest", c.title)
         assertEquals(
-            "Decent’s stable channel is on build 1333. A newer pre-release, build 1359 (Decenza), is available.",
+            "Decent has no newer build. Its stable channel is on build 1333.",
             c.note,
         )
         assertFalse(c.offerUpdate)
@@ -89,7 +89,7 @@ class FirmwareBuildCopyTest {
     @Test
     fun build1359IsTheNewestPreRelease() {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.VendorBuild, 1359), connected = true)
-        assertEquals("Build 1359 · newest, pre-release", c.title)
+        assertEquals("Build 1359 · newest pre-release", c.title)
         assertEquals(
             "Nightly (Decenza): a build Decent made for the Decenza app. Newest on Decent’s own channels: build 1358 (nightly).",
             c.note,

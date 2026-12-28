@@ -288,6 +288,15 @@ pub(crate) fn newest_pre_release_in(rows: &[KnownFirmwareBuild]) -> Option<u32> 
         .filter(|&build| build > official)
 }
 
+/// Whether `build` is newer than every build Decent serves itself. A withdrawn
+/// build isn't, whatever its number.
+pub(crate) fn newer_than_official_in(rows: &[KnownFirmwareBuild], build: u32) -> bool {
+    build > newest_official_in(rows)
+        && !rows
+            .iter()
+            .any(|row| row.build == build && row.state == KnownBuildState::RolledBack)
+}
+
 /// The build `channel` serves, per the table.
 #[must_use]
 pub fn channel_build(channel: FirmwareChannel) -> u32 {
@@ -576,7 +585,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_pre_release_is_never_an_update_for_an_installed_build() {
+    fn official_update_goes_by_decents_own_builds_alone() {
         for (build, update) in [
             (1320, true),
             (1333, true),

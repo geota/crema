@@ -75,7 +75,7 @@ fun channelLabel(channel: FirmwareChannel): String = when (channel) {
     FirmwareChannel.Stable -> "Stable"
     FirmwareChannel.Beta -> "Beta"
     FirmwareChannel.Nightly -> "Nightly (early access)"
-    FirmwareChannel.NightlyDecenza -> "Nightly (Decenza)"
+    FirmwareChannel.NightlyDecenza -> "Nightly (Decenza) · Pre-release"
 }
 
 /** Who serves a channel's file. */
