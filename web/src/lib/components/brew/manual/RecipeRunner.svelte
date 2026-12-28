@@ -20,6 +20,9 @@
 	 * While its shot runs Brew shows the espresso page instead (#856, X56). The
 	 * big button stays in `BrewDashboard`, and so does the press guard the small
 	 * actions share with it. Nothing here tares, except the dose scale's button.
+	 *
+	 * A recipe with one shot has its dose for this cup on the ready card, and its
+	 * yield and milk behind their steps' rows, until the shot starts (#1494).
 	 */
 	import { untrack, type Snippet } from 'svelte';
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
@@ -28,11 +31,12 @@
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
 	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import { DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, WaterFollowKind, type RecipeRunView, type SteamRunView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
+	import { CupField, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, WaterFollowKind, type CupLine, type RecipeRunView, type SteamRunView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import { waterCountdownText } from '#lib/wasm/de1_wasm.js';
 	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
 	import { leadCard, mss, stepTitle, type LeadCardView } from '#lib/brew/lead-card.js';
+	import type { CremaCore } from '#lib/core/index.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import { recipeFlowRunning } from '#lib/brew/pick-gate.js';
 	import { PressGuard, type Control } from '#lib/brew/press-guard.js';
@@ -52,12 +56,13 @@
 	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
 	import PhoneMachineStats from '../PhoneMachineStats.svelte';
-	import BrewDose from './BrewDose.svelte';
+	import BrewDose, { brewDoseEdit, shotDoseEdit } from './BrewDose.svelte';
 	import LeadCard from './LeadCard.svelte';
 	import ManualSteps from './ManualSteps.svelte';
-	import { currentRow, doneRows, madeText, stepRows } from './step-rows.js';
+	import { currentRow, doneRows, madeText, stepRows, type StepRow } from './step-rows.js';
 
 	type Reading = { value: string; unit: string };
+	type ShotSet = Parameters<CremaCore['setRecipeShot']>[0];
 
 	let {
 		run,
@@ -77,6 +82,11 @@
 		machine = null,
 		waterSetting = null,
 		onBrewDose,
+		onShot,
+		onEditor,
+		edits = null,
+		backTo = null,
+		onSaveDone,
 		phone = false,
 		ready,
 		last,
@@ -128,10 +138,19 @@
 		waterSetting?: { onChange: () => void } | null;
 		/** Set this cup's dose for the recipe's hand brew (#1215); null goes back. */
 		onBrewDose?: (recipeId: string, g: number | null, keepWater?: boolean) => void;
+		/** Change the recipe's one shot for this cup (#1494); a null value goes back. */
+		onShot?: (set: ShotSet) => void;
+		/** An editor of this cup's values is in use. */
+		onEditor?: () => void;
+		/** The steps whose row opens this cup's yield or milk now, and what opens it. */
+		edits?: { shot: string | null; milk: string | null; open: (what: 'yield' | 'milk') => void } | null;
+		/** "Back to 18 g → 36 g for next cup", on the Done card of a recipe with one shot. */
+		backTo?: CupLine | null;
+		onSaveDone?: (line: CupLine) => void;
 		/** One column. */
 		phone?: boolean;
-		/** What it starts with, as the profile page's ready card: a recipe with a machine step. */
-		ready?: Snippet;
+		/** What it starts with, as the profile page's ready card: a recipe with a machine step. It draws the dose stepper it is given in place of the shot's numbers. */
+		ready?: Snippet<[Snippet | undefined]>;
 		/** Before Start, the shot before this one: under the steps, on a wide page where there's room. */
 		last?: Snippet;
 		/** Wide, before Start: the profile page's four readouts, for a recipe with a shot. */
@@ -245,9 +264,14 @@
 		act: () => Promise<unknown>;
 		hand: boolean;
 		undo?: boolean;
+		/** The core takes it only once nothing runs on the DE1. */
+		waits?: boolean;
 	}
 	const step = (kind: RunActionKind, label: string, hand = true): Small => ({ id: kind, label, hand, act: () => run.act(kind) });
-	const detachShot: Small = { id: RunActionKind.Detach, label: 'Don’t count that shot', hand: false, undo: true, act: () => run.detach() };
+	const detachShot: Small = { id: RunActionKind.Detach, label: 'Don’t count that shot', hand: false, undo: true, waits: true, act: () => run.detach() };
+	/** A shot, steam, hot water or a flush runs, the recipe's own or not. */
+	const flowing = $derived(recipeFlowRunning() || !!steam?.run || !!water?.pour || shotS !== null);
+	const blocked = (s: Small): boolean => run.busy || (s.waits === true && flowing);
 	/** The current step's actions, as the core allows them; the big button's own isn't repeated. */
 	const actions = $derived.by<Small[]>(() => {
 		const a = current?.actions;
@@ -257,7 +281,7 @@
 		// While the machine works the core takes no Pause or Skip (#1057). A
 		// steam only the group head stops leaves the way out of the recipe.
 		if (steam?.run && foot === 'none') return [end];
-		if (recipeFlowRunning() || steam?.run || water?.pour || shotS !== null) return [];
+		if (flowing) return [];
 		// In the countdown the choice is Skip, or the big Stop.
 		if (counting) return a.skip ? [step(RunActionKind.Skip, 'Skip')] : [];
 		const all: [RunFoot | null, boolean, Small][] = [
@@ -275,6 +299,19 @@
 	});
 	/** A small action's identity: the recipe, run and step it shows on. */
 	const control = (s: Small): Control => ({ id: `${s.id}|${pressId({ ...run.press, foot: 'none' })}`, starts: false, hand: s.hand, ends: !s.hand });
+
+	/** `rows` of `steps`, those that open an editor as buttons. */
+	function editable(steps: readonly StepView[], rows: StepRow[], yieldLabel: string | undefined): StepRow[] {
+		const e = edits;
+		if (!e) return rows;
+		return rows.map((row, i) => {
+			const { id } = steps[i];
+			if (row.done || !row.amount) return row;
+			if (id === e.shot && yieldLabel) return { ...row, edit: { label: yieldLabel, open: () => e.open('yield') } };
+			if (id === e.milk) return { ...row, edit: { label: `Change ${row.label.toLowerCase()}, ${row.amount}`, open: () => e.open('milk') } };
+			return row;
+		});
+	}
 
 	const g = untrack(() => guard);
 	$effect.pre(() => g.places(actions.map((s) => s.id).join()));
@@ -301,13 +338,13 @@
 				<button
 					type="button"
 					class="rr-btn"
-					aria-disabled={run.busy}
+					aria-disabled={blocked(s)}
 					onpointerdown={(e) => g.down(control(s), e)}
 					onkeydown={(e) => g.key(e, control(s))}
 					onblur={g.blur}
 					onclick={(e) => {
 						// Not `disabled` while it waits: that would drop the keyboard's place.
-						if (g.take(e, control(s)) && !run.busy) void s.act();
+						if (g.take(e, control(s)) && !blocked(s)) void s.act();
 					}}
 				>
 					{#if s.undo}<ArrowCounterClockwiseIcon aria-hidden="true" />{/if}{s.label}
@@ -321,9 +358,26 @@
 {#snippet brewDose(v: RecipeRunView | null | undefined)}
 	{#if v?.brewDose?.open}
 		{@const id = v.recipeId}
-		<BrewDose dose={v.brewDose} onSet={(grams, keepWater) => onBrewDose?.(id, grams, keepWater)} />
+		{@const own = v.brewDose}
+		<BrewDose dose={brewDoseEdit(own)} guard={g} onOpen={onEditor} onSet={(grams) => onBrewDose?.(id, grams)} onKeep={(keep) => onBrewDose?.(id, own.g, keep)} />
 	{/if}
 {/snippet}
+
+<!-- The same for the recipe's one shot (designs/recipe-this-cup). -->
+{#snippet shotDose(v: RecipeRunView | null | undefined)}
+	{#if v?.shot?.open}
+		{@const at = { recipeId: v.recipeId, stepId: v.shot.stepId }}
+		<BrewDose
+			dose={shotDoseEdit(v.shot)}
+			guard={g}
+			testid="shot-dose"
+			onOpen={onEditor}
+			onSet={(value) => onShot?.({ ...at, field: CupField.Dose, value })}
+			onKeep={(keepYield) => onShot?.({ ...at, keepYield })}
+		/>
+	{/if}
+{/snippet}
+{#snippet readyDose()}{@render shotDose(next)}{/snippet}
 
 {#snippet warning(title: string | undefined, body: string | undefined, testid: string, kind?: RunScaleNoteKind)}
 	<p class="rr-scale-note" data-kind={kind} data-testid={testid}>
@@ -352,7 +406,7 @@
 			{#if run.live && steam?.rest && steamMilk.view?.topUp}
 				<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
 			{/if}
-			{#if run.live}{@render brewDose(view)}{/if}
+			{#if run.live}{@render brewDose(view)}{@render shotDose(view)}{/if}
 		</LeadCard>
 	{/if}
 {/snippet}
@@ -420,6 +474,7 @@
 
 {#snippet locked()}
 	{#if run.live && view?.brewDose?.lockedLine}<p class="rr-note rr-dose-locked" data-testid="brew-dose-locked">{view.brewDose.lockedLine}</p>{/if}
+	{#if run.live && view?.shot?.lockedLine}<p class="rr-note rr-dose-locked" data-testid="shot-dose-locked">{view.shot.lockedLine}</p>{/if}
 {/snippet}
 
 <!-- What the cup needs before Start. -->
@@ -462,7 +517,7 @@
 
 {#snippet readyPart()}
 	{#if !byHand}
-		{@render ready?.()}
+		{@render ready?.(next?.shot?.open ? readyDose : undefined)}
 		{#if hasNotes}<section class="rr-sheet">{@render cupNotes()}</section>{/if}
 	{:else}
 		<!-- A hand brew, or steps with no machine: the recipe and what it needs. -->
@@ -475,7 +530,7 @@
 {/snippet}
 
 {#snippet readyStepsPart()}
-	{#if readySteps.length > 0}<ManualSteps items={stepRows({ steps: readySteps, current: undefined, waterFollow: next?.waterFollow })} />{/if}
+	{#if readySteps.length > 0}<ManualSteps items={editable(readySteps, stepRows({ steps: readySteps, current: undefined, waterFollow: next?.waterFollow, shot: next?.shot }), next?.shot?.yieldLabel)} />{/if}
 {/snippet}
 
 <!-- What the cup was (§3.12), until the next run moves or it is closed. -->
@@ -498,7 +553,13 @@
 				{#if wand.probed}<p class="sm-sub">{wand.probed.title}{#if wand.probed.sub}. {wand.probed.sub}{/if}</p>{/if}
 				{#if steam}<SteamAfter plain topUp={wand.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} />{/if}
 			{/if}
-			{#if finished.card.resetLine}<p class="rr-note">{finished.card.resetLine}</p>{/if}
+			{#if backTo}
+				{@const line = backTo}
+				<p class="rr-note rr-back" data-testid="recipe-done-back">
+					<span>{line.text}</span>
+					<button type="button" class="rr-link" onclick={() => onSaveDone?.(line)}>Save</button>
+				</p>
+			{:else if finished.card.resetLine}<p class="rr-note">{finished.card.resetLine}</p>{/if}
 			{#if finished.card.grindLine}<p class="rr-note">{finished.card.grindLine}</p>{/if}
 			<div class="sr-only" role="status">Done{madeText(finished) ? `. ${madeText(finished)}` : ''}</div>
 		</section>
@@ -531,7 +592,7 @@
 
 {#snippet stepsPart()}
 	{#if run.live}
-		<ManualSteps items={stepRows(view)} current={currentRow(view)} follow={!phone} />
+		<ManualSteps items={editable(view?.steps ?? [], stepRows(view), view?.shot?.yieldLabel)} current={currentRow(view)} follow={!phone} />
 		{@render locked()}
 	{:else if finished}
 		<ManualSteps items={doneRows(finished)} />
@@ -725,6 +786,24 @@
 	}
 	.rr-dose-locked {
 		padding: 0 16px;
+	}
+	.rr-back {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+	}
+	.rr-back > span {
+		flex: 1;
+	}
+	.rr-back .rr-link {
+		position: relative;
+		font-weight: 600;
+	}
+	/* The touch area, 44 px high. */
+	.rr-back .rr-link::before {
+		content: '';
+		position: absolute;
+		inset: -6px -10px;
 	}
 	.rr-setting {
 		display: flex;

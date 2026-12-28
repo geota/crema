@@ -10,7 +10,8 @@
  * of a double tap on Next is a real tap on the next step's Start: only its
  * time gives it away. A small button that ends the drink ignores a double tap
  * the same way, as it can take the place of the one just tapped (Pause, then
- * End). Stop never waits.
+ * End). A sheet that closes over the page counts as both ({@link
+ * PressGuard.uncovered}). Stop never waits.
  *
  * One guard for the page, not one per button: swapping the button, or the
  * recipe's for Coffee, can't reset it.
@@ -79,6 +80,17 @@ export class PressGuard {
 	places(row: string): void {
 		if (this.#row !== null && row !== this.#row) this.#shiftedAt = this.#now();
 		this.#row = row;
+	}
+
+	/**
+	 * A sheet over the page closed: the buttons under it are back, and the tap
+	 * that closed it, or its double tap's second, isn't theirs. A start takes a
+	 * new press as if it had just appeared.
+	 */
+	uncovered(): void {
+		const now = this.#now();
+		this.#appearedAt = this.#handActedAt = this.#shiftedAt = now;
+		this.#startsFrom = now + START_HOLD_MS;
 	}
 
 	/** A pointer goes down on a button that shows `control`. */

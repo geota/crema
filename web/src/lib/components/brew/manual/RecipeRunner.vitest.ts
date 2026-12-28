@@ -219,6 +219,20 @@ describe('RecipeRunner', () => {
 		expect(detach).toHaveBeenCalledOnce();
 	});
 
+	it('takes no shot out of the ready card while the DE1 runs a flow: the core refuses it then', () => {
+		const detach = vi.fn(async () => {});
+		const view = { phase: RunPhase.Armed, recipeId: RECIPE.id, steps: [step('s1', 1, StepStatus.Pending)] };
+		const pour = { addedG: 62.3, targetG: 109, source: 'scale' };
+		for (const flows of [true, false]) {
+			if (component) unmount(component);
+			const t = render(fakeRun(view, { live: false, detachable: true, detach }).run, { recipe: RECIPE, water: { pour: flows ? pour : null, elapsedSec: 12, tempC: 90 } });
+			const out = buttons(t).find((b) => b.textContent?.trim() === 'Don’t count that shot')!;
+			expect(out.getAttribute('aria-disabled')).toBe(String(flows));
+			out.click();
+			expect(detach).toHaveBeenCalledTimes(flows ? 0 : 1);
+		}
+	});
+
 	it('hot water off the recipe leads the page over a hand step, with nothing that moves it', () => {
 		const pour = { addedG: 62.3, targetG: 109, source: 'scale' };
 		const view = { current: 's1', lead: RunLead.Water, steps: [step('s1', 1, StepStatus.Current)] };
@@ -383,9 +397,13 @@ describe('RecipeRunner', () => {
 			const onBrewDose = vi.fn();
 			const t = render(unarmed, { recipe: RECIPE, onBrewDose });
 			expect(card(t)).toBe(shown);
+			let at = 1_000;
+			// A press each second: none is another's double tap.
+			vi.spyOn(performance, 'now').mockImplementation(() => (at += 1_000));
 			for (const b of t.querySelectorAll<HTMLButtonElement>('[data-testid="brew-dose"] button')) if (b.textContent?.trim() !== '20.0') b.click();
 			const id = RECIPE.id;
-			expect(onBrewDose.mock.calls).toEqual([[id, 19.5, undefined], [id, 20.5, undefined], [id, 20, true], [id, null, undefined]]);
+			expect(onBrewDose.mock.calls).toEqual([[id, 19.5], [id, 20.5], [id, 20, true], [id, null]]);
+			vi.mocked(performance.now).mockRestore();
 			expect(rows(t)).toEqual(['Pour to 270 g']);
 			if (component) unmount(component);
 			expect(card(render(fakeRun(view, { live: false }).run, { recipe: RECIPE }))).toBe(shown);

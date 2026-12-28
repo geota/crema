@@ -3,9 +3,11 @@
 	 * `ManualSteps` — a recipe's steps on Brew (brew modes §3,
 	 * recipe-brew-page.md): each with its icon, or a tick once it is done, what
 	 * it asks for or what was recorded at its end, and the current one
-	 * highlighted ("Now"). The rows are made in `step-rows.ts`.
+	 * highlighted ("Now"). A row whose amount can change for this cup is one
+	 * button, with a pencil (#1494). The rows are made in `step-rows.ts`.
 	 */
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import { stepIcon } from '#lib/components/recipes/step-glyph.js';
 	import type { StepRow } from './step-rows.js';
 
@@ -54,25 +56,47 @@
 	}
 </script>
 
+{#snippet body(row: StepRow, now: boolean)}
+	{@const Glyph = stepIcon(row.kind)}
+	<span class="ms-i">
+		{#if row.done}<CheckIcon aria-hidden="true" /><span class="sr-only">Done</span>{:else}<Glyph aria-hidden="true" />{/if}
+	</span>
+	<span class="ms-body">
+		<b>{row.label}</b>
+		{#if row.note}{' '}<span class="ms-note">{row.note}</span>{/if}
+	</span>
+	{#if row.status}
+		<span class={['ms-badge', { 'is-quiet': !now }]}>{row.status}</span>
+	{:else if now}
+		<span class="ms-badge">Now</span>
+	{/if}
+	{#if row.amount}<span class={['ms-amount', { 'is-changed': row.changed }]}>{row.amount}</span>{/if}
+{/snippet}
+
 <section class="ms" aria-label="Recipe steps">
 	<ol class="ms-list" {@attach followCurrent}>
 		{#each items as row, i (i)}
 			{@const now = i === current}
-			{@const Glyph = stepIcon(row.kind)}
-			<li class={['ms-step', { 'is-now': now, 'is-done': row.done }]} aria-current={now ? 'step' : undefined}>
-				<span class="ms-i">
-					{#if row.done}<CheckIcon aria-hidden="true" /><span class="sr-only">Done</span>{:else}<Glyph aria-hidden="true" />{/if}
-				</span>
-				<span class="ms-body">
-					<b>{row.label}</b>
-					{#if row.note}{' '}<span class="ms-note">{row.note}</span>{/if}
-				</span>
-				{#if row.status}
-					<span class={['ms-badge', { 'is-quiet': !now }]}>{row.status}</span>
-				{:else if now}
-					<span class="ms-badge">Now</span>
+			<li class={['ms-step', { 'is-now': now, 'is-done': row.done, 'is-edit': row.edit }]} aria-current={now ? 'step' : undefined}>
+				{#if row.edit}
+					{@const edit = row.edit}
+					<button
+						type="button"
+						class="ms-edit"
+						aria-label={edit.label}
+						aria-haspopup="dialog"
+						onclick={(e) => {
+							// Safari gives a tapped button no focus, and the sheet hands it back here.
+							e.currentTarget.focus();
+							edit.open();
+						}}
+					>
+						{@render body(row, now)}
+						<PencilSimpleIcon class="ms-pencil" aria-hidden="true" />
+					</button>
+				{:else}
+					{@render body(row, now)}
 				{/if}
-				{#if row.amount}<span class="ms-amount">{row.amount}</span>{/if}
 			</li>
 		{/each}
 	</ol>
@@ -110,6 +134,36 @@
 		background: rgba(var(--copper-rgb), 0.14);
 		box-shadow: inset 3px 0 0 var(--copper-500);
 	}
+	.ms-step.is-edit {
+		padding: 0;
+	}
+	.ms-edit {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: 12px;
+		min-width: 0;
+		min-height: 48px;
+		padding: 8px 16px;
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+	}
+	.ms-edit:hover {
+		background: rgba(var(--tint-rgb), 0.04);
+	}
+	.ms-edit:focus-visible {
+		outline: none;
+		box-shadow: inset 0 0 0 2px var(--copper-500);
+	}
+	.ms-edit :global(.ms-pencil) {
+		flex: none;
+		font-size: 14px;
+		color: var(--fg-3);
+	}
 	.ms-i {
 		flex: none;
 		display: inline-flex;
@@ -143,6 +197,10 @@
 		font-weight: 500;
 		font-variant-numeric: tabular-nums;
 		white-space: nowrap;
+	}
+	.ms-amount.is-changed {
+		font-style: italic;
+		color: var(--fg-accent);
 	}
 	.is-done .ms-amount {
 		color: var(--fg-2);

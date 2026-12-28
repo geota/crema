@@ -59,6 +59,7 @@ export function fakeCupApp<T extends object>(extra: T) {
 		recipeToSave: () => null,
 		recipeDoneSave: () => null,
 		cupIsRecipes: () => false,
+		recipeEditorOpened: vi.fn(async () => {}),
 		offerCupUndo: vi.fn(),
 		// Brew's weight tile (#666): one scale, today's tile.
 		weightChip: () => 'Scale',

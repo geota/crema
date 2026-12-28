@@ -20,6 +20,7 @@ vi.mock('#lib/components/shared/confirm-dialog.svelte.js', async (importOriginal
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync } from 'svelte';
 import { RunPhase } from '#lib/core/crema-core.js';
+import { DOUBLE_TAP_MS } from '#lib/brew/press-guard.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { getToasts } from '#lib/components/shared/toast.svelte.js';
@@ -63,6 +64,8 @@ test('a typed dose scales the pours, and Save on a built-in makes your own copy'
 		expect(card()).toContain('333 g');
 		await click('Keep 250 g');
 		expect(card()).toContain('Scale to 333 g');
+		// Not a double tap on Keep.
+		await vi.advanceTimersByTimeAsync(DOUBLE_TAP_MS);
 		await click('Scale to 333 g');
 
 		// Another recipe: the dose ends with the pick, and Undo brings both back.
