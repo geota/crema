@@ -4,6 +4,7 @@
 	 * readiness + group temperature, the dose → yield target with its ratio, the
 	 * loaded profile's plan curve, and the four shot parameters.
 	 */
+	import type { Snippet } from 'svelte';
 	import ArrowRightIcon from 'phosphor-svelte/lib/ArrowRightIcon';
 	import { readinessLabel, type BrewReadiness } from '#lib/brew/phone-brew.js';
 	import { isHeating, ttrBar, ttrWarmed } from '#lib/brew/time-to-ready.js';
@@ -32,7 +33,8 @@
 		ttr = null,
 		ttrFromWallMs = null,
 		tempUnit = 'C',
-		amount = null
+		amount = null,
+		editor
 	}: {
 		readiness: BrewReadiness;
 		/**
@@ -64,6 +66,8 @@
 		estTime: number | null;
 		/** A recipe with no shot: the water or milk it starts with, in place of the shot. "250 g", "water at 95 °C". */
 		amount?: { value: string; unit: string; of: string } | null;
+		/** A recipe's dose stepper, with what it makes, in place of the shot's numbers (#1494). */
+		editor?: Snippet;
 	} = $props();
 
 	const TONE: Record<BrewReadiness, string> = {
@@ -105,12 +109,16 @@
 			<span class="pready-of">{amount.of}</span>
 		</div>
 	{:else}
+	{#if editor}
+		{@render editor()}
+	{:else}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>
 		<ArrowRightIcon aria-hidden="true" />
 		<span class="pready-num">{yieldOut.value}<em>{yieldOut.unit}</em></span>
 		<span class="pready-ratio">{ratio}</span>
 	</div>
+	{/if}
 	{#if doseFollow?.badge || doseFollow?.line}
 		<!-- The badge is here, not beside the dose: that row has no room for it on a phone. -->
 		<p class="pready-dose">

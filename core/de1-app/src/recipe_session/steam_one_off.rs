@@ -23,6 +23,13 @@ impl CremaCore {
         to: Option<SteamSetTo>,
         at: RunNow,
     ) -> Result<RecipeHandChange, RecipeActionError> {
+        let picked = self.recipe_picked.as_ref().map(|p| &p.doc.id);
+        let waits = (self.user_session.recipe_run.as_ref()).is_some_and(|run| {
+            run.disarmed() && run.run_id() == run_id && picked == Some(&run.doc().id)
+        });
+        if run_id.is_empty() || waits {
+            return self.set_waiting_steam(step_id, to, at);
+        }
         self.recipe_input_is_local()?;
         if self.recipe_close_waits() {
             return Err(RecipeActionError::refused(MOVED_ON));
@@ -71,6 +78,40 @@ impl CremaCore {
             change: Box::new(self.recipe_local_checkpoint(at)?),
             output,
         })
+    }
+
+    /// The same on the picked recipe, before any Start arms it: its ready
+    /// card has no run id, or the one milk that waits already gave it. The
+    /// value waits for the arm as milk does after a pick's Undo, and the DE1
+    /// hears nothing.
+    fn set_waiting_steam(
+        &mut self,
+        step_id: &str,
+        to: Option<SteamSetTo>,
+        at: RunNow,
+    ) -> Result<RecipeHandChange, RecipeActionError> {
+        let old = self.user_session.recipe_run.as_ref();
+        // One still armed or in progress has an id to set it by.
+        let over = old.is_none_or(|run| match run.phase() {
+            RunPhase::Ended => true,
+            RunPhase::Parked => {
+                (self.recipe_picked.as_ref()).is_some_and(|p| p.doc.id != run.doc().id)
+            }
+            _ => false,
+        });
+        let free = over
+            && !self.read_only
+            && !self.recipe_close_waits()
+            && self.user_session.recipe_prepared.is_none();
+        let Some(picked) = self.recipe_picked.as_ref().filter(|_| free) else {
+            return Err(RecipeActionError::refused(MOVED_ON));
+        };
+        let doc = picked.doc.clone();
+        let run = RecipeRun::with_waiting_steam(doc, new_run_id(), old, step_id, to, at)
+            .map_err(RecipeActionError::refused)?;
+        self.attribute_locally();
+        self.set_recipe_run(Some(run));
+        Ok(RecipeHandChange::Observed(Vec::new()))
     }
 
     /// Checkpoint what a weigh changed on a Steam step set for this cup, so a

@@ -26,6 +26,7 @@
 		freshColor = 'rgba(var(--tint-rgb), 0.4)',
 		title,
 		meta = '',
+		metaLine = false,
 		spec = '',
 		tags = '',
 		interactive = true,
@@ -50,6 +51,8 @@
 		title: string;
 		/** Line 1 under the title (`.bh-meta`). */
 		meta?: string;
+		/** Line 1 keeps its height without text. */
+		metaLine?: boolean;
 		/** Line 2 under the title (`.bh-spec` / `.bh-bean-prep`). */
 		spec?: string;
 		/** Line 3 — tags (faint). */
@@ -117,7 +120,7 @@
 		<span class="bh-title" class:bh-bean-title={variant === 'bean'}>{title}</span>
 		{#if titleExtra}{@render titleExtra()}{/if}
 	</div>
-	{#if meta}<span class="bh-meta" class:bh-bean-meta={variant === 'bean'}>{meta}</span>{/if}
+	{#if meta || metaLine}<span class="bh-meta" class:bh-bean-meta={variant === 'bean'}>{meta || '\u00a0'}</span>{/if}
 	{#if spec}
 		<span
 			class="bh-meta"

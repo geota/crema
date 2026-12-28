@@ -48,17 +48,21 @@
 			: 220;
 
 	let panelEl = $state<HTMLDivElement>();
+	let scrimEl = $state<HTMLButtonElement>();
 	let dragStartY: number | null = null;
 	let dragY = $state(0);
 
 	$effect(() => {
 		if (!open) return;
 		const opener = document.activeElement;
+		const panel = panelEl;
+		const scrim = scrimEl;
 		panelEl?.focus({ preventScroll: true });
 		return () => {
 			// Never steal focus from where the user went (a route, a dialog).
 			const active = document.activeElement;
-			if (active == null || active === document.body) restoreFocus(opener);
+			// It may still be on the panel or the scrim, which go away with it.
+			if (active == null || active === document.body || active === scrim || panel?.contains(active)) restoreFocus(opener);
 		};
 	});
 
@@ -96,6 +100,7 @@
 {#if open}
 	<!-- A pointer-only dismiss target: Escape and Close serve the keyboard. -->
 	<button
+		bind:this={scrimEl}
 		type="button"
 		class="psheet-scrim"
 		tabindex="-1"

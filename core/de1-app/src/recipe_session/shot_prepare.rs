@@ -232,7 +232,9 @@ impl CremaCore {
         }
         let mut profiles = self.user_session.recipe_shot_profiles.clone();
         let mut names = BTreeMap::new();
+        let mut other = false;
         for (step, to) in changed {
+            other |= profiles.get(&step).map(|p| &p.id) != to.as_ref().map(|p| &p.id);
             let name = match &to {
                 Some(p) => (p.id.clone(), p.name.clone()),
                 None => de1_domain::no_profile(),
@@ -245,6 +247,9 @@ impl CremaCore {
         }
         if let Some(run) = self.user_session.recipe_run.following() {
             run.name_shot_profiles(&names);
+            if other {
+                run.forget_done_cup();
+            }
         }
         if self.profile_sync.is_quiet() {
             // Nobody has acted since the resume (M10): as it puts back its own.

@@ -114,6 +114,10 @@ pub const RUN_TIMEOUT_MS: u64 = 20 * 60 * 1000;
 /// The Done card fades after a minute (§3.12).
 pub const DONE_FADE_MS: u64 = 60 * 1000;
 
+/// The apps keep the Done card on screen past its fade, with "Back to …" and
+/// Save on it. An app left open must not offer them the next day.
+const DONE_CUP_MS: u64 = 4 * 60 * 60 * 1000;
+
 /// A step timed this long or longer lets the screen sleep (§3.13, #636).
 pub const SCREEN_LONG_STEP_S: u32 = 15 * 60;
 
@@ -879,7 +883,8 @@ struct DiscardedShot {
 }
 
 /// The cup that is Done, of a recipe with one Shot, as it was made: all that
-/// its Done card's Save reads. The next cup's changes are no part of it.
+/// its Done card's Save reads. The next cup's changes are no part of it. It
+/// outlasts the card's fade ([`RecipeRun::done_cup`]).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DoneCup {
@@ -894,6 +899,12 @@ pub struct DoneCup {
     /// The dose typed for its hand brew.
     #[serde(default)]
     pub brew: Option<BrewDose>,
+    /// Wall time it is offered until ([`DONE_CUP_MS`]).
+    #[serde(default)]
+    until_ms: u64,
+    /// Saved, or a Save made since has the recipe's values; not once undone.
+    #[serde(default)]
+    saved: bool,
 }
 
 /// "↺ Not part of this recipe", while it lasts.
@@ -1054,11 +1065,12 @@ pub struct RecipeRun {
     reached_high: Option<f32>,
     last_progress_mono: u64,
     done: Option<DoneCard>,
-    /// That cup, for a Save from its Done card, for as long as the card.
+    /// That cup, for a Save from its Done card ([`Self::done_cup`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     done_cup: Option<Box<DoneCup>>,
     /// Another recipe was picked before this one began, or that pick was
-    /// undone: its Steam steps' values wait for the pick or the next arm
+    /// undone, or it is only picked ([`RecipeRun::with_waiting_steam`]): its
+    /// Steam steps' values wait for the pick or the next arm
     /// ([`RecipeRun::take_left_steam`]).
     #[serde(skip)]
     steam_left: bool,
@@ -1507,18 +1519,36 @@ impl RecipeRun {
         })
     }
 
-    /// The cup that is Done, while its card shows at wall time `now_ms` (0 =
-    /// not known); `None` for a recipe with no Shot step or several.
+    /// The cup that is Done, at wall time `now_ms` (0 = not known): past its
+    /// card's fade, until the next cup starts, another recipe or profile is
+    /// picked, or it is saved, and for [`DONE_CUP_MS`] at most. A restart
+    /// keeps it only while the card shows. `None` for a recipe with no Shot
+    /// step or several.
     #[must_use]
     pub fn done_cup(&self, now_ms: u64) -> Option<&DoneCup> {
-        let shows = (self.done.as_ref()).is_some_and(|card| now_ms < card.fades_at_ms);
-        self.done_cup.as_deref().filter(|_| shows)
+        (self.done_cup.as_deref()).filter(|cup| !cup.saved && now_ms < cup.until_ms)
+    }
+
+    /// Another recipe or profile was picked: the cup that is Done has no Save.
+    pub fn forget_done_cup(&mut self) {
+        self.done_cup = None;
+    }
+
+    /// The recipe was saved from Brew, or that was undone.
+    pub fn done_cup_saved(&mut self, saved: bool) {
+        if let Some(cup) = &mut self.done_cup {
+            cup.saved = saved;
+        }
+    }
+
+    fn fade_done(&mut self) {
+        self.done = None;
+        self.done_fades_mono = None;
     }
 
     fn clear_done(&mut self) {
-        self.done = None;
+        self.fade_done();
         self.done_cup = None;
-        self.done_fades_mono = None;
     }
 
     /// The Done card's Save, or its Undo, stored the recipe as `next`: the
@@ -1571,11 +1601,40 @@ impl RecipeRun {
         }
     }
 
-    /// That pick was undone: the next arm of the recipe takes them. Whether
-    /// this run was left so.
-    pub fn leave_steam(&mut self) -> bool {
+    /// That end was undone: the next arm of the recipe takes `steam` again.
+    pub fn leave_steam(&mut self, steam: &[SavedSteam]) {
         self.steam_left = self.disarmed();
-        self.steam_left
+        for (step, run) in self.doc.steps.iter().zip(&mut self.steps) {
+            if let Some(was) = steam.iter().find(|s| s.step_id == step.id)
+                && run.steam_input.set_to() != Some(was.set)
+            {
+                run.steam_input.person_sets(Some(was.set), None);
+            }
+        }
+    }
+
+    /// `doc` is picked and not armed: a run of it left before it began, whose
+    /// Steam step `step_id` is set to `to` for the next arm, as after the
+    /// Undo of a pick. What waits in `old`, the run before it, stays.
+    ///
+    /// # Errors
+    /// As [`set_steam_step`](Self::set_steam_step).
+    pub fn with_waiting_steam(
+        doc: RecipeDoc,
+        run_id: String,
+        old: Option<&Self>,
+        step_id: &str,
+        to: Option<SteamSetTo>,
+        now: RunNow,
+    ) -> Result<Self, String> {
+        let mut run = Self::arm(doc, RunArm::default(), run_id.clone(), now);
+        if let Some(old) = old {
+            run.keep_steam_inputs(old);
+        }
+        run.set_steam_step(&run_id, step_id, to, None, now)?;
+        run.disarm();
+        run.steam_left = true;
+        Ok(run)
     }
 
     /// It ended before anything was made.
@@ -2532,7 +2591,7 @@ impl RecipeRun {
 
     fn tick_at(&mut self, now: RunNow, timeout: &str) -> Vec<RunEvent> {
         if self.done_fades_mono.is_some_and(|at| now.mono_ms >= at) {
-            self.clear_done();
+            self.fade_done();
         }
         if self
             .detach
@@ -3157,6 +3216,9 @@ impl RecipeRun {
         let shift = i128::from(local) - i128::from(now.mono_ms);
         run.shift = i64::try_from(shift).map_err(|e| e.to_string())?;
         let now = run.local(now);
+        if (run.done.as_ref()).is_none_or(|card| now.wall_ms >= card.fades_at_ms) {
+            run.done_cup = None;
+        }
         run.lose_flow();
         let mut events: Vec<RunEvent> = if facts.close_pending {
             Vec::new()
@@ -3275,6 +3337,8 @@ impl RecipeRun {
                 .and_then(|(run, _)| run.made.as_deref().cloned()),
             steam: self.saved_steam(),
             brew: BrewDose::typed_in(&self.arm.cup),
+            until_ms: now.wall_ms + DONE_CUP_MS,
+            saved: false,
         });
         let (doc, profiles) = self.next_recipe();
         *self = Self::armed_by(doc, arm, new_run_id(), now, ArmedBy::Done);

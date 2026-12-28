@@ -20,7 +20,8 @@
 	let {
 		params,
 		dotOn = false,
-		onDot
+		onDot,
+		seedTip = true
 	}: {
 		params: BrewParamState;
 		/**
@@ -32,6 +33,8 @@
 		dotOn?: boolean;
 		/** Called when the user clicks the dot. The parent flips state. */
 		onDot?: () => void;
+		/** Name the default on hover. A recipe's own yield isn't in {@link params}. */
+		seedTip?: boolean;
 	} = $props();
 	/** The steppers' ranges, from the core's table (F8). */
 	const b = quickControlBounds();
@@ -49,7 +52,7 @@
 	 * tooltip ("Overriding default 36 g") on hover.
 	 */
 	const yieldOverridden = $derived(params.isOverridden('yield'));
-	const yieldSeedLabel = $derived(formatWeight(params.seedOf('yield'), prefs.weightUnit));
+	const yieldTip = $derived(seedTip ? `Overriding default ${formatWeight(params.seedOf('yield'), prefs.weightUnit)}` : undefined);
 </script>
 
 <div>
@@ -89,7 +92,7 @@
 			fmt={(v) => `1:${v.toFixed(1)}`}
 			onChange={(v) => params.setRatio(v)}
 			overridden={yieldOverridden}
-			overriddenTooltip="Overriding default {yieldSeedLabel}"
+			overriddenTooltip={yieldTip}
 		/>
 		<div style="height:6px"></div>
 		<QuickChipRow
@@ -109,7 +112,7 @@
 			step={b.yieldG.step}
 			onChange={(v) => params.set('yield', v)}
 			overridden={yieldOverridden}
-			overriddenTooltip="Overriding default {yieldSeedLabel}"
+			overriddenTooltip={yieldTip}
 		/>
 		<div style="height:6px"></div>
 		<QuickChipRow

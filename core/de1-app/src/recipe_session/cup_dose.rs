@@ -160,6 +160,7 @@ impl CremaCore {
             self.picked_shot_saved = None;
             let run = self.user_session.recipe_run.as_ref();
             if run.map(|run| run.doc().id.as_str()) != id {
+                self.change_recipe_run(de1_domain::RecipeRun::forget_done_cup);
                 let milk = self.take_left_steam();
                 self.cup_steam_ended(de1_domain::CupEndReason::ProfileChanged, milk, &mut out);
             }

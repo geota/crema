@@ -38,6 +38,7 @@
 	 * Quick Controls gives way to Duplicate to edit (Edit recipe for your own).
 	 * While a shot or guided brew runs (`pickLock`) the rows are disabled.
 	 */
+	import type { Snippet } from 'svelte';
 	import StarIcon from 'phosphor-svelte/lib/StarIcon';
 	import HeaderBlock from './HeaderBlock.svelte';
 	import HeaderPicker, { type PickerItem, type PickerSection } from './HeaderPicker.svelte';
@@ -86,6 +87,7 @@
 		recipeQuick = false,
 		// Manual mode
 		recipe = null,
+		chip = null,
 		recipeItems = [],
 		activeRecipeId = null,
 		pickLock = null,
@@ -153,6 +155,8 @@
 		recipeQuick?: boolean;
 		/** Set in Manual: the Profile block shows this recipe. */
 		recipe?: RecipeHeader | null;
+		/** The recipe's "This cup" chip, in its last line's place: nothing moves when it comes or goes. */
+		chip?: Snippet | null;
 		/** The picker's Recipes rows. */
 		recipeItems?: PickerItem[];
 		activeRecipeId?: string | null;
@@ -216,11 +220,12 @@
 	     block anatomy is the shared HeaderBlock (issue #16 round 4: the
 	     History detail renders the SAME component over a shot snapshot). -->
 	<HeaderBlock
-		cls="bh-block-profile"
+		cls={chip && recipe ? 'bh-block-profile has-cup' : 'bh-block-profile'}
 		variant="profile"
 		eyebrow={recipe ? recipe.eyebrow : 'Profile'}
 		title={recipe ? recipe.name : profileName}
 		meta={recipe ? recipe.meta : profileMeta}
+		metaLine={recipe != null}
 		spec={recipe ? '' : profileSpec}
 		tags={recipe ? '' : profileTags}
 		tapLabel={recipe ? `${recipe.eyebrow}: ${recipe.name}. Choose profile or recipe` : undefined}
@@ -252,6 +257,7 @@
 				onLibrary={recipe ? onRecipeLibrary : onProfileLibrary}
 				onClose={() => (openPicker = null)}
 			/>
+			{#if chip && recipe}<div class="bh-cup">{@render chip()}</div>{/if}
 		{/snippet}
 	</HeaderBlock>
 
@@ -369,6 +375,18 @@
 	   the same free space after it as the Profile block does. */
 	:global(.bh-header .bh-block-grinder) {
 		margin-right: auto;
+	}
+	/* It keeps its line, and so the header its size. */
+	:global(.bh-header .has-cup .bh-meta) {
+		visibility: hidden;
+	}
+	.bh-cup {
+		position: absolute;
+		/* Under the name, over the line it stands for. */
+		top: calc(100% - 20px);
+		left: 0;
+		width: max-content;
+		max-width: 260px;
 	}
 	:global(.bh-grinder-star) {
 		color: var(--fg-accent);

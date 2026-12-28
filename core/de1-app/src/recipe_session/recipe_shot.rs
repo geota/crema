@@ -735,8 +735,8 @@ impl CremaCore {
             .collect()
     }
 
-    /// The Steam steps that wait for the picked recipe to be armed again,
-    /// after the Undo of a pick that left it.
+    /// The Steam steps that wait for the picked recipe to be armed: set on
+    /// its ready card, or back after the Undo of a pick that left it.
     pub(super) fn steam_left_on_brew(&self) -> Vec<SavedSteam> {
         let run = self.user_session.recipe_run.as_ref();
         let picked = self.recipe_picked.as_ref();
@@ -752,8 +752,8 @@ impl CremaCore {
             .unwrap_or_default()
     }
 
-    /// The cup that is Done on the recipe on Brew, while its card shows and
-    /// nothing was set for the next one. `now_ms`: the wall clock.
+    /// The cup that is Done on the recipe on Brew ([`RecipeRun::done_cup`]),
+    /// while nothing was set for the next one. `now_ms`: the wall clock.
     pub(crate) fn cup_done(&self, now_ms: u64) -> Option<&DoneCup> {
         let next = &self.user_session.cup;
         let run = self.run_on_brew().filter(|_| !self.read_only)?;

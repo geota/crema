@@ -223,8 +223,8 @@ fn a_skipped_repeat_leaves_the_shot_that_was_made() {
     }
 }
 
-/// 6: a restart while Done shows keeps its line and its Save, for as long as
-/// the card.
+/// 6: a restart while Done shows keeps its line and its Save; one after the
+/// card's fade brings neither back.
 #[test]
 fn a_restart_keeps_dones_save() {
     let (mut core, doc) = ready(with_milk());
@@ -241,8 +241,200 @@ fn a_restart_keeps_dones_save() {
     let save = core.recipe_done_save(&doc).expect("Done's Save");
     assert_eq!(Some(saved_shot(&save)), TWENTY);
     assert_eq!(save.doc["steps"][1]["milkG"], json!(150.0));
-    let _ = core.on_tick(crate::duration_to_ms(core.clock) + 61_000);
+    fade(&mut core);
+    assert_eq!(line(&core).as_deref(), Some(says));
+    assert!(core.recipe_done_save(&doc).is_some());
+    let core = relaunched(&mut core, &doc);
     assert_eq!((line(&core), core.recipe_done_save(&doc)), (None, None));
+}
+
+/// The cup that is Done, past its card's fade: gone with another pick, the
+/// next cup, or its Save, whose Undo alone brings it back.
+#[test]
+fn a_faded_done_cup_ends_with_a_pick_the_next_cup_or_its_save() {
+    let faded = || {
+        let (mut core, doc) = ready(with_milk());
+        let _ = set(&mut core, CupField::Dose, 20.0);
+        settle(&mut core);
+        pull(&mut core);
+        tap(&mut core, MILK, RunActionKind::Skip);
+        fade(&mut core);
+        assert!(line(&core).is_some());
+        assert_eq!(done_writes(&core, &doc), TWENTY);
+        (core, doc)
+    };
+    let gone = |core: &CremaCore, doc: &RecipeDoc| {
+        assert_eq!((line(core), core.recipe_done_save(doc)), (None, None));
+    };
+    // The same recipe sent again is no other pick.
+    let (mut core, doc) = faded();
+    let _ = pick(&mut core, Some(&doc));
+    assert!(line(&core).is_some());
+    // Another recipe, or a profile, and this one again.
+    let other = RecipeDoc {
+        id: "recipe:other".into(),
+        ..doc
+    };
+    for to in [Some(&other), None] {
+        let (mut core, doc) = faded();
+        let _ = pick(&mut core, to);
+        let _ = pick(&mut core, Some(&doc));
+        gone(&core, &doc);
+    }
+    // The next cup, as made: no line while it runs.
+    let (mut core, doc) = faded();
+    pull(&mut core);
+    gone(&core, &doc);
+    // Its Save. An edit of the recipe later doesn't offer it again.
+    let (mut core, doc) = faded();
+    let save = core.recipe_done_save(&doc).expect("Done's Save");
+    let stored = RecipeDoc::from_value(save.doc).unwrap();
+    let cup: de1_domain::RecipeCupSave = serde_json::from_value(save.cup).unwrap();
+    for (recipe, undo) in [(&stored, false), (&doc, true)] {
+        let t = now(crate::duration_to_ms(core.clock) + 1);
+        let profiles = BTreeMap::from([(STEP.to_owned(), a())]);
+        let facts = RecipeFacts::default();
+        let _ = core
+            .recipe_saved(recipe.clone(), profiles, &facts, &cup, undo, t)
+            .unwrap();
+        stored_all(&mut core);
+        let _ = pick(&mut core, Some(recipe));
+        settle(&mut core);
+        assert_eq!(line(&core).is_some(), undo);
+        assert_eq!(core.recipe_done_save(&doc).is_some(), undo);
+    }
+}
+
+/// A recipe on the bag's profile: with another bag's, or none, the values of
+/// the cup that is Done aren't for its shot any more. An edit of the same
+/// profile keeps them.
+#[test]
+fn a_faded_done_cup_ends_with_another_profile_for_its_shot() {
+    let edited = CremaProfile {
+        name: "A, edited".into(),
+        ..a()
+    };
+    let b = json!({ STEP: profile("profile:b") });
+    for (shots, stays) in [
+        (json!({ STEP: edited }), true),
+        (b, false),
+        (json!({}), false),
+    ] {
+        let (mut core, doc) = ready(json!([on_the_bags()[0]]));
+        let _ = set(&mut core, CupField::Dose, 20.0);
+        settle(&mut core);
+        pull(&mut core);
+        fade(&mut core);
+        assert!(line(&core).is_some() && core.recipe_done_save(&doc).is_some());
+        let json = serde_json::to_string(&doc).unwrap();
+        let t = crate::duration_to_ms(at(&core));
+        let _ = core
+            .set_picked_recipe_json(Some(&json), Some(&shots.to_string()), t)
+            .unwrap();
+        assert_eq!(line(&core).is_some(), stays, "{shots}");
+        assert_eq!(core.recipe_done_save(&doc).is_some(), stays, "{shots}");
+    }
+}
+
+/// Milk set on the ready card, before any Start: as the ready card's own.
+fn set_waiting(core: &mut CremaCore, g: impl Into<Option<f32>>) -> Result<(), String> {
+    let t = now(crate::duration_to_ms(core.clock) + 1);
+    let to = g.into().map(SteamSetTo::MilkG);
+    match core.recipe_set_steam_step("", MILK, to, t) {
+        Ok(RecipeHandChange::Observed(events)) if events.is_empty() => Ok(()),
+        Err(RecipeActionError::Refused(message)) => Err(message),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn milk_shown(core: &CremaCore, doc: &RecipeDoc) -> (Option<String>, bool) {
+    let chip = cup_view(core, 0).chip;
+    (chip, row(&card(core, doc), MILK).contains("150 g"))
+}
+
+/// Milk set on a picked recipe waits for its Start, on the chip and the card;
+/// ↺, Reset, another pick and their Undo do as they do for an armed one.
+#[test]
+fn milk_set_before_the_first_start_waits_for_it() {
+    let other = RecipeDoc {
+        id: "recipe:other".into(),
+        ..doc(with_milk())
+    };
+    let (mut core, doc) = picked(with_milk());
+    assert!(core.recipe_run_view().is_none());
+    set_waiting(&mut core, 150.0).unwrap();
+    let set = milk_shown(&core, &doc);
+    assert!(set.0.is_some() && set.1, "{set:?}");
+    assert!(core.take_recipe_session_change().is_none());
+    // The chip's ↺, by the run view's id.
+    let (run, t) = (run_id(&core), now(crate::duration_to_ms(core.clock) + 1));
+    let _ = core.recipe_set_steam_step(&run, MILK, None, t).unwrap();
+    assert_eq!(milk_shown(&core, &doc), (None, false));
+    // Reset, and its Undo over a newer value.
+    set_waiting(&mut core, 150.0).unwrap();
+    let t = at(&core);
+    let _ = core.reset_cup(t);
+    assert_eq!(milk_shown(&core, &doc), (None, false));
+    set_waiting(&mut core, 160.0).unwrap();
+    let t = at(&core);
+    assert_eq!(core.cup_undo_refusal(t), None);
+    let _ = core.undo_cup_end(t);
+    assert_eq!(milk_shown(&core, &doc), set);
+    // Another pick, and its Undo; not over that recipe's own milk.
+    let out = pick(&mut core, Some(&other));
+    let says = "This cup\u{2019}s 150 g milk cleared";
+    assert_eq!(cleared(&out).as_deref(), Some(says));
+    assert_eq!(milk_shown(&core, &other), (None, false));
+    let t = at(&core);
+    let _ = core.undo_cup_end(t);
+    let _ = pick(&mut core, Some(&doc));
+    assert_eq!(milk_shown(&core, &doc), set);
+    let _ = pick(&mut core, Some(&other));
+    let (run, t) = (run_id(&core), now(crate::duration_to_ms(core.clock) + 1));
+    let to = Some(SteamSetTo::MilkG(160.0));
+    let stale = core.recipe_set_steam_step(&run, MILK, to, t).unwrap_err();
+    assert_eq!(stale, RecipeActionError::refused(MOVED_ON));
+    set_waiting(&mut core, 160.0).unwrap();
+    assert_eq!(core.cup_undo_refusal(at(&core)).unwrap().message, MOVED_ON);
+    // Back by hand: the recipe's own.
+    let _ = pick(&mut core, Some(&doc));
+    assert_eq!(milk_shown(&core, &doc), (None, false));
+
+    // Start takes it, and has the run's own id from then on.
+    set_waiting(&mut core, 150.0).unwrap();
+    armed(&mut core, &doc);
+    assert_eq!(cup_view(&core, 0).chip, set.0);
+    let run = core.user_session.recipe_run.as_ref().unwrap();
+    let to: Vec<_> = run.steam_set().collect();
+    assert_eq!(to, [(MILK, SteamSetTo::MilkG(150.0))]);
+    assert_eq!(set_waiting(&mut core, 170.0), Err(MOVED_ON.to_owned()));
+}
+
+/// An armed run with nothing prepared on the DE1 isn't replaced either.
+#[test]
+fn milk_with_no_run_id_never_replaces_an_armed_run() {
+    let (mut core, doc) = picked(json!([with_milk()[1]]));
+    let t = now(crate::duration_to_ms(core.clock) + 1);
+    let (arm, facts) = (RunArm::default(), RecipeFacts::default());
+    core.recipe_attributed_arm_with_profiles(doc, arm, BTreeMap::new(), &facts, &authority(), t)
+        .unwrap();
+    stored_all(&mut core);
+    let run = run_id(&core);
+    assert_eq!(set_waiting(&mut core, 150.0), Err(MOVED_ON.to_owned()));
+    assert_eq!(run_id(&core), run);
+}
+
+/// A value the step doesn't take changes nothing, and neither does milk with
+/// a profile on Brew.
+#[test]
+fn milk_before_the_first_start_is_refused_as_for_an_armed_run() {
+    let (mut core, doc) = picked(with_milk());
+    set_waiting(&mut core, 150.0).unwrap();
+    let set = milk_shown(&core, &doc);
+    assert!(set_waiting(&mut core, 9_999.0).is_err());
+    assert_eq!(milk_shown(&core, &doc), set);
+    let _ = pick(&mut core, None);
+    assert_eq!(set_waiting(&mut core, 150.0), Err(MOVED_ON.to_owned()));
 }
 
 /// 7: the milk alone, reset while the shot runs, comes back on its own.

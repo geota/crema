@@ -204,3 +204,17 @@ test('End where Pause was ignores the double tap’s second, and Stop there does
 	now += DOUBLE_TAP_MS;
 	expect(tap(end)).toBe(true);
 });
+
+test('a sheet that closed over the page leaves Start and End to a new press', () => {
+	const end: Control = { id: 'end', starts: false, hand: false, ends: true };
+	guard.shows(start);
+	now += START_HOLD_MS;
+	guard.uncovered();
+	expect(tap(end)).toBe(false);
+	now += START_HOLD_MS - 1;
+	expect(tap(start)).toBe(false);
+	now += START_HOLD_MS;
+	expect(tap(start)).toBe(true);
+	guard.uncovered();
+	expect(tap(stop)).toBe(true);
+});
