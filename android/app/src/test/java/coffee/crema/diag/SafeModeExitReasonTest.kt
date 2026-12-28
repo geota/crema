@@ -148,6 +148,31 @@ class SafeModeExitReasonTest {
         assertTrue(stalled("${START + 2}"))
     }
 
+    /** A phone's record behind a false recovery screen (2026-12-28): updated, then swiped away, then opened. */
+    @Test
+    fun anUpdateThenASwipeThenOpensNormally() {
+        exit(
+            ApplicationExitInfo.REASON_PACKAGE_UPDATED, pid = 21591,
+            description = "stop dev.maceiras.crema due to killDueToPackageUpdate",
+        )
+        assertFalse(stalled("$START"), "the start after the update; the older version's marker has no pid")
+        assertTrue(marker.readText().endsWith(" ${Process.myPid()}"), "it marks its own start")
+
+        exit(
+            ApplicationExitInfo.REASON_USER_REQUESTED, at = System.currentTimeMillis() + 1_000, pid = Process.myPid(),
+            description = "remove-by-pid#14344",
+        )
+        SafeMode.resetForTest() // the next process
+        assertFalse(SafeMode.beginBoot(app), "the start after the swipe")
+    }
+
+    /** Android ending a frozen background process, as seen on the same phone. */
+    @Test
+    fun aFrozenProcessOutOfBinderSpaceIsNotACrash() {
+        exit(ApplicationExitInfo.REASON_FREEZER, description = "Async binder space running out while frozen")
+        assertFalse(stalled())
+    }
+
     /** The failure stays until the user answers, however the held-back processes end. */
     @Test
     fun closingTheRecoveryScreenDoesNotHideTheCrash() {
