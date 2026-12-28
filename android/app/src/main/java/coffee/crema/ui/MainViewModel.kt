@@ -2652,7 +2652,8 @@ class MainViewModel @JvmOverloads constructor(
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ownRecipeFields() }
                 }
                 .distinctUntilChanged()
-                .collect { proxy.pushConfig() }
+                // A pick or a start pushes for its own changes too, often with this one in it.
+                .collect { proxy.pushConfigIfChanged() }
         }
         // While hot water pours, picked recipe or not, its amount rides the
         // snapshot too: sent again each second. Its start and end are changes
