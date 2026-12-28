@@ -1773,7 +1773,8 @@ export class CremaApp {
 	/**
 	 * Set Steam step `stepId` to other milk, or another time, for this cup;
 	 * `null` goes back to the recipe's (#1207). Never the person's own steam
-	 * time. The core's refusal changed nothing and is returned as its message.
+	 * time. An empty `runId` is the picked recipe's before Start: it waits for
+	 * the arm. The core's refusal changed nothing and is returned as its message.
 	 */
 	async setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
 		const refused = await this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
