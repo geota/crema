@@ -92,6 +92,29 @@ test("Done's Save writes the cup that was made, and a pick's Undo brings back th
 		await settle();
 		expect(getBrewSelectionStore().recipeId).toBe(FLAT_WHITE.id);
 		expect(app.cupView?.chip).toBe(chip);
+
+		// Still only picked: Save writes the milk that waits with the dose, and
+		// its Undo brings back both.
+		const steps = () => (getRecipeStore().doc(FLAT_WHITE.id) as unknown as typeof FLAT_WHITE).steps;
+		const milk = () => steps().find((s) => s.id === 's_steam001');
+		const press = (name: string) => {
+			flushSync();
+			const b = [...host.querySelectorAll<HTMLButtonElement>('.cup-chip-wrap button')].find((b) => b.textContent?.trim() === name && !b.disabled);
+			expect(b, name).toBeDefined();
+			b!.click();
+		};
+		press(chip);
+		press('Save to Example flat white');
+		await settle();
+		expect(shot()).toMatchObject({ doseG: 19 });
+		expect(milk()).toMatchObject({ milkG: 150 });
+		expect(app.cupView?.chip ?? null).toBeNull();
+		flushSync();
+		getToasts().at(-1)!.action!.run();
+		await settle();
+		expect(shot()).toMatchObject({ doseG: 18 });
+		expect(milk()).not.toMatchObject({ milkG: 150 });
+		expect(app.cupView?.chip).toBe(chip);
 	} finally {
 		close();
 	}

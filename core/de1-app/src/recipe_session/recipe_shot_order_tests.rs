@@ -19,7 +19,7 @@ fn arm_only(core: &mut CremaCore, doc: &RecipeDoc, body: &CremaProfile) {
     while core.take_recipe_session_change().is_some() {}
 }
 
-fn pick_with(core: &mut CremaCore, doc: &RecipeDoc, body: &CremaProfile) -> CoreOutput {
+pub(super) fn pick_with(core: &mut CremaCore, doc: &RecipeDoc, body: &CremaProfile) -> CoreOutput {
     let json = serde_json::to_string(doc).unwrap();
     let shots = json!({ STEP: body }).to_string();
     let now = crate::duration_to_ms(at(core));

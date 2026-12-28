@@ -740,9 +740,15 @@ impl CremaCore {
     pub(super) fn steam_left_on_brew(&self) -> Vec<SavedSteam> {
         let run = self.user_session.recipe_run.as_ref();
         let picked = self.recipe_picked.as_ref();
-        run.filter(|run| picked.is_some_and(|p| p.doc.id == run.doc().id))
-            .map(RecipeRun::left_steam)
-            .unwrap_or_default()
+        let (Some(run), Some(picked)) = (run, picked) else {
+            return Vec::new();
+        };
+        if picked.doc.id != run.doc().id {
+            return Vec::new();
+        }
+        // An edit of the recipe since may leave a step that takes it no more.
+        let left = run.left_steam().into_iter();
+        left.filter(|s| s.fits(&picked.doc)).collect()
     }
 
     /// The milk of the recipe another pick has just left, or of the one on

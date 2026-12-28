@@ -84,6 +84,17 @@ pub struct SavedSteam {
     pub set: SteamSetTo,
 }
 
+impl SavedSteam {
+    /// Whether the step in `doc` still takes it.
+    #[must_use]
+    pub fn fits(&self, doc: &RecipeDoc) -> bool {
+        doc.steps.iter().any(|s| {
+            s.id == self.step_id
+                && matches!(&s.kind, StepKind::Steam(step) if self.set.held_to_bounds(step).is_ok())
+        })
+    }
+}
+
 /// This cup's one-offs on a Shot step.
 #[derive(Debug, Clone, Copy)]
 pub struct ShotOneOffs<'a> {
@@ -134,7 +145,8 @@ fn shot_fields(shot: &ShotOneOffs<'_>) -> Vec<StepField> {
 }
 
 /// What Save writes to `stored`, the recipe picked on Brew, as it is in the
-/// library now. `run` is its run, if one is armed; `brew` the dose typed for
+/// library now. `run` is its run, if one is armed, or the one that holds the
+/// milk set before that ([`RecipeRun::left_steam`]); `brew` the dose typed for
 /// its hand brew. `None` when this cup has nothing for it: Save then does what
 /// it does with no recipe armed. A built-in's is a copy, which needs no run:
 /// `shot` is then this cup's values on the profile its Shot would run.
@@ -145,16 +157,26 @@ pub fn recipe_quick_save(
     shot: Option<&ShotOneOffs<'_>>,
     brew: Option<&BrewDose>,
 ) -> Option<QuickSaveRecipe> {
-    let made = run.map(|run| Made {
-        doc: run.doc(),
-        run_id: run.run_id(),
-        done: false,
-        steam: (run.steam_set())
-            .map(|(id, set)| SavedSteam {
-                step_id: id.to_owned(),
-                set,
-            })
-            .collect(),
+    let made = run.map(|run| {
+        let waits = run.disarmed();
+        let steam = if waits {
+            let left = run.left_steam().into_iter();
+            left.filter(|s| s.fits(stored)).collect()
+        } else {
+            (run.steam_set())
+                .map(|(id, set)| SavedSteam {
+                    step_id: id.to_owned(),
+                    set,
+                })
+                .collect()
+        };
+        Made {
+            // Nothing is frozen before the arm: it will take the stored one.
+            doc: if waits { stored } else { run.doc() },
+            run_id: run.run_id(),
+            done: false,
+            steam,
+        }
     });
     save_made(stored, made, shot, brew)
 }

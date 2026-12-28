@@ -21,7 +21,7 @@ impl CremaCore {
     /// `None` when that recipe isn't armed here, or none of this cup's values
     /// is one of its steps'. A dose typed for its hand brew needs no run: the
     /// recipe only has to be picked. Nor does the dose or yield of its one
-    /// Shot step (#1494).
+    /// Shot step, nor milk set before Start (#1494).
     ///
     /// Nor does a built-in drink's Shot (#1488): this cup's values on the
     /// profile it would run go to a copy.
@@ -55,7 +55,11 @@ impl CremaCore {
             as_ratio: s.made.as_ratio,
         });
         let recipe_only = drink || self.one_shot_on_brew(stored);
-        if run.is_none() && brew.is_none() && !recipe_only {
+        // Milk set before Start is held by a run that isn't armed.
+        let waiting = (self.user_session.recipe_run.as_ref()).filter(|r| {
+            run.is_none() && r.doc().id == stored.id && !self.steam_left_on_brew().is_empty()
+        });
+        if run.is_none() && brew.is_none() && waiting.is_none() && !recipe_only {
             return None;
         }
         let shot = one.or_else(|| {
@@ -87,7 +91,8 @@ impl CremaCore {
             ..save
         };
         if !recipe_only {
-            return recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref()).map(kept);
+            return recipe_quick_save(stored, run.or(waiting), shot.as_ref(), brew.as_ref())
+                .map(kept);
         }
         // A finished run's profile is let go: the values are the next cup's.
         let run = run.filter(|run| prepared.is_some() || run.phase() != RunPhase::Done);
@@ -96,16 +101,17 @@ impl CremaCore {
             self.waiting_drink_one_offs(doc)
                 .filter(|_| drink && prepared.is_none())
         });
-        let save = recipe_quick_save(stored, run, shot.as_ref(), brew.as_ref()).or_else(|| {
-            Some(QuickSaveRecipe {
-                id: stored.id.clone(),
-                name: stored.name.trim().to_owned(),
-                doc: serde_json::to_value(stored).ok()?,
-                copy: is_builtin_recipe(&stored.id),
-                cup: serde_json::to_value(RecipeCupSave::default()).ok()?,
-                ..QuickSaveRecipe::default()
-            })
-        })?;
+        let save = recipe_quick_save(stored, run.or(waiting), shot.as_ref(), brew.as_ref())
+            .or_else(|| {
+                Some(QuickSaveRecipe {
+                    id: stored.id.clone(),
+                    name: stored.name.trim().to_owned(),
+                    doc: serde_json::to_value(stored).ok()?,
+                    copy: is_builtin_recipe(&stored.id),
+                    cup: serde_json::to_value(RecipeCupSave::default()).ok()?,
+                    ..QuickSaveRecipe::default()
+                })
+            })?;
         Some(QuickSaveRecipe {
             recipe_only: Some(true),
             ..kept(save)
@@ -116,7 +122,8 @@ impl CremaCore {
     /// library has it: the cup that is Done, from the run's own record of it
     /// ([`DoneCup`](de1_domain::DoneCup)). What was set or weighed since is the
     /// next cup's, and no part of it. `None` when it has nothing to write, once
-    /// that cup has gone ([`RecipeRun::done_cup`]), and for a recipe with no Shot step or several.
+    /// that cup has gone ([`RecipeRun::done_cup`]), and for a recipe with no
+    /// Shot step or several.
     #[must_use]
     pub fn recipe_done_save(&self, stored: &RecipeDoc) -> Option<QuickSaveRecipe> {
         let run = self.recipe_selected_run().filter(|_| !self.read_only)?;
@@ -190,7 +197,9 @@ impl CremaCore {
     }
 
     /// The library holds `recipe` now: the one [`Self::recipe_quick_save`]
-    /// planned with `cup`, or with `undo` the one from before it.
+    /// planned with `cup`, or with `undo` the one from before it. Before any
+    /// Start this moves the milk that waited; the dose and yield follow the
+    /// pick ([`Self::picked_shot_stored`]).
     ///
     /// # Errors
     /// Refused: the recipe isn't this device's armed one any more, it can't
