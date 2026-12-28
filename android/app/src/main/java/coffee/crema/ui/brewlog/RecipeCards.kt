@@ -341,7 +341,7 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
         Modifier
             .fillMaxWidth()
             .background(if (f.current) primary.copy(alpha = 0.14f) else Color.Transparent)
-            .then(if (edit == null) Modifier else Modifier.heightIn(min = 48.dp).clickable(onClickLabel = edit.label, role = Role.Button, onClick = edit.onOpen).testTag("step-edit"))
+            .then(if (edit == null) Modifier else Modifier.heightIn(min = 48.dp).clickable(onClickLabel = edit.label, role = Role.Button, onClick = edit.onOpen))
             .then(if (f.current) Modifier.testTag("recipe-run-step-current") else Modifier)
             .then(modifier)
             .padding(horizontal = 16.dp),

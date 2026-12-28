@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -157,6 +158,10 @@ class CupShotPageTest {
         shown()
     }
 
+    /** A step's row that opens a sheet: "Change shot yield, 40 grams". */
+    private val rowEdit = androidx.compose.ui.test.SemanticsMatcher("opens a step's sheet") { it.config.getOrNull(SemanticsActions.OnClick)?.label?.startsWith("Change ") == true }
+    private fun rowsOpen() = compose.onAllNodes(rowEdit).fetchSemanticsNodes().isNotEmpty()
+
     private fun there(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     private fun says(text: String) = compose.onAllNodesWithText(text, substring = true, ignoreCase = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
 
@@ -200,7 +205,7 @@ class CupShotPageTest {
         type("20")
         start()
         assertEquals(40f, ui.stopTargets?.weightConfiguredG)
-        assertTrue(!there("shot-dose") && !there("step-edit"))
+        assertTrue(!there("shot-dose") && !rowsOpen())
         if (phone) assertTrue(!there("shot-locked") && says("20 → 40 g"), "the row says it, and leaves the chart its room")
         else compose.onNodeWithTag("shot-locked").assertTextContains(assertNotNull(shot.lockedLine))
         // Too late: the core's words, and nothing changes.
@@ -221,7 +226,7 @@ class CupShotPageTest {
 
     private fun yieldSheet(phone: Boolean) {
         brew(phone)
-        val row = compose.onNodeWithTag("step-edit")
+        val row = compose.onNode(rowEdit)
         row.performScrollTo().assertHeightIsAtLeast(48.dp)
         row.performClick()
         compose.waitForIdle()
@@ -240,7 +245,7 @@ class CupShotPageTest {
         VmHarness.onMain("another pick") { vm.pickProfile(ui.profiles.first().id) }
         shown()
         assertTrue(!there("shot-yield-sheet"))
-        assertTrue(!there("shot-dose") && !there("step-edit"), "a profile's page is as it was")
+        assertTrue(!there("shot-dose") && !rowsOpen(), "a profile's page is as it was")
     }
 
     @Test
@@ -255,7 +260,7 @@ class CupShotPageTest {
     fun `a tap that closes the sheet and lands on Start starts nothing`() {
         brew(phone = true)
         VmHarness.advance(5_000)
-        compose.onNodeWithTag("step-edit").performScrollTo().performClick()
+        compose.onNode(rowEdit).performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("shot-yield-sheet").assertExists()
         // Back closes it, as a tap beside it does.
@@ -300,7 +305,7 @@ class CupShotPageTest {
         VmHarness.idleUntil("saved") { ui.quickSaveUndo != null }
         shown()
         val saved = assertNotNull(VmHarness.guidedBrew(vm).recipeDocJson(id))
-        assertTrue("\"doseG\":20" in saved && "36" !in saved, saved)
+        assertTrue("\"doseG\":20" in saved && "\"value\":40" in saved, saved)
     }
 
     @Test
@@ -340,7 +345,7 @@ class CupShotPageTest {
     fun `no shot or two of them have no steppers`() {
         brew(phone = false) { listOf(shotStep(), shotStep("s_shot0002"), hand) }
         assertNull(ui.cupShot())
-        assertTrue(!there("shot-dose") && !there("step-edit"))
+        assertTrue(!there("shot-dose") && !rowsOpen())
     }
 
     /** The hot water behind a running shot would start by itself: opening [open]'s editor makes it wait, and starts nothing. */
@@ -377,7 +382,7 @@ class CupShotPageTest {
 
     @Test
     fun `the Steam row's sheet stops the water that follows, and sets this cup's time`() {
-        waterWaits(phone = false) { compose.onNodeWithTag("step-edit").performSemanticsAction(SemanticsActions.OnClick) }
+        waterWaits(phone = false) { compose.onNode(rowEdit).performSemanticsAction(SemanticsActions.OnClick) }
         compose.onNodeWithTag("steam-step-sheet").assertExists()
         vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))
         shown()
