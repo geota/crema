@@ -1,7 +1,7 @@
 <script lang="ts">
 	/**
 	 * `CupSheet` — a recipe's yield or milk for this cup (#1494), opened from its
-	 * step's row: Quick Controls' own stepper in the app's sheet, a dialog on a
+	 * step's row: Quick Controls' own stepper, with this cup's values only, in the app's sheet, a dialog on a
 	 * wide page. It opens only while the value can still change, never over a
 	 * Stop (`BrewDashboard`).
 	 */
@@ -21,8 +21,8 @@
 		shotParams,
 		steam,
 		steamParams,
+		resets,
 		onReset,
-		onCalibrate,
 		onClose
 	}: {
 		open: boolean;
@@ -33,18 +33,19 @@
 		shotParams: BrewParamState;
 		/** The Steam step the milk is of. */
 		steam: CupSteam | null;
-		/** Quick Controls' own, for the steam's flow and temperature. */
+		/** Quick Controls' values: read here, never written. */
 		steamParams: BrewParamState;
+		/** This cup has its own value here, or its own way of holding the yield. */
+		resets: boolean;
 		/** Back to the recipe's. */
 		onReset: () => void;
-		onCalibrate: () => void;
 		onClose: () => void;
 	} = $props();
 
-	const changed = $derived(what === 'yield' ? shot?.yieldChanged === true : steam?.step.setMilkG != null || steam?.step.setS != null);
+	const title = $derived(what === 'yield' ? 'Shot yield' : steam?.detail.milkG == null ? 'Steam time' : 'Steam milk');
 </script>
 
-<PhoneSheet {open} {onClose} title={what === 'yield' ? 'Shot yield' : 'Steam milk'} subtitle="For this cup only." dialog={!phoneLayout.current}>
+<PhoneSheet {open} {onClose} {title} subtitle="For this cup only." dialog={!phoneLayout.current}>
 	{#if what === 'yield'}
 		<YieldRatioStepper params={shotParams} seedTip={false} />
 		{#if shot?.water}
@@ -52,10 +53,10 @@
 			{#if shot.water.limit}<p class="cs-note">{shot.water.limit}</p>{/if}
 		{/if}
 	{:else if steam}
-		<SteamStepper params={steamParams} cup={steam} {onCalibrate} />
+		<SteamStepper params={steamParams} cup={steam} cupOnly />
 	{/if}
 	{#snippet foot()}
-		<button type="button" class="cs-reset" aria-disabled={!changed} onclick={() => changed && onReset()}>
+		<button type="button" class="cs-reset" aria-disabled={!resets} onclick={() => resets && onReset()}>
 			<ArrowCounterClockwiseIcon aria-hidden="true" /> Reset
 		</button>
 	{/snippet}

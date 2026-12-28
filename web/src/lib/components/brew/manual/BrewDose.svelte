@@ -16,8 +16,8 @@
 		/** Keep or scale it. */
 		keep?: { label: string; value: boolean };
 		backLabel?: string;
-		/** Beside the stepper: "→ 40 g 1:2". */
-		result?: { text: string; changed: boolean };
+		/** Beside the stepper, after an arrow: "40 g", "1:2". */
+		result?: { parts: string[]; changed: boolean };
 		/** The hot water behind a shot, and when it is limited. */
 		notes?: string[];
 	}
@@ -25,6 +25,13 @@
 	/** The hand brew's dose (#1215). */
 	export function brewDoseEdit(d: BrewDoseView): DoseEdit {
 		return { ...d, keep: d.waterAction && { label: d.waterAction.label, value: d.waterAction.keepWater } };
+	}
+
+	/** The core's "→ 40 g 1:2" without its arrow, the ratio apart. */
+	function resultParts(result: string): string[] {
+		const text = result.replace(/^→\s*/, '');
+		const at = text.lastIndexOf(' 1:');
+		return at < 0 ? [text] : [text.slice(0, at), text.slice(at + 1)];
 	}
 
 	/** The dose of a recipe's one shot (#1494). The water shows once the shot is this cup's own, or when it is limited. */
@@ -36,7 +43,7 @@
 			editLabel: s.doseLabel,
 			g: s.doseG,
 			keep: yieldAction && { label: yieldAction.label, value: yieldAction.keepYield },
-			result: { text: s.result, changed: s.yieldChanged },
+			result: { parts: resultParts(s.result), changed: s.yieldChanged },
 			notes: water && (s.line || water.limit) ? [water.line, ...(water.limit ? [water.limit] : [])] : []
 		};
 	}
@@ -51,12 +58,14 @@
 	 * arithmetic are the core's (`BrewDoseView`, `RecipeShotView`).
 	 */
 	import type { Control, PressGuard } from '#lib/brew/press-guard.js';
+	import type { Snippet } from 'svelte';
 	import QuickStepper from '../QuickStepper.svelte';
 
 	let {
 		dose,
 		guard,
 		testid = 'brew-dose',
+		chip,
 		onOpen,
 		onSet,
 		onKeep
@@ -65,6 +74,8 @@
 		/** Brew's press guard: the line's buttons come and go, and others move into their place. */
 		guard: PressGuard;
 		testid?: string;
+		/** The "This cup" chip, across from the label. */
+		chip?: Snippet;
 		/** A button of the editor was pressed: called before what it does. */
 		onOpen?: () => void;
 		/** Set it, grams; `null` goes back. */
@@ -94,6 +105,7 @@
 	<div class="bd-row">
 		<span class="bd-label">{dose.label}</span>
 		{#if badge}<span class={['bd-badge', { 'is-typed': dose.from === CupDoseFrom.Typed }]}>{badge}</span>{/if}
+		{#if chip}<div class="bd-chip">{@render chip()}</div>{/if}
 	</div>
 	<div class={{ 'bd-edit': dose.result }}>
 		<QuickStepper
@@ -107,11 +119,16 @@
 			onChange={(g) => onSet(g)}
 			overridden={dose.from === CupDoseFrom.Typed}
 		/>
-		{#if dose.result}<span class={['bd-result', { 'is-changed': dose.result.changed }]}>{dose.result.text}</span>{/if}
+		{#if dose.result}
+			<div class={['bd-result', { 'is-changed': dose.result.changed }]}>
+				<span class="bd-arrow" aria-hidden="true">→</span>
+				<div>{#each dose.result.parts as part (part)}<span>{part}</span>{' '}{/each}</div>
+			</div>
+		{/if}
 	</div>
 	{#if dose.line}
 		<div class="bd-line">
-			<span role="status">{dose.line}</span>
+			<span class="bd-says" role="status">{dose.line}</span>
 			{#if dose.keep}
 				{@const keep = dose.keep}
 				{@render action(keep.label, () => onKeep(keep.value))}
@@ -124,6 +141,7 @@
 
 <style>
 	.bd {
+		container-type: inline-size;
 		max-width: 360px;
 		margin: 8px 0 6px;
 		font-family: var(--font-sans);
@@ -132,12 +150,20 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		margin-bottom: 6px;
+		/* The chip's height, there or not. */
+		height: 28px;
+		margin-bottom: 4px;
 	}
 	.bd-label {
 		font-size: 13px;
 		font-weight: 600;
 		color: var(--fg-1);
+	}
+	.bd-chip {
+		display: flex;
+		flex: 1;
+		justify-content: flex-end;
+		min-width: 0;
 	}
 	/* The Dose card's badge (`DoseGrindStepper`). */
 	.bd-badge {
@@ -156,9 +182,8 @@
 	}
 	.bd-edit {
 		display: flex;
-		flex-wrap: wrap;
 		align-items: center;
-		gap: 6px 12px;
+		gap: 12px;
 	}
 	/* One width whatever the result says: + stays under the finger. */
 	.bd-edit > :global(.qcs) {
@@ -166,13 +191,46 @@
 		width: 176px;
 	}
 	.bd-result {
-		flex: 1 1 84px;
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: 8px;
+		min-width: 0;
+		white-space: nowrap;
 		font-family: var(--font-mono);
 		font-size: 16px;
 		font-weight: 500;
 		font-variant-numeric: tabular-nums;
 		line-height: 1.25;
 		color: var(--fg-1);
+	}
+	.bd-result > div {
+		display: flex;
+		flex-wrap: wrap;
+		column-gap: 10px;
+	}
+	/* A narrow card: a smaller stepper, the yield over its ratio, and the
+	   line's buttons on their own row. */
+	@container (max-width: 320px) {
+		.bd-edit > :global(.qcs) {
+			width: 148px;
+		}
+		.bd-edit > :global(.qcs .qcs-val) {
+			padding-inline: 2px;
+		}
+		.bd-edit > :global(.qcs .qcs-num) {
+			font-size: 18px;
+		}
+		.bd-edit {
+			gap: 10px;
+		}
+		.bd-result > div {
+			flex-direction: column;
+			flex-wrap: nowrap;
+		}
+		.bd-says {
+			flex-basis: 100%;
+		}
 	}
 	.bd-result.is-changed {
 		font-style: italic;

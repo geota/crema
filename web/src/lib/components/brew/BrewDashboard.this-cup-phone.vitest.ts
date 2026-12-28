@@ -20,6 +20,8 @@ vi.mock('#lib/components/shared/confirm-dialog.svelte.js', async (importOriginal
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync } from 'svelte';
 import { getProfileStore } from '#lib/profiles/index.js';
+import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
+import { drive } from '#lib/state/local-recipe-kit.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { FLAT_WHITE, steamBrew } from './recipe-steam-kit.js';
@@ -30,7 +32,7 @@ afterEach(() => vi.useRealTimers());
 const ESPRESSO = 'builtin:drink-espresso';
 
 test('on a phone, a built-in made with another dose saves as a copy with a name', async () => {
-	const { host, settle, tap, machine, close } = await steamBrew(bootHistoryDb);
+	const { app, host, settle, tap, machine, close } = await steamBrew(bootHistoryDb);
 	const words = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, ' ').trim();
 	const q = (sel: string) => (flushSync(), host.querySelector<HTMLElement>(sel));
 	const pick = async (id: string) => {
@@ -50,6 +52,16 @@ test('on a phone, a built-in made with another dose saves as a copy with a name'
 			expect(q('.ms-edit'), id).toBeNull();
 		}
 
+		// A recipe that only steams keeps its milk in Quick Controls (#1494 is for one shot).
+		store.putDoc({ ...FLAT_WHITE, id: 'recipe:steam', name: 'Only milk', steps: [{ id: 's_prep0001', kind: 'instruction', body: 'Fill the jug' }, FLAT_WHITE.steps[1]] });
+		await pick('recipe:steam');
+		await tap();
+		expect(app.localRecipeView?.phase).toBe(RunPhase.Running);
+		expect(q('.ms-step')).not.toBeNull();
+		expect(q('.ms-edit')).toBeNull();
+		await drive(app.localRecipeHandAction({ runId: app.localRecipeView!.runId!, action: RunActionKind.End }));
+		await settle();
+
 		getProfileStore().setActive('profile:example');
 		await pick(ESPRESSO);
 		// It pulls the profile on Brew.
@@ -60,9 +72,13 @@ test('on a phone, a built-in made with another dose saves as a copy with a name'
 		q('[data-testid="shot-dose"] [aria-label="Increase Dose"]')!.click();
 		await settle();
 		expect(words(q('[data-testid="shot-dose"]'))).not.toBe(card);
+		// The chip is on the dose row, and nowhere else.
+		expect([...host.querySelectorAll('.cup-chip')].map((c) => c.closest('.bd-row') !== null)).toEqual([true]);
 		await tap();
 		await machine(4, 5, 12_000);
 		expect(q('[data-testid="shot-dose-locked"]')?.textContent).toBeTruthy();
+		// No dose row during the shot: above the page, as ever.
+		expect([...host.querySelectorAll('.cup-chip')].map((c) => c.closest('.bd-row') !== null)).toEqual([false]);
 		await machine(2, 0);
 
 		const back = q('[data-testid="recipe-done-back"]')!;
@@ -75,6 +91,8 @@ test('on a phone, a built-in made with another dose saves as a copy with a name'
 		expect(store.doc(copy)?.name).toBe('Example big espresso');
 		expect(shotOf(copy).doseG).toBeGreaterThan(17);
 		expect(shotOf(ESPRESSO)).toEqual(own);
+		// Its card stays, though the copy is picked now.
+		expect(q('[data-testid="recipe-run-done"]')).not.toBeNull();
 		expect(q('[data-testid="recipe-done-back"]')).toBeNull();
 	} finally {
 		close();

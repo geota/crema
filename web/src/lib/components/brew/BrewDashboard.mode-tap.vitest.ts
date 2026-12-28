@@ -136,6 +136,24 @@ describe("Brew's mode chips (X60)", () => {
 		expect(sent()).toEqual([MachineState.Idle, MachineState.HotWater]);
 	});
 
+	it('a start does nothing for a second after a tap on an open dialog, and a Stop goes at once', async () => {
+		const { chip, sent } = await render({});
+		const dialog = document.body.appendChild(document.createElement('div'));
+		dialog.setAttribute('aria-modal', 'true');
+		down(dialog);
+		up(dialog);
+		dialog.remove();
+		for (const label of ['Steam', 'Hot water', 'Flush']) {
+			down(chip(label));
+			up(chip(label));
+		}
+		expect(sent()).toEqual([]);
+		state.patch({ machineStateName: MachineState.HotWater });
+		down(chip('Hot water'));
+		up(chip('Hot water'));
+		expect(sent()).toEqual([MachineState.Idle]);
+	});
+
 	it('a press begun on Stop, dragged off and back before the release, stops (#1271 review)', async () => {
 		const { chip, sent } = await render({ machineStateName: MachineState.Steam });
 		const steam = chip('Steam');

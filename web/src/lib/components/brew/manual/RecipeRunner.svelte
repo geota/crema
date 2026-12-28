@@ -85,8 +85,9 @@
 		onShot,
 		onEditor,
 		edits = null,
-		backTo = null,
+		backTo,
 		onSaveDone,
+		doseChip,
 		phone = false,
 		ready,
 		last,
@@ -144,9 +145,11 @@
 		onEditor?: () => void;
 		/** The steps whose row opens this cup's yield or milk now, and what opens it. */
 		edits?: { shot: string | null; milk: string | null; open: (what: 'yield' | 'milk') => void } | null;
-		/** "Back to 18 g → 36 g for next cup", on the Done card of a recipe with one shot. */
+		/** "Back to 18 g → 36 g for next cup", on the Done card of a recipe with one shot; null once nothing is left to save, undefined for the others. */
 		backTo?: CupLine | null;
 		onSaveDone?: (line: CupLine) => void;
+		/** The "This cup" chip, on the dose row. */
+		doseChip?: Snippet;
 		/** One column. */
 		phone?: boolean;
 		/** What it starts with, as the profile page's ready card: a recipe with a machine step. It draws the dose stepper it is given in place of the shot's numbers. */
@@ -359,7 +362,7 @@
 	{#if v?.brewDose?.open}
 		{@const id = v.recipeId}
 		{@const own = v.brewDose}
-		<BrewDose dose={brewDoseEdit(own)} guard={g} onOpen={onEditor} onSet={(grams) => onBrewDose?.(id, grams)} onKeep={(keep) => onBrewDose?.(id, own.g, keep)} />
+		<BrewDose dose={brewDoseEdit(own)} chip={doseChip} guard={g} onOpen={onEditor} onSet={(grams) => onBrewDose?.(id, grams)} onKeep={(keep) => onBrewDose?.(id, own.g, keep)} />
 	{/if}
 {/snippet}
 
@@ -371,6 +374,7 @@
 			dose={shotDoseEdit(v.shot)}
 			guard={g}
 			testid="shot-dose"
+			chip={doseChip}
 			onOpen={onEditor}
 			onSet={(value) => onShot?.({ ...at, field: CupField.Dose, value })}
 			onKeep={(keepYield) => onShot?.({ ...at, keepYield })}
@@ -559,7 +563,7 @@
 					<span>{line.text}</span>
 					<button type="button" class="rr-link" onclick={() => onSaveDone?.(line)}>Save</button>
 				</p>
-			{:else if finished.card.resetLine}<p class="rr-note">{finished.card.resetLine}</p>{/if}
+			{:else if backTo === undefined && finished.card.resetLine}<p class="rr-note">{finished.card.resetLine}</p>{/if}
 			{#if finished.card.grindLine}<p class="rr-note">{finished.card.grindLine}</p>{/if}
 			<div class="sr-only" role="status">Done{madeText(finished) ? `. ${madeText(finished)}` : ''}</div>
 		</section>

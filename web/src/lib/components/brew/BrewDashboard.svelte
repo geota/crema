@@ -315,7 +315,9 @@
 	 * `mode_tap` decides: a Stop always goes at once, and a start does
 	 * nothing for a second after a run ends. `mode` is the chip's run.
 	 */
-	function modeTap(mode: MachineState, showedStop: boolean): void {
+	function modeTap(mode: MachineState, showedStop: boolean, touchedAt: number): void {
+		// The tap that closed a sheet over the chip, or its double tap's second. A Stop never waits.
+		if (!showedStop && pressGuard.early(touchedAt)) return;
 		const ended = ui.runEndedAt;
 		const input: ModeTapInput = ended === null ? { showedStop } : { showedStop, sinceRunEndMs: performance.now() - ended };
 		let tap: ModeTap;
@@ -879,6 +881,7 @@
 				app?.brewDoseSavedAway(null);
 				return held ?? '';
 			}
+			recipeRun.savedAs(from, id);
 			return null;
 		}
 	};
@@ -1052,7 +1055,11 @@
 		// A recipe's made cup is on record: the next cup is no part of it (#1494).
 		const done = ofBrewsRecipe((doc) => app?.recipeDoneSave(doc));
 		if (done) return runSave('owner', done);
-		if (app?.cupIsRecipes()) return;
+		if (app?.cupIsRecipes()) {
+			// The next cup has begun, or another recipe was picked: the line goes too.
+			toast.info('That cup can’t be saved any more');
+			return void app.refreshCup();
+		}
 		// A profile's come back as this cup, then Save writes them; when
 		// nothing came back (the window passed), nothing is saved.
 		if (!(await app?.undoCupEnd())) return;
@@ -1851,16 +1858,25 @@
 	function setShotValue(field: CupField, value: number | null): void {
 		if (shotCup) void setRecipeShot({ recipeId: shotCup.recipeId, stepId: shotCup.shot.stepId, field, value });
 	}
-	/** The run whose finished cup the core still has: by its id alone, as the view is a new object with every reading. */
-	const doneKept = $derived(recipeRun.view?.done?.runId);
-	/** Done's "Back to … for next cup", while the core still has the cup it would save. */
-	const doneBackTo = $derived(
-		recipeRun.finished && doneKept && shotCup ? (app?.cupView?.lines.find((l) => l.kind === CupLineKind.BackTo) ?? null) : null
-	);
-	// The core lets go of that cup a minute after Done: its line goes too.
+	/** This cup has its own yield, or only its own way of holding it (g or 1:x): the core lists both. */
+	const yieldSet = $derived(app?.cupView?.items.some((i) => i.field === CupField.Yield || i.field === CupField.Ratio) ?? false);
+	/** Done's "Back to … for next cup", for as long as the core has the cup it would save; undefined for a recipe without one shot. */
+	const doneBackTo = $derived(recipeRun.finished && shotCup ? (app?.cupView?.lines.find((l) => l.kind === CupLineKind.BackTo) ?? null) : undefined);
+	// The core says so when asked: ask as the card comes, and when the core's own is due to go.
+	const doneFadesAt = $derived(recipeRun.finished?.card.fadesAtMs);
 	$effect(() => {
-		void doneKept;
+		if (doneFadesAt === undefined) return;
 		untrack(() => void app?.refreshCup());
+		const t = setTimeout(() => void app?.refreshCup(), Math.max(0, doneFadesAt - Date.now()) + 100);
+		return () => clearTimeout(t);
+	});
+	/** A dose row is on the page: the phone's "This cup" chip is on it. */
+	const doseRow = $derived.by(() => {
+		if (!manual || recipeShot || (recipeRun.finished && !recipeRun.live)) return false;
+		const v = recipeRun.view;
+		const r = selection.runnerRecipe;
+		const at = recipeRun.live || (v?.runId != null && (!r || v.recipeId === r.id)) ? v : r && recipeRun.ready(r.id);
+		return at?.shot?.open === true || at?.brewDose?.open === true;
 	});
 
 	/** A tea, say: nothing of the bag goes into it. */
@@ -2819,7 +2835,8 @@
 		const free = !steamRun && recipeRun.view?.starting == null && (!footStops || waterCountingDown(recipeRun.view));
 		return {
 			shot: free && shotCup?.shot.open ? shotCup.shot.stepId : null,
-			milk: free ? (steamCup?.step.stepId ?? null) : null,
+			// A recipe with one shot; the others keep their milk in Quick Controls.
+			milk: free && shotCup ? (steamCup?.step.stepId ?? null) : null,
 			open: (what: 'yield' | 'milk') => void openCupSheet(what)
 		};
 	});
@@ -2844,8 +2861,6 @@
 	async function openCupSheet(what: 'yield' | 'milk'): Promise<void> {
 		// Water about to start by itself waits first: its Stop is under the sheet.
 		await app?.recipeEditorOpened();
-		// Quick Controls may have left the card on the flow or the temperature.
-		if (what === 'milk') params.set('steamMode', 'time');
 		cupSheetWhat = what;
 		cupSheet = cupSheetAt(what);
 	}
@@ -2854,8 +2869,12 @@
 	$effect(() => {
 		if (quickOpen) untrack(() => void app?.recipeEditorOpened());
 	});
-	/** A sheet covers a recipe's buttons: the tap that closes it isn't theirs. */
-	const covered = $derived(cupSheetOpen || (manual && quickOpen));
+	/** Any sheet or dialog up: a tap on it may close it, and the next may land on the page's buttons. */
+	function onOverlayClick(): void {
+		if (document.querySelector('[aria-modal="true"]')) pressGuard.uncovered();
+	}
+	/** These close by themselves too. */
+	const covered = $derived(cupSheetOpen || quickOpen);
 	let wasCovered = false;
 	$effect.pre(() => {
 		if (wasCovered && !covered) pressGuard.uncovered();
@@ -3023,10 +3042,11 @@
 	}
 </script>
 
-<svelte:window onkeydown={onKeydown} onclick={onDocClick}></svelte:window>
+<svelte:window onkeydown={onKeydown} onclick={onDocClick} onclickcapture={onOverlayClick}></svelte:window>
 
-{#snippet cupChip()}
+{#snippet cupChip(place?: 'start' | 'end')}
 	<CupChip
+		{place}
 		view={cupChipShown ? (app?.cupView ?? null) : null}
 		saveLabel={quickSave.label}
 		saveEnabled={quickSave.enabled}
@@ -3038,6 +3058,8 @@
 		onSaveGrind={saveBrewGrind}
 	/>
 {/snippet}
+{#snippet headerChip()}{@render cupChip('start')}{/snippet}
+{#snippet doseChip()}{@render cupChip('end')}{/snippet}
 {#snippet cupLines()}
 	<CupLines lines={app?.cupView?.lines ?? []} onAction={(line) => void cupLineAction(line)} />
 {/snippet}
@@ -3256,7 +3278,7 @@
 		icon="cloud"
 		label="Steam"
 		sub={probeChipSub ?? (phoneLayout.current ? phoneChipSubs.steam : steamChipSub)}
-		onTap={(stop) => modeTap(MachineState.Steam, stop)}
+		onTap={(stop, at) => modeTap(MachineState.Steam, stop, at)}
 	/>
 	{/if}
 	{#if !manual || !phoneLayout.current}
@@ -3268,7 +3290,7 @@
 		icon="drop"
 		label={phoneLayout.current ? 'Water' : 'Hot water'}
 		sub={phoneLayout.current ? phoneChipSubs.water : waterChipSub}
-		onTap={(stop) => modeTap(MachineState.HotWater, stop)}
+		onTap={(stop, at) => modeTap(MachineState.HotWater, stop, at)}
 	/>
 	{/if}
 	{#if !manual}
@@ -3280,7 +3302,7 @@
 		icon="sparkle"
 		label="Flush"
 		sub={phoneLayout.current ? phoneChipSubs.flush : flushChipSub}
-		onTap={(stop) => modeTap(MachineState.HotWaterRinse, stop)}
+		onTap={(stop, at) => modeTap(MachineState.HotWaterRinse, stop, at)}
 	/>
 	{/if}
 {/snippet}
@@ -3380,11 +3402,8 @@
 	{shotParams}
 	steam={steamCup}
 	steamParams={params}
+	resets={cupSheetWhat === 'yield' ? yieldSet : steamCup?.step.setMilkG != null || steamCup?.step.setS != null}
 	onReset={() => (cupSheetWhat === 'yield' ? setShotValue(CupField.Yield, null) : steamCup?.set(null))}
-	onCalibrate={() => {
-		cupSheet = null;
-		void steam.openSheet();
-	}}
 	onClose={() => (cupSheet = null)}
 />
 
@@ -3446,11 +3465,12 @@
 				onAllProfiles={() => void goto(resolve('profiles'))}
 				onAllBeans={() => void goto(resolve('beans'))}
 			/>
-			{@render cupChip()}
+			{#if !doseRow}{@render cupChip()}{/if}
 			{#if manual && !recipeShot}
 				<div class="pbrew-body">
 						{#if recipesOff}<p class="crema-recipes-off is-phone" role="status" data-testid="recipes-off">{recipesOff}</p>{/if}
 						<RecipeRunner
+							{doseChip}
 							run={recipeRun}
 							recipe={selection.runnerRecipe}
 							doneRow={recipeDoneRow.value}
@@ -3693,6 +3713,7 @@
 					shotStartError = null;
 				}}
 				recipe={recipeHeader}
+				chip={cupChipShown && app?.cupView?.chip ? headerChip : null}
 				recipeQuick={quickOffered}
 				{recipeItems}
 				activeRecipeId={manual ? (selection.recipe?.id ?? selection.runnerRecipe?.id ?? null) : null}
@@ -3709,7 +3730,7 @@
 				onBeanLibrary={() => void goto(resolve('beans'))}
 				onOpenQuick={() => quickSheetOpen = true}
 			/>
-			{#if cupChipShown && app?.cupView?.chip}
+			{#if !recipeHeader && cupChipShown && app?.cupView?.chip}
 				<div class="cup-chip-row">{@render cupChip()}</div>
 			{/if}
 

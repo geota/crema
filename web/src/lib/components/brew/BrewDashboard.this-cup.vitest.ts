@@ -18,6 +18,7 @@ import { flushSync } from 'svelte';
 import { CupField, RunPhase } from '#lib/core/crema-core.js';
 import { DOUBLE_TAP_MS, START_HOLD_MS } from '#lib/brew/press-guard.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { getToasts } from '#lib/components/shared/toast.svelte.js';
 import { drive } from '#lib/state/local-recipe-kit.js';
 import { finger } from '#lib/testing/pointers.js';
@@ -74,6 +75,9 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		expect(card()).toMatch(/^Dose Typed 19\.0 g → 38 g 1:2 /);
 		expect(q('.bd-result')!.classList).toContain('is-changed');
 		expect(rows()[0]).toBe('Shot Example 38 g ✎ *');
+		// The chip is in the recipe's header, in its last line's place: no row of its own.
+		expect(words(q('.bh-header .cup-chip'))).toBe('This cup · 19 g · 38 g');
+		expect(q('.cup-chip-row')).toBeNull();
 		await click('Keep 36 g');
 		await click('Increase Dose');
 		expect(card()).toMatch(/^Dose Typed 19\.5 g → 36 g 1:1\.8/);
@@ -97,6 +101,15 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		await settle();
 		expect(opens()).toBe(1);
 		expect(sheet()?.textContent).toContain('Shot yield');
+		// The way it is held alone is a change too: 1:x, still 36 g.
+		const reset = () => named('Reset', sheet()!)!.getAttribute('aria-disabled');
+		expect(reset()).toBe('true');
+		await click('1:x', sheet()!);
+		expect(app.cupView?.chip).toBe('This cup · 1:2');
+		expect(reset()).toBe('false');
+		await click('Reset', sheet()!);
+		expect(app.cupView?.chip ?? null).toBeNull();
+		expect(reset()).toBe('true');
 		await click('Increase Yield', sheet()!);
 		expect(rows()[0]).toBe('Shot Example 36.5 g ✎ *');
 		await click('Reset', sheet()!);
@@ -113,6 +126,26 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		await settle();
 		expect(app.localRecipeView?.runId ?? null).toBe(id);
 		expect(sheet()).toBeUndefined();
+
+		// The same tap on the backdrop, over the page's own Hot water.
+		const asked = vi.spyOn(app, 'requestMachineState').mockResolvedValue(undefined as never);
+		const water = () => named('Start Hot water', host)!;
+		for (const wait of [270, START_HOLD_MS - 300]) {
+			await vi.advanceTimersByTimeAsync(START_HOLD_MS);
+			q('.ms-edit')!.click();
+			await settle();
+			finger().tap(document.querySelector('.psheet-scrim')!);
+			await vi.advanceTimersByTimeAsync(wait);
+			finger().tap(water());
+			expect(asked).not.toHaveBeenCalled();
+		}
+		// The focus is on the row that opened it.
+		expect(document.activeElement).toBe(q('.ms-edit'));
+		await vi.advanceTimersByTimeAsync(START_HOLD_MS);
+		finger().tap(water());
+		expect(asked).toHaveBeenCalledOnce();
+		asked.mockRestore();
+		await settle();
 
 		// Start: made with the changes. A change while it starts is refused, in words.
 		await click('Increase Dose');
@@ -138,7 +171,13 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		await settle();
 		expect(opens()).toBe(1);
 		expect(sheet()?.textContent).toContain('Steam milk');
+		// This cup's milk and time only: nothing there is kept.
+		expect([...sheet()!.querySelectorAll('.qsplit button')].map(words)).toEqual(['milk', 'time']);
+		const saved = JSON.stringify(localStorage);
 		await click('Increase Milk', sheet()!);
+		await click('time', sheet()!);
+		await click('milk', sheet()!);
+		expect(JSON.stringify(localStorage)).toBe(saved);
 		expect(rows()[1]).toMatch(/ ✎ \*$/);
 		await click('Close', sheet()!);
 
@@ -157,10 +196,30 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		const back = q('[data-testid="recipe-done-back"]')!;
 		expect(words(back)).toMatch(/^Back to 18 g → 36 g.* for next cup Save$/);
 		expect(host.textContent!.split('for next cup')).toHaveLength(2);
+		// The line is there while the core has that cup, and no longer.
+		const kept = () => app.recipeDoneSave(getRecipeStore().doc(FLAT_WHITE.id)) !== null;
+		expect(kept()).toBe(true);
+		// The core has let go of it since the line was drawn: said, and nothing saved.
+		const gone = vi.spyOn(app, 'recipeDoneSave').mockReturnValue(null);
 		await click('Save', back);
-		expect(doc()[0].doseG).toBe(made);
-		expect(q('[data-testid="recipe-done-back"]')).toBeNull();
+		expect(getToasts().at(-1)?.message).toBe('That cup can’t be saved any more');
+		expect(doc()[0].doseG).toBe(18);
+		gone.mockRestore();
+		await click('Save', q('[data-testid="recipe-done-back"]')!);
+		expect(doc()).toMatchObject([{ doseG: made }, { milkG: 135 }]);
 		expect(getToasts().at(-1)?.message).toBe('Saved to Example flat white');
+		// Nothing is left to go back to, the milk included.
+		expect(q('[data-testid="recipe-run-done"]')!.textContent).not.toContain('Back to');
+		await vi.advanceTimersByTimeAsync(61_000);
+		expect(q('[data-testid="recipe-run-done"]')).not.toBeNull();
+		expect(q('[data-testid="recipe-done-back"]') !== null).toBe(kept());
+
+		// Another pick takes the old card with it.
+		getRecipeStore().putDoc({ ...FLAT_WHITE, id: 'recipe:other', name: 'Another example' });
+		getBrewSelectionStore().pickRecipe('recipe:other');
+		await settle();
+		expect(q('[data-testid="recipe-run-done"]')).toBeNull();
+		expect(card()).toBe('Dose 18.0 g → 36 g 1:2');
 	} finally {
 		close();
 	}

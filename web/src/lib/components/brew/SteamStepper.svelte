@@ -27,11 +27,23 @@
 	import type { CupSteam } from '#lib/steam/cup-steam.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 
-	let { params, onCalibrate, cup = null }: { params: BrewParamState; onCalibrate?: () => void; /** The recipe's Steam step this card sets for the cup. */ cup?: CupSteam | null } = $props();
+	let {
+		params,
+		onCalibrate,
+		cup = null,
+		cupOnly = false
+	}: {
+		params: BrewParamState;
+		onCalibrate?: () => void;
+		/** The recipe's Steam step this card sets for the cup. */
+		cup?: CupSteam | null;
+		/** Only what is this cup's: the step's milk and time, and nothing that is kept (#1494). */
+		cupOnly?: boolean;
+	} = $props();
 	/** The steppers' ranges, from the core's table (F8). */
 	const b = quickControlBounds();
 
-	const p = $derived(params.current);
+	const p = $derived(cupOnly ? { ...params.current, steamMode: 'time' as const } : params.current);
 	const steam = getSteamMilkStore();
 	/** The time set from milk while there is one, else the user's own (#848). */
 	const time = $derived(cup?.step.time.seconds ?? steam.view?.appliedS ?? p.steamTime);
@@ -50,7 +62,7 @@
 	const probe = getMilkProbeStore();
 	/** Change was tapped: the stepper shows the number that isn't in charge. */
 	let changing = $state(false);
-	const stopAt = $derived(p.steamMode === 'time' && !onMilk && (probe.on ? !changing : probe.cueOnly && changing));
+	const stopAt = $derived(!cupOnly && p.steamMode === 'time' && !onMilk && (probe.on ? !changing : probe.cueOnly && changing));
 
 	function dot(): void {
 		if (p.steamMode === 'temp') params.set('steamTemp', p.steamTemp > 0 ? 0 : 148);
@@ -65,16 +77,15 @@
 		options={[
 			...(cup?.detail.milkG != null ? [{ id: 'milk', label: 'milk' }] : []),
 			{ id: 'time', label: stopAt ? 'stop at' : 'time' },
-			{ id: 'flow', label: 'flow' },
-			{ id: 'temp', label: 'temp' }
+			...(cupOnly ? [] : [{ id: 'flow', label: 'flow' }, { id: 'temp', label: 'temp' }])
 		]}
 		value={onMilk ? 'milk' : p.steamMode}
 		onChange={(v) => {
 			changing = false;
 			if (cup) side = { stepId: cup.step.stepId, milk: v === 'milk' };
-			params.set('steamMode', v === 'milk' ? 'time' : (v as 'time' | 'flow' | 'temp'));
+			if (!cupOnly) params.set('steamMode', v === 'milk' ? 'time' : (v as 'time' | 'flow' | 'temp'));
 		}}
-		dot={p.steamMode === 'temp' || (p.steamMode === 'time' && probe.view !== null)}
+		dot={!cupOnly && (p.steamMode === 'temp' || (p.steamMode === 'time' && probe.view !== null))}
 		dotOn={p.steamMode === 'temp' ? p.steamTemp > 0 : probe.allowed}
 		onDot={dot}
 	/>
@@ -178,8 +189,10 @@
 			{/if}
 		</div>
 	{/if}
+	{#if !cupOnly}
 	<SteamProbeLine what={p.steamMode === 'time' && !onMilk} {changing} onChange={() => (changing = !changing)} />
 	<SteamCardLine {onCalibrate} problemsOnly={probe.view !== null && p.steamMode === 'time'} />
+	{/if}
 </div>
 
 <style>

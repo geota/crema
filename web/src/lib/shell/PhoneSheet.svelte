@@ -54,11 +54,13 @@
 	$effect(() => {
 		if (!open) return;
 		const opener = document.activeElement;
+		const panel = panelEl;
 		panelEl?.focus({ preventScroll: true });
 		return () => {
 			// Never steal focus from where the user went (a route, a dialog).
 			const active = document.activeElement;
-			if (active == null || active === document.body) restoreFocus(opener);
+			// It may still be on the panel, which slides away with it.
+			if (active == null || active === document.body || panel?.contains(active)) restoreFocus(opener);
 		};
 	});
 

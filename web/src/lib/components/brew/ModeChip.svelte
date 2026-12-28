@@ -17,7 +17,8 @@
 	 *
 	 * A tap acts on what the chip showed when it was touched (X60): a run
 	 * can end, or start at the group head, between the touch and the
-	 * release (`PressShown`).
+	 * release (`PressShown`). The caller also hears when that touch began: a
+	 * tap that closed a sheet over the chip starts nothing (`PressGuard`).
 	 */
 	import { PressShown } from '#lib/brew/press-shown.js';
 	import Icon from '#lib/icons/Icon.svelte';
@@ -57,13 +58,13 @@
 		sub?: string;
 		/**
 		 * Click handler, with whether the chip showed its run's Stop (`active`)
-		 * when it was touched. The caller decides start-vs-cancel from it.
+		 * when it was touched, and when that was. The caller decides start-vs-cancel from it.
 		 */
-		onTap?: (showedStop: boolean) => void;
+		onTap?: (showedStop: boolean, at: number) => void;
 	} = $props();
 
 	/** What the chip showed when it was touched. */
-	const press = new PressShown(() => active);
+	const press = new PressShown(() => ({ active, at: performance.now() }));
 </script>
 
 <button
@@ -80,7 +81,10 @@
 	onpointerdown={press.down}
 	onpointercancel={press.forget}
 	onblur={press.forget}
-	onclick={(e) => onTap?.(press.take(e))}
+	onclick={(e) => {
+		const touched = press.take(e);
+		onTap?.(touched.active, touched.at);
+	}}
 >
 	<Icon name={icon} weight="duotone" aria-hidden="true" />
 	<span class="mc-chip-text">

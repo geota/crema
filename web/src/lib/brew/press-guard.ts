@@ -60,6 +60,8 @@ export class PressGuard {
 	/** When the small buttons last changed places, or a press last did something. */
 	#shiftedAt = -Infinity;
 	#row: string | null = null;
+	/** When a sheet over the page last closed. */
+	#uncoveredAt = -Infinity;
 	readonly #now: () => number;
 
 	constructor(now: () => number = () => performance.now()) {
@@ -89,8 +91,13 @@ export class PressGuard {
 	 */
 	uncovered(): void {
 		const now = this.#now();
-		this.#appearedAt = this.#handActedAt = this.#shiftedAt = now;
+		this.#uncoveredAt = this.#appearedAt = this.#handActedAt = this.#shiftedAt = now;
 		this.#startsFrom = now + START_HOLD_MS;
+	}
+
+	/** Whether a press from `at` is too early for a start beside the big button (Hot water, Steam, Flush): it closed a sheet, or was that tap's second. */
+	early(at: number): boolean {
+		return at < this.#uncoveredAt + START_HOLD_MS;
 	}
 
 	/** A pointer goes down on a button that shows `control`. */
