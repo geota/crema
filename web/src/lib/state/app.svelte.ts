@@ -3880,9 +3880,14 @@ export class CremaApp {
 	/** Apply a cup change's output. False when a recipe's shot has started and the core refused it, which is said (#1494). */
 	#cupTaken(out: CoreOutput): boolean {
 		this.applyCoreOutput(out);
-		const refused = out.events.length === 0 ? this.core.cupChangeRefusal?.() : null;
+		const refused = out.events.length === 0 ? this.cupChangeRefusal() : null;
 		if (refused) toast.info(refused);
 		return !refused;
+	}
+
+	/** Why this cup's dose and yield can't change now (a recipe's shot has started, #1494), or null. */
+	cupChangeRefusal(): string | null {
+		return this.core.cupChangeRefusal?.() ?? null;
 	}
 
 	/** Restore what the last cup end cleared. Whether anything came back:
@@ -3894,7 +3899,7 @@ export class CremaApp {
 			this.applyCoreOutput((await this.core.setDesiredProfile(restored, performance.now())).output);
 		}
 		const out = await this.core.undoCupEnd(performance.now());
-		this.applyCoreOutput(out);
+		this.#cupTaken(out);
 		await this.refreshCup();
 		await this.refreshStopTargets();
 		return out?.events?.some((e) => e.type === 'CupChanged') ?? false;

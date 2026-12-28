@@ -135,10 +135,10 @@ class BrewSaveVmTest {
     @Test
     fun `Save writes the armed recipe, and this cup keeps its value`() {
         val vm = armed()
-        assertEquals("Save", own(vm).quickSavePlan().label)
+        assertTrue(!own(vm).quickSavePlan().enabled, "nothing to save yet")
         setYield(vm, 40.0)
         val plan = own(vm).quickSavePlan()
-        assertEquals("Save to Example latte" to true, plan.label to plan.offersSaveToProfile)
+        assertEquals("Save to Example latte" to null, plan.label to plan.offersSaveToProfile, "one shot: never the profile (#1494)")
         val profiles = own(vm).profiles
 
         save(vm)
@@ -169,13 +169,14 @@ class BrewSaveVmTest {
     }
 
     @Test
-    fun `Save to profile instead writes the profile and not the recipe`() {
+    fun `nothing of a recipe with one shot is saved to the profile`() {
         val vm = armed()
+        val profiles = own(vm).profiles
+        save(vm) // nothing to save
         setYield(vm, 40.0)
-        assertTrue(own(vm).quickSavePlan().profileNeedsName, "a built-in is saved as a copy")
-        vm.quickSave("Example copy"); settle(vm)
-        assertEquals(45f, storedYield(vm))
-        assertEquals(40f, own(vm).profiles.first { it.name == "Example copy" }.yieldOut)
+        save(vm, toProfile = true)
+        vm.quickSave("Example copy", toProfile = true); settle(vm)
+        assertEquals(profiles, own(vm).profiles)
     }
 
     /** Both values are read behind the taps before the Save, however busy the lane is. */
@@ -214,7 +215,7 @@ class BrewSaveVmTest {
         assertEquals("25 s", own(vm).recipeRun.view!!.steps[1].primary)
     }
 
-    private fun offersBoth(phone: Boolean) {
+    private fun offersTheRecipe(phone: Boolean) {
         val vm = armed()
         assertEquals("s_steam000", own(vm).cupSteam()?.step?.stepId, "the Steam step is there before the DE1 says anything more")
         setYield(vm, 40.0)
@@ -226,19 +227,20 @@ class BrewSaveVmTest {
             }
         }
         if (!phone) compose.onNodeWithContentDescription("Quick Controls").performClick()
-        compose.onNodeWithText("Save to profile instead…").run { if (phone) performScrollTo(); assertIsDisplayed() }
-        compose.onAllNodesWithText("Save to Example latte").onFirst().assertIsDisplayed().performClick()
+        compose.onAllNodesWithText("Save to Example latte").onFirst().run { if (phone) performScrollTo(); assertIsDisplayed() }
+        compose.onNodeWithText("Save to profile instead…").assertDoesNotExist()
+        compose.onAllNodesWithText("Save to Example latte").onFirst().performClick()
         settle(vm)
         assertEquals(40f, storedYield(vm))
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `the phone's Quick Controls save to the recipe, or to the profile instead`() = offersBoth(phone = true)
+    fun `the phone's Quick Controls save to the recipe, never to its profile`() = offersTheRecipe(phone = true)
 
     @Test
     @Config(qualifiers = "w1280dp-h800dp-land")
-    fun `the tablet's Quick Controls save to the recipe, or to the profile instead`() = offersBoth(phone = false)
+    fun `the tablet's Quick Controls save to the recipe, never to its profile`() = offersTheRecipe(phone = false)
 
     /** The changes are the espresso shot's: a recipe without a Shot step has no use for them (#1215, as on web). */
     private fun chip(phone: Boolean) {

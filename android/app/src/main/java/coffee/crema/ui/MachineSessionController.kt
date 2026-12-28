@@ -972,6 +972,9 @@ internal class MachineSessionController(
     /** Why this cup's dose and yield can't change now (a recipe's shot has started, #1494); null when they can. */
     fun cupChangeRefusal(): String? = bridge.cupChangeRefusal()
 
+    /** Why a peer's dial or reset of this cup is refused now ([MachineActions.remoteCupRefusal]). */
+    fun remoteCupRefusal(): String? = bridge.remoteCupRefusal()
+
     /** Set ([value]) or clear (null, ↺) one of this cup's values in the core,
      *  one value at a time. The device holding the machine only. */
     fun setCupValue(field: CupField, value: Double?) =
@@ -984,7 +987,7 @@ internal class MachineSessionController(
      *  body it put back ([restoredProfileJson]), made the desired profile
      *  first, so the restored cup isn't judged against the saved one. */
     fun undoCupEnd(restoredProfileJson: String? = null, onDone: (restored: Boolean) -> Unit = {}) =
-        cupCall("Undo the cup end", onOutput = { onDone(cupChangedIn(it)) }) {
+        cupCall("Undo the cup end", onOutput = { onDone(cupChangedIn(it)) }, changes = true) {
             restoredProfileJson?.let { setDesiredOnLane(it, null) }
             bridge.undoCupEnd(nowMs())
         }

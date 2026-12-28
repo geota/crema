@@ -1,6 +1,9 @@
 package coffee.crema.machine
 
 import coffee.crema.ble.proxy.ControlReply
+import coffee.crema.core.CupChanges
+import coffee.crema.core.CupField
+import coffee.crema.core.RelayShotStepSet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -58,6 +61,9 @@ class RelayMachine(
     /** The hub's clock now (`ProxyTransport.hubNowMs`), null before it sent a
      *  time: a start says when it was tapped on it (X61). */
     private val hubNowMs: () -> Long?,
+    /** A change of this cup while the hub's recipe has its values: its run and Shot step
+     *  (#1494). Null: it goes as it is. */
+    private val shotOfRun: () -> Pair<String, String>? = { null },
 ) : MachineCommands {
 
     override fun execute(cmd: MachineCommand, onOutcome: (CommandOutcome) -> Unit) {
@@ -95,14 +101,23 @@ class RelayMachine(
                 if (!cmd.sentByRemotes()) return refuse(cmd, "Change on ${hubName()}", onOutcome)
                 val echo = showConfig(cmd)
                 echo.refusedReason?.let { return refuse(cmd, it, onOutcome) }
+                val named = named(cmd)
                 scope.launch {
-                    val outcome = forward(cmd)
+                    val outcome = forward(named ?: cmd)
                     echo.settle(outcome)
                     report(cmd, outcome, config = true)
                     onOutcome(outcome)
                 }
             }
         }
+    }
+
+    /** [cmd] as a change of the shot of the hub's run; null when it isn't one, or has no such form:
+     *  the hub refuses it then, in words. */
+    private fun named(cmd: MachineCommand.Config): MachineCommand.SetShotStep? {
+        val set = cmd.shotStepSet() ?: return null
+        val (run, step) = shotOfRun() ?: return null
+        return MachineCommand.SetShotStep(run, step, set, hubNowMs()?.coerceAtLeast(0)?.toULong() ?: return null)
     }
 
     /** Refuse [cmd] here with [reason]: nothing is shown or sent. */
@@ -161,5 +176,25 @@ class RelayMachine(
             reason == UNREACHABLE -> "$reason — change not applied"
             else -> reason
         }
+    }
+}
+
+/** One dose, yield or ratio of this cup, or its reset, as [MachineCommand.SetShotStep] says it; else null. */
+internal fun MachineCommand.Config.shotStepSet(): RelayShotStepSet? {
+    fun units(v: Float, per: Int) = Math.round(v * per).coerceIn(0, 65_535).toUShort()
+    return when (this) {
+        is MachineCommand.AdjustCup -> when (changes) {
+            CupChanges(dose = changes.dose) -> changes.dose?.let { RelayShotStepSet.Dose(units(it, 10)) }
+            CupChanges(yield = changes.yield) -> changes.yield?.let { RelayShotStepSet.Yield(units(it, 10)) }
+            CupChanges(ratio = changes.ratio) -> changes.ratio?.let { RelayShotStepSet.Ratio(units(it, 100)) }
+            else -> null
+        }
+        is MachineCommand.ResetCup -> when (field) {
+            null -> RelayShotStepSet.Reset
+            CupField.Dose -> RelayShotStepSet.Dose(null)
+            CupField.Yield, CupField.Ratio -> RelayShotStepSet.Yield(null)
+            CupField.BrewTemp, CupField.Preinf -> null
+        }
+        else -> null
     }
 }

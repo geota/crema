@@ -122,9 +122,10 @@ fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modif
     var pendingSave by remember { mutableStateOf(false) }
     var namePrompt by remember { mutableStateOf(false) }
     val plan = ui.quickSavePlan()
-    // The ended values came back as this cup: now Save writes them.
-    LaunchedEffect(pendingSave, ui.resolvedCup) {
-        if (pendingSave && ui.hasCupChanges()) {
+    // The ended values came back as this cup, milk alone too (#1494): now Save writes them.
+    val back = ui.hasCupChanges() || !view?.milkItems.isNullOrEmpty()
+    LaunchedEffect(pendingSave, ui.resolvedCup, back) {
+        if (pendingSave && back) {
             pendingSave = false
             if (plan.needsName) namePrompt = true else vm.quickSave()
         }

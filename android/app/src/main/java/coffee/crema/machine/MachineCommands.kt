@@ -53,9 +53,9 @@ interface MachineActions {
      *  (grinder-ble owner decision 5). */
     fun grindFollowedBy(): String? = null
 
-    /** Why this cup's dose and yield can't change now (a recipe's shot has
-     *  started, #1494), in the core's words, or null: a peer's dial is refused. */
-    fun cupChangeRefusal(): String? = null
+    /** Why a peer's dial or reset of this cup is refused now, in the core's words, or null:
+     *  the values are a recipe's (#1494), which only [MachineCommand.SetShotStep] names. */
+    fun remoteCupRefusal(): String? = null
 
     /** Start a shot, or say why not (one already starting or running, no
      *  profile, the step cap, a required scale missing). [tappedHere]: on
@@ -211,8 +211,8 @@ class LocalMachine(
             // A peer's grind dial while this device's grinder collar sets the
             // grind (owner decision 5): refused with the hub's words.
             val followed = if (origin != null && cmd is MachineCommand.SetGrind) actions.grindFollowedBy() else null
-            // A recipe's shot keeps what it started with, whoever asks (#1494).
-            val locked = if (origin != null && (cmd is MachineCommand.AdjustCup || cmd is MachineCommand.ResetCup)) actions.cupChangeRefusal() else null
+            // A recipe's shot changes only by its name, and not once it started (#1494).
+            val locked = if (origin != null && (cmd is MachineCommand.AdjustCup || cmd is MachineCommand.ResetCup)) actions.remoteCupRefusal() else null
             when {
                 origin != null && !actions.configReady() -> CommandOutcome.Refused("${hostName()} is starting up")
                 followed != null -> CommandOutcome.Refused(grindFollowsMessage(followed, hostName()))

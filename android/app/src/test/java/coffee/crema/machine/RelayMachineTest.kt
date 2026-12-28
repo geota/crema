@@ -1,6 +1,8 @@
 package coffee.crema.machine
 
 import coffee.crema.ble.proxy.ControlReply
+import coffee.crema.core.CupChanges
+import coffee.crema.core.CupField
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -25,6 +27,7 @@ class RelayMachineTest {
     private var viewOnly = false
     /** The hub's clock as this remote reads it; null before the hub sent a time. */
     private var hubNow: Long? = 123_456L
+    private var shotOfRun: Pair<String, String>? = null
 
     /** Config edits shown, and how each one's echo settled. */
     private val shown = CopyOnWriteArrayList<MachineCommand.Config>()
@@ -40,7 +43,35 @@ class RelayMachineTest {
         viewOnly = { viewOnly },
         hubName = { "Kitchen tablet" },
         hubNowMs = { hubNow },
+        shotOfRun = { shotOfRun },
     )
+
+    /** The hub's recipe has this cup's values: they go by its run and step (#1494), shown as any dial. */
+    @Test
+    fun `a dial of the hub's recipe names its run and step`() {
+        val sets = listOf(
+            MachineCommand.AdjustCup(CupChanges(dose = 18.5f)) to "dose:185",
+            MachineCommand.AdjustCup(CupChanges(yield = 40f)) to "yield:400",
+            MachineCommand.AdjustCup(CupChanges(ratio = 2.25f)) to "ratio:225",
+            MachineCommand.ResetCup(CupField.Dose) to "dose:reset",
+            MachineCommand.ResetCup(CupField.Ratio) to "yield:reset",
+            MachineCommand.ResetCup() to "reset",
+        )
+        shotOfRun = "run:r" to "s_a"
+        for ((cmd, value) in sets) {
+            sent.clear()
+            assertEquals(CommandOutcome.Accepted, run(cmd))
+            assertEquals(listOf(MachineCommandCodec.Wire("setShotStep", "run:r,s_a,$value,123456")), sent.toList())
+        }
+        assertEquals(sets.map { it.first }, shown.toList())
+        assertEquals(sets.map { it.first to CommandOutcome.Accepted }, settled.toList())
+        // It has no temperature to name: the hub answers that one.
+        run(MachineCommand.ResetCup(CupField.BrewTemp))
+        assertEquals("resetCup", sent.last().method)
+        shotOfRun = null
+        run(sets.first().first)
+        assertEquals("adjustCup", sent.last().method)
+    }
 
     /** Run [cmd] through the relay to completion and return its outcome. */
     private fun run(cmd: MachineCommand): CommandOutcome {

@@ -199,6 +199,10 @@ internal fun MainUiState.hubRunHolds(): RunHolds? = hubLiveRun()?.holds?.takeUnl
 internal fun MainUiState.hubRunShown(): RecipeRunView? = hubLiveRun()
     ?: mirror?.recipes?.recipeRun?.takeIf { it.phase == RunPhase.Armed && it.recipeId == mirror.pickedRecipe }
 
+/** The run and Shot step a change of this cup's dose or yield names, while a recipe of the hub's has them (#1494). */
+internal fun MainUiState.hubShotOfRun(): Pair<String, String>? =
+    hubRunShown()?.let { run -> run.shot?.stepId?.let { step -> run.runId?.to(step) } }
+
 /** The hub's steps beside its shot on this remote, or null for a run without a shot. */
 internal fun MainUiState.hubShotSteps(): ShotSteps? = hubRunShown()
     ?.takeIf { run -> run.steps.any { it.kind == StepKindName.Shot } }

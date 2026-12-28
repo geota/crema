@@ -87,7 +87,7 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
         RelayedVerbSample("setBrewDose.$name", "setBrewDose", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
     }.toTypedArray(),
     // #1494: the shot of the hub's run, for this cup.
-    *listOf("dose" to "dose:205", "doseReset" to "dose:reset", "yield" to "yield:400", "ratio" to "ratio:225", "keep" to "keep", "scale" to "scale").map { (name, value) ->
+    *listOf("dose" to "dose:205", "doseReset" to "dose:reset", "yield" to "yield:400", "ratio" to "ratio:225", "keep" to "keep", "scale" to "scale", "reset" to "reset").map { (name, value) ->
         RelayedVerbSample("setShotStep.$name", "setShotStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
     }.toTypedArray(),
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },

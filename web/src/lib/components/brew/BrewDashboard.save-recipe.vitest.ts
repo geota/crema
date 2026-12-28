@@ -56,7 +56,8 @@ test('Save puts this cup on the recipe, and the next cup is made with it', async
 		await machine(4, 5, 12_000);
 		await click('150 g');
 		expect(named('Save as new…')).toBeUndefined();
-		expect(named('Save to profile instead…')).toBeDefined();
+		// One shot: its values are never the profile's (#1494).
+		expect(named('Save to profile instead…')).toBeUndefined();
 		await click('Save to Example flat white');
 		expect(steps()[0].yieldTarget).toMatchObject({ value: 40 });
 		expect(steps()[1].milkG).toBe(150);
@@ -96,12 +97,7 @@ test('Save puts this cup on the recipe, and the next cup is made with it', async
 		expect(steps()[0].yieldTarget).toMatchObject({ value: 44 });
 		expect(store.doc(FLAT_WHITE.id)!.notes).toBe('Oat only');
 		expect(app.resolvedCup?.yieldG.value).toBe(44);
-
-		// Asked for, the profile gets it and the recipe doesn't.
-		await dial(48);
-		await click('Save to profile instead…');
-		expect(getProfileStore().get('profile:example')!.yieldOut).toBe(48);
-		expect(steps()[0].yieldTarget).toMatchObject({ value: 44 });
+		expect(JSON.stringify(getProfileStore().get('profile:example'))).toBe(mine);
 	} finally {
 		close();
 	}

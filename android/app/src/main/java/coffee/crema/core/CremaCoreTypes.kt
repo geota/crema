@@ -5070,7 +5070,10 @@ data class EndedCup (
 	val brew: BrewTyped? = null,
 	/// The recipe's Shot step the changes were for; `None` = a profile's.
 	val recipeShot: RecipeShotCup? = null,
-	/// The Steam steps Reset all put back to the recipe, with what they had.
+	/// The recipe [`Self::steam`] is of.
+	val steamRecipeId: String? = null,
+	/// The Steam steps Reset all put back to the recipe, or that the cup made
+	/// had set, with what they had.
 	val steam: kotlinx.serialization.json.JsonElement? = null
 )
 
@@ -5229,6 +5232,9 @@ data class CupViewInput (
 	val changedAtMs: Long? = null,
 	/// The last ended set, while its Undo window is open.
 	val ended: EndedCup? = null,
+	/// The Steam steps the cup that is Done had set, with what the recipe has
+	/// for them.
+	val endedMilk: List<CupMilkItem>? = null,
 	/// Brew's grind, when there is a bag; `None` = no grind line.
 	val grind: CupGrindInput? = null,
 	/// The hand brew on Brew (#1215); `None` = none.
@@ -9743,8 +9749,9 @@ data class QuickSaveRecipe (
 	/// The stored one is a built-in: Save asks for a name and stores
 	/// [`Self::doc`] as the person's own copy (#1215).
 	val copy: Boolean,
-	/// It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
-	/// offered, and nothing here writes the profile. Absent is `false`.
+	/// It is a built-in with a Shot (#1488), or a recipe with one Shot (#1494):
+	/// "Save to profile instead…" isn't offered, and nothing here writes the
+	/// profile. Absent is `false`.
 	val recipeOnly: Boolean? = null,
 	/// A copy, and this drink isn't finished: the copy is stored, and Brew
 	/// stays on the drink. Absent is `false`.
@@ -9783,7 +9790,8 @@ data class QuickSaveInput (
 	/// is one of its steps'.
 	val recipe: QuickSaveRecipe? = null,
 	/// "Save to profile instead…" was picked: the plan as with no recipe,
-	/// unless that is a built-in drink, which never offers it.
+	/// unless that is a [`QuickSaveRecipe::recipe_only`] one, which never
+	/// offers it.
 	val toProfile: Boolean? = null
 )
 

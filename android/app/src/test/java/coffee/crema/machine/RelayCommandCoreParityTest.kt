@@ -162,6 +162,7 @@ class RelayCommandCoreParityTest {
                         listOf(
                             RelayShotStepSet.Dose(n), RelayShotStepSet.Dose(null), RelayShotStepSet.Yield(n), RelayShotStepSet.Yield(null),
                             RelayShotStepSet.Ratio(n), RelayShotStepSet.KeepYield(true), RelayShotStepSet.KeepYield(false),
+                            RelayShotStepSet.Reset,
                         ).random(random)
                     },
                     random.nextLong().toULong(),
@@ -255,6 +256,7 @@ class RelayCommandCoreParityTest {
                     is RelayShotStepSet.Yield -> "yield:${s.tenthsG ?: "reset"}"
                     is RelayShotStepSet.Ratio -> "ratio:${s.hundredths}"
                     is RelayShotStepSet.KeepYield -> if (s.keep) "keep" else "scale"
+                    RelayShotStepSet.Reset -> "reset"
                 }},${cmd.tappedMs}",
             )
             is MachineCommand.EndRecipe -> MachineCommandCodec.Wire(END_RECIPE, "${cmd.run},${cmd.step},${cmd.tappedMs}")
@@ -394,6 +396,7 @@ class RelayCommandCoreParityTest {
                 val set = when {
                     value == "keep" -> RelayShotStepSet.KeepYield(true)
                     value == "scale" -> RelayShotStepSet.KeepYield(false)
+                    value == "reset" -> RelayShotStepSet.Reset
                     value == "dose:reset" -> RelayShotStepSet.Dose(null)
                     value == "yield:reset" -> RelayShotStepSet.Yield(null)
                     n == null -> null
@@ -480,7 +483,7 @@ class RelayCommandCoreParityTest {
             method == END_RECIPE -> "endRecipe takes <run>,<step>,<tapped ms>"
             method == SET_STEAM_STEP -> "setSteamStep takes <run>,<step>,<grams>g|<seconds>s|reset,<tapped ms>"
             method == SET_BREW_DOSE -> "setBrewDose takes <run>,<step>,<tenths of a gram>[keep|scale]|reset,<tapped ms>"
-            method == SET_SHOT_STEP -> "setShotStep takes <run>,<step>,dose:<tenths of a gram>|yield:<tenths of a gram>|ratio:<hundredths>|dose:reset|yield:reset|keep|scale,<tapped ms>"
+            method == SET_SHOT_STEP -> "setShotStep takes <run>,<step>,dose:<tenths of a gram>|yield:<tenths of a gram>|ratio:<hundredths>|dose:reset|yield:reset|keep|scale|reset,<tapped ms>"
             method == QUICK_SAVE -> "quickSave takes nothing, profile, copy:<name>, recipe:<name> or new:<name>"
             method in METHODS -> "$method takes no arguments"
             else -> "unknown relayed control: ${method.take(32)}"

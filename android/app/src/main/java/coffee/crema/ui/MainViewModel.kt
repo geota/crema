@@ -1610,7 +1610,7 @@ class MainViewModel @JvmOverloads constructor(
         // remote's grind dial is refused, not silently reverted.
         override fun grindFollowedBy(): String? = _ui.value.takeIf { it.grinderFollow.status.collarSetsGrind() }
             ?.let { s -> s.grinders.firstOrNull { it.id == s.grinderFollow.grinder_id }?.name ?: grinderModelName(s.connectedGrinder.model) }
-        override fun cupChangeRefusal(): String? = session.cupChangeRefusal()
+        override fun remoteCupRefusal(): String? = session.remoteCupRefusal()
         override fun applyQuickSave(save: MachineCommand.QuickSave, done: (CommandOutcome) -> Unit) {
             viewModelScope.launch {
                 done(
@@ -1724,6 +1724,7 @@ class MainViewModel @JvmOverloads constructor(
             if (role == "secondary") doseConnection.setRemoteRole(true)
         },
         showPending = { remoteConfig.showPending(it) },
+        hubShotOfRun = { effectiveState().hubShotOfRun() },
         onWelcomed = { hubName -> _ui.update { s -> s.copy(mirror = s.mirror?.welcomed(hubName)) } },
         onModeApplied = { role, host, port ->
             _ui.update {
@@ -4856,15 +4857,23 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Undo the reset [seq]: one value set back, or the whole cup (the core's Undo). */
     fun undoCupReset(seq: Long) {
-        if (_ui.value.cupResetUndo?.seq != seq) return
+        val notice = _ui.value.cupResetUndo?.takeIf { it.seq == seq } ?: return
         _ui.update { it.copy(cupResetUndo = null) }
         val one = cupResetUndo
         cupResetUndo = null
-        when {
-            one == null -> undoCupEnd()
-            // A newer edit to the value since wins (#806 review).
-            effectiveState().fromCup(one.first) -> Unit
-            else -> setCupValue(one.first, one.second)
+        // The core has the whole cup as it was, the recipe's Keep choice with it (#1494).
+        undoCupEnd { restored ->
+            when {
+                restored -> Unit
+                // A recipe's shot has started, which was said: the Undo stays for a start that fails.
+                _ui.value.mirror == null && session.cupChangeRefusal() != null -> {
+                    cupResetUndo = one
+                    _ui.update { it.copy(cupResetUndo = UndoNotice(notice.message, ++cupResetSeq)) }
+                }
+                // A newer edit to the value since wins (#806 review).
+                one == null || effectiveState().fromCup(one.first) -> Unit
+                else -> setCupValue(one.first, one.second)
+            }
         }
     }
 

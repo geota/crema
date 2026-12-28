@@ -6821,11 +6821,18 @@ impl CremaBridge {
         Ok(self.emit(out))
     }
 
-    /// Why `set_cup_value`, `adjust_cup` and `reset_cup` leave this cup's shot
-    /// as it is now (a recipe's shot was started), in words; `None` when they
-    /// change it. Ask before a relayed one, to answer its remote.
+    /// Why `set_cup_value`, `reset_cup` and `undo_cup_end` leave this cup's
+    /// shot as it is now (a recipe's shot was started), in words; `None` when
+    /// they change it.
     pub fn cup_change_refusal(&self) -> Option<String> {
         self.core().cup_change_refusal()
+    }
+
+    /// Why a remote's `adjustCup` or `resetCup` is refused now, in words:
+    /// neither names the recipe whose values these are. `None` with a profile
+    /// on Brew. Ask before applying one, to answer its remote.
+    pub fn remote_cup_refusal(&self) -> Option<String> {
+        self.core().remote_cup_refusal()
     }
 
     /// An editor of the recipe's values was opened (#1494): hot water that

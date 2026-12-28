@@ -763,7 +763,13 @@ class HubRecipePickTest {
         val runId = assertNotNull(run(vm)?.runId)
         fun shot() = VmHarness.settleCup(vm).let { run(vm)?.shot?.let { it.doseG to it.yieldG } }
         assertEquals(18f to 36f, shot())
-        for ((value, cup) in listOf("dose:200" to (20f to 40f), "keep" to (20f to 36f), "scale" to (20f to 40f))) {
+        fun nameless(method: String, args: String) =
+            VmHarness.onMain(method) { VmHarness.proxyController(vm).handleRelayedControl(method, args, "remote-1", "Example phone") }
+        // One that names no recipe is refused: the remote may show another.
+        for ((method, args) in listOf("adjustCup" to """{"dose":19.0}""", "resetCup" to "", "resetCup" to "dose")) {
+            assertEquals("Change this cup on the recipe\u2019s card", assertIs<CommandOutcome.Refused>(nameless(method, args)).reason, "$method($args)")
+        }
+        for ((value, cup) in listOf("dose:190" to (19f to 38f), "reset" to (18f to 36f), "dose:200" to (20f to 40f), "keep" to (20f to 36f), "scale" to (20f to 40f))) {
             assertEquals(CommandOutcome.Accepted, tap(vm, "setShotStep", "$runId,s_shot0000,$value"), value)
             assertEquals(cup, shot(), value)
         }
@@ -774,8 +780,7 @@ class HubRecipePickTest {
         val locked = "The shot has started, so it can\u2019t change now"
         assertEquals(locked, assertIs<CommandOutcome.Refused>(tap(vm, "setShotStep", "$runId,s_shot0000,dose:190")).reason)
         for ((method, args) in listOf("adjustCup" to """{"dose":19.0}""", "resetCup" to "", "resetCup" to "dose")) {
-            val said = VmHarness.onMain(method) { VmHarness.proxyController(vm).handleRelayedControl(method, args, "remote-1", "Example phone") }
-            assertEquals(locked, assertIs<CommandOutcome.Refused>(said).reason, "$method($args)")
+            assertEquals(locked, assertIs<CommandOutcome.Refused>(nameless(method, args)).reason, "$method($args)")
         }
         assertEquals(20f to 40f, shot())
         // Here too: said, and nothing says that it was reset.
@@ -784,6 +789,33 @@ class HubRecipePickTest {
         vm.resetAllCup(); VmHarness.settleCup(vm)
         assertNull(VmHarness.ownState(vm).cupResetUndo)
         assertEquals(20f to 40f, shot())
+    }
+
+    /** ↺ and its Undo (#1494): the choice to keep the yield comes back too, and once the shot started
+     *  the Undo is refused in words and offered again. */
+    @Test
+    fun `a reset's Undo keeps the choice, and waits once the shot started`() {
+        val vm = hub()
+        assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white")))
+        val runId = assertNotNull(run(vm)?.runId)
+        fun shot() = VmHarness.settleCup(vm).let { run(vm)?.shot?.let { it.doseG to it.yieldG } }
+        fun undo() { vm.undoCupReset(assertNotNull(VmHarness.ownState(vm).cupResetUndo).seq); VmHarness.settleCup(vm); VmHarness.idle() }
+        for (value in listOf("dose:200", "keep")) assertEquals(CommandOutcome.Accepted, tap(vm, "setShotStep", "$runId,s_shot0000,$value"), value)
+        assertEquals(20f to 36f, shot())
+        fun resetDose() = vm.resetCupItem(assertNotNull(vm.cupView()).items.first { it.field == coffee.crema.core.CupField.Dose })
+        resetDose()
+        assertEquals(18f to 36f, shot())
+        undo()
+        assertEquals(20f to 36f, shot(), "not scaled to 40 g")
+        assertNull(VmHarness.ownState(vm).cupResetUndo)
+
+        resetDose()
+        assertEquals(18f to 36f, shot())
+        de1(vm, 4)
+        undo()
+        assertEquals(18f to 36f, shot(), "the shot that started")
+        assertEquals("The shot has started, so it can\u2019t change now", VmHarness.ownState(vm).userMessages.last())
+        assertNotNull(VmHarness.ownState(vm).cupResetUndo, "offered again")
     }
 
     /** Set before Start on a recipe only picked, the values are its own (#1490); another pick ends them, with Undo. */

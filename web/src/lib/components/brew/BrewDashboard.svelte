@@ -989,8 +989,19 @@
 	async function resetCupItem(item: CupItem): Promise<void> {
 		const before = cupValue(item.field);
 		if ((await app?.setCupValue(item.field, null)) === false || before === null) return;
-		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => {
+		offerCupUndo(`${item.label} ${item.value} reset`, () => {
 			if (!cupOwns(item.field)) void app?.setCupValue(item.field, before);
+		});
+	}
+	/** A reset's Undo: the core has the whole cup as it was, a recipe's Keep
+	 *  choice with it (#1494). `older` sets back what it no longer has. */
+	function offerCupUndo(message: string, older?: () => void): void {
+		toast.action(message, 'Undo', async () => {
+			if (await app?.undoCupEnd()) return;
+			// A recipe's shot has started, which was said: the Undo stays for
+			// a start that fails.
+			if (app?.cupChangeRefusal?.()) offerCupUndo(message, older);
+			else older?.();
 		});
 	}
 	/** Type this cup's dose for the hand brew, or end it; the core's refusal is a message. */
@@ -1016,7 +1027,7 @@
 	/** Reset all of this cup's changes, with Undo (the core's). */
 	async function resetAllCup(): Promise<void> {
 		if ((await app?.resetCup()) === false) return;
-		toast.action('This cup\u2019s changes reset', 'Undo', () => void app?.undoCupEnd());
+		offerCupUndo('This cup\u2019s changes reset');
 	}
 	/** Save Brew's grind to the bag (the grind line's Save). */
 	function saveBrewGrind(): void {

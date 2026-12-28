@@ -4922,7 +4922,12 @@ export interface EndedCup {
 	brew?: BrewTyped;
 	/** The recipe's Shot step the changes were for; `None` = a profile's. */
 	recipeShot?: RecipeShotCup;
-	/** The Steam steps Reset all put back to the recipe, with what they had. */
+	/** The recipe [`Self::steam`] is of. */
+	steamRecipeId?: string;
+	/**
+	 * The Steam steps Reset all put back to the recipe, or that the cup made
+	 * had set, with what they had.
+	 */
 	steam?: unknown;
 }
 
@@ -5082,6 +5087,11 @@ export interface CupViewInput {
 	changedAtMs?: number;
 	/** The last ended set, while its Undo window is open. */
 	ended?: EndedCup;
+	/**
+	 * The Steam steps the cup that is Done had set, with what the recipe has
+	 * for them.
+	 */
+	endedMilk?: CupMilkItem[];
 	/** Brew's grind, when there is a bag; `None` = no grind line. */
 	grind?: CupGrindInput;
 	/** The hand brew on Brew (#1215); `None` = none. */
@@ -9394,8 +9404,9 @@ export interface QuickSaveRecipe {
 	 */
 	copy: boolean;
 	/**
-	 * It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
-	 * offered, and nothing here writes the profile. Absent is `false`.
+	 * It is a built-in with a Shot (#1488), or a recipe with one Shot (#1494):
+	 * "Save to profile instead…" isn't offered, and nothing here writes the
+	 * profile. Absent is `false`.
 	 */
 	recipeOnly?: boolean;
 	/**
@@ -9449,7 +9460,8 @@ export interface QuickSaveInput {
 	recipe?: QuickSaveRecipe;
 	/**
 	 * "Save to profile instead…" was picked: the plan as with no recipe,
-	 * unless that is a built-in drink, which never offers it.
+	 * unless that is a [`QuickSaveRecipe::recipe_only`] one, which never
+	 * offers it.
 	 */
 	toProfile?: boolean;
 }
