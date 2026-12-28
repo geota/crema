@@ -130,6 +130,8 @@ import androidx.compose.ui.platform.testTag
 import coffee.crema.ui.WaterPourText
 import coffee.crema.ui.brewlog.BIG_BUTTON
 import coffee.crema.ui.brewlog.PressGuard
+import coffee.crema.ui.cupShot
+import coffee.crema.ui.brewlog.Covered
 import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
 import coffee.crema.ui.brewlog.watchPresses
@@ -171,7 +173,7 @@ fun PhoneBrewScreen(
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     // This cup's chip and ready-card lines (#662), from the core.
-    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
+    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.cupShot(), ui.steamMilk.view?.step, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
@@ -210,7 +212,7 @@ fun PhoneBrewScreen(
                 title = "Brew",
                 actions = listOfNotNull(
                     // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
-                    BarAction("sliders-horizontal") { quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
+                    BarAction("sliders-horizontal") { vm.recipeEditorOpened(); quickOpen = true }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -348,7 +350,7 @@ fun PhoneBrewScreen(
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
                         ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
-                        steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(ui, it, phone = true) } },
+                        steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(vm, ui, it, phone = true) } },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
                     )
                 }
@@ -437,6 +439,7 @@ fun PhoneBrewScreen(
     }
 
     if (quickOpen) {
+        if (manual || hubPage != null) vm.pressGuard.Covered()
         PhoneQuickSheet(
             ui = ui,
             active = active,
@@ -1575,8 +1578,12 @@ internal fun ReadyHero(
 
 /** What the shot would be: its targets, [profile]'s plan curve, and its key numbers. */
 @Composable
-internal fun ReadyShot(ui: MainUiState, profile: CremaProfile?, dose: Double, yieldOut: Double, brewTemp: Float, preinfS: Double) {
-    ReadyTargets(ui, dose, yieldOut)
+internal fun ReadyShot(
+    ui: MainUiState, profile: CremaProfile?, dose: Double, yieldOut: Double, brewTemp: Float, preinfS: Double,
+    /** A recipe's dose stepper in the targets' place, while it can change (#1494). */
+    stepper: (@Composable () -> Unit)? = null,
+) {
+    if (stepper != null) stepper() else ReadyTargets(ui, dose, yieldOut)
     // Plan curve — the full target profile, dimmed.
     Box(
         Modifier

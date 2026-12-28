@@ -81,6 +81,8 @@ data class RecipeRunUi(
     val save: coffee.crema.core.RecipeSaveTarget? = null,
     /** This cup's dose for the hand brew on Brew, picked or armed (#1215), read with `resolvedCup`. */
     val dose: BrewDose? = null,
+    /** This cup's shot of the recipe on Brew (#1494), read with [dose]; an armed or live run's own [view] has its. [cupShot] reads either. */
+    val shot: CupShot? = null,
     /** The run a hub armed whose pick this session can still undo ([RecipePicks.undoHeadless]). */
     val headlessUndo: String? = null,
     /** The run's latest cue, for its step card to flash on, whatever the sound and vibration settings. */
@@ -650,11 +652,11 @@ internal class RecipeRunController(
         }.getOrElse { e -> log("Recipe shot unreadable: ${e.message}"); null }
     }
 
-    /** This cup's dose for the hand brew on Brew: the run's, else the picked recipe's. */
-    fun brewDose(): BrewDose? {
-        if (!ready()) return null
-        val view = state().view?.takeIf { runArmedOrLive(it) } ?: uiFlow.value.selectedRecipeId()?.let(::readyView)
-        return view?.brewDose?.let { BrewDose(view.recipeId, it) }
+    /** This cup's dose for the hand brew on Brew, and its shot: the run's, else the picked recipe's. */
+    fun cupValues(): RecipeCupValues {
+        if (!ready()) return RecipeCupValues()
+        val view = state().view?.takeIf { runArmedOrLive(it) } ?: uiFlow.value.selectedRecipeId()?.let(::readyView) ?: return RecipeCupValues()
+        return RecipeCupValues(view.brewDose?.let { BrewDose(view.recipeId, it) }, view.shot?.let { CupShot(view.recipeId, it) })
     }
 
     /** The arm's plan: the recipe's scale when it is connected, the units, start on the first pour. */

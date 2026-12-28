@@ -88,6 +88,11 @@ import coffee.crema.core.StepStatus
 import coffee.crema.core.StepView
 import coffee.crema.ui.BrewDose
 import coffee.crema.ui.brewDose
+import coffee.crema.ui.brewGrindView
+import coffee.crema.ui.components.CupLines
+import coffee.crema.ui.cupShot
+import coffee.crema.ui.hubRunShown
+import coffee.crema.ui.openShot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
@@ -299,12 +304,12 @@ internal fun RecipeRunnerBody(
         RunActions(vm, ui, now)
         StoppedLine(run)
     }
-    if (wide) WidePage(modifier.testTag("recipe-runner"), lead, steps = { RunStepsCard(ui, it, scroll = true) }) {
+    if (wide) WidePage(modifier.testTag("recipe-runner"), lead, steps = { RunStepsCard(vm, ui, it, scroll = true) }) {
         machine()
         if (shot) ThisShotCard(vm, ui, run.view?.steps.orEmpty(), Modifier.weight(1f), fill = true)
     } else Column(modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()), verticalArrangement = gap) {
         lead()
-        RunStepsCard(ui, Modifier.fillMaxWidth(), scroll = false)
+        RunStepsCard(vm, ui, Modifier.fillMaxWidth(), scroll = false)
         if (shot) ThisShotCard(vm, ui, run.view?.steps.orEmpty())
         machine()
     }
@@ -361,10 +366,11 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
             if (ui.hubLinkDown()) HubRunBanner(ui)
             else hubDose(ui)?.let { of ->
                 CremaCard(Modifier.fillMaxWidth()) {
-                    BrewDoseCard(of, Modifier.padding(horizontal = 16.dp)) { g, keepWater -> vm.setBrewDose(of, g, keepWater) }
+                    BrewDoseCard(of, Modifier.padding(horizontal = 16.dp), vm::recipeEditorOpened) { g, keepWater -> vm.setBrewDose(of, g, keepWater) }
                 }
             }
-            RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
+            ui.openShot(run.recipeId)?.let { of -> CremaCard(Modifier.fillMaxWidth()) { ShotDoseCard(vm, of, Modifier.padding(horizontal = 16.dp)) } }
+            RunStepsCard(vm, shown, Modifier.fillMaxWidth(), scroll = false)
         }
         wide -> WidePage(
             modifier.testTag("hub-run"),
@@ -373,13 +379,13 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
                 RunLeadCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
                 RunActions(vm, shown, now, remote = true)
             },
-            steps = { RunStepsCard(shown, it, scroll = true) },
+            steps = { RunStepsCard(vm, shown, it, scroll = true) },
         ) { RunWeightTile(vm, shown, Modifier.fillMaxWidth()) }
         else -> Column(page, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             HubRunBanner(ui)
             RunLeadCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
             RunActions(vm, shown, now, remote = true)
-            RunStepsCard(shown, Modifier.fillMaxWidth(), scroll = false)
+            RunStepsCard(vm, shown, Modifier.fillMaxWidth(), scroll = false)
             RunWeightTile(vm, shown, Modifier.fillMaxWidth())
         }
     }
@@ -672,7 +678,9 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
             }
             f.card.lines.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
             RunSteamAfter(vm, ui)
-            listOfNotNull(f.card.resetLine, f.card.grindLine).forEach { Note(it) }
+            // A recipe with one shot ends its cup in the core's lines, with Save (#1494).
+            if (ui.cupShot()?.let { f.recipeId == null || it.recipeId == f.recipeId } == true) CupLines(rememberDoneCup(vm, ui, f), ui, vm, Modifier.testTag("recipe-done-cup"))
+            else listOfNotNull(f.card.resetLine, f.card.grindLine).forEach { Note(it) }
             if (row != null) {
                 coffee.crema.ui.components.CremaStarRating(
                     value = row.rating ?: 0,
@@ -691,16 +699,21 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
     }
 }
 
+/** What the cup that is Done leaves for the next one, read again as either or the recipe changes. */
+@Composable
+private fun rememberDoneCup(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.FinishedRun): coffee.crema.core.CupView? =
+    remember(f.card.runId, ui.resolvedCup, ui.recipeRun.save, ui.recipeRun.view, ui.brewLibrary, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.lastShot) { vm.cupView() }
+
 /** [recipe] as it would start now. The cup's dose is the core's, and so is
  *  what becomes of its water (#864): read again as either changes. */
 @Composable
 private fun rememberReadyView(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe): RecipeRunView? =
-    remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.recipeRun.dose, ui.weightUnit, ui.tempUnit, ui.waterFollow.rev) { vm.recipeReadyView(recipe.id) }
+    remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.recipeRun.dose, ui.cupShot(), ui.weightUnit, ui.tempUnit, ui.waterFollow.rev) { vm.recipeReadyView(recipe.id) }
 
 /** What the next shot of [recipe] would start with (its own profile, this cup), read again as either or the run's step changes, not with each weigh; null for no curve. */
 @Composable
 internal fun rememberRecipeShotPreview(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe): coffee.crema.ui.RecipeShot? =
-    remember(recipe.id, ui.brewLibrary, ui.profiles, ui.resolvedCup, ui.brewDefaults(), ui.recipeRun.pickRev, ui.recipeRun.view?.let { v -> listOf(v.press, v.phase, v.starting, v.steps.map { it.status }) }, ui.recipeRun.dose) { vm.recipeShotPreview(recipe.id) }
+    remember(recipe.id, ui.brewLibrary, ui.profiles, ui.resolvedCup, ui.brewDefaults(), ui.recipeRun.pickRev, ui.recipeRun.view?.let { v -> listOf(v.press, v.phase, v.starting, v.steps.map { it.status }) }, ui.recipeRun.dose, ui.cupShot()) { vm.recipeShotPreview(recipe.id) }
 
 /** The picked recipe's shot, while a wide screen shows it on Brew's own page: before Start, with no card of a finished run up. */
 @Composable
@@ -723,6 +736,7 @@ private fun RecipeReady(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema
             ui, shot.profile,
             dose = shot.cup.dose.value.toDouble(), yieldOut = shot.cup.yieldG.value.toDouble(),
             brewTemp = shot.cup.brewTemp.value, preinfS = shot.cup.preinf.value.toDouble(),
+            stepper = ui.openShot(recipe.id)?.let { of -> { ShotDoseCard(vm, of) } },
         ) else readyAmount(first, ui.weightUnit, ui.tempUnit)?.let { Figure(it, tag = "recipe-ready-amount") }
     }
     RecipeReadySteps(vm, ui, recipe, named = first == null, onSettings = onSettings)
@@ -766,6 +780,7 @@ internal fun RecipeReadySteps(
     val steps = readySteps(run, recipe.id) { ready?.steps }
     val onDose = remember(recipe.id, ui.brewLibrary) { vm.recipeWeighsOn(recipe.id) } == DeviceRole.DoseScale
     val dose = run.dose?.takeIf { it.recipeId == recipe.id && it.view.open }
+    val rows = rememberCupRows(vm, ui, recipe.id)
     CremaCard(modifier.fillMaxWidth().testTag("recipe-run-ready")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -776,9 +791,10 @@ internal fun RecipeReadySteps(
                 readyNote(run, recipe.id, onDose)?.let { Note(it) }
                 armedOver(run, recipe.id)?.let { ArmedOver(it, onUndo = vm::undoHubRecipe.takeIf { run.headlessUndo == run.view?.runId }) }
                 if (onDose) ReadyDoseScale(vm, ui)
-                dose?.let { of -> BrewDoseCard(of) { g, keepWater -> vm.setBrewDose(of, g, keepWater) } }
+                dose?.let { of -> BrewDoseCard(of, onOpen = vm::recipeEditorOpened) { g, keepWater -> vm.setBrewDose(of, g, keepWater) } }
             }
-            steps.forEach { s -> StepRow(s, ui.stepRow(s, current = null, follows = null), Modifier.padding(vertical = 7.dp)) }
+            steps.forEach { s -> StepRow(s, ui.stepRow(s, current = null, follows = null), Modifier.padding(vertical = 7.dp), edit = rows.edit(s)) }
+            ui.cupShot()?.takeIf { it.recipeId == recipe.id }?.view?.lockedLine?.let { BrewDoseLocked(it, "shot-locked") }
             ready?.waterFollow?.body?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("recipe-water-ready")) }
             if (steps.waterAfterShot() && ui.waterFollow.setting?.shown == true) Row(
                 Modifier.padding(horizontal = 16.dp).testTag("recipe-water-setting"),
@@ -822,16 +838,18 @@ private fun ArmedOver(text: String, onUndo: (() -> Unit)?) {
 }
 
 @Composable
-private fun RunStepsCard(ui: MainUiState, modifier: Modifier, scroll: Boolean) {
+private fun RunStepsCard(vm: MainViewModel, ui: MainUiState, modifier: Modifier, scroll: Boolean) {
     val run = ui.recipeRun
+    val rows = rememberCupRows(vm, ui, run.view?.recipeId)
     CremaCard(modifier.testTag("recipe-run-steps")) {
         Column(
             Modifier.fillMaxWidth().padding(vertical = 8.dp).then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         ) {
             run.view?.steps.orEmpty().forEach { s ->
-                StepRow(s, ui.stepRow(s, current = run.view?.current.takeIf { run.live }, follows = followingStep(run.view)), Modifier.padding(vertical = 7.dp))
+                StepRow(s, ui.stepRow(s, current = run.view?.current.takeIf { run.live }, follows = followingStep(run.view)), Modifier.padding(vertical = 7.dp), edit = rows.edit(s))
             }
             run.view?.brewDose?.lockedLine?.let { BrewDoseLocked(it) }
+            run.view?.shot?.lockedLine?.let { BrewDoseLocked(it, "shot-locked") }
         }
     }
 }
@@ -861,11 +879,14 @@ internal fun cupChipShown(vm: MainViewModel, ui: MainUiState, view: coffee.crema
  * is one line and two show, so the whole chart fits under them.
  */
 @Composable
-internal fun RecipeShotSteps(ui: MainUiState, shot: ShotSteps, phone: Boolean, modifier: Modifier = Modifier) {
+internal fun RecipeShotSteps(vm: MainViewModel, ui: MainUiState, shot: ShotSteps, phone: Boolean, modifier: Modifier = Modifier) {
     val at = shot.steps.indexOfFirst { it.id == shot.current }
     val list = rememberLazyListState(at.coerceAtLeast(0))
     LaunchedEffect(at) { if (at >= 0) list.animateScrollToItem(at) }
     val line = with(LocalDensity.current) { 20.sp.toDp() } + 9.dp
+    val run = ui.hubRunShown() ?: ui.recipeRun.view?.takeIf { ui.recipeRun.armedOrLive }
+    // A phone's lines are too low to tap: its milk is in Quick Controls meanwhile.
+    val rows = if (phone) null else rememberCupRows(vm, ui, run?.recipeId)
     CremaCard(modifier.fillMaxWidth().testTag("recipe-shot-steps")) {
         LazyColumn(
             Modifier.fillMaxWidth().padding(vertical = if (phone) 4.dp else 8.dp).then(if (phone) Modifier.heightIn(max = line * 2) else Modifier),
@@ -874,9 +895,10 @@ internal fun RecipeShotSteps(ui: MainUiState, shot: ShotSteps, phone: Boolean, m
             itemsIndexed(shot.steps, key = { _, s -> s.id }) { i, s ->
                 // The shot is on its way or running: its step is now, not next.
                 val row = ui.stepRow(s, shot.current, shot.follows).let { if (i == at) it.copy(tag = "Now") else it }
-                StepRow(s, row, if (phone) Modifier.height(line) else Modifier.padding(vertical = 7.dp), compact = phone)
+                StepRow(s, row, if (phone) Modifier.height(line) else Modifier.padding(vertical = 7.dp), compact = phone, edit = rows?.edit(s))
             }
         }
+        run?.shot?.lockedLine?.let { BrewDoseLocked(it, "shot-locked") }
     }
 }
 
@@ -913,9 +935,11 @@ private fun RunLeadCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
             val water = view?.waterFollow
             if (water?.kind == WaterFollowKind.Waiting) WaterWaits(water)
             if (water != null && counting) WaterCountdown(water, now)
+            // Hand steps first: the shot can still change.
+            ui.openShot(view?.recipeId)?.let { of -> ShotDoseCard(vm, of) }
             // A machine step first: the hand brew's dose can still change.
             (if (remote) hubDose(ui) else run.dose?.takeIf { run.live && it.recipeId == view?.recipeId && it.view.open })?.let { of ->
-                BrewDoseCard(of) { g, keepWater -> vm.setBrewDose(of, g, keepWater) }
+                BrewDoseCard(of, onOpen = vm::recipeEditorOpened) { g, keepWater -> vm.setBrewDose(of, g, keepWater) }
             }
             // Its buttons act on the run, so a remote has none.
             if (!remote) RunSteamAfter(vm, ui)

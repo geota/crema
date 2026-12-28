@@ -82,11 +82,11 @@ fun rememberCupSteamSide(cup: CupSteam?): CupSteamSide = remember(cup?.runId, cu
 
 /** The Steam card's line while a recipe's Steam step sets it, with ↺ back to the recipe's. */
 @Composable
-fun CupSteamRow(cup: CupSteam, unit: String, onReset: () -> Unit) {
+fun CupSteamRow(cup: CupSteam, unit: String, /** Null: its Reset is elsewhere. */ onReset: (() -> Unit)?) {
     val line = cupSteamLine(cup.step, cup.detail, cup.recipeName, unit)
     Row(Modifier.testTag("cup-steam-line"), verticalAlignment = Alignment.CenterVertically) {
         Text(line.text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (line.backTo != null && cup.gate.editable) {
+        if (onReset != null && line.backTo != null && cup.gate.editable) {
             CremaIconButton(icon = "arrow-counter-clockwise", onClick = onReset, contentDescription = "Back to ${line.backTo}")
         }
     }

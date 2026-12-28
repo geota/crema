@@ -415,7 +415,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         },
         recipeToSave = { done -> recipeRun.recipeToSave(done) },
-        brewDose = { recipeRun.brewDose() },
+        recipeCup = { recipeRun.cupValues() },
         persistCup = {
             val blob = bridge.cupJson()
             viewModelScope.launch {
@@ -1507,6 +1507,41 @@ class MainViewModel @JvmOverloads constructor(
         machine.execute(MachineCommand.SetBrewDose(runId, step, set, tappedMs.coerceAtLeast(0).toULong())) { outcome ->
             _ui.update { it.copy(mirror = it.mirror?.brewDoseSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
         }
+    }
+
+    /**
+     * Change the recipe's one shot [of] for this cup (#1494), here or on the
+     * hub: its dose or its yield, or whether the yield follows the dose. It
+     * takes effect at once and starts nothing. The core's refusal is a message.
+     */
+    fun setRecipeShot(of: CupShot, set: coffee.crema.core.RelayShotStepSet) {
+        if (_ui.value.mirror == null) return session.setRecipeShot(of.recipeId, of.view.stepId, set, refused = ::notifyUser)
+        val runId = effectiveState().mirror?.recipes?.recipeRun?.takeIf { it.recipeId == of.recipeId }?.runId ?: return
+        val tappedMs = proxy.hubNowMs() ?: return notifyUser(coffee.crema.machine.RelayMachine.UNREACHABLE)
+        var gen = 0L
+        _ui.update { s ->
+            val (next, at) = s.mirror?.withShotStep(runId, of.view.stepId, set) ?: return@update s
+            gen = at
+            s.copy(mirror = next)
+        }
+        machine.execute(MachineCommand.SetShotStep(runId, of.view.stepId, set, tappedMs.coerceAtLeast(0).toULong())) { outcome ->
+            _ui.update { it.copy(mirror = it.mirror?.shotStepSettled(gen, accepted = outcome is CommandOutcome.Accepted)) }
+        }
+    }
+
+    /**
+     * An editor of this cup's dose, yield or milk opened: hot water that would
+     * start by itself (#864) waits for a Start now, here or on the hub. It
+     * never starts anything. A remote says so only of a run that has such
+     * water, and nobody is told if the hub had no use for it.
+     */
+    fun recipeEditorOpened() {
+        if (_ui.value.mirror == null) return session.recipeEditorOpened()
+        val ui = effectiveState()
+        val run = ui.mirror?.recipes?.recipeRun?.takeIf { it.waterFollow != null && ui.hubTakesTaps() } ?: return
+        val step = run.current ?: run.steps.firstOrNull()?.id ?: return
+        val tappedMs = proxy.hubNowMs() ?: return
+        proxy.tellHub(MachineCommand.RecipeStep(run.runId ?: return, step, coffee.crema.core.RelayRecipeStepAction.EDIT, tappedMs.coerceAtLeast(0).toULong()))
     }
 
     /** ↺ on the hand brew's typed dose, with Undo (the core's, on the device holding the machine). */

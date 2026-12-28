@@ -32,6 +32,7 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.RelaySteamStepSet
 import coffee.crema.core.SteamMilkStatus
 import coffee.crema.core.SteamMilkView
@@ -514,6 +515,89 @@ class RemoteRecipesTest {
         compose.onNodeWithTag("brew-dose").assertDoesNotExist()
         compose.onNodeWithText("Coffee 20 g · typed for this cup").assertExists()
         assertNull(vm.cupView()?.brewItem, "nothing left to reset")
+    }
+
+    /** The hub's run with its one shot (#1494): [g] g to [y] g. */
+    private fun shotRun(g: Float, y: Float = 40f, open: Boolean = true, runId: String? = null, phase: String = "armed"): JsonElement {
+        val run = hubRun(phase, if (phase == "armed") null else "s_shot0001").jsonObject
+        val view = coffee.crema.core.RecipeShotView(
+            stepId = "s_shot0001", doseG = g, yieldG = y, yieldTarget = coffee.crema.core.YieldTarget.Grams(y), result = "\u2192 ${y.toInt()} g 1:2",
+            from = if (g == 18f) coffee.crema.core.CupDoseFrom.Recipe else coffee.crema.core.CupDoseFrom.Typed,
+            doseChanged = g != 18f, yieldChanged = y != 36f, open = open, minG = 5f, maxG = 30f, stepG = 0.5f,
+            line = if (g == 18f) null else "Yield follows: 40 g · 1:2",
+            yieldAction = if (g == 18f) null else coffee.crema.core.ShotYieldAction("Keep 36 g", keepYield = true),
+            backLabel = if (g == 18f) null else "Back to 18 g",
+            lockedLine = if (open) null else "20 g → 40 g for this cup",
+            doseLabel = "Change shot dose, ${g.toInt()} grams", yieldLabel = "Change shot yield, ${y.toInt()} grams",
+        )
+        return JsonObject(run + ("shot" to coreJson.encodeToJsonElement(coffee.crema.core.RecipeShotView.serializer(), view)) +
+            (runId?.let { mapOf("runId" to JsonPrimitive(it)) } ?: emptyMap()))
+    }
+
+    private fun shotSets() = fixture.handled.filter { it.first == "setShotStep" }.map { it.second.substringBeforeLast(',') }
+
+    /** A remote changes the hub's shot: shown at once, sent alone, and the hub's own again with its words when refused. */
+    @Test
+    fun `a remote changes the shot of the hub's recipe`() {
+        val (vm, _) = remote()
+        fixture.push(snapshot())
+        assertTrue(vm.pickRecipe("recipe:white"))
+        VmHarness.idleUntil("the hub's answer") { VmHarness.ownState(vm).mirror?.pickedRecipe == "recipe:white" }
+        fixture.push(snapshot(shotRun(18f, 36f)))
+        show(phone = false, vm)
+        compose.onNodeWithTag("shot-dose").assertExists()
+        fun shown() = assertNotNull(VmHarness.ownState(vm).cupShot())
+        fixture.holdReplies = true
+        vm.setRecipeShot(shown(), RelayShotStepSet.Dose(200u))
+        assertEquals(20f, shown().view.doseG, "before the answer")
+        assertTrue(shown().waiting)
+        fixture.holdReplies = false
+        VmHarness.idleUntil("at the hub") { shotSets().size == 1 }
+        assertEquals("run:two,s_shot0001,dose:200", shotSets().single())
+        fixture.push(snapshot(shotRun(20f)))
+        assertTrue(!shown().waiting)
+        compose.waitForIdle()
+        compose.onNodeWithText("Keep 36 g").performClick()
+        VmHarness.idleUntil("the yield kept") { shotSets().size == 2 }
+        assertEquals("run:two,s_shot0001,keep", shotSets().last())
+
+        // Refused: the hub's words, and its value again.
+        fixture.refused += "setShotStep"
+        vm.setRecipeShot(shown(), RelayShotStepSet.Dose(null))
+        VmHarness.idleUntil("the refusal") { VmHarness.ownState(vm).mirror?.shotStep == null && shotSets().size == 3 }
+        assertEquals("run:two,s_shot0001,dose:reset", shotSets().last(), "a reset is a clear")
+        assertEquals(20f, shown().view.doseG)
+        assertTrue(vm.ui.value.userMessages.any { "refused by the hub" in it })
+
+        // The card the finger is on is the last run's: nothing is sent to the next one unseen.
+        val old = shown()
+        fixture.push(snapshot(shotRun(18f, 36f, runId = "run:three")))
+        assertEquals(18f, shown().view.doseG)
+        fixture.push(snapshot())
+        vm.setRecipeShot(old, RelayShotStepSet.Dose(210u))
+        VmHarness.idle()
+        assertEquals(3, shotSets().size)
+
+        fixture.push(snapshot(shotRun(20f, open = false, phase = "running")))
+        compose.waitForIdle()
+        compose.onNodeWithTag("shot-dose").assertDoesNotExist()
+        compose.onNodeWithText("20 g → 40 g for this cup").assertExists()
+    }
+
+    /** An editor on a remote stops the hub's counting water, and only when the hub has some. */
+    @Test
+    fun `an editor opened on a remote is told to a hub whose water follows`() {
+        val (vm, _) = remote()
+        fun edits() = taps().filter { "edit" in it.second }
+        fixture.push(snapshot(shotRun(18f, 36f)))
+        vm.recipeEditorOpened()
+        VmHarness.idle()
+        assertEquals(0, edits().size)
+        val follow = coreJson.encodeToJsonElement(coffee.crema.core.WaterFollowView.serializer(), coffee.crema.core.WaterFollowView(coffee.crema.core.WaterFollowKind.Ready, stepId = "s_water001"))
+        fixture.push(snapshot(JsonObject(shotRun(18f, 36f).jsonObject + ("waterFollow" to follow))))
+        vm.recipeEditorOpened()
+        VmHarness.idleUntil("told") { edits().size == 1 }
+        assertTrue(vm.ui.value.userMessages.isEmpty())
     }
 
     /** The hub's Steam step on this remote's Steam card (#1207). */

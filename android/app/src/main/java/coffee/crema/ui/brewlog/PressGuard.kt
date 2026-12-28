@@ -31,6 +31,8 @@ internal const val START_AFTER_MS = 1_000L
  * - Next, Pause and the other hand actions take a double tap as one, also one that began on Start.
  * - A button that ends the drink ignores a press begun within a double tap of
  *   the last action, or of the small buttons changing places.
+ * - After a sheet over them closes, none takes a press begun within
+ *   [START_AFTER_MS]: it was meant for the sheet.
  * - Stop is never asked: it always goes.
  *
  * It is the session's, not a button's, so drawing another button in the same
@@ -68,6 +70,12 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
     /** When the small buttons last changed places, or a press last did something. */
     private var shiftedAt: Long? = null
     private var row: Any? = null
+
+    /** Presses count from here on: a sheet that covered the buttons closed. */
+    private var uncoveredFrom = Long.MIN_VALUE
+
+    /** A sheet over the buttons closed. */
+    fun uncovered() { uncoveredFrom = clock() + START_AFTER_MS }
 
     /** [place] shows [control] now. Picking another recipe swaps one Start at rest for another: no press was meant for the first. */
     fun shows(place: String, control: Any, kind: Kind = Kind.Run) {
@@ -126,6 +134,7 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
         if (own != null && own.control?.id != control.id) return false
         val now = clock()
         val began = own?.at ?: now
+        if (began < uncoveredFrom) return false
         fun doubles(at: Long?) = at != null && began - at < ViewConfiguration.getDoubleTapTimeout()
         val at = places[place]
         val from = at?.startsFrom

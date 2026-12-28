@@ -52,7 +52,7 @@ class ControlVerbGoldenTest {
         // SetActiveRecipe: RemoteRecipesTest sends it from the picker (#859).
         // RecipeStep, EndRecipe: no screen sends one yet (#860).
         // SetBrewDose: RemoteRecipesTest sends it from the hub's run (#1215).
-        // SetShotStep: no screen sends one yet (#1494).
+        // SetShotStep: RemoteRecipesTest sends it from the recipe's card (#1494).
         // SetSteamStep: RemoteSteamMilkTest sends it from the Steam card (#1207).
         val elsewhere = setOf(MachineCommand.Wake::class, MachineCommand.SetQc::class, MachineCommand.SetActiveRecipe::class, MachineCommand.RecipeStep::class, MachineCommand.EndRecipe::class, MachineCommand.SetSteamStep::class, MachineCommand.SetBrewDose::class, MachineCommand.SetShotStep::class)
         assertEquals(relayable - elsewhere, decoded, "relayable commands vs the samples a secondary sends")

@@ -1,0 +1,370 @@
+package coffee.crema.ui
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.De1BleManager
+import coffee.crema.core.CupDoseFrom
+import coffee.crema.core.CupField
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.RelayShotStepSet
+import coffee.crema.core.RunActionKind
+import coffee.crema.core.WaterFollowKind
+import coffee.crema.history.Stage2Rule
+import coffee.crema.persist.SafeFile
+import coffee.crema.ui.phone.PhoneBrewScreen
+import coffee.crema.ui.screens.BrewScreen
+import coffee.crema.ui.theme.CremaTheme
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * A recipe's one shot changed for this cup on Brew (#1494,
+ * designs/recipe-this-cup), both layouts, over a real VM and the real core.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
+class CupShotPageTest {
+    @get:Rule val compose = createComposeRule()
+    @get:Rule val stage2 = Stage2Rule(enabled = true)
+
+    private val store = ViewModelStore()
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun tearDown() = VmHarness.end(store)
+
+    private lateinit var vm: MainViewModel
+    private lateinit var id: String
+    private val ui get() = VmHarness.ownState(vm)
+    private val run get() = ui.recipeRun
+    private val shot get() = assertNotNull(ui.cupShot()).view
+
+    private val hand = """{"id":"s_serve001","kind":"instruction","label":"Serve","body":"Serve"}"""
+    private val steam = """{"id":"s_steam001","kind":"steam","steamS":40}"""
+    private val water = """{"id":"s_water001","kind":"water","amount":{"mode":"timesShot","value":3}}"""
+
+    private fun shotStep(sid: String = "s_shot0001"): String {
+        val profile = ui.profiles.first().id
+        return """{"id":"$sid","kind":"shot","profile":{"type":"profile","id":"$profile","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}"""
+    }
+
+    /** Brew on a linked DE1 without group head controls, with a recipe of [steps] picked. */
+    private fun brew(phone: Boolean, waterFollows: Boolean = false, steps: () -> List<String> = { listOf(shotStep(), hand) }) {
+        vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
+        feed(NotificationSource.DE1_MMR_READ, ByteArray(20).also { it[1] = 0x80.toByte(); it[2] = 0x38; it[3] = 0x1C })
+        if (waterFollows) {
+            // As a nightly does, on a DE1 that said what it is, with a scale under the cup.
+            VmHarness.bridge(vm).setMayTryUntestedWater(true)
+            for ((register, value) in listOf(0x0C to 1, 0x10 to 1359)) {
+                feed(NotificationSource.DE1_MMR_READ, ByteArray(20).also { it[1] = 0x80.toByte(); it[3] = register.toByte(); it[4] = value.toByte(); it[5] = (value shr 8).toByte() })
+            }
+            VmHarness.bridge(vm).connectScale("BOOKOO_SC", emptyList())
+            vm.setWaterAfterShot(true)
+            settle()
+        }
+        id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store("""{"v":1,"id":"recipe:example-drink","name":"Example drink","steps":[${steps().joinToString(",")}],"createdAt":1,"updatedAt":1}"""))
+        VmHarness.idle()
+        vm.pickRecipe(id)
+        VmHarness.idle()
+        (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore)
+            .update { it.copy(bleState = De1BleManager.State.READY) }
+        settle()
+        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        compose.waitForIdle()
+    }
+
+    private fun feed(source: NotificationSource, bytes: ByteArray) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, SystemClock.elapsedRealtime().toULong()))
+        settle()
+    }
+
+    private fun settle() {
+        VmHarness.settleCup(vm)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    private fun shown() { settle(); compose.waitForIdle() }
+
+    private fun de1(state: Int, sub: Int) {
+        feed(NotificationSource.DE1_STATE, byteArrayOf(state.toByte(), sub.toByte()))
+        compose.waitForIdle()
+    }
+
+    private fun arm() {
+        VmHarness.idleUntil("armed") { VmHarness.onMain("arm") { vm.recipeRun.arm(id) } }
+        shown()
+    }
+
+    private fun start() {
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
+        shown()
+    }
+
+    /** A shot of 20 s, long enough for the core to keep. */
+    private fun pour() {
+        de1(4, 4)
+        de1(4, 5)
+        repeat(80) {
+            VmHarness.advance(250)
+            feed(NotificationSource.DE1_SHOT_SAMPLE, ByteArray(19).also { b -> b[0] = (it / 2).toByte(); b[2] = 0x60; b[4] = 0x20; b[8] = 0x5C; b[11] = 0x5D })
+        }
+        compose.waitForIdle()
+    }
+
+    /** [source]'s scale reads [g] grams for a second and a half. */
+    private fun weigh(g: Float, source: NotificationSource = NotificationSource.DOSE_SCALE_WEIGHT) {
+        val c = (g * 100).toInt()
+        val p = ByteArray(20)
+        intArrayOf(0x03, 0x0B, 0, 0, 0, 0, '+'.code, c shr 16 and 0xFF, c shr 8 and 0xFF, c and 0xFF).forEachIndexed { i, b -> p[i] = b.toByte() }
+        p[19] = p.take(19).fold(0) { x, y -> x xor y.toInt() }.toByte()
+        repeat(15) { VmHarness.advance(100); feed(source, p) }
+        shown()
+    }
+
+    private fun there(tag: String) = compose.onAllNodesWithTag(tag, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    private fun says(text: String) = compose.onAllNodesWithText(text, substring = true, ignoreCase = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+    /** The button in the page by its words, wherever it has scrolled to. */
+    private fun tap(text: String) {
+        compose.onNodeWithText(text).performSemanticsAction(SemanticsActions.OnClick)
+        shown()
+    }
+
+    /** Type [g] into the dose's own field. */
+    private fun type(g: String) {
+        compose.onNode(hasContentDescription(shot.doseLabel)).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and hasAnyAncestor(hasTestTag("shot-dose"))).apply {
+            performTextReplacement(g)
+            performImeAction()
+        }
+        shown()
+    }
+
+    private fun doseChanges(phone: Boolean) {
+        brew(phone)
+        compose.onNodeWithTag("shot-dose").assertIsDisplayed()
+        val start = compose.onNodeWithTag("recipe-main").getUnclippedBoundsInRoot()
+        assertTrue(!says("Yield follows") && !says("Back to 18 g"))
+        type("20")
+        assertEquals(20f to 40f, shot.doseG to shot.yieldG)
+        assertTrue(says("Typed") && says("Yield follows: 40 g · 1:2") && says("20 → 40 g"), "the card and the row")
+        assertEquals(start, compose.onNodeWithTag("recipe-main").getUnclippedBoundsInRoot(), "Start stays where it was")
+        // Keep's place has Scale next: a double tap keeps.
+        tap(assertNotNull(shot.yieldAction).label)
+        assertTrue(says("Yield stays 36 g"))
+        tap(assertNotNull(shot.yieldAction).label)
+        assertTrue(says("Yield stays 36 g"), "the second tap of a double")
+        type("21")
+        assertEquals(21f to 36f, shot.doseG to shot.yieldG)
+        tap(assertNotNull(shot.backLabel))
+        assertTrue(!shot.doseChanged && !shot.yieldChanged && !says("Typed"))
+        assertTrue(!run.live && !ui.shotStarting, "nothing started")
+        // An edit, then Start at once: the shot runs with it, and says so.
+        type("20")
+        start()
+        assertEquals(40f, ui.stopTargets?.weightConfiguredG)
+        assertTrue(!there("shot-dose") && !there("step-edit"))
+        compose.onNodeWithTag("shot-locked").assertTextContains(assertNotNull(shot.lockedLine))
+        // Too late: the core's words, and nothing changes.
+        val told = ui.userMessages.size
+        vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Dose(170u))
+        VmHarness.idleUntil("the refusal") { ui.userMessages.size > told }
+        shown()
+        assertEquals(20f to 40f, shot.doseG to shot.yieldG)
+        assertEquals(40f, ui.stopTargets?.weightConfiguredG)
+    }
+
+    @Test
+    fun `on the tablet the dose changes for one cup, and locks at Start`() = doseChanges(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the dose changes for one cup, and locks at Start`() = doseChanges(phone = true)
+
+    private fun yieldSheet(phone: Boolean) {
+        brew(phone)
+        val row = compose.onNodeWithTag("step-edit")
+        row.performScrollTo().assertHeightIsAtLeast(48.dp)
+        row.performClick()
+        compose.waitForIdle()
+        assertTrue(there("shot-yield-sheet"))
+        compose.onNode(hasText("40") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))).performClick()
+        shown()
+        assertEquals(18f to 40f, shot.doseG to shot.yieldG)
+        // Its Reset is the recipe's own again; the mode is Quick Controls' g | 1:x.
+        compose.onNode(hasText("Reset") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))).performClick()
+        shown()
+        assertEquals(36f, shot.yieldG)
+        vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Ratio(250u))
+        shown()
+        assertEquals(45f, shot.yieldG)
+        // Closed by the recipe itself: the tap that was for the sheet starts nothing.
+        VmHarness.onMain("another pick") { vm.pickProfile(ui.profiles.first().id) }
+        shown()
+        assertTrue(!there("shot-yield-sheet"))
+        assertTrue(!there("shot-dose") && !there("step-edit"), "a profile's page is as it was")
+    }
+
+    @Test
+    fun `on the tablet the Shot row opens the yield`() = yieldSheet(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the Shot row opens the yield`() = yieldSheet(phone = true)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `a tap that closes the sheet and lands on Start starts nothing`() {
+        brew(phone = true)
+        VmHarness.advance(5_000)
+        compose.onNodeWithTag("step-edit").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("shot-yield-sheet").assertExists()
+        // Back closes it, as a tap beside it does.
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+        assertTrue(!there("shot-yield-sheet"))
+        compose.onNodeWithTag("recipe-main").performClick()
+        shown()
+        assertTrue(!ui.shotStarting && !run.live)
+        start()
+    }
+
+    /** Weighed on the way to Start is the cup's dose; after it, the shot stays what it began with. */
+    @Test
+    fun `a dose weighed late never changes the running shot`() {
+        brew(phone = false)
+        assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
+        weigh(19f)
+        assertEquals(CupDoseFrom.Scale, shot.from)
+        assertTrue(says("Weighed"))
+        val yields = shot.yieldG
+        start()
+        weigh(22f)
+        assertEquals(19f to yields, shot.doseG to shot.yieldG)
+        assertEquals(yields, ui.stopTargets?.weightConfiguredG)
+    }
+
+    private fun saveAfterDone(phone: Boolean) {
+        brew(phone)
+        type("20")
+        start()
+        pour()
+        de1(2, 0)
+        vm.recipeAct(RunActionKind.Next)
+        VmHarness.idleUntil("the recipe ended") { !run.live }
+        VmHarness.idleUntil("the shot is saved") { VmHarness.advance(200); VmHarness.library(vm).recipeInputSettled }
+        shown()
+        assertTrue(there("recipe-run-done"))
+        compose.onNodeWithTag("recipe-done-cup").assertExists()
+        assertTrue(says("18 g → 36 g"), "${vm.cupView()?.lines}")
+        compose.onNode(hasText("Save") and hasAnyAncestor(hasTestTag("recipe-done-cup"))).performClick()
+        VmHarness.idleUntil("saved") { ui.quickSaveUndo != null }
+        shown()
+        val saved = assertNotNull(VmHarness.guidedBrew(vm).recipeDocJson(id))
+        assertTrue("\"doseG\":20" in saved && "36" !in saved, saved)
+    }
+
+    @Test
+    fun `on the tablet the Done card saves what the cup was made with`() = saveAfterDone(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the Done card saves what the cup was made with`() = saveAfterDone(phone = true)
+
+    @Test
+    fun `no shot or two of them have no steppers`() {
+        brew(phone = false) { listOf(shotStep(), shotStep("s_shot0002"), hand) }
+        assertNull(ui.cupShot())
+        assertTrue(!there("shot-dose") && !there("step-edit"))
+    }
+
+    /** The hot water behind a running shot would start by itself: opening [open]'s editor makes it wait, and starts nothing. */
+    private fun waterWaits(phone: Boolean, open: () -> Unit) {
+        brew(phone, waterFollows = true) { listOf(shotStep(), water, steam) }
+        weigh(0f, NotificationSource.SCALE_WEIGHT)
+        start()
+        weigh(0f, NotificationSource.SCALE_WEIGHT)
+        de1(4, 4)
+        de1(4, 5)
+        weigh(0f, NotificationSource.SCALE_WEIGHT)
+        assertEquals(WaterFollowKind.Follows, run.view?.waterFollow?.kind)
+        open()
+        shown()
+        assertTrue(run.view?.waterFollow?.kind != WaterFollowKind.Follows, "${run.view?.waterFollow}")
+        assertEquals("s_shot0001", run.view?.current)
+    }
+
+    private fun quickControls() = compose.onNode(hasContentDescription("Quick controls", substring = true, ignoreCase = true)).performSemanticsAction(SemanticsActions.OnClick)
+
+    @Test
+    fun `the tablet's Quick Controls stop the water that follows`() = waterWaits(phone = false) { quickControls() }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `the phone's Quick Controls stop the water that follows`() = waterWaits(phone = true) {
+        // The first of the title bar's icons: they have no name.
+        val icons = compose.onAllNodes(androidx.compose.ui.test.hasClickAction())
+        val bar = icons.fetchSemanticsNodes().withIndex().filter { it.value.boundsInRoot.bottom <= 64f }.minBy { it.value.boundsInRoot.left }
+        icons[bar.index].performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        assertTrue(says("Quick controls"))
+    }
+
+    @Test
+    fun `the Steam row's sheet stops the water that follows, and sets this cup's time`() {
+        waterWaits(phone = false) { compose.onNodeWithTag("step-edit").performSemanticsAction(SemanticsActions.OnClick) }
+        compose.onNodeWithTag("steam-step-sheet").assertExists()
+        vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))
+        shown()
+        assertTrue(says("30 s"))
+        compose.onNode(hasText("Reset") and hasAnyAncestor(hasTestTag("steam-step-sheet"))).performClick()
+        shown()
+        assertTrue(!assertNotNull(ui.cupSteam()).isSet)
+    }
+
+    @Test
+    fun `the chip's list stops the water that follows`() = waterWaits(phone = false) {
+        vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))
+        shown()
+        assertEquals(WaterFollowKind.Follows, run.view?.waterFollow?.kind, "a value alone")
+        compose.onNode(hasText(assertNotNull(vm.cupView()?.chip)) and androidx.compose.ui.test.hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
+    }
+}

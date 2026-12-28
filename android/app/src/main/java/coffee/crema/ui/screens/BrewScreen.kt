@@ -171,6 +171,9 @@ import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.brewPickLock
 import coffee.crema.ui.hubLinkDown
 import coffee.crema.ui.hubRunShown
+import coffee.crema.ui.cupShot
+import coffee.crema.ui.openShot
+import coffee.crema.ui.brewlog.Covered
 import coffee.crema.ui.hubShotSteps
 import coffee.crema.ui.pickerDocRecipes
 import coffee.crema.ui.pickerHub
@@ -254,7 +257,7 @@ fun BrewScreen(
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
     val active = ui.activeProfile()
     // This cup's chip and ready-card lines (#662), from the core.
-    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
+    val cupView = remember(ui.resolvedCup, ui.brewDose(), ui.cupShot(), ui.steamMilk.view?.step, ui.brewGrindView(), ui.tempUnit, ui.weightUnit, ui.activeProfileId, ui.lastShot) { vm.cupView() }
     val activeBean = ui.beans.firstOrNull { it.id == ui.activeBeanId }
     val running = ui.shotInProgress
     val espressoActive = ui.machineStateName == MachineState.Espresso
@@ -349,7 +352,7 @@ fun BrewScreen(
                 beans = ui.beans,
                 roasters = ui.roasters,
                 onSelectBean = vm::setActiveBean,
-                onOpenQuick = { quickOpen = true },
+                onOpenQuick = { vm.recipeEditorOpened(); quickOpen = true },
                 recipeSteam = ui.cupSteam() != null,
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
@@ -410,6 +413,7 @@ fun BrewScreen(
                     // water / flush), fed by the VM's mode clock — the steaming
                     // countdown the web head pill shows (issue: steam timer).
                     val mode = modeLabel(ui.machineStateName)
+                    val doseOpen = if (readyShot != null && ui.machineStateName != MachineState.HotWaterRinse) ui.openShot(runnerRecipe?.id) else null
                     // The status card (machine error → can't start → maintenance
                     // due) takes the Last shot / Dial-in slot, at rest only: a
                     // shot or a mode needs the column's height.
@@ -433,7 +437,9 @@ fun BrewScreen(
                         )
                         // A recipe's ready page plans a drink: what rests on the scale is no part of it.
                         val planned = readyShot?.cup
-                        if (planned != null) RatioCard(formatRatio(planned.dose.value, planned.yieldG.value), "${gramsText(planned.dose.value, ui.weightUnit)} → ${gramsText(planned.yieldG.value, ui.weightUnit)}")
+                        // The dose's own card has the ratio, over the steps (#1494).
+                        if (doseOpen != null) Unit
+                        else if (planned != null) RatioCard(formatRatio(planned.dose.value, planned.yieldG.value), "${gramsText(planned.dose.value, ui.weightUnit)} → ${gramsText(planned.yieldG.value, ui.weightUnit)}")
                         else RatioCard(
                             // Web BrewDashboard: `1:{shotWeight == null ? '—' : …}` — em-dash, never a fake 0.
                             formatRatio(shotProfile?.dose ?: 18f, ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live), running)),
@@ -465,12 +471,13 @@ fun BrewScreen(
                     val hubSteps = if (running) ui.hubShotSteps() else null
                     if (shotSteps != null || hubSteps != null) {
                         // As tall as its steps; Stop conditions stay at the column's foot.
-                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(ui, shotSteps ?: hubSteps!!, phone = false) }
+                        Box(Modifier.weight(1f)) { coffee.crema.ui.brewlog.RecipeShotSteps(vm, ui, shotSteps ?: hubSteps!!, phone = false) }
                     } else if (readyShot != null && runnerRecipe != null && ui.machineStateName != MachineState.HotWaterRinse) {
                         // The recipe's steps have the Phase card's place, under
                         // water or steam that runs without it. The foot has its Stop.
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             coffee.crema.ui.brewlog.RunningFlowCard(vm, ui)
+                            doseOpen?.let { of -> CremaCard(Modifier.fillMaxWidth()) { coffee.crema.ui.brewlog.ShotDoseCard(vm, of, Modifier.padding(horizontal = 16.dp), narrow = true) } }
                             coffee.crema.ui.brewlog.RecipeReadySteps(vm, ui, runnerRecipe, onSettings = onSettings)
                             coffee.crema.ui.brewlog.RecipeStatusLines(ui)
                         }
@@ -696,6 +703,7 @@ fun BrewScreen(
                 )
             }
             if (quickOpen) {
+                if (runnerRecipe != null || hubPage != null) vm.pressGuard.Covered()
                 // The core's dial for the profile on screen (range, anchor,
                 // pre-infusion seed): recomputed when the profile changes.
                 val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }

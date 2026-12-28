@@ -63,6 +63,16 @@ class PressGuardTest {
         return guard.takes("big", big).also { guard.pressEnded(finger) }
     }
 
+    @Test fun `a press begun before a sheet over it had closed for a while starts nothing`() {
+        shows(START)
+        now += 5_000
+        guard.uncovered()
+        now += 500
+        assertFalse(press())
+        now += 1_000
+        assertTrue(press())
+    }
+
     @Test fun `a second tap meant for Next never starts the DE1`() {
         shows(next(1))
         now += 5_000

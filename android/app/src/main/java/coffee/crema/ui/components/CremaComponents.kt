@@ -1207,6 +1207,9 @@ fun CremaFilterChip(
     }
 }
 
+/** A number changed for this cup is italic, and its colour the primary (#1494). */
+internal fun TextStyle.changedForCup(changed: Boolean): TextStyle = if (changed) copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic) else this
+
 // ── Value + unit — mono value with a small, faint, baseline-aligned unit ─────
 // The PWA `.pp-metric-val em` / readout-unit pattern: unit is ~0.7× the value,
 // dimmed, and baseline-aligned (the "subscript" the cards/history/brew share).
@@ -1225,12 +1228,14 @@ fun CremaValueUnit(
     // Gap between the value and its unit. A hair wider than the PWA's 1px so the
     // unit (esp. word units like "shots") doesn't crowd the value.
     unitGap: androidx.compose.ui.unit.Dp = 3.dp,
+    /** Another value than the recipe's, for this cup (#1494): copper and italic. */
+    changed: Boolean = false,
 ) {
     Row(modifier) {
         Text(
             value,
-            style = TextStyle(fontFamily = JetBrainsMono, fontSize = valueSize, fontFeatureSettings = "tnum"),
-            color = valueColor,
+            style = TextStyle(fontFamily = JetBrainsMono, fontSize = valueSize, fontFeatureSettings = "tnum").changedForCup(changed),
+            color = if (changed) MaterialTheme.colorScheme.primary else valueColor,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.alignByBaseline(),
@@ -1307,6 +1312,8 @@ fun TapToEditValue(
     onTyping: ((Double) -> Unit)? = null,
     /** A blank start: Done on its offered text commits it as it is. */
     commitUnchanged: Boolean = false,
+    /** The field opened. */
+    onOpen: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var editing by remember { mutableStateOf(false) }
@@ -1316,7 +1323,7 @@ fun TapToEditValue(
                 enabled = enabled,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { editing = true },
+            ) { editing = true; onOpen?.invoke() },
         ) { content() }
         return
     }
@@ -2277,6 +2284,12 @@ fun CremaStepper(
     // loss ([TapToEditValue]'s onTyping): shot detail's draft takes it at once,
     // so the leave guard sees it and a Save first keeps it (PR #1014 review 8).
     commitAsTyped: Boolean = false,
+    // The value isn't the recipe's own, for this cup (#1494).
+    changed: Boolean = false,
+    // The value's name for a screen reader ("Change shot dose, 18 grams").
+    valueLabel: String? = null,
+    // The person starts to change the value: its field opened, or a step.
+    onOpen: (() -> Unit)? = null,
 ) {
     val chipLabel = gate.fmt(chipFmt ?: fmt)
     val fmtRaw = fmt
@@ -2288,8 +2301,8 @@ fun CremaStepper(
         parse != null -> x
         else -> roundTo(x, places)
     }
-    val dec = { onChange(blank?.start ?: snap(value - step)) }
-    val inc = { onChange(blank?.start ?: snap(value + step)) }
+    val dec = { onOpen?.invoke(); onChange(blank?.start ?: snap(value - step)) }
+    val inc = { onOpen?.invoke(); onChange(blank?.start ?: snap(value + step)) }
     val shown = blank?.text ?: fmt(value)
     val shownUnit = unit.takeIf { blank == null }
     val editValue = blank?.start ?: value
@@ -2381,8 +2394,10 @@ fun CremaStepper(
                         commitUnchanged = blank != null,
                         editStyle = TextStyle(fontFamily = JetBrainsMono, fontSize = style.valueSize),
                         enabled = enabled,
+                        modifier = if (valueLabel != null) Modifier.semantics { contentDescription = valueLabel } else Modifier,
+                        onOpen = onOpen,
                     ) {
-                        CremaValueUnit(shown, shownUnit, valueSize = style.valueSize)
+                        CremaValueUnit(shown, shownUnit, valueSize = style.valueSize, changed = changed)
                     }
                 }
                 if (sub != null) Box(Modifier.align(Alignment.BottomCenter).offset(y = 7.dp)) { sub() }

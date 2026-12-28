@@ -1,0 +1,34 @@
+package coffee.crema.ui
+
+import coffee.crema.core.RecipeShotView
+
+/**
+ * A recipe's one shot for this cup (#1494), on this device or the hub: the
+ * numbers and the words are the core's. Null for a recipe with no shot or
+ * several, and from a hub that doesn't say.
+ */
+data class CupShot(
+    val recipeId: String,
+    val view: RecipeShotView,
+    /** Changed from this remote, and the hub hasn't shown it yet. */
+    val waiting: Boolean = false,
+)
+
+/** What the recipe on Brew has for this cup: its hand brew's dose, and its shot. */
+data class RecipeCupValues(val dose: BrewDose? = null, val shot: CupShot? = null)
+
+/** The shot of the recipe on Brew: the run's, else the picked recipe's; on a remote the hub's, with what was just set here. */
+fun MainUiState.cupShot(): CupShot? {
+    if (mirror == null) {
+        val run = recipeRun.view?.takeIf { recipeRun.armedOrLive } ?: return recipeRun.shot
+        return run.shot?.let { CupShot(run.recipeId, it) }
+    }
+    val run = mirror.recipes?.recipeRun ?: return null
+    val shot = run.shot ?: return null
+    val edit = mirror.shotStep?.takeIf { it.runId == run.runId && it.stepId == shot.stepId && !it.shownBy(shot) }
+    return CupShot(run.recipeId, edit?.over(shot) ?: shot, waiting = edit != null)
+}
+
+/** [cupShot] of recipe [recipeId], while it can change from here. */
+internal fun MainUiState.openShot(recipeId: String?): CupShot? =
+    cupShot()?.takeIf { it.recipeId == recipeId && it.view.open && (mirror == null || hubTakesTaps()) }

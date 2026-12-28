@@ -1,0 +1,143 @@
+package coffee.crema.ui.brewlog
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coffee.crema.core.CupField
+import coffee.crema.core.RelayShotStepSet
+import coffee.crema.core.StepView
+import coffee.crema.core.YieldTarget
+import coffee.crema.ui.CupShot
+import coffee.crema.ui.CupSteam
+import coffee.crema.ui.CupSteamRow
+import coffee.crema.ui.CupSteamSide
+import coffee.crema.ui.MainUiState
+import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.components.CremaButton
+import coffee.crema.ui.components.CremaButtonVariant
+import coffee.crema.ui.components.CremaSplitLabel
+import coffee.crema.ui.components.CremaStepper
+import coffee.crema.ui.components.CremaStepperStyle
+import coffee.crema.ui.components.SplitOption
+import coffee.crema.ui.cupSteam
+import coffee.crema.ui.fmt
+import coffee.crema.ui.openShot
+import coffee.crema.ui.rememberCupSteamSide
+import coffee.crema.ui.screens.YieldStepper
+
+/** What a tap on a step's row changes for this cup, and its [label] for a screen reader. */
+internal class RowEdit(val label: String, val onOpen: () -> Unit)
+
+/** The rows of one recipe's steps that open a sheet (#1494): its Shot's the yield, a Steam's the milk or the time. */
+internal class CupRows(private val shot: CupShot?, private val steam: CupSteam?, private val open: (String) -> Unit) {
+    fun edit(step: StepView): RowEdit? = when {
+        shot != null && step.id == shot.view.stepId -> RowEdit(shot.view.yieldLabel) { open(step.id) }
+        steam != null && step.id == steam.step.stepId -> RowEdit(if (steam.detail.milkG != null) "Change milk" else "Change steam time") { open(step.id) }
+        else -> null
+    }
+}
+
+/**
+ * The rows of recipe [recipeId]'s steps that can change now, with the sheet
+ * the last tapped one opened. It closes by itself once its value can't
+ * change any more, or is another recipe's.
+ */
+@Composable
+internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: String?): CupRows {
+    var opened by remember(recipeId) { mutableStateOf<String?>(null) }
+    val shot = ui.openShot(recipeId)
+    val runs = (if (ui.mirror != null) ui.mirror.recipes?.recipeRun else ui.recipeRun.view)?.recipeId
+    val steam = ui.cupSteam()?.takeIf { it.gate.editable && runs == recipeId }
+    val close = { opened = null }
+    when (opened) {
+        null -> Unit
+        shot?.view?.stepId -> ShotYieldSheet(vm, shot!!, close)
+        steam?.step?.stepId -> SteamStepSheet(vm, ui, steam!!, close)
+        else -> androidx.compose.runtime.SideEffect(close)
+    }
+    return CupRows(shot, steam) { vm.recipeEditorOpened(); opened = it }
+}
+
+/** The yield of the recipe's shot for this cup: Quick Controls' own stepper. */
+@Composable
+private fun ShotYieldSheet(vm: MainViewModel, of: CupShot, onClose: () -> Unit) {
+    val shot = of.view
+    // One that only follows the dose goes back with the dose.
+    val set = shot.yieldChanged && shot.yieldAction?.keepYield != true
+    CupSheet(vm, "Shot yield", "shot-yield-sheet", onReset = { vm.setRecipeShot(of, RelayShotStepSet.Yield(null)) }.takeIf { set }, onClose) {
+        YieldStepper(
+            shot.doseG.toDouble(), shot.yieldG.toDouble(), ratio = (shot.yieldTarget as? YieldTarget.Ratio)?.value?.toDouble(),
+            changed = shot.yieldChanged,
+            onSet = { field, v -> vm.setRecipeShot(of, if (field == CupField.Ratio) RelayShotStepSet.Ratio(cupUnits(v, 100)) else RelayShotStepSet.Yield(cupUnits(v, 10))) },
+            onMode = vm::setCupYieldMode,
+        )
+        listOfNotNull(shot.water?.line, shot.water?.limit).forEach { Note(it) }
+    }
+}
+
+/** The milk, or the time, of the recipe's Steam step for this cup: as the Steam card sets it (#1207). */
+@Composable
+private fun SteamStepSheet(vm: MainViewModel, ui: MainUiState, cup: CupSteam, onClose: () -> Unit) {
+    val side = rememberCupSteamSide(cup)
+    val cell = side.cell(cup)
+    CupSheet(vm, if (side.hasMilk) "Steam milk" else "Steam", "steam-step-sheet", onReset = { vm.setSteamStep(cup, null) }.takeIf { cup.isSet }, onClose) {
+        CremaStepper(
+            value = cell.value, unit = cell.unit, min = cell.min, max = cell.max, step = cell.step, chips = cell.chips,
+            fmt = { fmt("%.0f", it) },
+            onChange = { vm.setSteamStep(cup, cell.set(it)) },
+            style = CremaStepperStyle.Boxed,
+            changed = cup.isSet,
+            header = {
+                CremaSplitLabel(
+                    prefix = "",
+                    options = listOfNotNull(SplitOption(CupSteamSide.MILK, "Milk").takeIf { side.hasMilk }, SplitOption("time", "Time")),
+                    value = if (cell.milk) CupSteamSide.MILK else "time", onChange = side::tap,
+                )
+            },
+        )
+        CupSteamRow(cup, ui.weightUnit, onReset = null)
+    }
+}
+
+/** A small sheet over Brew for one value of this cup. Reset is there, off, with nothing to reset. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CupSheet(vm: MainViewModel, title: String, tag: String, onReset: (() -> Unit)?, onClose: () -> Unit, content: @Composable () -> Unit) {
+    vm.pressGuard.Covered()
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 24.dp).testTag(tag),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp))
+                CremaButton(onClick = { onReset?.invoke() }, variant = CremaButtonVariant.Text, enabled = onReset != null, label = "Reset")
+            }
+            content()
+        }
+    }
+}
+
+/** While this is drawn, a sheet covers Brew's buttons: a tap meant for it that comes as it goes away is none of theirs. */
+@Composable
+internal fun PressGuard.Covered() = DisposableEffect(this) { onDispose { uncovered() } }
