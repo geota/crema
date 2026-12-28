@@ -11,7 +11,8 @@
 //!   they are not part of the desired profile, so setting them sends nothing.
 //! - **They lock with the shot.** From the moment its Start is accepted, or
 //!   its flow is seen, nothing changes them: no setter, Reset, weigh or
-//!   remote. A start that fails or is cancelled frees them.
+//!   remote. A start that fails or is cancelled frees them, and so does Redo
+//!   when the DE1 was lost during the shot.
 //!
 //! A recipe with no Shot step or several, or one whose profile isn't known
 //! here, has none of this: its cup is as it always was.
@@ -185,10 +186,13 @@ impl CremaCore {
                 || self
                     .flow_lock()
                     .is_some_and(|lock| lock.reason == PickLockReason::Shot)
-                || self
-                    .recipe_selected_run()
-                    .and_then(RecipeRun::pending_shot)
-                    .is_none_or(|pending| pending.step_id != scope.step_id))
+                || self.recipe_selected_run().is_none_or(|run| {
+                    // The DE1 was lost during it: it may still be pouring.
+                    run.shot_unsettled()
+                        || run
+                            .pending_shot()
+                            .is_none_or(|pending| pending.step_id != scope.step_id)
+                }))
     }
 
     /// A recipe's shot was asked for and hasn't begun: a weigh is the next

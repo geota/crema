@@ -1656,14 +1656,26 @@ impl RecipeRun {
         })
     }
 
+    /// A shot of this run began, and its end is unknown: it runs, or the DE1
+    /// was lost during it and its step waits for Mark done, Redo or Skip.
+    #[must_use]
+    pub fn shot_unsettled(&self) -> bool {
+        self.shot_runs()
+            || self.doc.steps.iter().zip(&self.steps).any(|(step, s)| {
+                matches!(step.kind, StepKind::Shot(_)) && s.status == StepStatus::Unconfirmed
+            })
+    }
+
+    fn shot_runs(&self) -> bool {
+        (self.flow.as_ref()).is_some_and(|f| f.kind == MachineSession::Shot)
+    }
+
     /// No shot of this run can have a history row: no shot is running, and
     /// no Shot step was ever done, Unconfirmed, held or redone. Only then is
     /// its group known to be empty without reading the history.
     #[must_use]
     pub fn no_shot_ran(&self) -> bool {
-        self.flow
-            .as_ref()
-            .is_none_or(|f| f.kind != MachineSession::Shot)
+        !self.shot_runs()
             && self.doc.steps.iter().zip(&self.steps).all(|(step, s)| {
                 !matches!(step.kind, StepKind::Shot(_))
                     || (matches!(

@@ -440,6 +440,68 @@ fn a_relaunch_mid_shot_keeps_the_lock() {
     assert_eq!(core.cup().changes.dose, Some(20.0));
 }
 
+/// The DE1 drops out mid-shot, for a moment or for good: the values are the
+/// shot's while it is away and once it is back pouring.
+#[test]
+fn a_link_lost_mid_shot_keeps_the_lock() {
+    for reset in [false, true] {
+        let (mut core, doc) = ready(grams());
+        let _ = set(&mut core, CupField::Dose, 20.0);
+        let t = crate::duration_to_ms(core.clock);
+        let _ = core.on_notification(Source::De1State, &[4, 5], t + 100);
+        let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, t + 350);
+        let _ = if reset {
+            core.reset()
+        } else {
+            core.de1_link_lost()
+        };
+        let locked = |core: &mut CremaCore| {
+            let dose = RecipeShotSet::Value {
+                field: CupField::Dose,
+                value: Some(15.0),
+            };
+            assert!(core.cup_change_refusal().is_some(), "reset: {reset}");
+            assert!(put(core, dose).is_err(), "reset: {reset}");
+            let now = at(core);
+            assert!(!ended(&core.reset_cup(now)), "reset: {reset}");
+            assert_eq!(shows(core, &doc), (20.0, 40.0), "reset: {reset}");
+        };
+        locked(&mut core);
+        let _ = core.on_notification(Source::De1State, &[4, 5], t + 2_000);
+        let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, t + 2_250);
+        locked(&mut core);
+    }
+}
+
+/// Lost mid-shot and found idle, the shot is unconfirmed and its values stay
+/// what it ran with; Redo is another shot, open again.
+#[test]
+fn redo_opens_the_shot_the_de1_was_lost_in() {
+    let (mut core, doc) = ready(grams());
+    let _ = set(&mut core, CupField::Dose, 20.0);
+    let t = crate::duration_to_ms(core.clock);
+    let _ = core.on_notification(Source::De1State, &[4, 5], t + 100);
+    let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, t + 350);
+    let _ = core.reset();
+    let _ = core.on_notification(Source::De1State, &[2, 0], t + 60_000);
+    let _ = core.on_tick(t + 61_000);
+    let status = |core: &CremaCore| core.recipe_run_view().unwrap().steps[0].status;
+    assert_eq!(status(&core), de1_domain::StepStatus::Unconfirmed);
+    assert!(core.cup_change_refusal().is_some());
+    let redo = RunAction {
+        run_id: run_id(&core),
+        step_id: Some(STEP.into()),
+        action: RunActionKind::Redo,
+    };
+    let _ = core
+        .recipe_action(redo, &ActionOrigin::LocalTap, now(t + 62_000), None, None)
+        .unwrap();
+    assert_eq!(status(&core), de1_domain::StepStatus::Current);
+    assert_eq!(core.cup_change_refusal(), None);
+    let _ = set(&mut core, CupField::Dose, 19.0);
+    assert_eq!(shows(&core, &doc), (19.0, 38.0));
+}
+
 // ── The hand brew's beans, and the hot water ────────────────────────────
 
 /// Beans weighed for the pour-over before the shot stay the brew's while the
