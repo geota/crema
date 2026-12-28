@@ -462,9 +462,15 @@ fn what_the_step_does_not_take_is_refused() {
     let now = at(&core);
     let other = core.recipe_set_steam_step("run:other", STEP, None, now);
     assert_eq!(other.unwrap_err().message(), de1_domain::MOVED_ON);
-    // Its own steam runs: the DE1 keeps the time it began with.
-    let _ = state(&mut core, 5, 7, 2_000);
+    // From the moment its Start is accepted, to the end of its steam, the DE1
+    // keeps the time it began with; a Stop in between frees it.
     let to = Some(SteamSetTo::SteamS(20.0));
+    let _ = core.request_machine_state(MachineState::Steam);
+    let why = try_set(&mut core, STEP, to).unwrap_err();
+    assert_eq!(why, "Finish steaming first");
+    let _ = core.request_machine_state(MachineState::Idle);
+    assert!(try_set(&mut core, STEP, to).is_ok());
+    let _ = state(&mut core, 5, 7, 2_000);
     let why = try_set(&mut core, STEP, to).unwrap_err();
     assert_eq!(why, "Finish steaming first");
     let _ = state(&mut core, 2, 0, 40_000);

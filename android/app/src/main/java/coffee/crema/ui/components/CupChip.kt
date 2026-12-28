@@ -66,6 +66,7 @@ fun CupChip(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifi
             Column(Modifier.widthIn(min = 260.dp).padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 view.brewItem?.let { item -> CupItemRow(item.label, item.value) { vm.resetBrewDose(item) } }
                 view.items.forEach { item -> CupItemRow(item.label, item.value) { vm.resetCupItem(item) } }
+                view.milkItems.orEmpty().forEach { item -> CupItemRow(item.label, item.value) { vm.resetCupMilk(item) } }
                 view.grindItem?.let { g ->
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {

@@ -17,6 +17,7 @@ use crate::brew_layers::{Level, ResolvedCup, SourceNote, Sourced};
 use crate::crema_profile::BrewDefaults;
 use crate::cup_end::{CupEndReason, CupField, EndedCup};
 use crate::effective_profile::CupChanges;
+use crate::recipe_shot_cup::shot_keeps;
 use crate::units::{celsius_to_fahrenheit, grams_to_oz};
 use crate::yield_target::YieldTarget;
 
@@ -439,12 +440,14 @@ pub fn cup_view(input: &CupViewInput) -> CupView {
         .as_ref()
         .filter(|e| espresso && e.reason == Some(CupEndReason::Done))
     {
+        // Each line offers Save: only what it would write.
+        let kept = (e.recipe_shot.as_ref()).map_or(e.changes, |s| shot_keeps(s, &e.changes));
         let back = CupChanges {
-            dose: e.changes.dose.map(|_| cup.dose.value),
-            yield_g: e.changes.yield_target().map(|_| cup.yield_g.value),
+            dose: kept.dose.map(|_| cup.dose.value),
+            yield_g: kept.yield_target().map(|_| cup.yield_g.value),
             ratio: None,
-            brew_temp: e.changes.brew_temp.map(|_| cup.brew_temp.value),
-            preinf: e.changes.preinf.map(|_| cup.preinf.value),
+            brew_temp: kept.brew_temp.map(|_| cup.brew_temp.value),
+            preinf: kept.preinf.map(|_| cup.preinf.value),
         };
         if e.recipe_shot.is_some() && (back.dose.is_some() || back.yield_g.is_some()) {
             // A recipe's shot reads as its row does.

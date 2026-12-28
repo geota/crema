@@ -20,6 +20,7 @@ class RemotePolicyTest {
         MachineCommand.SetActiveRecipe("recipe:r"), MachineCommand.RecipeStep("run:r", "s_a", RelayRecipeStepAction.NEXT, 42uL), MachineCommand.EndRecipe("run:r", "s_a", 42uL),
         MachineCommand.SetSteamStep("run:r", "s_a", null, 42uL),
         MachineCommand.SetBrewDose("run:r", "s_a", null, 42uL),
+        MachineCommand.SetShotStep("run:r", "s_a", coffee.crema.core.RelayShotStepSet.Dose(200u), 42uL),
         MachineCommand.SetActiveProfile("p"), MachineCommand.SetActiveBean("b"), MachineCommand.SetStopOnWeight(true),
         MachineCommand.SetAutoTare(true), MachineCommand.AdjustCup(coffee.crema.core.CupChanges(dose = 18f, yield = 36f, brewTemp = 93f)), MachineCommand.ResetCup(),
         MachineCommand.SetActiveGrinder("g", "G"), MachineCommand.QuickSave(null, asNew = false), MachineCommand.SetGrind("14"),

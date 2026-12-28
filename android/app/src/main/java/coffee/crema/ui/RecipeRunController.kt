@@ -573,7 +573,7 @@ internal class RecipeRunController(
      * for it ("the bean's profile" follows the active bag). A step with none
      * of them has its Start refused.
      */
-    private fun shotProfiles(doc: String): JsonObject = buildJsonObject {
+    fun shotProfiles(doc: String): JsonObject = buildJsonObject {
         val input = buildJsonObject {
             put("doc", coreJson.parseToJsonElement(doc))
             put("profiles", coreJson.encodeToJsonElement(coffee.crema.core.DrinkProfiles.serializer(), drinkProfiles(uiFlow.value)))

@@ -1606,6 +1606,7 @@ class MainViewModel @JvmOverloads constructor(
         // remote's grind dial is refused, not silently reverted.
         override fun grindFollowedBy(): String? = _ui.value.takeIf { it.grinderFollow.status.collarSetsGrind() }
             ?.let { s -> s.grinders.firstOrNull { it.id == s.grinderFollow.grinder_id }?.name ?: grinderModelName(s.connectedGrinder.model) }
+        override fun cupChangeRefusal(): String? = session.cupChangeRefusal()
         override fun applyQuickSave(save: MachineCommand.QuickSave, done: (CommandOutcome) -> Unit) {
             viewModelScope.launch {
                 done(
@@ -2581,18 +2582,23 @@ class MainViewModel @JvmOverloads constructor(
         // restore); before the library and the boot are known, one that can't
         // be read says nothing.
         viewModelScope.launch {
-            _ui.state.map { Triple(it.activeRecipeId, it.brewLibrary, it.recipeRun.booted) to it }
-                .distinctUntilChanged { (a, _), (b, _) -> a.first == b.first && a.second === b.second && a.third == b.third }
-                .map { (_, st) ->
+            // Its shot's profile goes with it (#1494): the bag's, the active one, or its own.
+            _ui.state
+                .distinctUntilChanged { a, b ->
+                    a.activeRecipeId == b.activeRecipeId && a.brewLibrary === b.brewLibrary && a.recipeRun.booted == b.recipeRun.booted &&
+                        a.profiles === b.profiles && a.beans === b.beans && a.activeBeanId == b.activeBeanId && a.activeProfileId == b.activeProfileId
+                }
+                .map { st ->
                     val known = st.builtinRecipes.isNotEmpty() && st.recipeRun.booted
                     val id = if (known) st.selectedRecipeId() else st.activeRecipeId
-                    id to id?.let(guided::recipeDocJson)
+                    val doc = id?.let(guided::recipeDocJson)
+                    Triple(id, doc, doc?.let { recipeRun.shotProfiles(it).toString() })
                 }
                 .distinctUntilChanged()
-                .collect { (id, doc) ->
+                .collect { (id, doc, profiles) ->
                     if (id != null && doc == null) return@collect
                     val name = doc?.let { (runCatching { json.parseToJsonElement(it) }.getOrNull() as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive }?.content
-                    session.pushPickedRecipe(id, name ?: effectiveState().activeProfile()?.name.orEmpty(), doc)
+                    session.pushPickedRecipe(id, name ?: effectiveState().activeProfile()?.name.orEmpty(), doc, profiles)
                 }
         }
         // The stored containers (#670): the core recognises a vessel by them.
@@ -4814,6 +4820,7 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.CupField.BrewTemp -> c?.brewTemp?.value
             coffee.crema.core.CupField.Preinf -> c?.preinf?.value
         }?.toDouble()
+        if (cupLocked()) return
         setCupValue(item.field, null)
         if (before != null) {
             cupResetUndo = item.field to before
@@ -4823,11 +4830,23 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Reset all of this cup's changes, with Undo (the core's, on the device holding the machine). */
     fun resetAllCup() {
+        // The milk is still to come once the shot runs, and goes back.
+        if (cupView()?.milkItems.isNullOrEmpty() && cupLocked()) return
         resetCup()
         if (_ui.value.mirror == null) {
             cupResetUndo = null
             _ui.update { it.copy(cupResetUndo = UndoNotice("This cup\u2019s changes reset", ++cupResetSeq)) }
         }
+    }
+
+    /** A recipe's shot has started here, so this cup keeps its values (#1494): said, and true. */
+    private fun cupLocked(): Boolean =
+        _ui.value.mirror == null && session.cupChangeRefusal()?.also(::notifyUser) != null
+
+    /** ↺ on the recipe's milk or steam time set for this cup (#1494). */
+    fun resetCupMilk(item: coffee.crema.core.CupMilkItem) {
+        val runId = _ui.value.recipeRun.view?.runId ?: return
+        if (_ui.value.mirror == null) viewModelScope.launch { recipeRun.setSteamStep(runId, item.stepId, null) }
     }
 
     private var cupResetUndo: Pair<coffee.crema.core.CupField, Double>? = null

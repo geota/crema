@@ -16,6 +16,7 @@
 		saveEnabled = true,
 		onReset,
 		onResetBrew,
+		onResetMilk,
 		onResetAll,
 		onSave,
 		onSaveGrind
@@ -30,6 +31,8 @@
 		onReset: (item: CupItem) => void;
 		/** ↺ on the hand brew's typed dose (#1215). */
 		onResetBrew?: () => void;
+		/** ↺ on a Steam step's milk or time (#1494). */
+		onResetMilk?: (stepId: string) => void;
 		/** Reset all of this cup's changes. */
 		onResetAll: () => void;
 		/** Save each changed value to its owner. */
@@ -76,6 +79,20 @@
 							class="cup-reset"
 							aria-label="Reset {item.label}"
 							onclick={() => onReset(item)}
+						>
+							<ArrowCounterClockwiseIcon aria-hidden="true" />
+						</button>
+					</div>
+				{/each}
+				{#each view.milkItems ?? [] as item (item.stepId)}
+					<div class="cup-row">
+						<span class="cup-label">{item.label}</span>
+						<span class="cup-value">{item.value}</span>
+						<button
+							type="button"
+							class="cup-reset"
+							aria-label="Reset {item.label}"
+							onclick={() => onResetMilk?.(item.stepId)}
 						>
 							<ArrowCounterClockwiseIcon aria-hidden="true" />
 						</button>

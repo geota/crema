@@ -74,7 +74,7 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // picker comes with the shell half.
     RelayedVerbSample("setActiveRecipe", "setActiveRecipe", "recipe:0190a1b2-0000-7000-8000-000000000001", send = null),
     // #860: taps on the hub's recipe run. No screen sends one yet.
-    *listOf("next", "skip", "back", "redo", "done", "start", "startMachine").map {
+    *listOf("next", "skip", "back", "redo", "done", "start", "startMachine", "edit").map {
         RelayedVerbSample("recipeStep.$it", "recipeStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$it,123456", send = null)
     }.toTypedArray(),
     RelayedVerbSample("endRecipe", "endRecipe", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,123456", send = null),
@@ -85,6 +85,10 @@ internal val RELAYED_VERB_SAMPLES: List<RelayedVerbSample> = listOf(
     // #1215: the hand brew's dose of the hub's run.
     *listOf("dose" to "205", "keep" to "200keep", "scale" to "200scale", "reset" to "reset").map { (name, value) ->
         RelayedVerbSample("setBrewDose.$name", "setBrewDose", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
+    }.toTypedArray(),
+    // #1494: the shot of the hub's run, for this cup.
+    *listOf("dose" to "dose:205", "doseReset" to "dose:reset", "yield" to "yield:400", "ratio" to "ratio:225", "keep" to "keep", "scale" to "scale").map { (name, value) ->
+        RelayedVerbSample("setShotStep.$name", "setShotStep", "run:0190a1b2-0000-7000-8000-000000000001,s_k3x9q2ab,$value,123456", send = null)
     }.toTypedArray(),
     RelayedVerbSample("setActiveBean", "setActiveBean", "bean-1") { it.setActiveBean("bean-1") },
     RelayedVerbSample("setActiveBean.none", "setActiveBean", "") { it.setActiveBean(null) },

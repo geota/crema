@@ -152,6 +152,19 @@ pub fn settle_recipe_shot(own: &CremaProfile, cup: &mut CupState, weigh: Option<
     cup.recipe_shot = Some(shot);
 }
 
+/// What of a step's `changes` can be kept past its cup: a yield that followed
+/// weighed beans is this cup's only. With no dose typed, nothing but a weigh
+/// moves a yield that nobody set, whether the shot has used the weigh or not.
+#[must_use]
+pub fn shot_keeps(shot: &RecipeShotCup, changes: &CupChanges) -> CupChanges {
+    let mut keeps = *changes;
+    if !shot.yield_set && keeps.dose.is_none() {
+        keeps.yield_g = None;
+        keeps.ratio = None;
+    }
+    keeps
+}
+
 /// What Save writes of `cup`'s changes for the step: weighed beans are this
 /// cup's only, and so is a yield that follows them.
 #[must_use]
@@ -159,12 +172,9 @@ pub fn shot_to_save(cup: &CupState, weighed: bool) -> CupChanges {
     let mut changes = cup.changes;
     if weighed {
         changes.dose = None;
-        if cup.recipe_shot.as_ref().is_some_and(|s| !s.yield_set) {
-            changes.yield_g = None;
-            changes.ratio = None;
-        }
     }
-    changes
+    let shot = cup.recipe_shot.as_ref();
+    shot.map_or(changes, |s| shot_keeps(s, &changes))
 }
 
 /// Why `value` can't be `field` of a shot, in words; `None` if it can.

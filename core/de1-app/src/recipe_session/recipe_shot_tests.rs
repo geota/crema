@@ -497,6 +497,28 @@ fn a_picked_recipe_saves_without_a_run_and_undoes() {
     assert_eq!(chip.as_deref(), Some("This cup \u{b7} 20 g \u{b7} 40 g"));
 }
 
+/// Beans weighed for the cup, and a yield scaled to them, are this cup's only:
+/// after the shot has used the weigh too, Save and the Done line leave them.
+#[test]
+fn what_follows_a_weigh_is_never_saved() {
+    for steps in [grams(), json!([grams()[0]])] {
+        let done = steps.as_array().unwrap().len() == 1;
+        let (mut core, doc) = ready(steps);
+        let (now, w) = (at(&core), wall(&core));
+        let _ = core.set_cup_dose_reading(20.0, now, w);
+        assert_eq!(shows(&core, &doc), (20.0, 36.0));
+        let _ = put(&mut core, RecipeShotSet::KeepYield { keep: false }).unwrap();
+        assert_eq!(shows(&core, &doc), (20.0, 40.0));
+        assert_eq!(core.recipe_quick_save(&doc), None, "before the shot");
+        let t = crate::duration_to_ms(core.clock);
+        let out = core.on_tick(t + 1_000);
+        let _ = ack(&mut core, &out, t + 1_100);
+        pull(&mut core);
+        assert_eq!(core.recipe_quick_save(&doc), None, "after it, done: {done}");
+        assert_eq!(cup_view(&core, 0).lines, Vec::new());
+    }
+}
+
 /// A ratio recipe's kept grams are stored as the ratio that gives them, and
 /// this cup runs on the same.
 #[test]

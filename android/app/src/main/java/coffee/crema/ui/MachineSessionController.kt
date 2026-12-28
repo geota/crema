@@ -469,10 +469,10 @@ internal class MachineSessionController(
             if (e.content.reason == coffee.crema.core.CupEndReason.ProfileChanged && uiState().mirror == null && sendingProfile) {
                 offerPickUndo(pickedName, e.content.ended, PickBack(++pickUndoSeq, profileId = pickedFrom))
             }
-            // Leaving a recipe ends the dose typed for its hand brew (#1215).
-            val left = recipeLeft
-            if (e.content.brew_g != null && left != null) {
-                offerPickUndo(left.second, e.content.ended, PickBack(++pickUndoSeq, recipeId = left.first), e.content.brew_g)
+            // Leaving a recipe ends what was set for its hand brew (#1215) and
+            // its shot (#1494), and picking one ends the profile's.
+            recipeLeft?.let { left ->
+                offerPickUndo(left.second, e.content.ended, PickBack(++pickUndoSeq, profileId = if (left.first == null) desiredProfileId else null, recipeId = left.first), e.content.brew_g)
             }
         }
         // A recipe's prepared Shot step (recipes-unified §3.6): the core holds
@@ -937,8 +937,9 @@ internal class MachineSessionController(
     private var shotStartedAtElapsed: Long? = null
     private fun wallMs(): ULong = System.currentTimeMillis().toULong()
 
-    /** Run a cup call on the lane, apply its output, and read the next cup. */
-    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, call: () -> String) {
+    /** Run a cup call on the lane, apply its output, and read the next cup.
+     *  One that [changes] the cup says why, when the core refused it. */
+    private fun cupCall(label: String, onOutput: ((String) -> Unit)? = null, applied: () -> Unit = {}, changes: Boolean = false, call: () -> String) {
         val links = lane.currentLinks() // as asked: a later link gets none of it
         scope.launch(lane.dispatcher) {
             val raw = runCatching(call).getOrElse {
@@ -948,6 +949,7 @@ internal class MachineSessionController(
             lane.applyJson(raw, links)
             applied()
             refreshCupOnLane()
+            if (changes && changedNothing(raw)) cupChangeRefusal()?.let(notify)
             scope.launch {
                 refreshStopTargetProjection()
                 onOutput?.invoke(raw)
@@ -961,13 +963,20 @@ internal class MachineSessionController(
             .any { it.jsonObject["type"]?.jsonPrimitive?.content == "CupChanged" }
     }.getOrDefault(false)
 
+    /** Whether a `CoreOutput` JSON has no event. */
+    private fun changedNothing(raw: String): Boolean =
+        runCatching { json.parseToJsonElement(raw).jsonObject["events"]?.jsonArray.isNullOrEmpty() }.getOrDefault(false)
+
+    /** Why this cup's dose and yield can't change now (a recipe's shot has started, #1494); null when they can. */
+    fun cupChangeRefusal(): String? = bridge.cupChangeRefusal()
+
     /** Set ([value]) or clear (null, ↺) one of this cup's values in the core,
      *  one value at a time. The device holding the machine only. */
     fun setCupValue(field: CupField, value: Double?) =
-        cupCall("Set ${field.string}") { bridge.setCupValue(field.string, value?.toFloat(), nowMs(), wallMs()) }
+        cupCall("Set ${field.string}", changes = true) { bridge.setCupValue(field.string, value?.toFloat(), nowMs(), wallMs()) }
 
     /** Reset all of this cup's changes (with Undo). */
-    fun resetCup() = cupCall("Reset this cup") { bridge.resetCup(nowMs()) }
+    fun resetCup() = cupCall("Reset this cup", changes = true) { bridge.resetCup(nowMs()) }
 
     /** Restore what the last cup end cleared. A Save's Undo passes the profile
      *  body it put back ([restoredProfileJson]), made the desired profile
@@ -979,7 +988,7 @@ internal class MachineSessionController(
         }
 
     /** The `g | 1:x` toggle (#662): this cup's yield in [mode], keeping the number. */
-    fun setCupYieldMode(mode: coffee.crema.core.YieldMode) = cupCall("Set the yield mode") {
+    fun setCupYieldMode(mode: coffee.crema.core.YieldMode) = cupCall("Set the yield mode", changes = true) {
         bridge.setCupYieldMode(mode.string, json.encodeToString(BrewDefaults.serializer(), brewDefaults()), nowMs(), wallMs())
     }
 
@@ -995,22 +1004,26 @@ internal class MachineSessionController(
     private class PickBack(val seq: Long, val profileId: String? = null, val recipeId: String? = null)
     private var pickUndo: PickBack? = null
 
-    /** The recipe a pick is leaving and what was picked, while the core is told (on the lane). */
-    private var recipeLeft: Pair<String, String>? = null
+    /** The recipe a pick is leaving (null: a profile) and what was picked, while the core is told (on the lane). */
+    private var recipeLeft: Pair<String?, String>? = null
     private var pickedRecipe: String? = null
+    /** The core was told what is picked since this launch. */
+    private var pickTold = false
 
     /** The recipe whose typed dose a Save put in a copy: leaving it for that copy loses nothing. */
     @Volatile private var doseSavedFrom: String? = null
     fun brewDoseSavedAway(recipeId: String) { doseSavedFrom = recipeId }
 
-    /** Hand the core Brew's recipe [id], called [name], as [doc]; null for a profile or none. */
-    fun pushPickedRecipe(id: String?, name: String, doc: String?) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
-        val before = pickedRecipe.takeIf { it != id }
+    /** Hand the core Brew's recipe [id], called [name], as [doc] with its shots' [profiles]; null for a profile or none. */
+    fun pushPickedRecipe(id: String?, name: String, doc: String?, profiles: String?) = cupCall("Picked recipe", applied = { recipeLeft = null }) {
+        val before = pickedRecipe
+        val left = pickTold && before != id
         val saved = before != null && doseSavedFrom == before
-        if (before != null) doseSavedFrom = null
+        if (before != null && before != id) doseSavedFrom = null
         pickedRecipe = id
-        recipeLeft = before?.takeUnless { saved || uiState().mirror != null }?.let { it to name }
-        bridge.setPickedRecipe(doc, nowMs())
+        pickTold = true
+        recipeLeft = if (left && !saved && uiState().mirror == null) before to name else null
+        bridge.setPickedRecipe(doc, profiles, nowMs())
     }
 
     /** Type this cup's dose for the hand brew of [recipeId] (#1215); null ends it. [refused] gets the core's words. */

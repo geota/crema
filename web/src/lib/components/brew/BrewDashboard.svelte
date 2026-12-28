@@ -967,10 +967,9 @@
 	}
 	/** ↺ on one of this cup's values, with Undo (sets it back, unless the
 	 *  value was changed again since: a newer edit wins, #806 review). */
-	function resetCupItem(item: CupItem): void {
+	async function resetCupItem(item: CupItem): Promise<void> {
 		const before = cupValue(item.field);
-		void app?.setCupValue(item.field, null);
-		if (before === null) return;
+		if ((await app?.setCupValue(item.field, null)) === false || before === null) return;
 		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => {
 			if (!cupOwns(item.field)) void app?.setCupValue(item.field, before);
 		});
@@ -989,9 +988,15 @@
 		if (!(await setBrewDose(id, null))) return;
 		toast.action(`${item.label} ${item.value} reset`, 'Undo', () => void app?.undoCupEnd());
 	}
+	/** ↺ on the recipe's milk set for this cup (#1494). */
+	async function resetCupMilk(stepId: string): Promise<void> {
+		const runId = recipeRun.view?.runId;
+		const refused = runId ? await app?.setSteamStep(runId, stepId, null) : null;
+		if (refused) toast.info(refused);
+	}
 	/** Reset all of this cup's changes, with Undo (the core's). */
-	function resetAllCup(): void {
-		void app?.resetCup();
+	async function resetAllCup(): Promise<void> {
+		if ((await app?.resetCup()) === false) return;
 		toast.action('This cup\u2019s changes reset', 'Undo', () => void app?.undoCupEnd());
 	}
 	/** Save Brew's grind to the bag (the grind line's Save). */
@@ -2804,6 +2809,7 @@
 		saveEnabled={quickSave.enabled}
 		onReset={resetCupItem}
 		onResetBrew={resetBrewDose}
+		onResetMilk={(stepId) => void resetCupMilk(stepId)}
 		onResetAll={resetAllCup}
 		onSave={() => void runSave()}
 		onSaveGrind={saveBrewGrind}

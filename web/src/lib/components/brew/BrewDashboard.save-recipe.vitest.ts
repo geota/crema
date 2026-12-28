@@ -51,8 +51,8 @@ test('Save puts this cup on the recipe, and the next cup is made with it', async
 	};
 	try {
 		// The shot is pulled with 40 g, and the milk set to 150 g.
-		await tap();
 		await dial(40);
+		await tap();
 		await machine(4, 5, 12_000);
 		await click('150 g');
 		expect(named('Save as new…')).toBeUndefined();
