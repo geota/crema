@@ -127,6 +127,8 @@ class OwnStateReadsTest {
             // This device's own picked recipe and its cup (#1215): neither runs on a remote ([ready]).
             "brewDose" to setOf("selectedRecipeId()"),
             "recipeToSave" to setOf("selectedRecipeId()"),
+            // The profiles a shot runs, frozen at an arm on this device (#1488).
+            "shotProfiles" to setOf("drinkProfiles()"),
         ),
         "GrinderController.kt" to mapOf(
             // A recipe pick here or a paired remote's sets this device's own

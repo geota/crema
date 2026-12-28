@@ -9340,6 +9340,11 @@ export interface QuickSaveRecipe {
 	 */
 	copy: boolean;
 	/**
+	 * It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
+	 * offered, and nothing here writes the profile. Absent is `false`.
+	 */
+	recipeOnly?: boolean;
+	/**
 	 * What the core is told once it is stored, and once it is undone: a
 	 * [`RecipeCupSave`], passed back as it is.
 	 */
@@ -9383,7 +9388,10 @@ export interface QuickSaveInput {
 	 * is one of its steps'.
 	 */
 	recipe?: QuickSaveRecipe;
-	/** "Save to profile instead…" was picked: the plan as with no recipe. */
+	/**
+	 * "Save to profile instead…" was picked: the plan as with no recipe,
+	 * unless that is a built-in drink, which never offers it.
+	 */
 	toProfile?: boolean;
 }
 
@@ -10420,6 +10428,8 @@ export interface RecipeSaveTarget {
 	changed: boolean;
 	/** It is a built-in: Save makes a copy. */
 	copy?: boolean;
+	/** [`crate::QuickSaveRecipe::recipe_only`]. */
+	recipeOnly?: boolean;
 }
 
 /**

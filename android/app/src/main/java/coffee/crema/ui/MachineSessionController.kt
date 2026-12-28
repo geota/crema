@@ -1220,7 +1220,7 @@ internal class MachineSessionController(
             return
         }
         val cup = runCatching { json.decodeFromString(ResolvedCup.serializer(), raw) }.getOrNull() ?: return
-        val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed, it.copy) } else null
+        val save = if (mirror == null) recipeToSave()?.let { coffee.crema.core.RecipeSaveTarget(it.name, it.changed, it.copy, it.recipeOnly) } else null
         val dose = if (mirror == null) brewDose() else null
         beforeCupShows?.invoke()
         showCup(read, cup, save, dose)

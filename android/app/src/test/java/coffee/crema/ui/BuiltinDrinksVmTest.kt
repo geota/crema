@@ -122,6 +122,30 @@ class BuiltinDrinksVmTest {
     }
 
     @Test
+    fun `Save with a drink on Brew is a named copy, and the profile is never written`() {
+        val vm = session()
+        val profile = own(vm).profiles.first()
+        vm.setActiveProfile(profile.id)
+        VmHarness.idle()
+        assertTrue(vm.pickRecipe(ESPRESSO))
+        VmHarness.idle()
+        vm.setCupValue(coffee.crema.core.CupField.Yield, 41.0)
+        VmHarness.settleCup(vm)
+        val plan = own(vm).quickSavePlan()
+        assertTrue(plan.enabled && plan.needsName && !plan.writesRecipe)
+        assertEquals(null, plan.offersSaveToProfile)
+        assertEquals("Espresso (copy)", plan.copyNameSeed)
+        val profiles = own(vm).profiles.map { it.id to it.yieldOut }
+        VmHarness.onMain("the save") { vm.quickSave("Example espresso", toProfile = false) }
+        VmHarness.settleCup(vm)
+        VmHarness.idle()
+        assertEquals(profiles, own(vm).profiles.map { it.id to it.yieldOut })
+        val copy = own(vm).pickerDocRecipes().single { it.name == "Example espresso" }
+        assertEquals(profile.id, shotProfile(vm, copy.id))
+        assertTrue("41" in assertNotNull(vm.recipeDocJson(copy.id)))
+    }
+
+    @Test
     fun `the ready card on Brew names the profile, and follows it`() {
         val vm = session()
         val (first, second) = own(vm).profiles
@@ -187,6 +211,7 @@ class BuiltinDrinksVmTest {
     }
 
     private companion object {
+        const val ESPRESSO = "builtin:drink-espresso"
         const val AMERICANO = "builtin:drink-americano"
     }
 }

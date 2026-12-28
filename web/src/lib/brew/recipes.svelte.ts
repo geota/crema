@@ -238,6 +238,25 @@ function call<T>(fn: string, input: unknown): T {
 	return JSON.parse(recipeCall(fn, JSON.stringify(input))) as T;
 }
 
+/** The active bag's linked profile and the one selected on Brew, each while the library has it. */
+function drinkProfiles(): DrinkProfiles {
+	const profiles = getProfileStore();
+	const named = (id: string | null | undefined): DrinkProfile | undefined => {
+		const p = id ? profiles.get(id) : undefined;
+		return p && { id: p.id, name: p.name };
+	};
+	return { bean: named(getBeanStore().activeBean?.linkedProfileId), brew: named(profiles.activeId) };
+}
+
+/** The profiles each Shot step of a recipe can run now, by step id, the first to use first (the core's rule). */
+export function shotProfileIds(docJson: string): Record<string, string[]> {
+	try {
+		return call('shot_profile_ids', { doc: JSON.parse(docJson), profiles: drinkProfiles() });
+	} catch {
+		return {};
+	}
+}
+
 /** A built-in in the stored shape (built-ins don't change, so each is converted once). */
 const builtinDocs = new Map<string, RecipeRow | null>();
 function builtinDoc(r: BrewRecipe): RecipeRow | null {
@@ -307,14 +326,8 @@ export class RecipeStore {
 	 * (`builtin_drinks`, #1488). Never stored: they follow both.
 	 */
 	private readonly drinkDocs: (RecipeRow & { id: string; name: string })[] = $derived.by(() => {
-		const profiles = getProfileStore();
-		const named = (id: string | null | undefined): DrinkProfile | undefined => {
-			const p = id ? profiles.get(id) : undefined;
-			return p && { id: p.id, name: p.name };
-		};
-		const from: DrinkProfiles = { bean: named(getBeanStore().activeBean?.linkedProfileId), brew: named(profiles.activeId) };
 		try {
-			return call<(RecipeRow & { id: string; name: string })[]>('builtin_drinks', from);
+			return call<(RecipeRow & { id: string; name: string })[]>('builtin_drinks', drinkProfiles());
 		} catch {
 			return [];
 		}

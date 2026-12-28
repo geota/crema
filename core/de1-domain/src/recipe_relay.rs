@@ -78,6 +78,9 @@ pub struct RecipeSaveTarget {
     /// It is a built-in: Save makes a copy.
     #[serde(default)]
     pub copy: bool,
+    /// [`crate::QuickSaveRecipe::recipe_only`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_only: Option<bool>,
 }
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as

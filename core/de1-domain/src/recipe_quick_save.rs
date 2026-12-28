@@ -43,6 +43,10 @@ pub struct QuickSaveRecipe {
     /// The stored one is a built-in: Save asks for a name and stores
     /// [`Self::doc`] as the person's own copy (#1215).
     pub copy: bool,
+    /// It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
+    /// offered, and nothing here writes the profile. Absent is `false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe_only: Option<bool>,
     /// What the core is told once it is stored, and once it is undone: a
     /// [`RecipeCupSave`], passed back as it is.
     #[typeshare(serialized_as = "Json")]
@@ -110,7 +114,8 @@ fn shot_fields(changes: &CupChanges, profile: &CremaProfile) -> Vec<StepField> {
 /// What Save writes to `stored`, the recipe picked on Brew, as it is in the
 /// library now. `run` is its run, if one is armed; `brew` the dose typed for
 /// its hand brew. `None` when this cup has nothing for it: Save then does what
-/// it does with no recipe armed. A built-in's is a copy.
+/// it does with no recipe armed. A built-in's is a copy, which needs no run:
+/// `shot` is then this cup's values on the profile its Shot would run.
 #[must_use]
 pub fn recipe_quick_save(
     stored: &RecipeDoc,
@@ -119,6 +124,12 @@ pub fn recipe_quick_save(
     brew: Option<&BrewDose>,
 ) -> Option<QuickSaveRecipe> {
     let copy = is_builtin_recipe(&stored.id);
+    // A built-in's copy is of the drink this cup runs: its Shot stays on the
+    // profile the run took, whatever the bag links since (#1488).
+    let stored = match (run, shot) {
+        (Some(run), Some(_)) if copy && run.doc().id == stored.id => run.doc(),
+        _ => stored,
+    };
     let brew = brew.filter(|b| b.from == CupDoseFrom::Typed && !b.saved && stored.brew.is_some());
     let run = run.filter(|r| r.doc().id == stored.id);
     let step = |doc: &RecipeDoc, id: &str| {
@@ -137,8 +148,8 @@ pub fn recipe_quick_save(
         });
     };
     if let Some(shot) = shot
-        && let Some(run) = run
-        && let Some(StepKind::Shot(had)) = step(run.doc(), shot.step_id)
+        && let Some(ran) = run.map(RecipeRun::doc).or(copy.then_some(stored))
+        && let Some(StepKind::Shot(had)) = step(ran, shot.step_id)
         && let Some(StepKind::Shot(now)) = step(stored, shot.step_id)
         && same_profile(&had, &now)
         && !shot.changes.is_empty()
@@ -197,6 +208,7 @@ pub fn recipe_quick_save(
         doc,
         changed,
         copy,
+        recipe_only: None,
         cup: serde_json::to_value(&cup).ok()?,
     })
 }

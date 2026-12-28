@@ -367,6 +367,7 @@ mod tests {
                 name: body,
                 changed: true,
                 copy: false,
+                recipe_only: None,
             }),
         };
         let message = |fields: &de1_domain::RecipeRelayFields| {

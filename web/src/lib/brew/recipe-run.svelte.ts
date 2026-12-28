@@ -16,7 +16,7 @@ import type { CremaApp } from '#lib/state/app.svelte.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import { primeBrewCues, type StepCueKind } from './cues';
 import { armScales } from './recipe-scale';
-import { getRecipeStore, type DocRecipe } from './recipes.svelte';
+import { getRecipeStore, shotProfileIds, type DocRecipe } from './recipes.svelte';
 import { methodLabel } from './methods';
 import { editorView } from './recipe-doc';
 import { getProfileStore } from '#lib/profiles/index.js';
@@ -218,23 +218,16 @@ export function runClockAt(c: RecipeRunView['clock'], now: number): number {
 
 /**
  * Each Shot step's profile, frozen at arm (§3.5): the body its Start runs, by
- * step id. A step whose profile isn't in the library has none, and its Start
- * is refused (Android's `shotProfiles`, R12).
+ * step id: the first the library has of those the core gives for it ("the
+ * bean's profile" follows the active bag). A step with none of them has its
+ * Start refused (Android's `shotProfiles`, R12).
  */
 export function shotProfiles(docJson: string): Record<string, unknown> {
 	const out: Record<string, unknown> = {};
-	let steps: unknown;
-	try {
-		steps = (JSON.parse(docJson) as { steps?: unknown }).steps;
-	} catch {
-		return out;
-	}
-	if (!Array.isArray(steps)) return out;
 	const profiles = getProfileStore();
-	for (const step of steps as { id?: unknown; kind?: unknown; profile?: { id?: unknown } }[]) {
-		if (step?.kind !== 'shot' || typeof step.id !== 'string' || typeof step.profile?.id !== 'string') continue;
-		const body = profiles.get(step.profile.id);
-		if (body) out[step.id] = body;
+	for (const [stepId, from] of Object.entries(shotProfileIds(docJson))) {
+		const body = from.map((id) => profiles.get(id)).find((p) => p !== undefined);
+		if (body) out[stepId] = body;
 	}
 	return out;
 }

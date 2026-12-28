@@ -9699,6 +9699,9 @@ data class QuickSaveRecipe (
 	/// The stored one is a built-in: Save asks for a name and stores
 	/// [`Self::doc`] as the person's own copy (#1215).
 	val copy: Boolean,
+	/// It is a built-in with a Shot (#1488): "Save to profile instead…" isn't
+	/// offered, and nothing here writes the profile. Absent is `false`.
+	val recipeOnly: Boolean? = null,
 	/// What the core is told once it is stored, and once it is undone: a
 	/// [`RecipeCupSave`], passed back as it is.
 	val cup: kotlinx.serialization.json.JsonElement
@@ -9732,7 +9735,8 @@ data class QuickSaveInput (
 	/// `recipe_quick_save_json`); `None` = none armed, or none of the values
 	/// is one of its steps'.
 	val recipe: QuickSaveRecipe? = null,
-	/// "Save to profile instead…" was picked: the plan as with no recipe.
+	/// "Save to profile instead…" was picked: the plan as with no recipe,
+	/// unless that is a built-in drink, which never offers it.
 	val toProfile: Boolean? = null
 )
 
@@ -10806,7 +10810,9 @@ data class RecipeSaveTarget (
 	/// Save would change it.
 	val changed: Boolean,
 	/// It is a built-in: Save makes a copy.
-	val copy: Boolean? = null
+	val copy: Boolean? = null,
+	/// [`crate::QuickSaveRecipe::recipe_only`].
+	val recipeOnly: Boolean? = null
 )
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as

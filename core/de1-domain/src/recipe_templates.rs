@@ -14,6 +14,7 @@
 //!   are never stored: the shells ask again when the bag or Brew's profile
 //!   changes, and a run or a copy keeps the profile it got.
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
@@ -21,7 +22,7 @@ use serde_json::{Map, Value, json};
 use typeshare::typeshare;
 
 use crate::brew_builtin::{BUILTIN_RECIPE_ID_PREFIX, copy_credit};
-use crate::recipe::{MilkKind, RECIPE_DOC_V, RecipeDoc, migrated_step_id};
+use crate::recipe::{MilkKind, ProfileChoice, RECIPE_DOC_V, RecipeDoc, StepKind, migrated_step_id};
 use crate::recipe_edit::ShotProfile;
 use crate::recipe_import::UNRESOLVED_PROFILE_ID;
 use crate::recipe_rules::STEAM_STEP_MIN_S;
@@ -296,6 +297,51 @@ pub fn builtin_drinks_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&builtin_drinks(&profiles)).map_err(|e| e.to_string())
 }
 
+/// The profiles each Shot step of `doc` can run now, by step id, the first to
+/// use first: the one it names, or for "the bean's profile" the bean's linked
+/// one, else the step's own fallback, else the one selected on Brew. A shell
+/// arms the step with the first its library has; with none, the step's Start
+/// is refused.
+#[must_use]
+pub fn shot_profile_ids(doc: &RecipeDoc, now: &DrinkProfiles) -> BTreeMap<String, Vec<String>> {
+    let shots = doc.steps.iter().filter_map(|step| match &step.kind {
+        StepKind::Shot(shot) => Some((step.id.clone(), &shot.profile)),
+        _ => None,
+    });
+    shots
+        .map(|(step, profile)| {
+            let ids = match profile {
+                ProfileChoice::Profile { id, .. } => vec![id.clone()],
+                ProfileChoice::BeanProfile { fallback_id, .. } => {
+                    let id = |p: &Option<DrinkProfile>| p.as_ref().map(|p| p.id.clone());
+                    [id(&now.bean), Some(fallback_id.clone()), id(&now.brew)]
+                        .into_iter()
+                        .flatten()
+                        .collect()
+                }
+            };
+            (step, ids)
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+struct ShotProfileIdsInput {
+    doc: Value,
+    profiles: DrinkProfiles,
+}
+
+/// [`shot_profile_ids`] over JSON: `{ doc, profiles }` in, `{ stepId: [id] }`
+/// out.
+///
+/// # Errors
+/// On malformed input, or a recipe that needs a newer Crema.
+pub fn shot_profile_ids_json(input_json: &str) -> Result<String, String> {
+    let input: ShotProfileIdsInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    let doc = RecipeDoc::from_value(input.doc).map_err(|e| e.to_string())?;
+    serde_json::to_string(&shot_profile_ids(&doc, &input.profiles)).map_err(|e| e.to_string())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FromTemplateInput {
@@ -484,6 +530,26 @@ mod tests {
             id: id.into(),
             name: name.into(),
         })
+    }
+
+    /// The bean's linked profile, else the step's fallback, else Brew's; a
+    /// step that names its profile runs that one alone.
+    #[test]
+    fn the_beans_profile_is_the_bags_then_the_fallback_then_brews() {
+        let ids = |link, bean, brew| {
+            let doc = recipe_from_template("espresso", &ctx(link), "recipe:x", 0).unwrap();
+            let ids = shot_profile_ids(&doc, &DrinkProfiles { bean, brew });
+            assert_eq!(ids.keys().collect::<Vec<_>>(), [&doc.steps[0].id]);
+            ids.into_values().next().unwrap()
+        };
+        let fallback = &ctx(true).current_profile.unwrap().id;
+        let (bag, brew) = (|| profile("p-bag", "Bag"), || profile("p-brew", "Brew"));
+        assert_eq!(ids(true, bag(), brew()), ["p-bag", fallback, "p-brew"]);
+        assert_eq!(ids(true, None, brew()), [fallback, "p-brew"]);
+        assert_eq!(ids(true, None, None), [fallback.as_str()]);
+        assert_eq!(ids(false, bag(), brew()), [fallback.as_str()]);
+        let milk = recipe_from_template("hot-chocolate", &ctx(true), "recipe:x", 0).unwrap();
+        assert!(shot_profile_ids(&milk, &DrinkProfiles::default()).is_empty());
     }
 
     /// Every Shot's profile, id and name.
