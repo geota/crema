@@ -5,7 +5,8 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
-import { CupDoseFrom, ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, WaterFollowKind, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
+import { CupDoseFrom, ClockCounts, DeviceRole, HeadlessSource, RunActionKind, RunLead, RunPhase, RunScaleNoteKind, SteamMilkStatus, SteamTimeSource, SteamTopUp, StepGroup, StepKindName, StepStatus, WaterFollowKind, type BrewRecipe, type RecipeRunView, type SteamMilkView, type StepView } from '#lib/core/crema-core.js';
+import { DOUBLE_TAP_MS } from '#lib/brew/press-guard.js';
 import type { FinishedRun, RecipeRun } from '#lib/brew/recipe-run.svelte.js';
 import type { ShotRow } from '#lib/history/model.js';
 import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -27,7 +28,7 @@ function step(id: string, n: number, status: StepStatus, extra: Partial<StepView
 		glyph: '◎',
 		label: `Step ${id}`,
 		labelIsDefault: false,
-		ends: { rule: 'tap', holdsForTap: true },
+		ends: { rule: { type: 'tap' }, holdsForTap: true },
 		status,
 		actions: { next: false, skip: false, back: false, redo: false, markDone: false },
 		...extra
@@ -60,6 +61,9 @@ function fakeRun(view: Partial<RecipeRunView>, extra: Partial<Record<keyof Recip
 		busy: false,
 		stopped: false,
 		act,
+		press: { foot: 'none', recipeId: v.recipeId, runId: v.runId ?? null, stepId: v.current ?? null, flow: null },
+		foot: 'none',
+		detachable: false,
 		ready: () => null,
 		...extra
 	} as unknown as RecipeRun;
@@ -84,45 +88,54 @@ afterEach(() => {
 });
 
 const buttons = (t: HTMLElement) => [...t.querySelectorAll<HTMLButtonElement>('.rr-actions button')];
+const names = (t: HTMLElement) => buttons(t).map((b) => b.textContent?.trim());
+const squash = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim();
+const lead = (t: HTMLElement) => t.querySelector('[data-testid="recipe-lead"]');
+const figure = (t: HTMLElement) => squash(t.querySelector('[data-testid="recipe-figure"]'));
+const rows = (t: HTMLElement) => [...t.querySelectorAll('.ms-step')].map(squash);
+const MACHINE = { group: { value: '93.1', unit: '°C', ok: true }, steam: { value: '148', unit: '°C', ok: true }, tank: { value: '620ml', ok: true }, flow: '0.0' };
 
 describe('RecipeRunner', () => {
 	it('a countdown reads the whole seconds left', () => {
 		const { run } = fakeRun(
 			{
 				current: 's1',
-				steps: [step('s1', 1, StepStatus.Current, { primary: 'to 45 g · 0:40' })],
+				lead: RunLead.Time,
+				steps: [step('s1', 1, StepStatus.Current, { ends: { rule: { type: 'timer', content: { s: 45 } }, holdsForTap: false } as never })],
 				stepClock: { remainingMs: 39_400, atMs: 0, running: true, counts: ClockCounts.Down }
 			},
 			{ stepClockMs: 39_400 }
 		);
-		expect(render(run).querySelector('.rr-clock')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0:40 left');
+		expect(figure(render(run))).toBe('0:40 left of 0:45');
 	});
 
 	it('counts down to the water after the shot, with Skip alone beside the big Stop (#864)', () => {
 		const { run } = fakeRun(
 			{
 				current: 'w',
-				steps: [step('s', 1, StepStatus.Done), step('w', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Water, primary: '109 g', actions: { next: false, skip: true, back: true, redo: true, markDone: false } })],
+				lead: RunLead.Water,
+				steps: [step('s', 1, StepStatus.Done), step('w', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Water, detail: { type: 'water', content: { mode: 'grams', value: 109, tempC: 90 } } as never, waterG: 109, actions: { next: false, skip: true, back: true, redo: true, markDone: false } })],
 				waterFollow: { kind: WaterFollowKind.Countdown, stepId: 'w', body: '109 g at 90 °C. Leave the cup where it is.', endsAtMs: 13_200 }
 			},
 			{ now: 10_000 }
 		);
 		const t = render(run);
-		expect(t.querySelector('.rr-clock')?.textContent).toBe('Water in 4 s');
-		expect(t.querySelector('.rr-card')?.textContent).toContain('Leave the cup where it is.');
-		expect(buttons(t).map((b) => b.textContent)).toEqual(['Skip']);
+		expect(lead(t)?.querySelector('.rr-do')?.textContent).toBe('Water in 4 s');
+		expect(lead(t)?.textContent).toContain('Leave the cup where it is.');
+		expect(names(t)).toEqual(['Skip']);
 	});
 
 	it('says why the water waits, with the step as usual under it (#864)', () => {
 		const { run } = fakeRun({
 			current: 'w',
-			steps: [step('w', 1, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Water, primary: '109 g', actions: { next: false, skip: true, back: true, redo: false, markDone: false } })],
+			lead: RunLead.Water,
+			steps: [step('w', 1, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Water, detail: { type: 'water', content: { mode: 'grams', value: 109, tempC: 90 } } as never, waterG: 109, actions: { next: false, skip: true, back: true, redo: false, markDone: false } })],
 			waterFollow: { kind: WaterFollowKind.Waiting, stepId: 'w', title: 'The cup moved, so the water didn’t start.', body: 'Tap Start.' }
 		});
 		const t = render(run);
 		expect(t.querySelector('[data-testid="recipe-water-waits"]')?.textContent?.trim()).toBe('The cup moved, so the water didn’t start. Tap Start.');
-		expect(t.querySelector('.rr-clock')?.textContent).toBe('109 g');
-		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip']);
+		expect(figure(t)).toBe('109 g at 90 °C');
+		expect(names(t)).toEqual(['Pause', 'Back', 'Skip', 'End']);
 	});
 
 	it('tags the step whose water follows this shot (#864)', () => {
@@ -136,41 +149,72 @@ describe('RecipeRunner', () => {
 		const { run } = fakeRun(
 			{
 				current: 's1',
+				lead: RunLead.Instruction,
 				steps: [step('s1', 1, StepStatus.Current)],
 				stepClock: { remainingMs: 4_000, atMs: 0, running: true, counts: ClockCounts.Up }
 			},
 			{ stepClockMs: 4_000 }
 		);
-		expect(render(run).querySelector('.rr-clock')).toBeNull();
+		const t = render(run);
+		expect(lead(t)?.querySelector('.rr-do')?.textContent).toBe('Step s1');
+		expect(figure(t)).toBeUndefined();
 	});
 
 	it('lists the steps, marks the current one, and offers only the actions the core allows', () => {
+		const actions = { next: true, skip: true, back: true, redo: false, markDone: false };
+		const target = { mode: 'add', g: 60 } as never;
 		const { run, act } = fakeRun({
 			current: 's2',
-			steps: [
-				step('s1', 1, StepStatus.Done),
-				step('s2', 2, StepStatus.Current, { primary: '60 g', body: 'Pour slowly', actions: { next: true, skip: true, back: true, redo: false, markDone: false } })
-			]
+			lead: RunLead.Weight,
+			waitsForNext: true,
+			steps: [step('s1', 1, StepStatus.Done, { result: { weightG: 18.2 } }), step('s2', 2, StepStatus.Current, { target, body: 'Pour slowly', actions }), step('s3', 3, StepStatus.Pending, { target })]
 		});
 		const t = render(run);
-		expect([...t.querySelectorAll('.ms-step')].map((li) => li.classList.contains('is-now'))).toEqual([false, true]);
-		expect(t.querySelector('.ms-step .ms-badge')?.textContent).toBe('Done');
-		expect(t.querySelector('.rr-card')?.textContent).toContain('Pour slowly');
-		// A step with no time shows its target, never an elapsed clock (as Android).
-		expect(t.querySelector('.rr-clock')?.textContent).toBe('60 g');
-		// The card doesn't repeat the row's label.
-		expect(t.querySelector('.rr-card')?.textContent).not.toContain('Step s2');
-		expect(buttons(t).map((b) => b.textContent)).toEqual(['Pause', 'Back', 'Skip', 'Next']);
-		buttons(t).find((b) => b.textContent === 'Next')!.click();
-		expect(act).toHaveBeenCalledWith(RunActionKind.Next, undefined, null);
+		expect([...t.querySelectorAll('.ms-step')].map((li) => li.classList.contains('is-now'))).toEqual([false, true, false]);
+		// A finished step shows what was recorded; one to come, what it asks for.
+		expect(rows(t)).toEqual(['Done Step s1 18.2 g', 'Step s2 Now 60 g', 'Step s3 60 g']);
+		expect(lead(t)?.textContent).toContain('Pour slowly');
+		expect(figure(t)).toBe('12 g of 60 g');
+		expect(squash(t.querySelector('[data-testid="recipe-so-far"]'))).toBe('This drink so far: 1:05');
+		expect(names(t)).toEqual(['Pause', 'Next', 'Back', 'Skip', 'End']);
+		buttons(t).find((b) => b.textContent === 'Skip')!.click();
+		expect(act).toHaveBeenCalledWith(RunActionKind.Skip);
 	});
 
-	it('on a phone the step card comes before the list, and the list never scrolls it away', () => {
+	it('never repeats the big button among the small ones, and only the status and the words are announced', () => {
+		const actions = { next: true, skip: true, back: false, redo: false, markDone: false };
+		const view = { current: 's1', lead: RunLead.Weight, steps: [step('s1', 1, StepStatus.Current, { target: { mode: 'add', g: 60 } as never, actions })] };
+		const t = render(fakeRun(view, { foot: 'next' }).run);
+		expect(names(t)).toEqual(['Pause', 'Skip', 'End']);
+		const live = [...t.querySelectorAll('[aria-live], [role="status"], [role="alert"]')];
+		expect(live).toHaveLength(1);
+		expect(live[0].textContent, 'never the figure').toBe('Step s1. Tap Next when you’ve done it.');
+	});
+
+	it('leaves out only the shot, for as long as the core offers it', () => {
+		const detach = vi.fn(async () => {});
+		const view = { current: 's1', lead: RunLead.Instruction, steps: [step('s1', 1, StepStatus.Current)] };
+		const t = render(fakeRun(view, { detachable: true, detach }).run);
+		expect(names(t)).toEqual(['Pause', 'End', 'Don’t count that shot']);
+		buttons(t).at(-1)!.click();
+		expect(detach).toHaveBeenCalledOnce();
+	});
+
+	it('hot water off the recipe leads the page over a hand step, with nothing that moves it', () => {
+		const pour = { addedG: 62.3, targetG: 109, source: 'scale' };
+		const view = { current: 's1', lead: RunLead.Water, steps: [step('s1', 1, StepStatus.Current)] };
+		const t = render(fakeRun(view, { foot: 'stop' }).run, { water: { pour, elapsedSec: 12, tempC: 90 } });
+		expect(figure(t)).toBe('62 of 109 g');
+		expect(lead(t)?.querySelector('.rr-side')?.textContent).toBe('12 s · 90 °C');
+		expect(names(t)).toEqual([]);
+	});
+
+	it('the lead card comes before the list, which on a phone never scrolls it away', () => {
 		const scroll = vi.fn();
 		const had = Element.prototype.scrollIntoView;
 		Element.prototype.scrollIntoView = scroll;
 		try {
-			const { run } = fakeRun({ current: 's2', steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { body: 'Pour slowly' })] });
+			const { run } = fakeRun({ current: 's2', lead: RunLead.Instruction, steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { body: 'Pour slowly' })] });
 			const cardFirst = (t: HTMLElement) =>
 				!!(t.querySelector('.rr-card')!.compareDocumentPosition(t.querySelector('.ms')!) & Node.DOCUMENT_POSITION_FOLLOWING);
 			const phone = render(run, { phone: true });
@@ -178,33 +222,42 @@ describe('RecipeRunner', () => {
 			expect(cardFirst(phone)).toBe(true);
 			expect(scroll).not.toHaveBeenCalled();
 			unmount(component!);
-			expect(cardFirst(render(run))).toBe(false);
+			expect(cardFirst(render(run))).toBe(true);
 			expect(scroll).toHaveBeenCalled();
 		} finally {
 			Element.prototype.scrollIntoView = had;
 		}
 	});
 
-	it('a press on a step button carries the step it showed, not the one it was released on', () => {
-		const press = { foot: 'end', runId: 'run:1', stepId: 's1' };
-		const { run, act } = fakeRun(
-			{ current: 's1', steps: [step('s1', 1, StepStatus.Current, { actions: { next: true, skip: false, back: false, redo: false, markDone: false } })] },
-			{ press }
-		);
-		const next = buttons(render(run)).find((b) => b.textContent === 'Next')!;
-		const click = () => next.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-		next.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+	it('a press on a small button acts on the step it showed, and a double tap once', () => {
+		const press = { foot: 'none', recipeId: 'recipe:a', runId: 'run:1', stepId: 's1', flow: null };
+		const steps = [step('s1', 1, StepStatus.Current, { actions: { next: false, skip: true, back: false, redo: false, markDone: false } })];
+		const { run, act } = fakeRun({ current: 's1', lead: RunLead.Instruction, steps }, { press });
+		const skip = buttons(render(run)).find((b) => b.textContent === 'Skip')!;
+		const down = () => skip.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+		const click = () => skip.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		down();
 		(run as { press: unknown }).press = { ...press, stepId: 's2' };
 		click();
-		expect(act).toHaveBeenLastCalledWith(RunActionKind.Next, undefined, press);
-		// A click with no press of its own never reuses the last one.
+		expect(act, 'the step moved on under the finger').not.toHaveBeenCalled();
 		click();
-		expect(act).toHaveBeenLastCalledWith(RunActionKind.Next, undefined, null);
+		expect(act, 'a click with no press of its own').not.toHaveBeenCalled();
+		const now = vi.spyOn(performance, 'now').mockReturnValue(1e6);
+		for (const at of [1e6, 1e6 + DOUBLE_TAP_MS - 1]) {
+			now.mockReturnValue(at);
+			down();
+			click();
+		}
+		now.mockRestore();
+		expect(act).toHaveBeenCalledOnce();
+		expect(act).toHaveBeenLastCalledWith(RunActionKind.Skip);
 	});
 
-	it('paused offers Resume', () => {
-		const { run } = fakeRun({ phase: RunPhase.Paused, current: 's1', steps: [step('s1', 1, StepStatus.Current)] });
-		expect(buttons(render(run)).map((b) => b.textContent)).toEqual(['Resume']);
+	it('paused keeps the figure, with only End beside the big Resume', () => {
+		const { run } = fakeRun({ phase: RunPhase.Paused, current: 's1', lead: RunLead.Weight, steps: [step('s1', 1, StepStatus.Current, { target: { mode: 'add', g: 60 } as never })] }, { foot: 'resume' });
+		const t = render(run);
+		expect(names(t)).toEqual(['End']);
+		expect(squash(lead(t))).toContain('Paused Step s1 12 g of 60 g Tap Resume to go on.');
 	});
 
 	it('a finished run shows its Done card in the runner\'s place: name, time, steps, rating, notes, close', () => {
@@ -216,20 +269,19 @@ describe('RecipeRunner', () => {
 		const onNotes = vi.fn();
 		const t = render(run, { recipe: RECIPE, doneRow: row, onRate, onNotes });
 		const done = t.querySelector('[data-testid="recipe-run-done"]')!;
-		expect(done.querySelector('.rr-title')?.textContent).toBe('Sample brew');
+		expect(done.querySelector('h2')?.textContent).toBe('Sample brew');
 		expect(done.querySelector('[data-testid="recipe-done-total"]')?.textContent).toBe('3:34');
-		expect([...done.querySelectorAll('.rr-done li')].map((li) => li.textContent)).toEqual(card.lines);
+		expect(rows(t)).toEqual(['Done Bloom 0:45 45 g', 'Done Pour 250 g']);
 		expect(done.textContent).toContain('Back to 15 g for next cup');
-		// Nothing of the next cup: no clock, no steps panel, no ready card.
-		expect(t.querySelector('.ms')).toBeNull();
+		// Nothing of the next cup: no clock, no ready card.
 		expect(t.textContent).not.toContain('00:00');
 		expect(t.querySelector('[data-testid="recipe-run-ready"]')).toBeNull();
 		// The row's rating, rated here; its notes are in History.
-		const stars = [...done.querySelectorAll<HTMLButtonElement>('.rr-rating button')];
+		const stars = [...t.querySelectorAll<HTMLButtonElement>('.rr-rate [role="radio"], .rr-rate .stars button, .rr-rate button:not(.rr-link)')];
 		expect(stars).toHaveLength(5);
 		stars[4].click();
 		expect(onRate).toHaveBeenCalledWith('shot:1', 5);
-		[...done.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Notes in History'))!.click();
+		t.querySelector<HTMLButtonElement>('[aria-label="Notes in History"]')!.click();
 		expect(onNotes).toHaveBeenCalledWith('shot:1');
 		done.querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click();
 		expect(run.closeFinished).toHaveBeenCalled();
@@ -254,9 +306,9 @@ describe('RecipeRunner', () => {
 		expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
 		expect(ready.querySelector('.t-eyebrow')?.textContent).toBe('AeroPress');
 		expect(ready.querySelector('.rr-note')?.textContent).toBe('Pour to start');
-		expect([...ready.querySelectorAll('.rr-ready-steps b')].map((b) => b.textContent)).toEqual(['Bloom', 'Pour']);
+		expect([...ready.querySelectorAll('.ms-step b')].map((b) => b.textContent)).toEqual(['Bloom', 'Pour']);
 		expect(t.querySelectorAll('.rr-sheet')).toHaveLength(1);
-		expect(t.querySelector('.ms')).toBeNull();
+		expect(t.querySelectorAll('.ms')).toHaveLength(1);
 		expect(t.textContent).not.toContain('00:00');
 	});
 
@@ -284,14 +336,14 @@ describe('RecipeRunner', () => {
 	});
 
 	it('a recipe not armed yet lists its own steps, with no start line', () => {
-		preview.steps = [step('p1', 1, StepStatus.Pending, { label: 'Wet all the coffee', primary: 'to 200 g' })];
+		preview.steps = [step('p1', 1, StepStatus.Pending, { label: 'Wet all the coffee', target: { mode: 'total', g: 200 } as never })];
 		try {
 			const { run } = fakeRun({ runId: undefined, phase: RunPhase.Armed, steps: [] }, { view: null, live: false });
 			const t = render(run, { recipe: RECIPE });
 			const ready = t.querySelector('[data-testid="recipe-run-ready"]')!;
 			expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
 			expect(ready.querySelector('.rr-note')).toBeNull();
-			expect(ready.querySelector('.rr-ready-steps li')?.textContent?.replace(/\s+/g, ' ').trim()).toBe('Wet all the coffee to 200 g');
+			expect(rows(ready as HTMLElement)).toEqual(['Wet all the coffee to 200 g']);
 		} finally {
 			preview.steps = [];
 		}
@@ -300,11 +352,11 @@ describe('RecipeRunner', () => {
 	it("the ready card has this cup's dose and what it does, armed or not (#1215)", () => {
 		const brewDose = { label: 'Dose', g: 20, waterG: 333, from: CupDoseFrom.Typed, open: true, minG: 1, maxG: 200, stepG: 0.5,
 			line: 'Water follows: 333 g · 1:16.7', waterAction: { label: 'Keep 250 g', keepWater: true }, backLabel: 'Back to 15 g' };
-		const steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', primary: 'to 270 g', kind: StepKindName.Pour })];
+		const steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', target: { mode: 'total', g: 270 } as never, kind: StepKindName.Pour })];
 		const view = { phase: RunPhase.Armed, brewDose, steps, recipeId: RECIPE.id };
 		const card = (t: HTMLElement) => t.querySelector('[data-testid="brew-dose"]')?.textContent?.replace(/\s+/g, ' ').trim();
 		const shown = 'Dose Typed 20.0 g Water follows: 333 g · 1:16.7 Keep 250 g Back to 15 g';
-		preview.steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', primary: 'to 250 g' })];
+		preview.steps = [step('s1', 1, StepStatus.Pending, { label: 'Pour', target: { mode: 'total', g: 250 } as never })];
 		try {
 			const unarmed = fakeRun({}, { view: null, live: false, ready: () => ({ ...view, runId: null }) }).run;
 			const onBrewDose = vi.fn();
@@ -313,25 +365,25 @@ describe('RecipeRunner', () => {
 			for (const b of t.querySelectorAll<HTMLButtonElement>('[data-testid="brew-dose"] button')) if (b.textContent?.trim() !== '20.0') b.click();
 			const id = RECIPE.id;
 			expect(onBrewDose.mock.calls).toEqual([[id, 19.5, undefined], [id, 20.5, undefined], [id, 20, true], [id, null, undefined]]);
-			expect(t.querySelector('.rr-ready-spec')?.textContent).toBe('to 270 g');
+			expect(rows(t)).toEqual(['Pour to 270 g']);
 			if (component) unmount(component);
 			expect(card(render(fakeRun(view, { live: false }).run, { recipe: RECIPE }))).toBe(shown);
 			if (component) unmount(component);
 			const own = render(fakeRun({}, { view: null, live: false }).run, { recipe: RECIPE });
 			expect(card(own)).toBeUndefined();
-			expect(own.querySelector('.rr-ready-spec')?.textContent).toBe('to 250 g');
+			expect(rows(own)).toEqual(['Pour to 250 g']);
 		} finally {
 			preview.steps = [];
 		}
 	});
 
 	describe('a recipe on the dose scale (#877)', () => {
-		const pour = step('s1', 1, StepStatus.Current, { primary: 'to 150 g', progress: 0.6, target: { mode: 'total', g: 150 } as never });
+		const pour = step('s1', 1, StepStatus.Current, { kind: StepKindName.Pour, target: { mode: 'total', g: 150 } as never });
 		const dose = (extra = {}) => ({ connected: true, weightG: 96, flowGs: 4.2, onTare: vi.fn(), ...extra });
 		const text = (t: HTMLElement, id: string) => t.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
-		const tile = (t: HTMLElement) => t.querySelector('.crema-readout')!.textContent!.replace(/\s+/g, ' ').trim();
+		const tile = (t: HTMLElement) => [...t.querySelectorAll('.crema-readout')].map(squash).find((x) => /SCALE|WEIGHT/.test(x!));
 		const onDose = (view: Partial<RecipeRunView> = {}, extra = {}) =>
-			fakeRun({ weighsOn: DeviceRole.DoseScale, current: 's1', steps: [pour], ...view }, extra).run;
+			fakeRun({ weighsOn: DeviceRole.DoseScale, current: 's1', lead: RunLead.Weight, steps: [pour], ...view }, extra).run;
 
 		afterEach(() => (preview.weighsOn = 'cupScale'));
 
@@ -356,32 +408,35 @@ describe('RecipeRunner', () => {
 		});
 
 		it("the tile is the dose scale's, with no reading while it is gone", () => {
-			const t = render(onDose(), { dose: dose() });
-			expect(tile(t)).toBe('DOSE SCALE 96.0 g target 150.0 g FLOW 4.2 g/s');
+			const t = render(onDose(), { dose: dose(), machine: MACHINE });
+			expect(tile(t)).toBe('DOSE SCALE 96.0 g FLOW 4.2 g/s');
+			expect(figure(t)).toBe('96 g of 150 g');
 			unmount(component!);
 			document.body.innerHTML = '';
 			// The brew scale (12 g) never stands in.
-			expect(tile(render(onDose(), { dose: dose({ connected: false }) }))).toBe('DOSE SCALE — g target 150.0 g FLOW — g/s');
+			const gone = render(onDose({ lead: RunLead.Instruction }), { dose: dose({ connected: false }), machine: MACHINE });
+			expect(tile(gone)).toBe('DOSE SCALE — g FLOW — g/s');
+			expect(figure(gone)).toBe('150 g in total');
 		});
 
-		it('a lost scale hides the weight figure and bar, and keeps a countdown', () => {
+		it('a lost scale leads with the amount to pour, and keeps a countdown', () => {
 			const scaleNote = { kind: RunScaleNoteKind.Lost, title: 'Dose scale lost at 96 g.', body: 'The brew goes on.' };
-			const t = render(onDose({ scaleNote }), { dose: dose({ connected: false }) });
+			const t = render(onDose({ scaleNote, lead: RunLead.Instruction }), { dose: dose({ connected: false }) });
 			expect(text(t, 'recipe-scale-note')).toBe('Dose scale lost at 96 g. The brew goes on.');
-			expect(t.querySelector('.rr-clock')).toBeNull();
+			expect(figure(t)).toBe('150 g in total');
 			expect(t.querySelector('.rr-progress')).toBeNull();
 			unmount(component!);
 			document.body.innerHTML = '';
 			const stepClock = { remainingMs: 30_000, atMs: 0, running: true, counts: ClockCounts.Down };
-			const timed = render(onDose({ scaleNote, stepClock }), { dose: dose({ connected: false }) });
-			expect(timed.querySelector('.rr-clock')?.textContent).toContain('0:30');
+			const timed = render(onDose({ scaleNote, stepClock, lead: RunLead.Time, steps: [{ ...pour, ends: { rule: { type: 'timer', content: { s: 45 } }, holdsForTap: false } as never }] }, { stepClockMs: 30_000 }), { dose: dose({ connected: false }) });
+			expect(figure(timed)).toBe('0:30 left of 0:45');
 			expect(timed.querySelector('.rr-progress')).not.toBeNull();
 		});
 
 		it('back, the note sits above the usual figure and bar', () => {
 			const t = render(onDose({ scaleNote: { kind: RunScaleNoteKind.Back, title: 'The dose scale is back.' } }), { dose: dose() });
 			expect(text(t, 'recipe-scale-note')).toBe('The dose scale is back.');
-			expect(t.querySelector('.rr-clock')?.textContent).toBe('to 150 g');
+			expect(figure(t)).toBe('96 g of 150 g');
 			expect(t.querySelector('.rr-progress')).not.toBeNull();
 		});
 	});
@@ -389,43 +444,53 @@ describe('RecipeRunner', () => {
 	describe('a Steam step (#856)', () => {
 		const detail = { type: 'steam', content: { milkG: 130, milk: 'oat', milkFinishC: 55 } } as unknown as StepView['detail'];
 		const all = { next: false, skip: true, back: true, redo: false, markDone: false };
-		const onSteam = { current: 's2', steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Steam, detail, actions: all })] };
-		const bundle = (extra: Record<string, unknown> = {}) => ({ run: null, elapsedSec: 0, rest: true, onDose: false, heater: null, groupHead: false, vessel: null, onStart: vi.fn(), onStop: vi.fn(), ...extra });
+		const onSteam = { current: 's2', lead: RunLead.Steam, steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Steam, detail, actions: all })] };
+		const bundle = (extra: Record<string, unknown> = {}) => ({ run: null, elapsedSec: 0, rest: true, onDose: false, heater: null, groupHead: false, vessel: null, onStart: vi.fn(), ...extra });
 		const running = { stopsAtS: 28, milkG: 128, appStop: true, canStopSooner: true, puffing: false };
 		const seen = (v: Record<string, unknown>) => (getSteamMilkStore().view = { status: SteamMilkStatus.Recipe, ...v } as unknown as SteamMilkView);
 		const set = { stepId: 's2', milkG: 128, onDe1: true, time: { seconds: 28, source: SteamTimeSource.Weighed, finishC: 55 } };
 		const text = (t: HTMLElement) => t.textContent?.replace(/\s+/g, ' ') ?? '';
-		const names = (t: HTMLElement) => [...t.querySelectorAll('button')].map((b) => b.textContent?.trim());
+		const every = (t: HTMLElement) => [...t.querySelectorAll('button')].map((b) => b.textContent?.trim());
 
 		it('says what is set and how to start, with no Pause', () => {
 			seen({ step: set });
 			const { run } = fakeRun(onSteam);
 			const t = render(run, { steam: bundle() });
-			expect(text(t)).toContain('Steam set · 28 s 128 g milk Wand in the milk, then start steam.');
-			expect(buttons(t).map((b) => b.textContent?.trim())).toEqual(['Back', 'Skip']);
+			expect(squash(lead(t))).toContain('Waiting for you Wand in the milk, then start steam 28 s for 128 g milk Set on the DE1 from the milk weight.');
+			expect(names(t)).toEqual(['Back', 'Skip', 'End']);
 			unmount(component!);
-			expect(text(render(run, { steam: bundle({ groupHead: true }) }))).toContain('Press Steam on the group head.');
+			expect(text(render(run, { steam: bundle({ groupHead: true }) }))).toContain('Press Steam on the group head');
 		});
 
-		it('steaming, the card is the steam: −5 s and Stop, and nothing that moves the recipe', () => {
+		it('steaming, the card is the steam, and nothing moves the recipe', () => {
 			seen({ step: set, running });
-			const steam = bundle({ run: running, elapsedSec: 12, rest: false });
-			const t = render(fakeRun(onSteam).run, { steam });
-			expect(names(t)).toEqual(expect.arrayContaining(['−5 s', 'Stop']));
-			expect(text(t)).not.toContain('Steam set');
-			expect(buttons(t)).toEqual([]);
-			[...t.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Stop')!.click();
-			expect(steam.onStop).toHaveBeenCalledOnce();
+			const t = render(fakeRun(onSteam, { foot: 'stop' }).run, { steam: bundle({ run: running, elapsedSec: 12, rest: false }) });
+			expect(figure(t)).toBe('12 s of 28 s');
+			expect(names(t)).toEqual([]);
+			unmount(component!);
+			// Only the group head stops this one: End is the way out of the recipe.
+			const byHand = { ...running, appStop: false };
+			const ghc = render(fakeRun(onSteam, { foot: 'none' }).run, { steam: bundle({ run: byHand, elapsedSec: 12, rest: false, groupHead: true }) });
+			expect(text(ghc)).toContain('Stop at the group head.');
+			expect(names(ghc)).toEqual(['End']);
+		});
+
+		it('with the jug off for the steam, the tile shows no negative milk', () => {
+			seen({ step: set, running });
+			const t = render(fakeRun(onSteam, { foot: 'stop' }).run, { weightG: -226, machine: MACHINE, steam: bundle({ run: running, elapsedSec: 12, rest: false, vessel: { number: '-226.0', muted: false } }) });
+			expect(text(t)).toContain('MILK — g');
+			expect(text(t)).not.toContain('-226');
 		});
 
 		it('the tile is the scale the jug is on, and either scale weighs the milk', () => {
 			seen({ step: { ...set, milkG: undefined, time: { ...set.time, source: SteamTimeSource.Planned } } });
 			const dose = { connected: true, weightG: 322, flowGs: 0, onTare: vi.fn() };
 			const vessel = { number: '96.0', muted: false };
-			const t = render(fakeRun(onSteam).run, { connected: false, weightG: null, dose, steam: bundle({ onDose: true, vessel }) });
+			const t = render(fakeRun(onSteam).run, { connected: false, weightG: null, dose, machine: MACHINE, steam: bundle({ onDose: true, vessel }) });
 			expect(text(t)).toContain('DOSE SCALE');
 			expect(text(t)).toContain('96.0');
-			expect(text(t)).toContain('Add 130 g milk');
+			expect(text(t)).toContain('Add milk to the jug');
+			expect(text(t)).toContain('of 130 g milk');
 			expect(text(t)).not.toContain('No scale');
 		});
 
@@ -434,25 +499,32 @@ describe('RecipeRunner', () => {
 			getSteamMilkStore().lastStop = { steamingS: 28 } as never;
 			const card = { recipeName: 'Sample brew', durationMs: 60_000, lines: [], rating: null };
 			const finished = { runId: 'run:1', recipeId: 'recipe:a', card, row: null, rowId: null, stored: true } as unknown as FinishedRun;
-			for (const make of [() => fakeRun({ current: 's3', steps }).run, () => fakeRun({ phase: RunPhase.Armed }, { finished }).run]) {
+			for (const make of [() => fakeRun({ current: 's3', lead: RunLead.Instruction, steps }).run, () => fakeRun({ phase: RunPhase.Armed }, { finished }).run]) {
 				// Hot water or a shot runs: a tap here would end it and start the wand.
 				for (const topUp of [SteamTopUp.Offered, SteamTopUp.Set]) {
 					seen({ topUp });
 					const busy = render(make(), { steam: bundle({ rest: false }) });
-					expect(names(busy)).not.toContain('Top up 5 s');
-					expect(names(busy)).not.toContain('Start steam');
+					expect(every(busy)).not.toContain('Top up 5 s');
+					expect(every(busy)).not.toContain('Start steam');
 					unmount(component!);
 				}
 				const run = make();
 				seen({ topUp: SteamTopUp.Offered });
 				const steam = bundle();
 				const t = render(run, { steam });
-				expect(text(t)).toContain('Steamed 28 s');
-				expect(names(t)).toContain('Top up 5 s');
+				expect(text(t)).toContain('Wipe the wand. The DE1 purged it.');
+				expect(every(t)).toContain('Top up 5 s');
 				seen({ topUp: SteamTopUp.Set });
 				flushSync();
 				expect(text(t)).toContain('Set to 5 s');
-				[...t.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start steam')!.click();
+				const start = () => [...t.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Start steam')!.click();
+				// It took Top up's place: a double tap there starts nothing.
+				start();
+				expect(steam.onStart).not.toHaveBeenCalled();
+				const later = performance.now() + 1_000;
+				const now = vi.spyOn(performance, 'now').mockReturnValue(later);
+				start();
+				now.mockRestore();
 				expect(steam.onStart).toHaveBeenCalledOnce();
 				unmount(component!);
 				component = null;

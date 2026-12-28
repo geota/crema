@@ -92,6 +92,9 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 		await settle();
 	};
 	const tap = async () => {
+		flushSync();
+		// A start that took another button's place takes a press after 1 s.
+		await vi.advanceTimersByTimeAsync(1_000);
 		const b = big();
 		down(b);
 		await up(b);
@@ -129,7 +132,6 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 		down(waking);
 		await machine(IDLE);
 		expect(label()).toBe('Start');
-		expect(big()).not.toBe(waking);
 		await up(waking);
 		const starting = big();
 		down(starting);
@@ -151,12 +153,12 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 		await settle();
 		expect(label()).toBe('Wake');
 
-		// A run: the hand step keeps End, the shot waiting to start is Wake.
+		// A run: the hand step keeps Next, the shot waiting to start is Wake.
 		await machine(IDLE);
 		await tap();
 		expect(view()).toMatchObject({ phase: RunPhase.Running, current: 's_setup001' });
 		await machine(SLEEP);
-		expect(label()).toBe('End');
+		expect(label()).toBe('Next');
 		await drive(app.localRecipeHandAction({ runId: view()!.runId!, action: RunActionKind.Next, stepId: 's_setup001' }));
 		await settle();
 		expect(view()?.current).toBe('s_shot0001');

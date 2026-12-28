@@ -79,6 +79,9 @@ export async function steamBrew(bootHistoryDb: Mock) {
 	};
 	const label = () => big().textContent?.trim();
 	const tap = async () => {
+		big();
+		// A start that took another button's place takes a press after 1 s.
+		await vi.advanceTimersByTimeAsync(1_000);
 		const b = big();
 		b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
 		b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));

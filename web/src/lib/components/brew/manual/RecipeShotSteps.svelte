@@ -21,6 +21,7 @@
 		min-height: 0;
 	}
 	.rss > :global(.ms) {
+		flex: 1 1 auto;
 		min-width: 0;
 	}
 	/* On a wide screen it has the height left beside the chart, never more: a

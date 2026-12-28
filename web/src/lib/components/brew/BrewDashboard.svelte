@@ -83,6 +83,7 @@
 	import ModeCard from './ModeCard.svelte';
 	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
 	import SteamRestCard from '#lib/components/steam/SteamRestCard.svelte';
+	import { pourWords } from '#lib/brew/water-pour.js';
 	import { milkTemp, probeRun } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 	import { cupSteam } from '#lib/steam/cup-steam.js';
@@ -165,13 +166,17 @@
 	import BrewHeader, { type RecipeHeader } from './BrewHeader.svelte';
 	import { type PickerItem } from './HeaderPicker.svelte';
 	import RecipeRunner from './manual/RecipeRunner.svelte';
+	import { targetText } from '#lib/brew/lead-card.js';
+	import { PressGuard, type Control } from '#lib/brew/press-guard.js';
+	import { milkText, secondsText, tempText } from '#lib/steam/copy.js';
+	import ProfilePreview from '#lib/components/profiles/ProfilePreview.svelte';
 	import RecipeShotSteps from './manual/RecipeShotSteps.svelte';
 	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, samePress, shotProfiles, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunActionKind, RunPhase, StartPolicy, StepKindName, WaterFollowKind } from '#lib/core/crema-core.js';
+	import { DeviceRole, StartPolicy, StepGroup, StepKindName, WaterFollowKind, type WaterPourView } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import {
 		brewPickLock,
@@ -205,7 +210,7 @@
 		dialInShot
 	} from '#lib/brew/dial-in-plan.js';
 	import { getHistoryStore, type AnyShot } from '#lib/history/index.js';
-	import { bagRows, getHistoryReads, lastGrinds, newestRow, runRow } from '#lib/history/reads.svelte.js';
+	import { bagRows, getHistoryReads, lastGrinds, newestRow, runRow, runStepRow } from '#lib/history/reads.svelte.js';
 	import PowerButton from '#lib/components/PowerButton.svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -215,6 +220,7 @@
 	import { usePhoneBar } from '#lib/shell/phone-bar.svelte.js';
 	import PhoneOverflowSheet, { type OverflowItem } from '#lib/shell/PhoneOverflowSheet.svelte';
 	import {
+		readinessLabel,
 		UNKNOWN_VALUE,
 		brewReadiness,
 		estimatedShotSeconds,
@@ -473,6 +479,17 @@
 		? Math.min(100, modeElapsedSec / modeTargetSec * 100)
 		: 0);
 	/**
+	 * The hot water running now, as the core reads it (`waterPour`): asked
+	 * again on every snapshot and tick, as its estimate grows without either.
+	 */
+	const waterView = $derived.by<WaterPourView | null>(() => {
+		void ui;
+		void modeNowMs;
+		return modeState === 'dispensing' ? (app?.waterPour?.() ?? null) : null;
+	});
+	/** That pour in words: "62 of 108 g". */
+	const pour = $derived(waterView && pourWords(waterView, modeElapsedSec, prefs.weightUnit));
+	/**
 	 * Everything the mode card needs that varies by mode. The label is the
 	 * NOUN, matching the foot chips — the extraction timer's step line already
 	 * carries the gerund, and the same word in two places two cards apart reads
@@ -533,7 +550,7 @@
 		return phoneLayout.current ? to : `milk to ${to}`;
 	});
 	const waterChipSub = $derived(
-		modeState === 'dispensing' && ui.hotWaterTarget
+		pour ? pour.chip : modeState === 'dispensing' && ui.hotWaterTarget
 			? hotWaterRunning(ui.hotWaterTarget, modeElapsedSec, hotWaterUnits)
 			: MODE_TARGET_LABEL.dispensing
 	);
@@ -543,8 +560,8 @@
 			: MODE_TARGET_LABEL.flushing
 	);
 	/** The same chips' shorter lines on the phone (Android `ModeCluster`). */
-	const phoneChipSubs = $derived(
-		modeChipSubs({
+	const phoneChipSubs = $derived({
+		...modeChipSubs({
 			mode: modeState,
 			elapsedS: modeElapsedSec,
 			targets: steamRun?.stopsAtS == null ? modeTargets : { ...modeTargets, steamTimeoutS: steamRun.stopsAtS },
@@ -554,8 +571,9 @@
 			// The targets resolve from the user's Quick Controls without a machine,
 			// so they are only unknown until the app has loaded.
 			known: app !== null
-		})
-	);
+		}),
+		...(pour ? { water: pour.phoneChip } : {})
+	});
 
 	/** The real pinned profiles, shown as favorite chips in the Quick Sheet. */
 	const pinnedProfiles = $derived(profileStore.all.filter((p) => p.pinned));
@@ -1074,7 +1092,7 @@
 	const flowStop = $derived.by<FlowStop>(() => {
 		if (stoppable) return 'stop';
 		if (modeState === 'idle') return null;
-		if (steamRun?.appStop === false) return 'end';
+		if (steamRun?.appStop === false) return 'none';
 		return steamRun?.puffing ? 'purge' : 'stop';
 	});
 
@@ -1639,23 +1657,31 @@
 	 * without recipes it shows the recipe, and `recipesOff` says why Start
 	 * is off.
 	 */
-	const recipeRun = new RecipeRun({
+	const recipeRun: RecipeRun = new RecipeRun({
 		app: () => app,
 		scaleConnected: (role) => (role === DeviceRole.DoseScale ? doseScale.state === 'ready' : scaleConnected),
 		recipeId: () => selection.runnerRecipe?.id ?? null,
 		flow: () => flowStop,
+		flowId: () => (stoppable ? 'shot' : modeState === 'idle' ? null : { steaming: 'steam', dispensing: 'water', flushing: 'flush' }[modeState]),
+		shotOf: (runId, stepId) => {
+			const row = recipeShotRow.value;
+			return row?.run?.runId === runId && row.run.stepId === stepId ? row.id : null;
+		},
 		stopFlow: async () => (stoppable ? await stopShot() : cancelMode()),
 		asleep: () => modeReady && ui.machineStateName === MachineState.Sleep,
 		wake: () => tapCoffee(CoffeeButton.Wake)
 	});
 	/** The History row the finished recipe run wrote: its Done card's rating and notes. */
 	const recipeDoneRow = historyReads.watch(() => (recipeRun.finished ? runRow(recipeRun.finished.card.runId) : null), null);
+	/** The History row of the shot a run can still leave out: "Don't count that shot". */
+	const recipeShotRow = historyReads.watch(() => {
+		const offer = recipeRun.view?.detachOffer;
+		return offer ? runStepRow(offer.runId, offer.stepId) : null;
+	}, null);
 	/** Why no recipe can start in this page. */
 	const recipesOff = $derived(recipesOffLine());
-	/** The big button stops a flow now, where the recipe hides Brew's own Stop. */
-	const footStops = $derived(recipeRun.foot === 'stop' || recipeRun.foot === 'purge');
-	/** It ends something: red, with a square. A machine step's Start in a running recipe doesn't. */
-	const footEnds = $derived(footStops || recipeRun.foot === 'end');
+	/** The big button stops a flow now, where the recipe hides Brew's own Stop: red. */
+	const footStops = $derived(stopsFlow(recipeRun.foot));
 	/** Manual shows while a recipe is selected, and while a brew runs or waits to be saved. */
 	const manual = $derived(selection.manual || recipeRun.armedOrLive);
 	/** The run's steps, or with no run the selected recipe's, none of them current. */
@@ -1681,10 +1707,44 @@
 	 * the samples are then an earlier shot's.
 	 */
 	const recipeCurve = $derived(
-		recipeRun.view?.runId === app?.shotRecipeRun &&
+		recipeRun.live && recipeRun.view?.runId === app?.shotRecipeRun &&
 			ui.shotTelemetry.length > 0 &&
 			recipeSteps.steps.some((s) => s.kind === StepKindName.Shot)
 	);
+	/** The run on the page, or the one its Done card is of, made the shot on the chart. */
+	const shotOfRun = $derived(recipeCurve || (recipeRun.finished != null && recipeRun.finished.card.runId === app?.shotRecipeRun && ui.shotTelemetry.length > 0));
+	/** What the next Shot step would start with: its own profile, and this cup's numbers. */
+	const recipePreview = $derived.by(() => {
+		const id = recipeRun.live ? recipeRun.view?.recipeId : selection.runnerRecipe?.id;
+		const doc = manual && id ? recipeStore.docJson(id) : null;
+		const next = doc ? app?.recipeShotPreview?.(doc, shotProfiles(doc)) : null;
+		return next ? { cup: next.cup, profile: next.profile as CremaProfile } : null;
+	});
+	/** Before Start with no shot, what the machine makes first: its water, or its milk. */
+	const recipeAmount = $derived.by(() => {
+		const id = selection.runnerRecipe?.id;
+		const first = (id ? (recipeRun.ready(id)?.steps ?? previewSteps(id)) : []).find((s) => s.group === StepGroup.Machine);
+		const d = first?.detail;
+		if (!first || !d) return null;
+		if (d.type === 'water') {
+			const amount = first.waterG == null ? (first.primary ?? '') : targetText(Math.round(first.waterG), prefs.weightUnit);
+			const [value, unit = ''] = amount.split(' ');
+			return { label: 'Hot water', value, unit, of: d.content.tempC == null ? 'water' : `water at ${tempText(d.content.tempC, prefs.tempUnit)}` };
+		}
+		if (d.type !== 'steam') return null;
+		const [value, unit = ''] = (d.content.milkG != null ? milkText(d.content.milkG, prefs.weightUnit) : d.content.steamS != null ? secondsText(d.content.steamS) : '').split(' ');
+		return value ? { label: 'Steam', value, unit, of: d.content.milkG != null ? 'milk' : 'of steam' } : null;
+	});
+	/** This run's finished shot, for "This shot". */
+	const recipeMade = $derived.by(() => {
+		if (!lastShot || !shotOfRun || ui.shotTelemetry.length === 0) return null;
+		const g = convertWeight(lastShot.yieldOut, prefs.weightUnit);
+		const bar = convertPressure(lastShot.peakPressure, prefs.pressureUnit);
+		const line = [lastShot.yieldOut == null ? null : `${g.value} ${g.unit}`, `${Math.round(lastShot.duration / 1000)} s`, `${bar.value} ${bar.unit}`].filter(Boolean).join(' · ');
+		return { series: ui.shotTelemetry, line };
+	});
+	/** The curve on the wide page's chart: the profile planned for the next shot, until there is one. */
+	const recipePlan = $derived(!recipeCurve && !shotOfRun ? recipePreview?.profile : undefined);
 	/**
 	 * The picker lock. On the recipe boot, the core's gate: anything being
 	 * made locks every row (§3.4). On the facade, a shot locks the profile
@@ -1720,6 +1780,16 @@
 		return view?.brewDose ?? null;
 	});
 
+	/** A tea, say: nothing of the bag goes into it. */
+	const noBeans = $derived(manual && !cupChipShown && recipeSteps.steps.length > 0 && headerDose === null);
+
+	/** "Classic 9 bar · 1:2.0 · 36.0 g · 93 °C": the shot a recipe starts with, then its milk. */
+	function shotMeta(shot: NonNullable<typeof recipePreview>): string {
+		const { dose, yieldG, brewTemp } = shot.cup;
+		const milk = recipeSteps.steps.flatMap((s) => (s.detail?.type === 'steam' && s.detail.content.milkG != null ? [`${milkText(s.detail.content.milkG, prefs.weightUnit)} milk`] : []));
+		return [shot.profile.name, formatRatio(dose.value, yieldG.value), formatWeight(yieldG.value, prefs.weightUnit), formatTemp(brewTemp.value, prefs.tempUnit), ...milk].join(' · ');
+	}
+
 	/** The Profile block in Manual. */
 	const recipeHeader = $derived.by<RecipeHeader | null>(() => {
 		const r = manual ? selection.recipe : null;
@@ -1730,7 +1800,7 @@
 			return {
 				eyebrow: d.method ? `Recipe · ${methodLabel(d.method)}` : 'Recipe',
 				name: d.name,
-				meta: d.method ? '' : docRecipeLine(d),
+				meta: d.method ? '' : recipePreview ? shotMeta(recipePreview) : docRecipeLine(d),
 				builtin: false
 			};
 		}
@@ -1807,26 +1877,22 @@
 	}
 
 	/**
-	 * What the big button showed at pointer-down; a pointer click acts on
-	 * that alone. A cancelled or dragged-off press, or a new button, clears
-	 * it. A keyboard click acts on what the focused button shows.
+	 * What a press on Brew's buttons may do (recipe-brew-page.md §4): it acts on
+	 * what its button showed when it began, and a start that took another
+	 * button's place needs a new press. One for the big button, Coffee and the
+	 * recipe's small actions.
 	 */
-	let footPressed: FootPress | null = null;
-	/** The big button's identity on the recipe runner. */
-	const footKey = $derived.by(() => {
-		const p = recipeRun.press;
-		return `${p.foot}|${p.runId ?? ''}|${p.stepId ?? ''}`;
-	});
-	$effect(() => {
-		void footKey;
-		footPressed = null;
-	});
+	const pressGuard = new PressGuard();
+	const footControl = $derived<Control>({ id: pressId(recipeRun.press), starts: STARTS.has(recipeRun.foot), hand: HAND_FEET.has(recipeRun.foot) });
 	function footClick(e: MouseEvent): void {
-		const keyboard = e.detail === 0;
-		const press = footPressed;
-		footPressed = null;
-		if (keyboard) void manualAction();
-		else if (press) void manualAction(press);
+		if (pressGuard.take(e, footControl)) void manualAction(recipeRun.press);
+	}
+	function coffeeClick(e: MouseEvent): void {
+		const showed = coffeePress.take(e);
+		// Only a start waits for a fresh press; the core settles the rest by what the button showed.
+		const fresh = pressGuard.take(e, coffeeControl);
+		if (showed === CoffeeButton.Coffee && !fresh) return;
+		void tapCoffee(showed);
 	}
 	/** One tap makes the shot and its hot water (#864). */
 	const waterReady = $derived.by(() => {
@@ -1834,42 +1900,57 @@
 		if (id == null || recipeRun.live) return false;
 		return recipeRun.ready(id)?.waterFollow?.kind === WaterFollowKind.Ready;
 	});
-	const manualButton = $derived.by(() => {
-		// Android's RunFoot: one Start throughout (#1060): it arms and starts
-		// in one tap, starts an armed cup, or a machine step's flow (R9, #808).
-		switch (recipeRun.foot) {
-			case 'end':
-				return 'End';
-			case 'stop':
-				return 'Stop';
-			case 'purge':
-				return 'Purge';
+	const manualButton = $derived.by((): string => {
+		const { foot } = recipeRun;
+		switch (foot) {
+			case 'arm':
+			case 'startMachine':
+				// A tap for both, before the cup starts (#864).
+				return waterReady ? 'Start shot + water' : recipeRun.finished ? 'Start again' : 'Start';
+			case 'start':
+				return recipeRun.finished ? 'Start again' : 'Start';
 			case 'startSteam':
 				return 'Start steam';
 			case 'wake':
 				return 'Wake';
-			case 'arm':
-			case 'startMachine':
-				// A tap for both, before the cup starts (#864).
-				return waterReady ? 'Start shot + water' : 'Start';
+			case 'stop':
+				return 'Stop';
+			case 'purge':
+				return 'Purge';
+			case 'resume':
+				return 'Resume';
+			case 'next':
+				return 'Next';
+			case 'markDone':
+				return 'Mark done';
+			case 'redo':
+				return 'Redo';
+			case 'skip':
+				return 'Skip';
+			case 'none':
+				return '';
 			default:
-				return 'Start';
+				return foot satisfies never;
 		}
 	});
+	const manualDisabled = $derived.by((): boolean => {
+		const { foot } = recipeRun;
+		if (footStops) return stoppable && !modeReady;
+		if (foot === 'wake') return false;
+		return !recipeRun.enabled || recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe);
+	});
 
-	async function manualAction(press: FootPress | null = null): Promise<void> {
+	async function manualAction(press: FootPress): Promise<void> {
 		try {
-			await recipeAction(press ?? recipeRun.press);
+			await recipeAction(press);
 		} catch (e) {
 			toast.error(`The recipe couldn't go on: ${describeError(e)}`);
 		}
 	}
 
 	/**
-	 * Manual's big button on the recipe runner: Start (arm and start in one
-	 * tap, an armed cup's, a machine step's), End. It acts on `press`, what the button showed
-	 * when pressed, never on what it became (#1057). End, as today's Finish:
-	 * no confirm; the steps done are kept (Partial).
+	 * Manual's big button: it acts on `press`, what the button showed when
+	 * pressed, never on what it became (#1057). Arm and start is one tap.
 	 */
 	async function recipeAction(press: FootPress): Promise<void> {
 		if (press.foot !== 'arm') return recipeRun.actFoot(press);
@@ -2272,7 +2353,7 @@
 			: modeState === 'dispensing' ? phoneChipSubs.water
 				: phoneChipSubs.flush;
 		const reading = temp.unit ? ` · ${temp.value} ${temp.unit}` : '';
-		return { label, color: modeCardView.color, meta: `${counter}${reading}` };
+		return { label, color: modeCardView.color, meta: pour ? pour.side : `${counter}${reading}` };
 	});
 
 	/** `now / target g`; a cup lifted mid-drip reads 0, not a negative weight. */
@@ -2675,8 +2756,23 @@
 		groupHead: ui.startPolicy === StartPolicy.GroupHeadOnly,
 		onDose: milkOnDose,
 		vessel: milkOnDose ? doseVessel : cupTileVessel,
-		onStart: tapSteam,
-		onStop: cancelMode
+		onStart: tapSteam
+	});
+	/** The hot water running, for a recipe's lead card. */
+	const runnerWater = $derived({ pour: waterView, elapsedSec: modeElapsedSec, tempC: modeTargets.hotWaterTempC });
+	/** The DE1's own readings, for a recipe's tiles. */
+	const runnerMachine = $derived({
+		group: { ...liveHeadM, value: liveTel ? liveHeadM.value : UNKNOWN_VALUE, unit: liveTel ? liveHeadM.unit : '', ok: modeReady && !!liveTel && groupHot },
+		steam: { ...liveSteamM, value: liveTel ? liveSteamM.value : UNKNOWN_VALUE, unit: liveTel ? liveSteamM.unit : '', ok: modeReady && steamHot },
+		tank: { value: ui.waterLevel != null ? tankText.replace(' ', '') : UNKNOWN_VALUE, ok: modeReady && ui.waterLevel != null && !refillSoon },
+		flow: fmt(liveTel?.flow)
+	});
+	/** "Hot water after the shot: Off · Change", where Settings has that switch and the recipe has such water. */
+	const runnerWaterSetting = $derived.by(() => {
+		const { steps } = recipeSteps;
+		const follows = steps.some((s, i) => s.kind === StepKindName.Shot && steps[i + 1]?.kind === StepKindName.Water);
+		if (!follows || prefs.waterAfterShot || !app?.waterFollowSetting?.shown) return null;
+		return { onChange: () => void goto(resolve('settings#brew')) };
 	});
 	/** The dose scale as the recipe runner shows it, for a recipe that weighs on it (#877). */
 	const runnerDose = $derived({
@@ -2687,14 +2783,6 @@
 	});
 	/** The weight tile's tap tares the scale it shows: the dose scale's whenever it's up. */
 	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap || tareRefused);
-	/** Manual's weight tile tares before the brew (never mid-brew: the targets would shift). */
-	function tapTareManual(): void {
-		if (!app || !scaleConnected || recipeRun.live) return;
-		void app.tareScale();
-		tarePulse = true;
-		clearTimeout(tarePulseTimer);
-		tarePulseTimer = setTimeout(() => tarePulse = false, 600);
-	}
 	function tapTare(): void {
 		if (app && tareRefused) app.sayTareRefused();
 		if (!app || !tareOnTap) return;
@@ -2714,6 +2802,8 @@
 		stoppable ? CoffeeButton.Stop : ui.machineStateName === MachineState.Sleep ? CoffeeButton.Wake : CoffeeButton.Coffee
 	);
 	const coffeePress = new PressShown(() => coffeeShows);
+	const coffeeControl = $derived<Control>({ id: `coffee|${coffeeShows}`, starts: coffeeShows === CoffeeButton.Coffee, hand: false });
+	$effect.pre(() => pressGuard.shows(manual ? footControl : coffeeControl));
 
 	/**
 	 * The Coffee button's tap (#1299): it does what it showed when touched.
@@ -2857,6 +2947,135 @@
 		<ChartModal onclose={() => chartExpanded = false}>{@render liveChart()}</ChartModal>
 	{/if}
 {/snippet}
+{#snippet channelReadouts()}
+	<!--
+		Cards group by channel, as the chart's colour pairs and legend
+		toggles do: FLOW carries machine flow plus dispensed volume (the
+		flow colours), WEIGHT carries scale weight plus scale flow (the
+		weight colours). This replaces #92's flow-beside-flow pairing.
+	-->
+	<div class="crema-readouts">
+		<ChannelReadout
+			icon="gauge"
+			label="PRESSURE"
+			value={pressureM.value}
+			unit={pressureM.unit}
+			color="var(--tel-pressure)"
+			secondaryLabel="RESISTANCE"
+			secondaryValue={resistanceVal}
+			secondaryUnit={resistanceUnit}
+			secondaryColor="var(--tel-pressure-2)"
+		/>
+		<ChannelReadout
+			icon="drop"
+			label="FLOW"
+			value={fmt(tel?.flow)}
+			unit="ml/s"
+			color="var(--tel-flow)"
+			secondaryLabel="VOLUME"
+			secondaryValue={dispensedVolumeVal}
+			secondaryUnit={dispensedVolumeUnit}
+			secondaryColor="var(--tel-flow-2)"
+		>
+			{#snippet labelExtra()}<FlowCalChip />{/snippet}
+		</ChannelReadout>
+		<ChannelReadout
+			icon={tempChannel.icon}
+			label={tempChannel.label}
+			value={tempChannel.value}
+			unit={tempChannel.unit}
+			color={tempChannel.color}
+			target={recipePreview && !recipeShot ? convertTemp(recipePreview.cup.brewTemp.value, prefs.tempUnit).value : tempChannel.target}
+			secondaryLabel={tempChannel.secondaryLabel}
+			secondaryValue={tempChannel.secondaryValue}
+			secondaryUnit={tempChannel.secondaryUnit}
+			secondaryColor="var(--tel-temp-2)"
+		/>
+		<ChannelReadout
+			icon="scales"
+			label={chip.label.toUpperCase()}
+			value={chipWeightM.value}
+			unit={chipWeightM.unit}
+			color="var(--tel-weight)"
+			target={recipePreview && !recipeShot ? convertWeight(recipePreview.cup.yieldG.value, prefs.weightUnit).value : yieldTarget.value}
+			note={chip.note}
+			secondaryLabel={chip.scale === 'dose' ? undefined : 'FLOW'}
+			secondaryValue={chip.scale === 'dose' ? undefined : weightFlowVal}
+			secondaryUnit="g/s"
+			secondaryColor="var(--tel-weight-2)"
+			onclick={!manual && chipTappable ? () => tapChip() : undefined}
+			onhold={!manual && tileScaleUp ? openPicker : undefined}
+			dimmed={chip.scale === 'cup' && cupTileVessel?.muted === true && cupTileVessel.unit.endsWith('held')}
+			flash={tarePulse}
+			line={vesselOnLine ? vesselLine : undefined}
+		>
+			{#snippet labelExtra()}
+				{#if vessel}<VesselChip {vessel} onTap={tapVesselChip} />{/if}
+				{#if chip.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
+			{/snippet}
+		</ChannelReadout>
+	</div>
+{/snippet}
+<!-- Before a recipe's Start: the profile page's readouts, with no tare on them. -->
+{#snippet recipeChannels()}{@render channelReadouts()}{/snippet}
+<!-- What the next shot is planned to do: a recipe has no curve of its own yet. -->
+{#snippet planPanel()}
+	{#if recipePlan}<div class="crema-chart is-plan" role="img" aria-label="Planned curve of {recipePlan.name}"><ProfilePreview segments={recipePlan.segments} preinf={preinfusionDial(recipePlan).seconds} plan /></div>{/if}
+{/snippet}
+<!-- A recipe's ready card: the profile page's, on the profile and the numbers its own shot starts with. -->
+{#snippet recipeReadyCard()}
+	{@const shot = recipePreview}
+	{@const dose = shot ? shot.cup.dose.value : 0}
+	{@const peak = peakPressureBar(shot?.profile.segments)}
+	{#if shot || recipeAmount}
+		<PhoneReadyCard
+			{readiness}
+			ttr={ttrView}
+			ttrFromWallMs={ui.timeToReadyFromWallMs}
+			tempUnit={prefs.tempUnit}
+			group={liveTel ? `Group ${formatTemp(liveTel.temp, prefs.tempUnit)}` : 'Group —'}
+			dose={convertWeight(dose, prefs.weightUnit)}
+			yieldOut={convertWeight(shot?.cup.yieldG.value, prefs.weightUnit)}
+			ratio={formatRatio(dose, shot?.cup.yieldG.value ?? null)}
+			doseFollow={shot && (doseInfo.line || doseInfo.badge) ? { badge: doseInfo.badge, line: doseInfo.line } : null}
+			segments={shot?.profile.segments}
+			preinf={shot ? preinfusionDial(shot.profile).seconds : undefined}
+			temp={convertTemp(shot?.cup.brewTemp.value, prefs.tempUnit)}
+			preinfSeconds={shot?.cup.preinf.value ?? 0}
+			pressure={peak != null ? convertPressure(peak, prefs.pressureUnit) : null}
+			estTime={estimatedShotSeconds(shot?.profile)}
+			amount={shot ? null : recipeAmount}
+		/>
+	{/if}
+	{#if shot}{@render cupLines()}{/if}
+{/snippet}
+<!-- The same on a wide page: the timer and the ratio, in their own cards. -->
+{#snippet recipeReadyWide()}
+	{#if ttrView}
+		<TimeToReadyTimer view={ttrView} fromWallMs={ui.timeToReadyFromWallMs} tempUnit={prefs.tempUnit} />
+	{:else}
+		<ExtractionTimer seconds={0} step={readinessLabel(readiness)} />
+	{/if}
+	{#if recipePreview}
+		{@const { dose, yieldG } = recipePreview.cup}
+		<div class="crema-target">
+			<div class="t-eyebrow">Ratio</div>
+			<div class="crema-target-val">
+				<span>{formatRatio(dose.value, yieldG.value)}</span>
+				<span class="crema-target-unit">{targetText(dose.value, prefs.weightUnit)} → {targetText(yieldG.value, prefs.weightUnit)}</span>
+			</div>
+		</div>
+		{@render cupLines()}
+	{:else if recipeAmount}
+		<div class="crema-target">
+			<div class="t-eyebrow">{recipeAmount.label}</div>
+			<div class="crema-target-val">
+				<span>{recipeAmount.value} {recipeAmount.unit}</span>
+				<span class="crema-target-unit">{recipeAmount.of}</span>
+			</div>
+		</div>
+	{/if}
+{/snippet}
 {#snippet modeChips()}
 	{#if !manual}
 	<ModeChip
@@ -2896,29 +3115,30 @@
 	{/if}
 {/snippet}
 {#snippet manualStartButton()}
-	<!-- A new button whenever what it does changes (action, run, step): a press
-	     begun on End can never land on a Start (#1057). -->
-	{#key footKey}
-	<!-- Manual's Coffee: Start (Wake while the DE1 sleeps), then End or Stop. -->
+	<!-- A recipe's Coffee: one button throughout, so the focus stays on it. What
+	     a press does is what it showed when it began (`pressGuard`). -->
+	{#if recipeRun.foot !== 'none'}
+	<div class="foot-main">
+	{#if recipeRun.foot === 'stop' && !stoppable && steamRun?.appStop && !steamRun.puffing}
+		<button type="button" class="sm-btn" disabled={!steamRun.canStopSooner} onclick={steam.stopSooner}>−5 s</button>
+	{/if}
 	<button
 		class="crema-bigbtn"
-		class:running={footEnds}
-		disabled={footStops ? stoppable && !modeReady : recipeRun.foot !== 'wake' && (!recipeRun.enabled || recipeRun.busy || recipeRun.stopped || (!recipeRun.armedOrLive && !selection.runnerRecipe))}
-		onpointerdown={() => (footPressed = recipeRun.press)}
-		onpointercancel={() => (footPressed = null)}
-		onpointerleave={(e) => {
-			// Dragged off while held; a touch leaves only after its release.
-			if (e.buttons) footPressed = null;
-		}}
+		class:running={footStops}
+		disabled={manualDisabled}
+		onpointerdown={(e) => pressGuard.down(footControl, e.currentTarget)}
+		onkeydown={(e) => pressGuard.key(e, footControl)}
+		onblur={pressGuard.blur}
 		onclick={footClick}
 	>
-		{#if footEnds}<StopIcon weight="fill" aria-hidden="true" />
+		{#if footStops}<StopIcon weight="fill" aria-hidden="true" />
 		{:else if recipeRun.foot === 'wake'}<SunIcon weight="fill" aria-hidden="true" />
-		{:else if recipeRun.foot !== 'arm'}<PlayIcon weight="fill" aria-hidden="true" />
-		{:else}<CoffeeIcon weight="fill" aria-hidden="true" />{/if}
+		{:else if STARTS.has(recipeRun.foot)}<CoffeeIcon weight="fill" aria-hidden="true" />
+		{:else if recipeRun.foot === 'resume'}<PlayIcon weight="fill" aria-hidden="true" />{/if}
 		<span>{manualButton}</span>
 	</button>
-	{/key}
+	</div>
+	{/if}
 {/snippet}
 {#snippet shotButton()}
 	<button
@@ -2926,10 +3146,17 @@
 		class:running={stoppable}
 		class:is-syncing={profileSyncing && coffeeShows === CoffeeButton.Coffee}
 		disabled={!modeReady}
-		onpointerdown={coffeePress.down}
+		onpointerdown={(e) => {
+			coffeePress.down(e);
+			pressGuard.down(coffeeControl, e.currentTarget);
+		}}
 		onpointercancel={coffeePress.forget}
-		onblur={coffeePress.forget}
-		onclick={(e) => void tapCoffee(coffeePress.take(e))}
+		onkeydown={(e) => pressGuard.key(e, coffeeControl)}
+		onblur={(e) => {
+			coffeePress.forget();
+			pressGuard.blur(e);
+		}}
+		onclick={coffeeClick}
 	>
 		{#if profileSyncing && coffeeShows === CoffeeButton.Coffee}
 			<!-- Sync pip — visible only while a profile upload
@@ -2997,8 +3224,8 @@
 					: manual && selection.runnerRecipe
 						? [selection.runnerRecipe.name, selection.runnerRecipe.method ? methodLabel(selection.runnerRecipe.method) : null].filter(Boolean).join(' · ')
 						: profileName}
-				beanLine={headerBeanName}
-				specLine={stripSpecLine}
+				beanLine={noBeans ? 'No beans needed' : headerBeanName}
+				specLine={noBeans ? null : stripSpecLine}
 				specMarker={grindInfo.marker}
 				specMarkerTitle={grindInfo.markerTitle}
 				grinders={grinderRows}
@@ -3043,15 +3270,22 @@
 							doneRow={recipeDoneRow.value}
 							onRate={(id, n) => historyStore.setRating(id, n)}
 							onNotes={openRecipeNotes}
+							guard={pressGuard}
 							connected={scaleConnected}
 							weightG={ui.scaleWeight}
 							flowGs={ui.scaleFlow}
-							onTare={tapTareManual}
 							dose={runnerDose}
 							steam={runnerSteam}
+							water={runnerWater}
+							shotS={ui.shotInProgress ? elapsedSec : null}
+							shot={recipeMade}
+							machine={runnerMachine}
+							waterSetting={runnerWaterSetting}
 							onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 							phone
-						/>
+						>
+							{#snippet ready()}{@render recipeReadyCard()}{/snippet}
+						</RecipeRunner>
 				</div>
 			{:else}
 			{#if steamRun && !ui.shotInProgress}
@@ -3070,7 +3304,8 @@
 					label={modeBanner.label}
 					meta={modeBanner.meta}
 					color={modeBanner.color}
-					pct={modeProgressPct}
+					pct={pour ? pour.pct : modeProgressPct}
+					{pour}
 					onStop={cancelMode}
 				/>
 			{/if}
@@ -3083,7 +3318,6 @@
 						yieldText={yieldLine}
 						yieldPct={barPct}
 					/>
-					{#if recipeShot}<RecipeShotSteps view={recipeSteps} phone />{/if}
 					<div class="pbrew-chips">
 						<PhoneDualChip
 							label="Pressure"
@@ -3128,6 +3362,7 @@
 							secondaryColor="var(--tel-weight-2)"
 						/>
 					</div>
+					{#if recipeShot}<RecipeShotSteps view={recipeSteps} phone />{/if}
 					{@render chartPanel()}
 				{:else}
 					<PhoneReadyCard
@@ -3295,16 +3530,22 @@
 					doneRow={recipeDoneRow.value}
 					onRate={(id, n) => historyStore.setRating(id, n)}
 					onNotes={openRecipeNotes}
+					guard={pressGuard}
 					connected={scaleConnected}
 					weightG={ui.scaleWeight}
 					flowGs={ui.scaleFlow}
-					onTare={tapTareManual}
-					tareFlash={tarePulse}
 					dose={runnerDose}
 					steam={runnerSteam}
+					water={runnerWater}
+					shotS={ui.shotInProgress ? elapsedSec : null}
+					machine={runnerMachine}
+					waterSetting={runnerWaterSetting}
 					onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
-					chart={recipeCurve ? chartPanel : undefined}
-				/>
+					channels={recipeChannels}
+					chart={shotOfRun ? chartPanel : recipePlan ? planPanel : undefined}
+				>
+					{#snippet ready()}{@render recipeReadyWide()}{/snippet}
+				</RecipeRunner>
 			{:else}
 			<!-- Main grid: timer + targets | readouts + chart -->
 			<div class="crema-dash-main">
@@ -3355,7 +3596,8 @@
 									color={modeCardView.color}
 									elapsedSec={modeElapsedSec}
 									targetSec={modeTargetSec}
-									pct={modeProgressPct}
+									pct={pour ? pour.pct : modeProgressPct}
+									{pour}
 									targetValue={modeCardView.target.value}
 									targetUnit={modeCardView.target.unit}
 								/>
@@ -3386,73 +3628,7 @@
 					</div>
 				</div>
 				<div class="crema-dash-chartcol">
-					<!--
-						Cards group by channel, as the chart's colour pairs and legend
-						toggles do: FLOW carries machine flow plus dispensed volume (the
-						flow colours), WEIGHT carries scale weight plus scale flow (the
-						weight colours). This replaces #92's flow-beside-flow pairing.
-					-->
-					<div class="crema-readouts">
-						<ChannelReadout
-							icon="gauge"
-							label="PRESSURE"
-							value={pressureM.value}
-							unit={pressureM.unit}
-							color="var(--tel-pressure)"
-							secondaryLabel="RESISTANCE"
-							secondaryValue={resistanceVal}
-							secondaryUnit={resistanceUnit}
-							secondaryColor="var(--tel-pressure-2)"
-						/>
-						<ChannelReadout
-							icon="drop"
-							label="FLOW"
-							value={fmt(tel?.flow)}
-							unit="ml/s"
-							color="var(--tel-flow)"
-							secondaryLabel="VOLUME"
-							secondaryValue={dispensedVolumeVal}
-							secondaryUnit={dispensedVolumeUnit}
-							secondaryColor="var(--tel-flow-2)"
-						>
-							{#snippet labelExtra()}<FlowCalChip />{/snippet}
-						</ChannelReadout>
-						<ChannelReadout
-							icon={tempChannel.icon}
-							label={tempChannel.label}
-							value={tempChannel.value}
-							unit={tempChannel.unit}
-							color={tempChannel.color}
-							target={tempChannel.target}
-							secondaryLabel={tempChannel.secondaryLabel}
-							secondaryValue={tempChannel.secondaryValue}
-							secondaryUnit={tempChannel.secondaryUnit}
-							secondaryColor="var(--tel-temp-2)"
-						/>
-						<ChannelReadout
-							icon="scales"
-							label={chip.label.toUpperCase()}
-							value={chipWeightM.value}
-							unit={chipWeightM.unit}
-							color="var(--tel-weight)"
-							target={yieldTarget.value}
-							note={chip.note}
-							secondaryLabel={chip.scale === 'dose' ? undefined : 'FLOW'}
-							secondaryValue={chip.scale === 'dose' ? undefined : weightFlowVal}
-							secondaryUnit="g/s"
-							secondaryColor="var(--tel-weight-2)"
-							onclick={chipTappable ? () => tapChip() : undefined}
-							onhold={tileScaleUp ? openPicker : undefined}
-							dimmed={chip.scale === 'cup' && cupTileVessel?.muted === true && cupTileVessel.unit.endsWith('held')}
-							flash={tarePulse}
-							line={vesselOnLine ? vesselLine : undefined}
-						>
-							{#snippet labelExtra()}
-								{#if vessel}<VesselChip {vessel} onTap={tapVesselChip} />{/if}
-								{#if chip.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
-							{/snippet}
-						</ChannelReadout>
-					</div>
+					{@render channelReadouts()}
 					{@render chartPanel()}
 				</div>
 			</div>
@@ -3626,6 +3802,23 @@
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 10px;
+	}
+	/* −5 s beside a recipe's Stop, which keeps the larger share. */
+	.foot-main {
+		display: flex;
+		align-items: stretch;
+		gap: 8px;
+		min-width: 0;
+	}
+	.foot-main > .sm-btn {
+		flex: 1 1 0;
+	}
+	.foot-main > .crema-bigbtn {
+		flex: 2 1 0;
+		min-width: 0;
+	}
+	.crema-chart.is-plan {
+		cursor: default;
 	}
 	.pbrew-foot {
 		flex: none;

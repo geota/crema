@@ -1,23 +1,14 @@
-<script lang="ts" module>
-	/** One row as drawn: the runner's, from the core's `StepView`. */
-	export interface StepRow {
-		label: string;
-		spec: string;
-		note?: string | null;
-		/** Waits for a tap ("Tap"). */
-		tap: boolean;
-		/** The step's outcome ("Done", "Skipped"), when it has one. */
-		status?: string | null;
-	}
-</script>
-
 <script lang="ts">
 	/**
-	 * `ManualSteps` — the recipe's steps on Brew's Manual page (brew modes
-	 * §3): the current one highlighted ("Now"), and "Tap" on the steps that
-	 * wait for a tap rather than advancing on their own. The rows are the
-	 * core's (`step-rows.ts`).
+	 * `ManualSteps` — a recipe's steps on Brew (brew modes §3,
+	 * recipe-brew-page.md): each with its icon, or a tick once it is done, what
+	 * it asks for or what was recorded at its end, and the current one
+	 * highlighted ("Now"). The rows are made in `step-rows.ts`.
 	 */
+	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
+	import { stepIcon } from '#lib/components/recipes/step-glyph.js';
+	import type { StepRow } from './step-rows.js';
+
 	let {
 		items,
 		current = null,
@@ -45,20 +36,21 @@
 	<ol class="ms-list" {@attach followCurrent}>
 		{#each items as row, i (i)}
 			{@const now = i === current}
-			<li class={['ms-step', { 'is-now': now }]} aria-current={now ? 'step' : undefined}>
-				<span class="ms-n">{i + 1}</span>
+			{@const Glyph = stepIcon(row.kind)}
+			<li class={['ms-step', { 'is-now': now, 'is-done': row.done }]} aria-current={now ? 'step' : undefined}>
+				<span class="ms-i">
+					{#if row.done}<CheckIcon aria-hidden="true" /><span class="sr-only">Done</span>{:else}<Glyph aria-hidden="true" />{/if}
+				</span>
 				<span class="ms-body">
 					<b>{row.label}</b>
-					<span class="ms-spec">{row.spec}</span>
-					{#if row.note}<span class="ms-note">{row.note}</span>{/if}
+					{#if row.note}{' '}<span class="ms-note">{row.note}</span>{/if}
 				</span>
-				{#if now}
+				{#if row.status}
+					<span class={['ms-badge', { 'is-quiet': !now }]}>{row.status}</span>
+				{:else if now}
 					<span class="ms-badge">Now</span>
-				{:else if row.status}
-					<span class="ms-badge is-quiet">{row.status}</span>
-				{:else if row.tap}
-					<span class="ms-badge is-quiet">Tap</span>
 				{/if}
+				{#if row.amount}<span class="ms-amount">{row.amount}</span>{/if}
 			</li>
 		{/each}
 	</ol>
@@ -69,7 +61,7 @@
 		display: flex;
 		flex-direction: column;
 		min-height: 0;
-		flex: 1 1 auto;
+		flex: 0 1 auto;
 		background: var(--bg-surface);
 		border-radius: 16px;
 		box-shadow: inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
@@ -85,9 +77,9 @@
 	}
 	.ms-step {
 		display: flex;
-		align-items: baseline;
-		gap: 10px;
-		padding: 7px 16px;
+		align-items: center;
+		gap: 12px;
+		padding: 8px 16px;
 		font-family: var(--font-sans);
 		font-size: 13px;
 		color: var(--fg-1);
@@ -96,31 +88,42 @@
 		background: rgba(var(--copper-rgb), 0.14);
 		box-shadow: inset 3px 0 0 var(--copper-500);
 	}
-	.ms-n {
-		flex: 0 0 18px;
-		font-family: var(--font-mono);
-		font-size: 11px;
-		color: var(--fg-muted);
+	.ms-i {
+		flex: none;
+		display: inline-flex;
+		font-size: 18px;
+		color: var(--fg-3);
 	}
-	.is-now .ms-n {
+	.is-now .ms-i {
 		color: var(--fg-accent);
+	}
+	.is-done .ms-i {
+		color: var(--success);
 	}
 	.ms-body {
 		flex: 1;
 		min-width: 0;
+		overflow-wrap: anywhere;
 	}
 	.ms-body b {
 		font-weight: 600;
 	}
-	.ms-spec {
-		color: var(--fg-3);
-		margin-left: 4px;
-	}
 	.ms-note {
 		display: block;
 		font-size: 12px;
-		color: var(--fg-muted);
+		color: var(--fg-3);
 		margin-top: 2px;
+	}
+	.ms-amount {
+		flex: none;
+		font-family: var(--font-mono);
+		font-size: 13px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+	.is-done .ms-amount {
+		color: var(--fg-2);
 	}
 	.ms-badge {
 		flex: none;

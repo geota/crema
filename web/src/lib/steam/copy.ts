@@ -240,6 +240,45 @@ export function stepCard(step: SteamStepView, d: SteamStepDetail, f: StepCardFac
 	return { kind: step.onDe1 ? 'set' : 'time', title: step.onDe1 ? `Steam set · ${seconds}` : `Steam for ${seconds}`, sub, calibrate: false, ready: true };
 }
 
+/** A recipe's Steam step as Brew's lead card shows it before it steams (recipe-brew-page.md §3). */
+export interface StepLead {
+	/** The milk is being weighed: its figure is the jug's, against `of`. */
+	weigh: boolean;
+	/** What to do; null for the usual "Wand in the milk, then start steam". */
+	title: string | null;
+	/** The time set, whole seconds; null when it isn't known, or while the milk is weighed. */
+	seconds: number | null;
+	/** Beside the figure: "of 200 g milk", "for 201 g milk", "the machine’s time". */
+	of: string;
+	line: string;
+	/** The line says why the milk set no time. */
+	warn: boolean;
+	calibrate: boolean;
+}
+
+/** {@link stepCard}'s facts as the lead card draws them. */
+export function stepLead(step: SteamStepView, d: SteamStepDetail, f: StepCardFacts): StepLead {
+	const card = stepCard(step, d, f);
+	const { time } = step;
+	const seconds = time.seconds == null ? null : Math.round(time.seconds);
+	const milk = `${milkText(step.milkG ?? stepMilkG(step, d), f.weight)} milk`;
+	const whose = time.source === SteamTimeSource.Typed ? 'the time set for this cup' : time.source === SteamTimeSource.Machine ? 'the machine’s time' : 'this recipe’s time';
+	const lead: StepLead = { weigh: false, title: null, seconds, of: '', line: card.sub, warn: false, calibrate: card.calibrate };
+	switch (card.kind) {
+		case 'weigh':
+			return { ...lead, weigh: true, title: 'Add milk to the jug', seconds: null, of: `of ${milk}` };
+		case 'notSet': {
+			const off = time.notSet === SteamNotSet.SteamOff;
+			const line = card.calibrate && time.notSet === SteamNotSet.NotCalibrated ? 'Not set from the milk: steam isn’t calibrated yet.' : `${card.title}. ${noteText({ milkG: step.milkG ?? stepMilkG(step, d) ?? 0, containerId: '', notSet: time.notSet! }, f.jug, f.flowMlS, f.weight).reason}`;
+			return { ...lead, seconds: off ? null : seconds, of: off || seconds === null ? '' : whose, line, warn: true };
+		}
+		case 'set':
+		case 'time':
+			if (!timedByMilk(time)) return { ...lead, of: seconds === null ? '' : whose, line: '' };
+			return { ...lead, of: `for ${milk}`, line: step.milkG != null && step.onDe1 && time.neededS == null ? 'Set on the DE1 from the milk weight.' : card.sub };
+	}
+}
+
 /** "142 g milk · stops at 34 s", without what isn't known. */
 export function runText(run: SteamRunView, unit: WeightUnit): string {
 	const milk = run.milkG == null ? null : `${milkText(run.milkG, unit)} milk`;

@@ -92,6 +92,9 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		await settle();
 	};
 	const tap = async () => {
+		flushSync();
+		// A start that took another button's place takes a press after 1 s.
+		await vi.advanceTimersByTimeAsync(1_000);
 		const b = big();
 		down(b);
 		await up(b);
@@ -127,32 +130,32 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		await machine(2, 0);
 		expect(label()).toBe('Start');
 		asked.mockClear();
-		// On a hand step, a steam begun at the machine: Stop, then End again.
+		// On a hand step, a steam begun at the machine: Stop, then Next again.
 		await tap();
 		expect(view().current).toBe('s_setup001');
-		expect(label()).toBe('End');
-		const end = big();
-		down(end);
+		expect(label()).toBe('Next');
+		const next = big();
+		down(next);
 		await machine(5, 5);
 		expect(label()).toBe('Stop');
-		await up(end);
-		expect(view().phase).toBe(RunPhase.Running);
+		await up(next);
+		expect(asked).not.toHaveBeenCalled();
+		expect(view()).toMatchObject({ phase: RunPhase.Running, current: 's_setup001' });
 		await tap();
 		expect(asked.mock.calls).toEqual([[MachineState.Idle]]);
 		expect(view().phase).toBe(RunPhase.Running);
 		await machine(2, 0);
-		expect(label()).toBe('End');
+		expect(label()).toBe('Next');
 		asked.mockClear();
 		await toShot();
 
 		// Shot: a press begun on Start, the shot starting before its release,
-		// is on a button that is gone: nothing is stopped.
+		// was on another button: nothing is stopped.
 		const start = big();
 		down(start);
 		await tap();
 		expect(app.state.current.shotStarting).toBe(true);
 		expect(label()).toBe('Stop');
-		expect(big()).not.toBe(start);
 		await up(start);
 		expect(asked).not.toHaveBeenCalled();
 		// Stop while it starts cancels the start, as Brew's does.
@@ -171,7 +174,6 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		await drive(app.stopShot());
 		await settle();
 		expect(label()).toBe('Start');
-		expect(big()).not.toBe(starting);
 		await up(starting);
 		expect(app.state.current.shotStarting).toBe(false);
 		expect(label()).toBe('Start');
@@ -185,8 +187,7 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		down(stop);
 		await machine(2, 0);
 		const after = { label: label(), current: view().current };
-		expect(after).toEqual({ label: 'End', current: 's_shot0001' });
-		expect(big()).not.toBe(stop);
+		expect(after).toEqual({ label: 'Mark done', current: 's_shot0001' });
 		await up(stop);
 		expect(asked).not.toHaveBeenCalled();
 		expect({ label: label(), current: view().current }).toEqual(after);
@@ -200,7 +201,7 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 			await tap();
 			expect(asked.mock.calls, `state ${state}`).toEqual([[MachineState.Idle]]);
 			await machine(2, 0);
-			expect(label(), `after ${state}`).toBe('End');
+			expect(label(), `after ${state}`).toBe('Mark done');
 		}
 
 		// A steam: a press begun on Stop, the wand puffing before its release,
@@ -211,7 +212,6 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		down(steamStop);
 		await machine(5, PUFFING);
 		expect(label()).toBe('Purge');
-		expect(big()).not.toBe(steamStop);
 		await up(steamStop);
 		expect(asked).not.toHaveBeenCalled();
 		await tap();
@@ -219,11 +219,12 @@ test("during a recipe the big button stops each flow, and a press never crosses 
 		await machine(2, 0);
 
 		// With a Group Head Controller an app stop isn't known to end steam:
-		// the button stays as it is, as the steam card has no Stop.
+		// there is no big button, and End stays among the small ones.
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(3), performance.now()));
 		await machine(5, 5);
 		expect(getSteamMilkStore().view?.running?.appStop).toBe(false);
-		expect(label()).toBe('End');
+		expect(big()).toBeNull();
+		expect([...host.querySelectorAll('.rr-actions button')].map((b) => b.textContent?.trim())).toEqual(['End']);
 		await machine(2, 0);
 		await drive(core.onNotification('De1MmrRead', ghcInfoReply(0), performance.now()));
 
