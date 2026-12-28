@@ -260,12 +260,13 @@ class ScreenActionsTest {
             .encodeToString(CremaProfile.serializer(), base.copy(id = "custom-a", name = "Example Profile", source = "custom"))
         runBlocking { VmHarness.library(vm).adoptCustomProfile(own) }
         vm.setActiveProfile(base.id) // not BUILTIN, whose card offers Load
-        // A hand brew, and a recipe only the step editor shows.
+        // A hand brew, and a recipe only the step editor shows: with two shots, its Save can still go to the profile (#1494).
         for (doc in listOf(
             """{"v":1,"id":"recipe:a","name":"Example Recipe","brew":{"method":"pourover","doseG":15,"water":{"mode":"grams","value":250}},"steps":[
                 {"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}],"createdAt":1,"updatedAt":1}""",
             """{"v":1,"id":"recipe:b","name":"Example Steps","steps":[
                 {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"${base.id}","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":37}},
+                {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"${base.id}","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":37}},
                 {"id":"s_steam000","kind":"steam","steamS":40}],"createdAt":1,"updatedAt":1}""",
         )) assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
         val shot = StoredShot(id = "shot-a", completedAtMs = 1_700_000_000_000, durationMs = 28_000, yieldG = 36f, doseG = 18f, profileName = "Example Profile", visualizerId = "v-1")
