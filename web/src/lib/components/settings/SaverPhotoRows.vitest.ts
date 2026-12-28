@@ -54,8 +54,8 @@ function libraryWith(dir: ReturnType<typeof folderOf> | null, over: SaverPhotoLi
 	});
 }
 
-// jsdom has no object URLs.
-URL.createObjectURL ??= () => 'blob:thumbnail';
+// jsdom has no object URLs, and Vitest's own can't read its blobs.
+URL.createObjectURL = () => 'blob:thumbnail';
 URL.revokeObjectURL ??= () => {};
 
 let component: ReturnType<typeof mount> | null = null;
