@@ -14,8 +14,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,6 +39,8 @@ internal fun StartBrewButton(
     tag: String,
     container: Color = MaterialTheme.colorScheme.primary,
     content: Color = MaterialTheme.colorScheme.onPrimary,
+    /** At least as wide as with this label: what stands beside it doesn't move as the two swap. */
+    fits: String? = null,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -53,7 +57,11 @@ internal fun StartBrewButton(
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         ) {
             if (icon != null) PhIcon(icon, sizeDp = 20, tint = content, contentDescription = null)
-            Text(label, style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold), maxLines = 1)
+            val style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Box(contentAlignment = Alignment.Center) {
+                if (fits != null) Text(fits, Modifier.alpha(0f).clearAndSetSemantics {}, style = style, maxLines = 1)
+                Text(label, style = style, maxLines = 1)
+            }
         }
     }
 }

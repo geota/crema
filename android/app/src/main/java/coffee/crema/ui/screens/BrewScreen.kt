@@ -28,6 +28,7 @@ import coffee.crema.ui.fromCup
 import coffee.crema.ui.WaterPourText
 import coffee.crema.ui.brewlog.BIG_BUTTON
 import coffee.crema.ui.brewlog.PressGuard
+import coffee.crema.ui.brewlog.gramsText
 import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
 import coffee.crema.ui.brewlog.watchPresses
@@ -430,7 +431,14 @@ fun BrewScreen(
                             ttrFromWallMs = ui.timeToReadyFromWallMs,
                             tempUnit = ui.tempUnit,
                         )
-                        RatioCard(active = shotProfile, weightG = ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live), running))
+                        // A recipe's ready page plans a drink: what rests on the scale is no part of it.
+                        val planned = readyShot?.cup
+                        if (planned != null) RatioCard(formatRatio(planned.dose.value, planned.yieldG.value), "${gramsText(planned.dose.value, ui.weightUnit)} → ${gramsText(planned.yieldG.value, ui.weightUnit)}")
+                        else RatioCard(
+                            // Web BrewDashboard: `1:{shotWeight == null ? '—' : …}` — em-dash, never a fake 0.
+                            formatRatio(shotProfile?.dose ?: 18f, ratioWeight(ui.lastShot?.yieldG, ui.restingWeightG(rememberVessel(ui, live, ScaleRole.Cup), live), running)),
+                            shotProfile?.takeIf { it.ratio > 0f }?.let { "· target ${formatRatio(it.dose, it.yieldOut)}" },
+                        )
                     }
                     // Steam / hot water / flush run no profile, so the phase
                     // list has nothing to say — this slot otherwise sits on
@@ -1748,24 +1756,21 @@ private fun TimeToReadyCard(ttr: TimeToReadyView, copy: TtrCopy, tempUnit: Strin
 }
 
 @Composable
-private fun RatioCard(active: CremaProfile?, weightG: Float?) {
-    val dose = active?.dose ?: 18f
-    // Web BrewDashboard: `1:{shotWeight == null ? '—' : …}` — em-dash, never a fake 0.
-    val live = formatRatio(dose, weightG)
+private fun RatioCard(ratio: String, note: String?) {
     CremaCard(Modifier.fillMaxWidth()) {
         // proto .brew-ratio padding: 5px vertical / 16px horizontal (compact).
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)) {
             Eyebrow("Ratio")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    live,
+                    ratio,
                     style = CremaTheme.readout.readoutSm.copy(fontSize = 24.sp, lineHeight = 28.sp),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.alignByBaseline(),
                 )
-                if (active != null && active.ratio > 0f) {
+                if (note != null) {
                     Text(
-                        "· target ${formatRatio(active.dose, active.yieldOut)}",
+                        note,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
                         modifier = Modifier.alignByBaseline(),

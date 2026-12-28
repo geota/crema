@@ -237,9 +237,10 @@ internal fun handLead(view: RecipeRunView, step: StepView, lead: RunLead, now: L
     return LeadCard(eyebrow = "Waiting for you", title = stepTitle(step), lines = listOfNotNull(todo(if (last) "Last step." else ""), then))
 }
 
-/** [card] while the run is paused and nothing runs: only Resume goes on. */
-internal fun pausedLead(card: LeadCard, canTap: Boolean): LeadCard =
-    card.copy(eyebrow = "Paused", lines = if (canTap) listOf(moves("Tap Resume to go on.")) else emptyList())
+/** [card] while the run is paused and nothing runs: only Resume goes on, which on a remote is [hub]'s. */
+internal fun pausedLead(card: LeadCard, hub: String?): LeadCard =
+    if (hub == null) card.copy(eyebrow = "Paused", lines = listOf(moves("Tap Resume to go on.")))
+    else card.copy(eyebrow = "Paused on $hub", lines = emptyList())
 
 /** A flow the DE1 lost track of: it may have run, so the person says. */
 internal fun lostLead(step: StepView): LeadCard =
@@ -249,8 +250,8 @@ internal fun lostLead(step: StepView): LeadCard =
  * What to do at a machine step whose DE1 starts only at its group head. It has
  * to be asked first: Start lights its button, and the press starts it.
  */
-private fun pressTitle(name: String, asked: Boolean, canTap: Boolean): String =
-    if (asked || !canTap) "Press $name on the group head" else "Tap Start, then press $name on the group head"
+private fun pressTitle(name: String, asked: Boolean, canStart: Boolean): String =
+    if (asked || !canStart) "Press $name on the group head" else "Tap Start, then press $name on the group head"
 
 /** A start asked for that the DE1 hasn't begun. */
 internal fun startingLead(what: MachineSession): LeadCard = LeadCard(
@@ -263,9 +264,9 @@ internal fun startingLead(what: MachineSession): LeadCard = LeadCard(
 )
 
 /** A Shot step that waits for its start. */
-internal fun shotWaitLead(step: StepView, policy: StartPolicy, asked: Boolean = false, canTap: Boolean = true): LeadCard = LeadCard(
+internal fun shotWaitLead(step: StepView, policy: StartPolicy, asked: Boolean = false, canStart: Boolean = true): LeadCard = LeadCard(
     eyebrow = "Waiting for you",
-    title = if (policy == StartPolicy.GroupHeadOnly) pressTitle("Espresso", asked, canTap) else "Start the shot",
+    title = if (policy == StartPolicy.GroupHeadOnly) pressTitle("Espresso", asked, canStart) else "Start the shot",
     lines = listOfNotNull(listOfNotNull(step.amount("g"), step.secondary).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { LeadLine(it) }),
 )
 
@@ -274,12 +275,12 @@ internal fun shotRunLead(elapsedMs: Long): LeadCard =
     LeadCard(eyebrow = "Shot", figure = LeadFigure(fmt("%.0f", floor(elapsedMs / 1000f)), "s"))
 
 /** A Water step that waits for its start. */
-internal fun waterWaitLead(step: StepView, policy: StartPolicy, unit: String, tempUnit: String, asked: Boolean = false, canTap: Boolean = true): LeadCard {
+internal fun waterWaitLead(step: StepView, policy: StartPolicy, unit: String, tempUnit: String, asked: Boolean = false, canStart: Boolean = true): LeadCard {
     val temp = step.waterTemp(tempUnit)
     val amount = step.waterG?.let { gramsText(kotlin.math.round(it), unit) }
     return LeadCard(
         eyebrow = "Waiting for you",
-        title = if (policy == StartPolicy.GroupHeadOnly) pressTitle("Water", asked, canTap) else "Start the hot water",
+        title = if (policy == StartPolicy.GroupHeadOnly) pressTitle("Water", asked, canStart) else "Start the hot water",
         figure = amount?.let { LeadFigure(it.substringBefore(' '), it.substringAfter(' '), temp?.let { t -> "at $t" }) },
         lines = if (amount != null) emptyList() else listOfNotNull(listOfNotNull(step.primary, temp).joinToString(" · ").takeIf { it.isNotEmpty() }?.let { LeadLine(it) }),
     )
@@ -296,11 +297,11 @@ internal fun waterRunLead(text: WaterPourText, temp: String?): LeadCard = LeadCa
 )
 
 /** A Steam step before it steams, with nothing known of this cup's milk. */
-internal fun steamStartLead(step: StepView, groupHead: Boolean, asked: Boolean, canTap: Boolean): LeadCard =
-    LeadCard("Waiting for you", steamTitle(groupHead, asked, canTap), lines = listOfNotNull(step.primary?.let { LeadLine(it) }))
+internal fun steamStartLead(step: StepView, groupHead: Boolean, asked: Boolean, canStart: Boolean): LeadCard =
+    LeadCard("Waiting for you", steamTitle(groupHead, asked, canStart), lines = listOfNotNull(step.primary?.let { LeadLine(it) }))
 
-private fun steamTitle(groupHead: Boolean, asked: Boolean, canTap: Boolean) =
-    if (groupHead) pressTitle("Steam", asked, canTap) else "Wand in the milk, then start steam"
+private fun steamTitle(groupHead: Boolean, asked: Boolean, canStart: Boolean) =
+    if (groupHead) pressTitle("Steam", asked, canStart) else "Wand in the milk, then start steam"
 
 /**
  * A Steam step before it steams (#856): the milk to pour, then the time set
@@ -310,7 +311,7 @@ private fun steamTitle(groupHead: Boolean, asked: Boolean, canTap: Boolean) =
  */
 internal fun steamWaitLead(
     card: SteamStepCard, s: SteamStepView, d: StepDetailSteamInner, milkG: Float?, plan: ProbePlan?, groupHead: Boolean, unit: String,
-    asked: Boolean = false, canTap: Boolean = true,
+    asked: Boolean = false, canStart: Boolean = true,
 ): LeadCard {
     if (card.kind == SteamStepCard.Kind.Weigh) {
         val target = stepMilkG(s, d) ?: 0f
@@ -357,7 +358,7 @@ internal fun steamWaitLead(
     val behind = plan?.let { LeadLine("Milk ${it.milk} · ${if (notSet) "the probe stops it at ${it.stopsAt}" else it.backstop}", alpha = true) }
     return LeadCard(
         eyebrow = "Waiting for you",
-        title = why ?: steamTitle(groupHead, asked, canTap),
+        title = why ?: steamTitle(groupHead, asked, canStart),
         figure = figure,
         lines = listOfNotNull(sub, behind),
     )

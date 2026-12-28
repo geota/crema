@@ -151,10 +151,13 @@ class RecipeLeadTest {
         assertEquals("Waiting for you" to "Fill the glass with ice", card.eyebrow to card.title)
         assertNull(card.figure)
         assertEquals(listOf("Last step. Tap Next when you’ve done it."), card.says())
-        val paused = pausedLead(card, canTap = true)
+        val paused = pausedLead(card, hub = null)
         assertEquals("Paused" to "Fill the glass with ice", paused.eyebrow to paused.title)
         assertEquals(listOf(LeadLine("Tap Resume to go on.", spoken = true)), paused.lines)
-        assertTrue(pausedLead(card, canTap = false).lines.isEmpty())
+        // A remote has no Resume.
+        val there = pausedLead(card, hub = "Kitchen tablet")
+        assertEquals("Paused on Kitchen tablet" to "Fill the glass with ice", there.eyebrow to there.title)
+        assertTrue(there.lines.isEmpty())
     }
 
     @Test fun `an older hub's run leads with what its view tells, never a weight with no zero`() {

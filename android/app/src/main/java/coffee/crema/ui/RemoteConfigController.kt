@@ -256,9 +256,12 @@ internal class RemoteConfigController(
             s.copy(mirror = m.applied(cfg, overlay, cfg.activeProfileJson, recipes))
         }
         // The remote's core follows the hub's values (§7.4) as they change: a
-        // pour's snapshots, one a second, differ only in how much is in.
+        // pour's snapshots, one a second, differ only in how much is in. One
+        // that ends an edit shown over them, or the first since the link came
+        // back, always goes: what the core has may be the edit's.
+        val settles = mirror.lastRev == null || mirror.unconfirmed.isNotEmpty() || mirror.cupHeld
         val inputs = cfg.settingsOnly() to uiState().mirror?.run { Triple(pending, unconfirmed, cupHeld) }
-        if (inputs != pushedInputs) {
+        if (settles || inputs != pushedInputs) {
             pushedInputs = inputs
             pushCoreInputs(effectiveState())
             onHubRetention(cfg.retention)

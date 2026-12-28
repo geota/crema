@@ -478,6 +478,9 @@ class RecipeShotPageTest {
         store.update { it.copy(recipeRun = it.recipeRun.copy(off = RecipesOff.entries.first(), stopped = true)) }
         compose.waitForIdle()
         assertTrue(there("recipe-plan") && there("recipes-off") && there("recipe-run-stopped"))
+        // The drink it plans, whatever rests on the scale.
+        compose.onNodeWithText("1:1.8", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("17 g → 31 g", useUnmergedTree = true).assertExists()
         compose.onNodeWithTag("recipe-main").assertIsNotEnabled()
     }
 

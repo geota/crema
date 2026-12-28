@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -208,10 +209,22 @@ class RecipeSteamPageTest {
         compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
         assertTrue(!there("recipe-act-skip"))
         VmHarness.advance(28_000)
+        if (!phone) hotWaterStaysPut()
         de1(2, 0)
         VmHarness.idleUntil("the recipe ended") { run.finished != null }
         settle()
         topUpOnlyAtRest()
+    }
+
+    /** The wand puffs: -5 s, off, keeps its place, so a tap meant for it never lands on Hot water. */
+    private fun hotWaterStaysPut() {
+        val at = { tag: String -> compose.onNodeWithTag(tag).getUnclippedBoundsInRoot() }
+        val tags = listOf("brew-water", "recipe-sooner", "recipe-stop")
+        val before = tags.map(at)
+        de1(5, 20)
+        compose.onNodeWithTag("recipe-stop").assertTextContains("Purge")
+        assertEquals(before, tags.map(at))
+        compose.onNodeWithTag("recipe-sooner").assertIsNotEnabled()
     }
 
     private fun androidx.compose.ui.test.SemanticsNodeInteraction.performScrollToIfPhone(phone: Boolean) = if (phone) performScrollTo() else this

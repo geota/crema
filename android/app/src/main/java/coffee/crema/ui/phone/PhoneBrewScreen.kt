@@ -425,7 +425,7 @@ fun PhoneBrewScreen(
             }
             // Stop also cancels a start still pending (05 F2).
             val stoppable = espressoActive || ui.shotStarting
-            if (hubPage != null && !stoppable) coffee.crema.ui.brewlog.HubRunFoot(vm, ui, hubPage, Modifier.fillMaxWidth())
+            if (hubPage != null && !stoppable) coffee.crema.ui.brewlog.HubRunFoot(vm, ui, hubPage, Modifier.fillMaxWidth(), fill = true)
             else if (!manual) CoffeeCta(
                 shows = ui.coffeeButton(),
                 uploading = ui.profileUploading,

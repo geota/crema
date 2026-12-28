@@ -1,6 +1,7 @@
 package coffee.crema.ui
 
 import android.app.Application
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.ble.proxy.Golden
 import coffee.crema.core.StartPolicy
@@ -340,6 +342,7 @@ class RemoteRecipesTest {
         compose.waitForIdle()
         compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
         said("Press Steam on the group head")
+        assertEquals(0, compose.onAllNodesWithText("Tap Start", substring = true, useUnmergedTree = true).fetchSemanticsNodes().size, "it has none")
 
         // Not known to start from the app: the hub would refuse it, so it isn't offered.
         fixture.push(snapshot(hubRun("running", "s_steam001"), policy = StartPolicy.Unknown))
@@ -439,6 +442,8 @@ class RemoteRecipesTest {
         show(phone = false, vm)
         compose.onNodeWithTag("hub-run-main").assertDoesNotExist()
         compose.onNodeWithText("Start steam", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Paused on $hub", ignoreCase = true, useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Resume", substring = true, useUnmergedTree = true).assertDoesNotExist()
         fixture.push(snapshot(hubRun("running", "s_steam001")))
         compose.waitForIdle()
         compose.onNodeWithTag("hub-run-main").assertExists()
@@ -649,6 +654,7 @@ class RemoteRecipesTest {
             compose.waitForIdle()
             val before = stops()
             compose.onNodeWithTag("hub-run-stop").assertTextContains(label).performClick()
+            if (phone) assertTrue(compose.onNodeWithTag("hub-run-stop").getUnclippedBoundsInRoot().run { right - left } > 340.dp, "as wide as the page")
             VmHarness.idleUntil("$label at the hub, $at") { stops() == before + 1 }
             assertTrue(compose.onAllNodesWithTag("steam-run").fetchSemanticsNodes().isEmpty(), "one $label")
         }
@@ -703,12 +709,7 @@ class RemoteRecipesTest {
     @Test
     fun `a pour's snapshots push no settings again, and a change in the middle of one still goes`() {
         val (vm, _) = remote()
-        val field = RemoteConfigController::class.java.getDeclaredField("pushCoreInputs").apply { isAccessible = true }
-        val controller = VmHarness.remoteConfig(vm)
-        @Suppress("UNCHECKED_CAST")
-        val real = field.get(controller) as (MainUiState) -> Unit
-        val pushed = mutableListOf<MainUiState>()
-        field.set(controller, { s: MainUiState -> pushed += s; real(s) })
+        val pushed = pushes(vm)
         fun pour(g: Int, base: ConfigSnapshot = snapshot()) =
             fixture.push(base.copy(waterPour = coreJson.parseToJsonElement("""{"addedG":$g.0,"targetG":165.0,"source":"scale"}""")))
         pour(1)
@@ -721,6 +722,39 @@ class RemoteRecipesTest {
         assertEquals(listOf(S.maxShotDurationS + 7), pushed.map { it.maxShotDurationS })
         pour(14, longer)
         assertEquals(1, pushed.size)
+    }
+
+    /** The same settings again still settle what the core has: after a reconnect, over an edit the hub never got, and over a cup held for a switch. */
+    @Test
+    fun `a snapshot that ends an edit, or comes first after a reconnect, is always pushed`() {
+        val (vm, _) = remote()
+        val pushed = pushes(vm)
+        fixture.push(snapshot())
+        val edit = coffee.crema.machine.MachineCommand.SetStopOnWeight(!S.stopOnWeight)
+        val cases = mapOf<String, (coffee.crema.settings.MirroredSettings) -> coffee.crema.settings.MirroredSettings>(
+            "reconnected" to { it.welcomed(hub) },
+            "an edit the hub never got" to { m -> m.withPending(edit).first.let { it.copy(unconfirmed = it.pending.keys) } },
+            "a held cup" to { it.copy(cupHeld = true) },
+        )
+        for ((what, change) in cases) {
+            pushed.clear()
+            edit(vm) { it.copy(mirror = change(assertNotNull(it.mirror))) }
+            fixture.push(snapshot())
+            assertEquals(1, pushed.size, what)
+            fixture.push(snapshot())
+            assertEquals(1, pushed.size, "$what, then nothing new")
+        }
+    }
+
+    /** What the remote's core is told of its settings from here on. */
+    private fun pushes(vm: MainViewModel): MutableList<MainUiState> {
+        val field = RemoteConfigController::class.java.getDeclaredField("pushCoreInputs").apply { isAccessible = true }
+        val controller = VmHarness.remoteConfig(vm)
+        @Suppress("UNCHECKED_CAST")
+        val real = field.get(controller) as (MainUiState) -> Unit
+        val pushed = mutableListOf<MainUiState>()
+        field.set(controller, { s: MainUiState -> pushed += s; real(s) })
+        return pushed
     }
 
     @Test

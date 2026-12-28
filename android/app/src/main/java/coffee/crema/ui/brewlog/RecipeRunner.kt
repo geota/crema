@@ -426,7 +426,7 @@ internal fun hubRunWaitsFor(run: RecipeRunView): String? =
  * (#860). A view-only remote reads where to go on instead.
  */
 @Composable
-internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier) {
+internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, modifier: Modifier = Modifier, /** Its Stop takes the whole width, as the recipe's own. */ fill: Boolean = false) {
     // The banner says what to do while the link is down.
     if (ui.hubLinkDown()) return
     // Brew's Stop, or Purge: one button from the countdown (#864) through the
@@ -438,7 +438,7 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
         return Row(modifier, horizontalArrangement = Arrangement.Center) {
             key(stop) {
                 StartBrewButton(
-                    icon = "stop", enabled = true, modifier = Modifier.pressOf(vm.pressGuard, BIG_BUTTON, control), label = stop.name, tag = "hub-run-stop",
+                    icon = "stop", enabled = true, modifier = (if (fill) Modifier.weight(1f) else Modifier).pressOf(vm.pressGuard, BIG_BUTTON, control), label = stop.name, tag = "hub-run-stop",
                     container = StopContainer, content = StopContent, onClick = vm::stopShot,
                 )
             }
@@ -892,7 +892,7 @@ private fun RunLeadCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
     // A flow from the group head leads over a hand step, whose words would read as being about it.
     val own = step != null && (step.group == StepGroup.Machine || !ui.flowRunning())
     LiveReadouts(vm.live) { live ->
-        val card = if (counting) LeadCard(eyebrow = "Hot water") else rememberLead(ui, live, now, canTap = !remote || ui.hubTakesTaps())
+        val card = if (counting) LeadCard(eyebrow = "Hot water") else rememberLead(ui, live, now, canTap = !remote || ui.hubTakesTaps(), hub = ui.remoteHubLabel().takeIf { remote })
         LeadCardBox(
             card, flash,
             total = formatClock(runElapsedMs(view, now)),
@@ -1154,9 +1154,10 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
             // Brew's Stop, whatever the runner is busy with. It outlasts a step
             // change: it is about the flow, not the step.
             RunFoot.Stop, RunFoot.Purge -> {
-                val steam = ui.steamRun()?.takeIf { foot == RunFoot.Stop && it.appStop && !it.puffing && ui.mirror == null }
+                // It keeps its place while the wand puffs: Hot water beside it would slide under a finger.
+                val steam = ui.steamRun()?.takeIf { it.appStop && ui.mirror == null }
                 if (steam != null) StartBrewButton(
-                    icon = null, enabled = steam.canStopSooner, modifier = (if (fill) Modifier.weight(1f) else Modifier).pressOf(vm.pressGuard, "sooner", SOONER), label = "−5 s", tag = "recipe-sooner",
+                    icon = null, enabled = steam.canStopSooner && !steam.puffing, modifier = (if (fill) Modifier.weight(1f) else Modifier).pressOf(vm.pressGuard, "sooner", SOONER), label = "−5 s", tag = "recipe-sooner",
                     container = MaterialTheme.colorScheme.surfaceContainerHighest, content = MaterialTheme.colorScheme.onSurface,
                     onClick = vm.steamMilk::stopSooner,
                 )
@@ -1169,6 +1170,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                         tag = "recipe-stop",
                         container = StopContainer,
                         content = StopContent,
+                        fits = RunFoot.Purge.name,
                         onClick = { vm.tapRecipeStop(foot) },
                     )
                 }

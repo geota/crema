@@ -83,6 +83,16 @@ class PressGuardTest {
         assertTrue(press())
     }
 
+    @Test fun `a double tap on Start leaves the first step alone`() {
+        shows(Control("start a", starts = true), PressGuard.Kind.Rest)
+        assertTrue(press())
+        shows(next(1))
+        now += 120
+        assertFalse(press())
+        now += 400
+        assertTrue(press())
+    }
+
     @Test fun `the first Start, and one that only changed recipe, take a tap at once`() {
         shows(Control("start a", starts = true), PressGuard.Kind.Rest)
         assertTrue(press())
@@ -213,6 +223,20 @@ class PressGuardTest {
         assertEquals(listOf("next 1", "stop"), did)
     }
 
+    @Test fun `a finger whose release never came is up once another comes down alone`() {
+        page()
+        becomes(next(2))
+        guard.pressBegan("lost", "small", PAUSE)
+        now += 200
+        becomes(START)
+        now += 5_000
+        touch("big")
+        assertEquals(emptyList(), did, "a second from the end of the lost one")
+        now += START_AFTER_MS
+        touch("big")
+        assertEquals(listOf("start"), did)
+    }
+
     /** [tag] has the keyboard. */
     private fun focus(tag: String) {
         compose.runOnIdle { @OptIn(ExperimentalComposeUiApi::class) input.requestInputMode(InputMode.Keyboard) }
@@ -220,8 +244,8 @@ class PressGuardTest {
         compose.waitForIdle()
     }
 
-    private fun key(tag: String, action: Int, code: Int = KeyEvent.KEYCODE_ENTER, repeat: Int = 0) {
-        compose.onNodeWithTag(tag).performKeyPress(androidx.compose.ui.input.key.KeyEvent(KeyEvent(now, now, action, code, repeat)))
+    private fun key(tag: String, action: Int, code: Int = KeyEvent.KEYCODE_ENTER, repeat: Int = 0, flags: Int = 0) {
+        compose.onNodeWithTag(tag).performKeyPress(androidx.compose.ui.input.key.KeyEvent(KeyEvent(now, now, action, code, repeat, 0, 0, 0, flags)))
     }
 
     @Test fun `a held key counts by when it went down, whatever its repeats`() {
@@ -258,6 +282,39 @@ class PressGuardTest {
         key("big", KeyEvent.ACTION_DOWN)
         key("big", KeyEvent.ACTION_UP)
         assertEquals(listOf("start"), did)
+    }
+
+    @Test fun `a canceled key does nothing, and the next press counts`() {
+        page()
+        becomes(START)
+        now += START_AFTER_MS
+        for (tag in listOf("big", "stop")) {
+            focus(tag)
+            key(tag, KeyEvent.ACTION_DOWN)
+            key(tag, KeyEvent.ACTION_UP, flags = KeyEvent.FLAG_CANCELED)
+            compose.waitForIdle()
+            assertEquals(emptyList(), did, tag)
+        }
+        for (tag in listOf("big", "stop")) {
+            focus(tag)
+            key(tag, KeyEvent.ACTION_DOWN)
+            key(tag, KeyEvent.ACTION_UP)
+            compose.waitForIdle()
+        }
+        assertEquals(listOf("start", "stop"), did)
+    }
+
+    @Test fun `a key held while the focus leaves its button and comes back is no press`() {
+        page()
+        becomes(START)
+        now += START_AFTER_MS
+        focus("big")
+        key("big", KeyEvent.ACTION_DOWN)
+        focus("stop")
+        focus("big")
+        key("big", KeyEvent.ACTION_UP)
+        compose.waitForIdle()
+        assertEquals(emptyList(), did)
     }
 
     @Test fun `TalkBack's click has no press, and is judged as one now`() {

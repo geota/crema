@@ -89,11 +89,14 @@ import kotlinx.coroutines.delay
 
 // ── The lead card ──
 
-/** The lead card for the run now, or null with nothing to lead. */
+/**
+ * The lead card for the run now, or null with nothing to lead. On a remote,
+ * [hub] is whose run it is: it has no Resume, and no Start for the group head.
+ */
 @Composable
-internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean): LeadCard? {
-    val card = runLead(ui, live, now, canTap) ?: return null
-    return if (ui.recipeRun.view?.phase == RunPhase.Paused && !ui.flowRunning()) pausedLead(card, canTap) else card
+internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean, hub: String? = null): LeadCard? {
+    val card = runLead(ui, live, now, canTap, canStart = hub == null) ?: return null
+    return if (ui.recipeRun.view?.phase == RunPhase.Paused && !ui.flowRunning()) pausedLead(card, hub) else card
 }
 
 /** The steam or hot water running now, on [step] or on none; null while neither does. */
@@ -113,7 +116,7 @@ internal fun flowLead(ui: MainUiState, live: LiveTelemetry, step: StepView? = nu
 
 /** The lead's facts from [ui] and [live], as [LeadCard]. */
 @Composable
-private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean): LeadCard? {
+private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean, canStart: Boolean): LeadCard? {
     val run = ui.recipeRun
     val view = run.view ?: return null
     val step = run.current ?: return null
@@ -131,13 +134,13 @@ private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boo
     view.starting?.takeIf { !groupHead || step.group != StepGroup.Machine }?.let { return startingLead(it) }
     if (step.group == StepGroup.Machine && step.status == StepStatus.Unconfirmed) return lostLead(step)
     return when (step.kind) {
-        StepKindName.Shot -> shotWaitLead(step, policy, asked = view.starting == MachineSession.Shot, canTap = canTap)
-        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit, asked = view.starting == MachineSession.Water, canTap = canTap)
+        StepKindName.Shot -> shotWaitLead(step, policy, asked = view.starting == MachineSession.Shot, canStart = canStart)
+        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit, asked = view.starting == MachineSession.Water, canStart = canStart)
         StepKindName.Steam -> {
             val detail = (step.detail as? StepDetail.Steam)?.content
             val milk = ui.steamMilk.view?.step?.takeIf { it.stepId == step.id }
             val asked = view.starting == MachineSession.Steam
-            if (detail == null || milk == null) return steamStartLead(step, groupHead, asked, canTap)
+            if (detail == null || milk == null) return steamStartLead(step, groupHead, asked, canStart)
             val card = steamStepCard(
                 milk, detail,
                 SteamStepFacts(
@@ -150,7 +153,7 @@ private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boo
                     tempUnit = ui.tempUnit,
                 ),
             )
-            steamWaitLead(card, milk, detail, ui.steamMilk.view?.milkG, ui.probePlan(), groupHead, ui.weightUnit, asked, canTap)
+            steamWaitLead(card, milk, detail, ui.steamMilk.view?.milkG, ui.probePlan(), groupHead, ui.weightUnit, asked, canStart)
         }
         else -> {
             val onDose = view.weighsOn == coffee.crema.core.DeviceRole.DoseScale

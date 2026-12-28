@@ -8,6 +8,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -27,7 +28,7 @@ internal const val START_AFTER_MS = 1_000L
  * - A button that can start the DE1 and took the place of a recipe's button
  *   counts only a new press, begun [START_AFTER_MS] or more after it appeared
  *   and after every press from before it ended.
- * - Next, Pause and the other hand actions take a double tap as one.
+ * - Next, Pause and the other hand actions take a double tap as one, also one that began on Start.
  * - A button that ends the drink ignores a press begun within a double tap of
  *   the last action, or of the small buttons changing places.
  * - Stop is never asked: it always goes.
@@ -89,6 +90,9 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
     /** [by] lifts: a click before its [pressEnded] is its own. */
     fun pressLifts(by: Any) { presses[by]?.lifting = true }
 
+    /** [by] goes down with no other finger on the screen: any still held here lost its release. */
+    fun fingerAlone(by: Any) = presses.keys.filter { it != KEY && it != by }.forEach(::pressEnded)
+
     fun pressEnded(by: Any) {
         val press = presses.remove(by) ?: return
         val now = clock()
@@ -106,6 +110,9 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
         pressEnded(KEY)
         return Press(place, null, clock(), lifting = true).also { presses[KEY] = it }
     }
+
+    /** The key's press on the button at [place] was taken from it: canceled, or the focus left. */
+    fun keyDropped(place: String) { if (presses[KEY]?.place == place) pressEnded(KEY) }
 
     fun keyEnded(press: Any) { if (presses[KEY] === press) pressEnded(KEY) }
 
@@ -125,10 +132,9 @@ class PressGuard(private val clock: () -> Long = SystemClock::elapsedRealtime) {
         // A finger down since before the start appeared holds it back until it lifts.
         if (control.starts && from != null && (began < from || presses.any { (by, it) -> by != KEY && it !== own && it.at <= at.appearedAt })) return false
         if (control.ends && doubles(shiftedAt)) return false
-        if (control.hand) {
-            if (doubles(handActedAt)) return false
-            handActedAt = now
-        }
+        if (control.hand && doubles(handActedAt)) return false
+        // A double tap on Start doesn't take the first step's Next with it.
+        if (control.hand || control.starts) handActedAt = now
         shiftedAt = now
         return true
     }
@@ -145,9 +151,9 @@ internal fun Modifier.watchPresses(guard: PressGuard): Modifier = pointerInput(g
     try {
         awaitPointerEventScope {
             while (true) {
-                awaitPointerEvent(PointerEventPass.Initial).changes.forEach {
-                    if (it.pressed) down += it.id else guard.pressLifts(it.id)
-                }
+                val changes = awaitPointerEvent(PointerEventPass.Initial).changes
+                changes.singleOrNull { it.pressed }?.takeIf { !it.previousPressed }?.let { guard.fingerAlone(it.id) }
+                changes.forEach { if (it.pressed) down += it.id else guard.pressLifts(it.id) }
                 // The click comes in the Main pass of the release: the press ends after it.
                 awaitPointerEvent(PointerEventPass.Final).changes.forEach {
                     if (!it.pressed && down.remove(it.id)) guard.pressEnded(it.id)
@@ -173,9 +179,15 @@ internal fun Modifier.pressOf(guard: PressGuard, place: String, control: PressGu
                 if (it.pressed && !it.previousPressed) guard.pressBegan(it.id, place, shown)
             }
         }
-    }.onPreviewKeyEvent { event ->
+    }.onFocusChanged { if (!it.hasFocus) guard.keyDropped(place) }.onPreviewKeyEvent { event ->
         val key = event.nativeKeyEvent
-        if (key.keyCode in CLICK_KEYS) when (key.action) {
+        if (key.keyCode !in CLICK_KEYS) return@onPreviewKeyEvent false
+        // Taken back by the system, a window over the page say: `clickable` would click all the same.
+        if (key.isCanceled) {
+            guard.keyDropped(place)
+            return@onPreviewKeyEvent true
+        }
+        when (key.action) {
             KeyEvent.ACTION_DOWN -> if (key.repeatCount == 0) guard.keyBegan(place, shown)
             // The click is part of this event: the press ends after it.
             KeyEvent.ACTION_UP -> guard.keyLifts(place).let { press -> view.post { guard.keyEnded(press) } }
