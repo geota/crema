@@ -3,7 +3,7 @@
   stays on the same page to the finished cup. One card on top says what to do
   now, how far along it is and what makes it move on; finished steps show what
   was recorded. The big button is Next on a step you do by hand, and a double
-  tap on it never starts the machine. Web.
+  tap on it never starts the machine (#1495). Web.
 - **Hot water shows how much has poured** — "62 of 109 g" as it runs, with a
   recipe or without, and "about" with a line saying why when the scale's
-  weight can't be used. Web.
+  weight can't be used (#1495). Web.
