@@ -68,9 +68,9 @@ use crate::recipe_rules::{
     resolve_steps,
 };
 use crate::recipe_view::{
-    ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunPhase, RunScaleNote,
-    RunScaleNoteKind, StepClock, StepResult, StepStatus, ViewUnits, recipe_brew_dose_step,
-    recipe_needs, recipe_page, recipe_weighs_on, run_lead, step_views,
+    ClockCounts, DetachOffer, DoneCard, RecipeRunView, RunClock, RunHolds, RunLead, RunPhase,
+    RunScaleNote, RunScaleNoteKind, StepClock, StepResult, StepStatus, ViewUnits, put_water,
+    recipe_brew_dose_step, recipe_needs, recipe_page, recipe_weighs_on, run_lead, step_views,
 };
 use crate::run_record::{
     PartDetail, PartRecord, PartStatus, RunPart, RunRecord, RunRef, RunStatus, WaterSource,
@@ -3316,7 +3316,8 @@ impl RecipeRun {
 
     /// Fill in `view`, this run's, with what the current step shows large and
     /// how it goes on. `reads`: whether a scale's reading can be shown now;
-    /// the run keeps the last one, however old.
+    /// the run keeps the last one, however old. `flow`: what runs on the DE1,
+    /// which leads whatever step is current, and an armed run.
     ///
     /// Display alone, by the runner's own rules ([`Self::check_target`],
     /// [`Self::timer_tick`]).
@@ -3324,8 +3325,12 @@ impl RecipeRun {
         &self,
         view: &mut RecipeRunView,
         reads: impl Fn(DeviceRole) -> bool,
+        flow: Option<MachineSession>,
         now: RunNow,
     ) {
+        if self.phase == RunPhase::Armed {
+            view.lead = flow.map(RunLead::of_flow);
+        }
         if !self.in_progress() {
             return;
         }
@@ -3350,7 +3355,10 @@ impl RecipeRun {
                 .watched(i)
                 .zip(self.steps[i].reached_g)
                 .is_some_and(|((rule, _), g)| g >= rule.g);
-        view.lead = Some(run_lead(end, lost, from.is_some(), met));
+        view.lead = Some(flow.map_or_else(
+            || run_lead(end, lost, from.is_some(), met),
+            RunLead::of_flow,
+        ));
         let Some(step) = view.steps.get_mut(i) else {
             return;
         };
@@ -3397,6 +3405,7 @@ impl RecipeRun {
             }
         }
         let mut steps = step_views(&doc, resolved, &[], &self.arm.units);
+        put_water(&mut steps, resolved);
         for (i, v) in steps.iter_mut().enumerate() {
             let run = &self.steps[i];
             // What the person set a Steam step to for this cup.
@@ -3488,6 +3497,7 @@ impl RecipeRun {
             },
             armed_by: None,
             flow_running: false,
+            starting: None,
             water_follow: None,
             lead: None,
             waits_for_next: false,

@@ -45,7 +45,7 @@ fn ms(t: u64) -> u32 {
 }
 
 /// A `03 0c` serial reply reporting firmware `fw`.
-fn serial(fw: u16) -> Vec<u8> {
+pub(crate) fn serial(fw: u16) -> Vec<u8> {
     let mut f = vec![0u8; 20];
     f[..2].copy_from_slice(&[0x03, 0x0C]);
     f[2..4].copy_from_slice(&fw.to_be_bytes());
@@ -54,7 +54,7 @@ fn serial(fw: u16) -> Vec<u8> {
 }
 
 /// A `03 0e` settings reply with `mode` active (0 Flow-Rate, 1 Timer, 2 Auto).
-fn settings(mode: u8) -> Vec<u8> {
+pub(crate) fn settings(mode: u8) -> Vec<u8> {
     let mut f = vec![0u8; 20];
     f[..2].copy_from_slice(&[0x03, 0x0E]);
     f[2] = mode;

@@ -223,6 +223,12 @@ pub struct StepView {
     /// "Stop pouring".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub target_met: bool,
+    /// A Water step's grams for this cup, as they would run: × the shot as
+    /// poured, or as targeted before it. `None` for × a shot with no known
+    /// weight, any other step, outside a run's or a ready card's view, and
+    /// from an older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water_g: Option<f32>,
     /// What was recorded of a finished step, never its target. `None` when
     /// nothing was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +251,10 @@ pub struct StepResult {
 
 /// What leads the runner's card: the one measure its big number shows. The
 /// words, units and layout are the shells'.
+///
+/// A shot, water or steam running on the DE1 leads whatever step is current,
+/// its own or not (steam from the group head during a hand step): `Shot`,
+/// `Water` or `Steam` then, and the step is still the current one.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -262,6 +272,16 @@ pub enum RunLead {
     Steam,
 }
 
+impl RunLead {
+    pub(crate) fn of_flow(flow: MachineSession) -> Self {
+        match flow {
+            MachineSession::Shot => Self::Shot,
+            MachineSession::Water => Self::Water,
+            MachineSession::Steam => Self::Steam,
+        }
+    }
+}
+
 /// What leads a current step that ends as `end`. `lost`: its flow was lost
 /// with the DE1. `weighed`: its scale reads now. `target_met`: that weight
 /// reached its target.
@@ -269,11 +289,7 @@ pub(crate) fn run_lead(end: &StepEnd, lost: bool, weighed: bool, target_met: boo
     let pouring = end.stop_pouring.is_some() && weighed && !target_met;
     match &end.rule {
         _ if lost => RunLead::Instruction,
-        EndRule::MachineSession { session, .. } => match session {
-            MachineSession::Shot => RunLead::Shot,
-            MachineSession::Water => RunLead::Water,
-            MachineSession::Steam => RunLead::Steam,
-        },
+        EndRule::MachineSession { session, .. } => RunLead::of_flow(*session),
         EndRule::Weight { .. } if weighed => RunLead::Weight,
         EndRule::Timer { .. } | EndRule::Tap if pouring => RunLead::Weight,
         // The timer runs on after the weight, and with the scale lost.
@@ -504,7 +520,15 @@ fn step_view(
         detail: detail(step, r, shot_out_g, u),
         weighs_from_g: None,
         target_met: false,
+        water_g: None,
         result: None,
+    }
+}
+
+/// Each Water step's grams, for a cup's own view: the editor's has the words.
+pub(crate) fn put_water(steps: &mut [StepView], resolved: &ResolvedRecipe) {
+    for (view, r) in steps.iter_mut().zip(&resolved.steps) {
+        view.water_g = r.water_g.map(|g| g.min(crate::hot_water::HOT_WATER_MAX_ML));
     }
 }
 
@@ -1109,14 +1133,21 @@ pub struct RecipeRunView {
     /// doesn't count. It says nothing about whether a pick is allowed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub flow_running: bool,
+    /// The shot, water or steam asked for that the DE1 hasn't begun: it waits
+    /// for the profile, or for the machine. The card then says it starts, not
+    /// what to tap. `None` once it runs or the start is given up, and from an
+    /// older hub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<MachineSession>,
     /// The hot water that follows the shot by itself (#864): that it will,
     /// its countdown, or why it waits for a tap. `None` otherwise, and from
     /// an older hub: the step then shows with Start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_follow: Option<WaterFollowView>,
-    /// What leads the runner's card, while the run runs or is paused. `None`
-    /// before and after, and from an older hub: the remote then goes by the
-    /// step's kind.
+    /// What leads the runner's card, while the run runs or is paused. An
+    /// armed run has one only while a shot, water or steam runs on the DE1.
+    /// `None` else, and from an older hub: the remote then goes by the step's
+    /// kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead: Option<RunLead>,
     /// The current step won't end by itself from here, only on Next: a step
@@ -1241,7 +1272,8 @@ pub fn recipe_armed_view(
     run_id: Option<String>,
 ) -> RecipeRunView {
     let resolved = resolve_steps(doc, cup);
-    let steps = step_views(doc, &resolved, &[], units);
+    let mut steps = step_views(doc, &resolved, &[], units);
+    put_water(&mut steps, &resolved);
     RecipeRunView {
         run_id,
         recipe_id: doc.id.clone(),
@@ -1263,6 +1295,7 @@ pub fn recipe_armed_view(
         start_note: None,
         armed_by: None,
         flow_running: false,
+        starting: None,
         water_follow: None,
         lead: None,
         waits_for_next: false,

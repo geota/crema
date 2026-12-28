@@ -68,6 +68,8 @@ mod recipe_pick;
 mod recipe_relay;
 mod recipe_session;
 #[cfg(test)]
+mod recorded_commands_tests;
+#[cfg(test)]
 mod request_gate_tests;
 mod retention;
 mod scale_buttons;
@@ -6150,8 +6152,9 @@ impl CremaCore {
     fn tare_landed(&mut self, now: Duration) {
         // A vessel on the scale carries what this tare zeroed (#669).
         self.cup_tare_landed_now = true;
+        let poured_ml = self.volume_integrator.pour_ml();
         if let Some(pour) = self.water_pour.as_mut() {
-            pour.tare_landed();
+            pour.tare_landed(poured_ml);
         }
         // Weight refused while the tare went unseen comes back, its stop's
         // estimate started again: the readings it took through the refusal

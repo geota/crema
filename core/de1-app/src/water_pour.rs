@@ -4,7 +4,7 @@
 //! A pure read of what the core already holds: it never ticks, sends nothing
 //! and changes no stop. The only state kept for it is [`WaterPour`]: the
 //! target the pour began with, and whether the tare sent for *this* water was
-//! seen landing. The core's own "tare observed" flag can still be an earlier
+//! seen landing in time to weigh all of it. The core's own "tare observed" flag can still be an earlier
 //! shot's, so it is not asked.
 use std::time::Duration;
 
@@ -18,6 +18,11 @@ use crate::stop_control::{NO_LEGS, StopLegs};
 /// A remote's copy moves on this often while only the amount changes.
 const RELAY_EVERY: Duration = Duration::from_secs(1);
 
+/// A tare that lands with more than this already poured, ml, came too late: the
+/// scale's zero took that water off. In time, it lands within half a second of
+/// the start, before the water or with its first drops.
+const LATE_TARE_ML: f32 = 3.0;
+
 /// The tare sent for this water.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WaterTare {
@@ -25,6 +30,8 @@ enum WaterTare {
     None,
     Sent,
     Landed,
+    /// It landed over [`LATE_TARE_ML`]: the scale never weighs the whole pour.
+    Late,
 }
 
 /// What the display keeps of the pour that runs.
@@ -53,10 +60,15 @@ impl WaterPour {
         self.tare = WaterTare::Sent;
     }
 
-    /// A tare was seen landing: this water's, if it sent one.
-    pub(crate) fn tare_landed(&mut self) {
+    /// A tare was seen landing with `poured_ml` in the cup: this water's, if
+    /// it sent one.
+    pub(crate) fn tare_landed(&mut self, poured_ml: f32) {
         if self.tare == WaterTare::Sent {
-            self.tare = WaterTare::Landed;
+            self.tare = if poured_ml > LATE_TARE_ML {
+                WaterTare::Late
+            } else {
+                WaterTare::Landed
+            };
         }
     }
 }

@@ -54,7 +54,7 @@ fn weigh(run: &mut RecipeRun, g: f32, at: u64) {
 /// The view at `at`, with its scale reading or not.
 fn view(run: &RecipeRun, reads: bool, at: u64) -> RecipeRunView {
     let mut view = run.view(now(at));
-    run.put_lead(&mut view, |_| reads, now(at));
+    run.put_lead(&mut view, |_| reads, None, now(at));
     view
 }
 
@@ -257,20 +257,24 @@ fn machine_steps_lead_with_their_own() {
             json!({"id": "s_step0001", "kind": "shot", "doseG": 18,
                    "profile": {"type": "profile", "id": "p", "name": "Example"}}),
             MachineSession::Shot,
+            Some(35.5),
             RunLead::Shot,
         ),
         (
             json!({"id": "s_step0001", "kind": "water", "amount": {"mode": "grams", "value": 90}}),
             MachineSession::Water,
+            // A cup's water isn't weighed.
+            None,
             RunLead::Water,
         ),
         (
             json!({"id": "s_step0001", "kind": "steam", "milkG": 130}),
             MachineSession::Steam,
+            None,
             RunLead::Steam,
         ),
     ];
-    for (step, session, expected) in steps {
+    for (step, session, weighed_g, expected) in steps {
         let mut run = started(json!([step, wait()]));
         assert_eq!(lead(&run, true, 1_000), (expected, false));
         let (claim, _) = run.flow_started_claim(session, now(2_000));
@@ -294,7 +298,7 @@ fn machine_steps_lead_with_their_own() {
                 id: "flow:a".into(),
                 kept: true,
                 ran_s: Some(20.0),
-                weighed_g: Some(35.5),
+                weighed_g,
                 finish_measured_c: None,
                 steam_ran: None,
                 previous_profile: false,
@@ -303,7 +307,7 @@ fn machine_steps_lead_with_their_own() {
             now(22_000),
         );
         let recorded = StepResult {
-            weight_g: Some(35.5),
+            weight_g: weighed_g,
             seconds: Some(20.0),
         };
         assert_eq!(view(&run, true, 22_000).steps[0].result, Some(recorded));
@@ -322,4 +326,86 @@ fn only_a_run_in_progress_has_a_lead() {
     act(&mut run, RunActionKind::Next, 3_000);
     let v = view(&run, true, 3_000);
     assert_eq!((v.lead, v.waits_for_next), (None, false));
+}
+
+/// What runs on the DE1 leads whatever step is current, an armed run's too.
+/// The step stays the current one, with its own facts.
+#[test]
+fn a_flow_outside_its_step_leads() {
+    let flows = [
+        (MachineSession::Shot, RunLead::Shot),
+        (MachineSession::Water, RunLead::Water),
+        (MachineSession::Steam, RunLead::Steam),
+    ];
+    let steps = [
+        total("pour", 100, json!({"advance": "manual"})),
+        wait(),
+        json!({"id": "s_step0001", "kind": "steam", "milkG": 130}),
+    ];
+    for step in steps {
+        let doc = RecipeDoc::from_value(json!({
+            "v": 1, "id": "recipe:t", "name": "Test", "createdAt": 1, "updatedAt": 1,
+            "steps": [step.clone()]
+        }))
+        .unwrap();
+        let armed = RecipeRun::arm(doc, RunArm::default(), "run:1".into(), now(0));
+        let mut run = started(json!([step]));
+        weigh(&mut run, 40.0, 1_000);
+        let own = view(&run, true, 2_000);
+        for (flow, lead) in flows {
+            let mut v = armed.view(now(2_000));
+            armed.put_lead(&mut v, |_| true, None, now(2_000));
+            assert_eq!(v.lead, None, "armed");
+            armed.put_lead(&mut v, |_| true, Some(flow), now(2_000));
+            assert_eq!(v.lead, Some(lead), "armed");
+
+            let mut v = run.view(now(2_000));
+            run.put_lead(&mut v, |_| true, Some(flow), now(2_000));
+            let expected = RecipeRunView {
+                lead: Some(lead),
+                ..own.clone()
+            };
+            assert_eq!(v, expected);
+        }
+    }
+}
+
+/// A waiting Water step has its grams: × the shot as targeted, then as
+/// poured, and no more than the DE1 gives.
+#[test]
+fn a_waiting_water_step_has_its_grams() {
+    let shot = json!({"id": "s_shot0001", "kind": "shot", "doseG": 18,
+                      "yieldTarget": {"mode": "grams", "value": 36},
+                      "profile": {"type": "profile", "id": "p", "name": "Example"}});
+    let water = |mode: &str, x: f32| json!({"id": "s_water001", "kind": "water", "amount": {"mode": mode, "value": x}});
+    for (step, before, after) in [
+        (water("grams", 90.0), 90.0, 90.0),
+        (water("timesShot", 3.0), 108.0, 120.0),
+        (water("timesShot", 9.0), 250.0, 250.0),
+    ] {
+        let mut run = started(json!([shot, step]));
+        let v = view(&run, true, 1_000);
+        assert_eq!(
+            (v.steps[0].water_g, v.steps[1].water_g),
+            (None, Some(before))
+        );
+        let _ = run.flow_started_claim(MachineSession::Shot, now(2_000));
+        run.flow_ended(
+            &FlowEnd {
+                kind: MachineSession::Shot,
+                id: "shot:a".into(),
+                kept: true,
+                ran_s: Some(28.0),
+                weighed_g: Some(40.0),
+                finish_measured_c: None,
+                steam_ran: None,
+                previous_profile: false,
+                started_ms: now(2_000).wall_ms,
+            },
+            now(30_000),
+        );
+        assert_eq!(view(&run, true, 30_000).steps[1].water_g, Some(after));
+    }
+    let run = started(json!([water("timesShot", 3.0)]));
+    assert_eq!(view(&run, true, 1_000).steps[0].water_g, None, "no shot");
 }

@@ -83,6 +83,9 @@ pub struct RecipeSaveTarget {
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
+///
+/// The profile a Shot step would run isn't among them, and the snapshot's
+/// active profile can be another: a remote's ready card draws no curve.
 #[typeshare]
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -445,6 +448,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         start_note: text(v, "startNote"),
         armed_by: soft(v, "armedBy"),
         flow_running: soft(v, "flowRunning").unwrap_or_default(),
+        starting: soft(v, "starting"),
         water_follow: soft(v, "waterFollow"),
         lead: soft(v, "lead"),
         waits_for_next: soft(v, "waitsForNext").unwrap_or_default(),
@@ -487,6 +491,7 @@ fn read_step(index: usize, v: &Value) -> StepView {
         issues: soft(v, "issues").unwrap_or_default(),
         detail: soft(v, "detail"),
         weighs_from_g: soft(v, "weighsFromG"),
+        water_g: soft(v, "waterG"),
         target_met: soft(v, "targetMet").unwrap_or_default(),
         result: soft(v, "result"),
     }
@@ -574,27 +579,40 @@ mod tests {
         let old = recipe_relay_read(&fields());
         let run = old.recipe_run.unwrap();
         assert_eq!((run.lead, run.waits_for_next), (None, false));
+        assert_eq!(run.starting, None);
         let step = &run.steps[0];
         assert_eq!(
             (step.weighs_from_g, step.target_met, step.result),
             (None, false, None)
         );
+        assert_eq!(step.water_g, None);
         assert_eq!(old.water_pour, None);
         // Nor does this hub say it when there is nothing to say.
         let text = fields().to_string();
-        for key in ["lead", "waitsForNext", "weighsFromG", "targetMet", "result"] {
+        for key in [
+            "lead",
+            "waitsForNext",
+            "starting",
+            "weighsFromG",
+            "targetMet",
+            "result",
+        ] {
             assert!(!text.contains(&format!("\"{key}\"")), "{key}");
         }
 
         let mut f = fields();
         f["recipeRun"]["lead"] = json!("weight");
         f["recipeRun"]["waitsForNext"] = json!(true);
+        f["recipeRun"]["starting"] = json!("water");
+        f["recipeRun"]["steps"][0]["waterG"] = json!(109.0);
         f["recipeRun"]["steps"][0]["result"] = json!({"weightG": 36.5, "seconds": 28.0});
         f["waterPour"] = json!({"targetG": 165.0, "addedG": 62.0, "source": "scale"});
         let read = recipe_relay_read(&f);
         let run = read.recipe_run.unwrap();
         assert_eq!(run.lead, Some(crate::RunLead::Weight));
         assert!(run.waits_for_next);
+        assert_eq!(run.starting, Some(crate::MachineSession::Water));
+        assert_eq!(run.steps[0].water_g, Some(109.0));
         assert_eq!(run.steps[0].result.unwrap().weight_g, Some(36.5));
         let pour = read.water_pour.unwrap();
         assert_eq!((pour.target_g, pour.added_g), (Some(165.0), Some(62.0)));

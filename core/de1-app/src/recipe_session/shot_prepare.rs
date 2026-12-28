@@ -36,9 +36,7 @@
 //!   is done included) and puts the layered body back as state alone: the
 //!   upload waits for a changed profile or a start.
 use super::*;
-use de1_domain::{
-    BrewDefaults, CremaProfile, CupInputs, Level, RecipeShotPreview, StoredBrewSelection,
-};
+use de1_domain::{BrewDefaults, CremaProfile, CupInputs, RecipeShotPreview, StoredBrewSelection};
 
 /// The owner record of the recipe step layer: the Shot step prepared on the
 /// DE1, and the profile id it runs.
@@ -124,7 +122,8 @@ impl CremaCore {
     /// from `request.shot_profiles`. A pure read.
     ///
     /// `None` when no Shot step is left, or its profile isn't known: its
-    /// Start is refused too.
+    /// Start is refused too. Always `None` on a mirror, which has neither the
+    /// hub's frozen profile nor its cup: it draws no curve.
     ///
     /// # Errors
     /// A recipe that needs a newer Crema, or profiles that aren't its steps'.
@@ -133,6 +132,9 @@ impl CremaCore {
         request: ShotPreviewRequest,
     ) -> Result<Option<RecipeShotPreview>, String> {
         let doc = RecipeDoc::from_value(request.doc).map_err(|e| e.to_string())?;
+        if self.read_only {
+            return Ok(None);
+        }
         let own = self.recipe_selected_run().filter(|run| {
             run.doc().id == doc.id
                 && matches!(
@@ -179,16 +181,15 @@ impl CremaCore {
                 .recipe_prepared
                 .as_ref()
                 .is_some_and(|p| p.step_id == step_id);
+        let saved = run.saved_shot(&step_id).unwrap_or_default();
         let mut inputs = if prepared {
-            self.cup_inputs(Some(body), defaults)
+            self.cup_inputs(Some(body.clone()), defaults)
         } else {
             // Its prepare ends the one-offs (§2.14) and keeps the weigh.
-            let saved = run.saved_shot(&step_id).unwrap_or_default();
             CupInputs {
                 changes: CupChanges::default(),
                 dose_typed_seq: None,
-                dose_reading: self
-                    .user_session
+                dose_reading: session
                     .cup
                     .dose_reading
                     .filter(|r| saved.dose_seq < Some(r.seq)),
@@ -202,15 +203,18 @@ impl CremaCore {
             inputs.dose_typed_seq = None;
             inputs.dose_reading = None;
         }
-        let cup = de1_domain::resolve_cup(&inputs);
-        let changes = CupChanges {
-            dose: (cup.dose.from == Level::Cup).then_some(cup.dose.value),
-            ..inputs.changes
-        };
+        // As its Start does: all the changes at once, over the step's body.
+        let changes = crate::cup::shot_changes(
+            &inputs.changes,
+            inputs.dose_typed_seq,
+            &saved,
+            inputs.dose_reading.as_ref(),
+            &session.shell_qc,
+        );
         Some(RecipeShotPreview {
             step_id,
-            profile: de1_domain::effective_crema_profile(&inputs.profile?, &changes),
-            cup,
+            profile: de1_domain::effective_crema_profile(&body, &changes),
+            cup: de1_domain::resolve_cup(&inputs),
         })
     }
 

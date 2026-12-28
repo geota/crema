@@ -10306,6 +10306,11 @@ data class StepView (
 	/// The current step's weight reached its target and its cue has fired:
 	/// "Stop pouring".
 	val targetMet: Boolean? = null,
+	/// A Water step's grams for this cup, as they would run: × the shot as
+	/// poured, or as targeted before it. `None` for × a shot with no known
+	/// weight, any other step, outside a run's or a ready card's view, and
+	/// from an older hub.
+	val waterG: Float? = null,
 	/// What was recorded of a finished step, never its target. `None` when
 	/// nothing was.
 	val result: StepResult? = null
@@ -10595,6 +10600,20 @@ enum class HeadlessSource(val string: String) {
 	Widget("widget"),
 }
 
+/// The machine session that ends a machine step.
+@Serializable
+enum class MachineSession(val string: String) {
+	/// `ShotCompleted`, and the shot is kept, whoever started it (§3.9).
+	@SerialName("shot")
+	Shot("shot"),
+	/// `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam.
+	@SerialName("steam")
+	Steam("steam"),
+	/// `WaterSessionCompleted`.
+	@SerialName("water")
+	Water("water"),
+}
+
 /// Where the hot water after a shot is (#864).
 @Serializable
 enum class WaterFollowKind(val string: String) {
@@ -10633,6 +10652,10 @@ data class WaterFollowView (
 
 /// What leads the runner's card: the one measure its big number shows. The
 /// words, units and layout are the shells'.
+/// 
+/// A shot, water or steam running on the DE1 leads whatever step is current,
+/// its own or not (steam from the group head during a hand step): `Shot`,
+/// `Water` or `Steam` then, and the step is still the current one.
 @Serializable
 enum class RunLead(val string: String) {
 	/// What to do. A step with a weight target and no reading to trust leads
@@ -10700,13 +10723,19 @@ data class RecipeRunView (
 	/// still settling: Pause and Skip wait for it. A start only asked for
 	/// doesn't count. It says nothing about whether a pick is allowed.
 	val flowRunning: Boolean? = null,
+	/// The shot, water or steam asked for that the DE1 hasn't begun: it waits
+	/// for the profile, or for the machine. The card then says it starts, not
+	/// what to tap. `None` once it runs or the start is given up, and from an
+	/// older hub.
+	val starting: MachineSession? = null,
 	/// The hot water that follows the shot by itself (#864): that it will,
 	/// its countdown, or why it waits for a tap. `None` otherwise, and from
 	/// an older hub: the step then shows with Start.
 	val waterFollow: WaterFollowView? = null,
-	/// What leads the runner's card, while the run runs or is paused. `None`
-	/// before and after, and from an older hub: the remote then goes by the
-	/// step's kind.
+	/// What leads the runner's card, while the run runs or is paused. An
+	/// armed run has one only while a shot, water or steam runs on the DE1.
+	/// `None` else, and from an older hub: the remote then goes by the step's
+	/// kind.
 	val lead: RunLead? = null,
 	/// The current step won't end by itself from here, only on Next: a step
 	/// ended by a tap, one whose time or weight is up but holds for one, or a
@@ -10893,6 +10922,9 @@ data class WaterPourView (
 
 /// The recipe fields of the hub's config snapshot. The hub embeds them as
 /// they are, under these names.
+/// 
+/// The profile a Shot step would run isn't among them, and the snapshot's
+/// active profile can be another: a remote's ready card draws no curve.
 @Serializable
 data class RecipeRelayFields (
 	/// The hub's pinned and recent recipes that need the DE1, at most
@@ -15902,20 +15934,6 @@ sealed class MachineRequestRefusal {
 	@Serializable
 	@SerialName("AlreadyStarting")
 	object AlreadyStarting: MachineRequestRefusal()
-}
-
-/// The machine session that ends a machine step.
-@Serializable
-enum class MachineSession(val string: String) {
-	/// `ShotCompleted`, and the shot is kept, whoever started it (§3.9).
-	@SerialName("shot")
-	Shot("shot"),
-	/// `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam.
-	@SerialName("steam")
-	Steam("steam"),
-	/// `WaterSessionCompleted`.
-	@SerialName("water")
-	Water("water"),
 }
 
 /// Generated type representing the anonymous struct variant `ShotRecorded` of the `MaintenanceAction` Rust enum

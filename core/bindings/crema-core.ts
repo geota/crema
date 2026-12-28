@@ -9904,6 +9904,13 @@ export interface StepView {
 	 */
 	targetMet?: boolean;
 	/**
+	 * A Water step's grams for this cup, as they would run: × the shot as
+	 * poured, or as targeted before it. `None` for × a shot with no known
+	 * weight, any other step, outside a run's or a ready card's view, and
+	 * from an older hub.
+	 */
+	waterG?: number;
+	/**
 	 * What was recorded of a finished step, never its target. `None` when
 	 * nothing was.
 	 */
@@ -10191,6 +10198,16 @@ export enum HeadlessSource {
 	Widget = "widget",
 }
 
+/** The machine session that ends a machine step. */
+export enum MachineSession {
+	/** `ShotCompleted`, and the shot is kept, whoever started it (§3.9). */
+	Shot = "shot",
+	/** `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam. */
+	Steam = "steam",
+	/** `WaterSessionCompleted`. */
+	Water = "water",
+}
+
 /** Where the hot water after a shot is (#864). */
 export enum WaterFollowKind {
 	/**
@@ -10227,6 +10244,10 @@ export interface WaterFollowView {
 /**
  * What leads the runner's card: the one measure its big number shows. The
  * words, units and layout are the shells'.
+ * 
+ * A shot, water or steam running on the DE1 leads whatever step is current,
+ * its own or not (steam from the group head during a hand step): `Shot`,
+ * `Water` or `Steam` then, and the step is still the current one.
  */
 export enum RunLead {
 	/**
@@ -10306,15 +10327,23 @@ export interface RecipeRunView {
 	 */
 	flowRunning?: boolean;
 	/**
+	 * The shot, water or steam asked for that the DE1 hasn't begun: it waits
+	 * for the profile, or for the machine. The card then says it starts, not
+	 * what to tap. `None` once it runs or the start is given up, and from an
+	 * older hub.
+	 */
+	starting?: MachineSession;
+	/**
 	 * The hot water that follows the shot by itself (#864): that it will,
 	 * its countdown, or why it waits for a tap. `None` otherwise, and from
 	 * an older hub: the step then shows with Start.
 	 */
 	waterFollow?: WaterFollowView;
 	/**
-	 * What leads the runner's card, while the run runs or is paused. `None`
-	 * before and after, and from an older hub: the remote then goes by the
-	 * step's kind.
+	 * What leads the runner's card, while the run runs or is paused. An
+	 * armed run has one only while a shot, water or steam runs on the DE1.
+	 * `None` else, and from an older hub: the remote then goes by the step's
+	 * kind.
 	 */
 	lead?: RunLead;
 	/**
@@ -10522,6 +10551,9 @@ export interface WaterPourView {
 /**
  * The recipe fields of the hub's config snapshot. The hub embeds them as
  * they are, under these names.
+ * 
+ * The profile a Shot step would run isn't among them, and the snapshot's
+ * active profile can be another: a remote's ready card draws no curve.
  */
 export interface RecipeRelayFields {
 	/**
@@ -15051,16 +15083,6 @@ export type MachineRequestRefusal =
 	 * start (#864).
 	 */
 	| { kind: "AlreadyStarting", details?: undefined };
-
-/** The machine session that ends a machine step. */
-export enum MachineSession {
-	/** `ShotCompleted`, and the shot is kept, whoever started it (§3.9). */
-	Shot = "shot",
-	/** `SteamSessionCompleted` with at least [`STEAM_STEP_MIN_S`] of steam. */
-	Steam = "steam",
-	/** `WaterSessionCompleted`. */
-	Water = "water",
-}
 
 /** An edit to the maintenance state that both shells make the same way. */
 export type MaintenanceAction = 

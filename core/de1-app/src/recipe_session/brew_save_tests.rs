@@ -850,3 +850,74 @@ fn an_edit_sent_during_the_recipe_brings_its_step_exits_once_it_is_left() {
     quiet_commit(&mut core, &pick_of(PickTarget::Profile, "profile:a"), 4_000);
     assert_eq!(core.active_step_weights(), exits(&edited));
 }
+
+/// What `out` writes of a profile: its header, frames and tail.
+fn uploaded(out: &CoreOutput) -> Vec<Vec<u8>> {
+    let writes = out.commands.iter().filter_map(|c| match c {
+        Command::WriteCharacteristic {
+            target: WriteTarget::De1ProfileHeader | WriteTarget::De1ProfileFrame,
+            data,
+            ..
+        } => Some(data.clone()),
+        _ => None,
+    });
+    writes.collect()
+}
+
+/// The ready card's preview is the shot that Start sends, byte for byte: no
+/// pre-infusion saved to the recipe, then 9 s dialled for this cup, keeps the
+/// 2 and 4 s stages' proportions.
+#[test]
+fn the_preview_is_what_start_sends() {
+    let body = two_part_preinfusion();
+    let mut core = synced(&profile("profile:daily"));
+    let steps = json!([{
+        "id": STEP, "kind": "shot", "doseG": 20,
+        "profile": {"type": "profile", "id": "profile:a", "name": "a"}
+    }]);
+    arm(&mut core, steps.clone(), &[(STEP, &body)]);
+    let _ = core.on_tick(1_000);
+    let out = core.on_tick(2_000);
+    let _ = ack(&mut core, &out, 2_100);
+    let mut stored = doc(steps);
+    let shown = |core: &CremaCore, doc: &RecipeDoc| {
+        let request = json!({"doc": doc, "defaults": BrewDefaults::default()});
+        let shown = core.recipe_shot_preview_json(&request.to_string()).unwrap();
+        serde_json::from_str::<Option<de1_domain::RecipeShotPreview>>(&shown).unwrap()
+    };
+    set(&mut core, CupField::Preinf, 0.0);
+    let plan = plan(&core, &stored);
+    stored = RecipeDoc::from_value(plan.doc.clone()).unwrap();
+    let _ = tell_on(&mut core, &stored, &plan, false, &body);
+    set(&mut core, CupField::Preinf, 9.0);
+    set(&mut core, CupField::Yield, 41.0);
+
+    let shown_now = shown(&core, &stored).unwrap();
+    let times = |p: &CremaProfile| (p.segments[0].time, p.segments[1].time);
+    assert_eq!(times(&shown_now.profile), (3.0, 6.0));
+
+    let at = core.clock + ms(10);
+    let started = core.start_shot(&body, &CupChanges::default(), at);
+    assert!(started.accepted, "{:?}", started.message);
+    let sent = uploaded(&started.output);
+    let starting = |core: &CremaCore| core.recipe_run_view().unwrap().starting;
+    assert_eq!(starting(&core), Some(MachineSession::Shot));
+    // The bytes of the preview itself, picked as a plain profile.
+    let mut plain = synced(&profile("profile:daily"));
+    let out = plain.set_desired_profile_settling(
+        Some(&shown_now.profile),
+        &CupChanges::default(),
+        ms(500),
+        false,
+    );
+    assert!(!sent.is_empty());
+    assert_eq!(sent, uploaded(&out));
+    let _ = ack(&mut core, &started.output, 3_000);
+    let _ = core.on_notification(Source::De1State, &[4, 1], 5_000);
+    assert_eq!(starting(&core), None, "it runs");
+    assert_eq!(stop_g(&core), 41.0);
+
+    // A mirror has neither the hub's profile nor its cup: no curve.
+    core.read_only = true;
+    assert_eq!(shown(&core, &stored), None);
+}

@@ -34,8 +34,8 @@ use std::time::Duration;
 
 use de1_domain::{
     BeverageType, BrewDefaults, CUP_UNDO_WINDOW, CremaProfile, CupChanges, CupEvent, CupField,
-    CupInputs, CupState, CupView, CupViewInput, CupViewRequest, EndedCup, ResolvedCup, SavedShot,
-    ShotDisposition, YieldMode, YieldTarget, cup_dose, cup_view, normalize_cup_changes,
+    CupInputs, CupState, CupView, CupViewInput, CupViewRequest, DoseReading, EndedCup, ResolvedCup,
+    SavedShot, ShotDisposition, YieldMode, YieldTarget, cup_dose, cup_view, normalize_cup_changes,
     resolve_cup, switch_yield_mode,
 };
 
@@ -102,6 +102,29 @@ pub(crate) struct ShotCup {
     started_at: Duration,
     /// The cup's changes at its stop; `None` until it stops.
     at_stop: Option<CupChanges>,
+}
+
+/// What a shot runs with, applied to its profile once: this cup's `changes`
+/// (their dose typed at `typed_seq`) over what Save made the recipe's, over
+/// the shell's. The dose is the last one typed or weighed.
+pub(crate) fn shot_changes(
+    changes: &CupChanges,
+    typed_seq: Option<u64>,
+    saved: &SavedShot,
+    reading: Option<&DoseReading>,
+    shell: &CupChanges,
+) -> CupChanges {
+    let (typed, seq) = if changes.dose.is_some() {
+        (changes.dose, typed_seq)
+    } else {
+        let seq = saved.dose_seq.filter(|_| saved.changes.dose.is_some());
+        (saved.changes.dose, seq)
+    };
+    CupChanges {
+        dose: cup_dose(typed, seq, reading).map(|(g, _)| g),
+        ..changes.over(&saved.changes)
+    }
+    .over(shell)
 }
 
 impl CremaCore {
@@ -923,23 +946,20 @@ impl CremaCore {
         let Some(profile) = profile.filter(|p| !is_maintenance(p)) else {
             return shell;
         };
-        let changes = if self.user_session.cup.applies_to(Some(profile.id.as_str())) {
-            self.user_session.cup.changes
+        let id = Some(profile.id.as_str());
+        let cup = &self.user_session.cup;
+        let changes = if cup.applies_to(id) {
+            cup.changes
         } else {
             CupChanges::default()
         };
-        let id = Some(profile.id.as_str());
-        let (typed, typed_seq) = self.cup_typed_dose(id);
-        let dose = cup_dose(
-            typed,
-            typed_seq,
-            self.user_session.cup.dose_reading.as_ref(),
-        );
-        let changes = CupChanges {
-            dose: dose.map(|(g, _)| g),
-            ..changes.over(&self.cup_layer(id).changes)
-        };
-        changes.over(&shell)
+        shot_changes(
+            &changes,
+            cup.dose_typed_seq,
+            &self.cup_layer(id),
+            cup.dose_reading.as_ref(),
+            &shell,
+        )
     }
 
     /// A shot started at `now`: remember the profile it runs and when, for
