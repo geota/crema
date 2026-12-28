@@ -275,7 +275,7 @@ internal fun RecipeRunnerBody(
             if (finished != null) {
                 RunDoneCard(vm, ui, finished, onNav)
                 if (shot) ThisShotCard(vm, ui, emptyList())
-            } else RecipeReady(vm, ui, recipe, onSettings)
+            } else RecipeReady(vm, ui, recipe, onNav, onSettings)
             RecipesOffLine(ui)
             StoppedLine(run)
             machine()
@@ -546,7 +546,7 @@ private fun ReadyDoseScale(vm: MainViewModel, ui: MainUiState) {
 @Composable
 private fun ScaleNote(note: RunScaleNote) {
     val back = note.kind == RunScaleNoteKind.Back
-    Row(Modifier.testTag("recipe-scale-note"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.testTag("recipe-scale-note").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PhIcon(
             if (back) "check" else "warning",
             sizeDp = 18,
@@ -566,7 +566,7 @@ private fun ScaleNote(note: RunScaleNote) {
 /** Why the hot water after the shot didn't start by itself (#864). */
 @Composable
 private fun WaterWaits(water: WaterFollowView) {
-    Row(Modifier.testTag("recipe-water-waits"), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.testTag("recipe-water-waits").semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PhIcon("warning", sizeDp = 18, tint = warningColor(), contentDescription = null)
         Text(
             buildAnnotatedString {
@@ -643,10 +643,10 @@ private fun RunDoneCard(vm: MainViewModel, ui: MainUiState, f: coffee.crema.ui.F
 private fun rememberReadyView(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe): RecipeRunView? =
     remember(recipe.id, ui.brewLibrary, ui.resolvedCup, ui.recipeRun.dose, ui.weightUnit, ui.tempUnit, ui.waterFollow.rev) { vm.recipeReadyView(recipe.id) }
 
-/** What the next shot of [recipe] would start with (its own profile, this cup), read again as either changes; null for no curve. */
+/** What the next shot of [recipe] would start with (its own profile, this cup), read again as either or the run's step changes, not with each weigh; null for no curve. */
 @Composable
 internal fun rememberRecipeShotPreview(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe): coffee.crema.ui.RecipeShot? =
-    remember(recipe.id, ui.brewLibrary, ui.profiles, ui.resolvedCup, ui.brewDefaults(), ui.recipeRun.view, ui.recipeRun.dose) { vm.recipeShotPreview(recipe.id) }
+    remember(recipe.id, ui.brewLibrary, ui.profiles, ui.resolvedCup, ui.brewDefaults(), ui.recipeRun.view?.let { v -> listOf(v.press, v.phase, v.starting, v.steps.map { it.status }) }, ui.recipeRun.dose) { vm.recipeShotPreview(recipe.id) }
 
 /** The picked recipe's shot, while a wide screen shows it on Brew's own page: before Start, with no card of a finished run up. */
 @Composable
@@ -659,7 +659,7 @@ internal fun recipeReadyOnBrew(vm: MainViewModel, ui: MainUiState, recipe: coffe
  * of hand steps only has nothing to be ready: its steps lead.
  */
 @Composable
-private fun RecipeReady(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe, onSettings: (String) -> Unit) {
+private fun RecipeReady(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema.ui.DocRecipe, onNav: (String) -> Unit, onSettings: (String) -> Unit) {
     val ready = rememberReadyView(vm, ui, recipe)
     val steps = readySteps(ui.recipeRun, recipe.id) { ready?.steps }
     val shot = rememberRecipeShotPreview(vm, ui, recipe)
@@ -672,6 +672,14 @@ private fun RecipeReady(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema
         ) else readyAmount(first, ui.weightUnit, ui.tempUnit)?.let { Figure(it, tag = "recipe-ready-amount") }
     }
     RecipeReadySteps(vm, ui, recipe, named = first == null, onSettings = onSettings)
+    // The shot before this one, under the steps: as on the profile's page.
+    ui.lastShot?.takeIf { first?.kind == StepKindName.Shot }?.let { last ->
+        coffee.crema.ui.phone.LastShotCard(
+            ui, last, vm::loadShot, vm::historyRow,
+            onOpenLastShot = { id -> vm.openShotInHistory(id); onNav("history") },
+            onRate = { id, r -> vm.updateShot(id, r, vm.historyRow(id)?.notes ?: "") },
+        )
+    }
 }
 
 /** The ready card's number with no shot to preview: "250 g water at 95 °C", "200 g milk", "28 s steam". */
@@ -837,12 +845,14 @@ private fun RunLeadCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
             dimmed = view?.phase == RunPhase.Paused,
             onCalibrate = vm.steamMilk::openCalibration.takeIf { ui.mirror == null },
             modifier = modifier,
-            words = {
+            words = { lead ->
+                val polite = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
                 if (own) {
-                    step?.prep?.let { Note(it) }
-                    step?.body?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    step?.prep?.let { Note(it, polite) }
+                    // Not twice, when it is the title.
+                    step?.body?.takeIf { it != lead?.title }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
                 }
-                step?.refusalNote?.let { Note(it) }
+                step?.refusalNote?.let { Note(it, polite) }
             },
         ) {
             view?.scaleNote?.let { ScaleNote(it) }

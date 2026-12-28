@@ -122,7 +122,7 @@ class DoseScaleBrewScreenTest {
     private fun shown(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
 
     /** The lead card's number: [g] g of the step's 50, or with no reading ([g] null) only what to pour. */
-    private fun leads(g: Int?) = shown("recipe-lead-figure").assertTextEquals(if (g == null) "50\u00a0g  in total" else "$g\u00a0g  of 50 g")
+    private fun leads(g: Int?) = shown("recipe-lead-figure").assertTextEquals(if (g == null) "50\u00a0g  in total" else "$g.0\u00a0g  of 50 g")
 
     /** The ready card, the pour, the drop, and both ways back. */
     private fun brews(vm: MainViewModel) {
@@ -142,7 +142,7 @@ class DoseScaleBrewScreenTest {
         VmHarness.idleUntil("the run started") { VmHarness.ownState(vm).recipeRun.view?.phase == RunPhase.Running }
         weigh(vm, 30.0)
         leads(30)
-        inside("recipe-lead", "On the dose scale").assertExists()
+        inside("recipe-lead", "on the dose scale").assertExists()
         shown("recipe-scale-note").assertDoesNotExist()
         // It goes quiet, still linked: neither its weight nor its flow is now.
         VmHarness.applyCoreOutput(vm, """{"events":[{"type":"DoseScaleStale"}],"commands":[]}""")

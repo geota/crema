@@ -3,6 +3,8 @@ package coffee.crema.ui
 import android.app.Application
 import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -15,7 +17,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -194,6 +198,10 @@ class RecipeShotPageTest {
         settle()
         compose.waitForIdle()
         assertTrue(!there("recipe-curve"), "and goes with it")
+        assertNotNull(ui.lastShot)
+        // The ready page has the shot before this one, as the profile's page does.
+        if (phone) compose.onNodeWithText("Last shot", substring = true, ignoreCase = true).performScrollTo().assertIsDisplayed()
+        else seen("Last shot")
     }
 
     private fun flashes(phone: Boolean) {
@@ -382,6 +390,29 @@ class RecipeShotPageTest {
         compose.onNodeWithTag("recipe-act-end").assertIsDisplayed()
         compose.onNodeWithTag("recipe-main").assertIsDisplayed()
     }
+
+    private fun pausedAndDoubleTapped(phone: Boolean) {
+        brew(phone) { _ -> listOf(hand("s_one00001", "Warm"), hand("s_two00001", "Serve")) }
+        start0()
+        VmHarness.advance(1_000)
+        compose.onNodeWithTag("recipe-act-pause").performClick()
+        VmHarness.idleUntil("paused") { run.view?.phase == RunPhase.Paused && !run.busy }
+        settle()
+        compose.waitForIdle()
+        // The second tap finds End where Pause was.
+        compose.onNodeWithTag("recipe-act-end").performClick()
+        settle()
+        assertEquals(RunPhase.Paused, run.view?.phase)
+        compose.onNode(hasText("Tap Resume to go on.") and SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).assertExists()
+        seen("Paused")
+    }
+
+    @Test
+    fun `on the tablet a double tap on Pause only pauses, and says how to go on`() = pausedAndDoubleTapped(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone a double tap on Pause only pauses, and says how to go on`() = pausedAndDoubleTapped(phone = true)
 
     /** Start on a recipe that begins by hand. */
     private fun start0() {

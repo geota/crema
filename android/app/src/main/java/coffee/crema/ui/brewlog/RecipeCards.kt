@@ -41,7 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.MachineState
+import coffee.crema.core.MachineSession
 import coffee.crema.core.RunLead
+import coffee.crema.core.RunPhase
 import coffee.crema.core.StartPolicy
 import coffee.crema.core.StepDetail
 import coffee.crema.core.StepGroup
@@ -66,6 +68,7 @@ import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.flowRunning
 import coffee.crema.ui.formatTempCompact
+import coffee.crema.ui.milkText
 import coffee.crema.ui.probePlan
 import coffee.crema.ui.probeRun
 import coffee.crema.ui.recipes.stepIcon
@@ -74,6 +77,7 @@ import coffee.crema.ui.runStartPolicy
 import coffee.crema.ui.screens.CanvasShotChart
 import coffee.crema.ui.screens.EnlargeableChart
 import coffee.crema.ui.steamRun
+import coffee.crema.ui.steamSeconds
 import coffee.crema.ui.steamStepCard
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
@@ -85,9 +89,16 @@ import kotlinx.coroutines.delay
 
 // ── The lead card ──
 
-/** The lead's facts from [ui] and [live], as [LeadCard]. */
+/** The lead card for the run now, or null with nothing to lead. */
 @Composable
 internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean): LeadCard? {
+    val card = runLead(ui, live, now, canTap) ?: return null
+    return if (ui.recipeRun.view?.phase == RunPhase.Paused && !ui.flowRunning()) pausedLead(card, canTap) else card
+}
+
+/** The lead's facts from [ui] and [live], as [LeadCard]. */
+@Composable
+private fun runLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTap: Boolean): LeadCard? {
     val run = ui.recipeRun
     val view = run.view ?: return null
     val step = run.current ?: return null
@@ -98,22 +109,26 @@ internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTa
     // What the DE1 does leads, on its step or not.
     if (lead == RunLead.Steam && state == MachineState.Steam) {
         val steam = ui.steamRun() ?: coffee.crema.core.SteamRunView(stopsAtS = null, milkG = null, appStop = false, canStopSooner = false, puffing = false)
-        return steamRunLead(steam, live.modeElapsedMs, ui.probeRun(), ui.weightUnit)
+        val jug = ui.steamMilk.view?.step?.takeIf { it.stepId == step.id }?.containerId ?: (step.detail as? StepDetail.Steam)?.content?.vesselId
+        return steamRunLead(steam, live.modeElapsedMs, ui.probeRun(), ui.weightUnit, ui.jugName(jug))
     }
     if (lead == RunLead.Water && state == MachineState.HotWater) {
         val tempC = (step.detail as? StepDetail.Water)?.content?.tempC ?: targets.hotWaterTempC
         ui.waterRunning(live)?.let { return waterRunLead(it, formatTempCompact(tempC, ui.tempUnit)) }
     }
     if (lead == RunLead.Shot && (state == MachineState.Espresso || step.kind != StepKindName.Shot)) return shotRunLead(live.shotElapsedMs)
-    view.starting?.let { return startingLead(it) }
+    val groupHead = policy == StartPolicy.GroupHeadOnly
+    // A group head's start waits for the press, so its card still says which.
+    view.starting?.takeIf { !groupHead || step.group != StepGroup.Machine }?.let { return startingLead(it) }
     if (step.group == StepGroup.Machine && step.status == StepStatus.Unconfirmed) return lostLead(step)
     return when (step.kind) {
-        StepKindName.Shot -> shotWaitLead(step, policy)
-        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit)
+        StepKindName.Shot -> shotWaitLead(step, policy, asked = view.starting == MachineSession.Shot, canTap = canTap)
+        StepKindName.Water -> waterWaitLead(step, policy, ui.weightUnit, ui.tempUnit, asked = view.starting == MachineSession.Water, canTap = canTap)
         StepKindName.Steam -> {
             val detail = (step.detail as? StepDetail.Steam)?.content
             val milk = ui.steamMilk.view?.step?.takeIf { it.stepId == step.id }
-            if (detail == null || milk == null) return LeadCard("Waiting for you", if (policy == StartPolicy.GroupHeadOnly) "Press Steam on the group head" else "Start the steam", lines = listOfNotNull(step.primary?.let { LeadLine(it) }))
+            val asked = view.starting == MachineSession.Steam
+            if (detail == null || milk == null) return steamStartLead(step, groupHead, asked, canTap)
             val card = steamStepCard(
                 milk, detail,
                 SteamStepFacts(
@@ -126,14 +141,14 @@ internal fun rememberLead(ui: MainUiState, live: LiveTelemetry, now: Long, canTa
                     tempUnit = ui.tempUnit,
                 ),
             )
-            steamWaitLead(step, card, milk, detail, ui.steamMilk.view?.milkG, ui.probePlan(), policy == StartPolicy.GroupHeadOnly, ui.weightUnit)
+            steamWaitLead(card, milk, detail, ui.steamMilk.view?.milkG, ui.probePlan(), groupHead, ui.weightUnit, asked, canTap)
         }
         else -> {
             val onDose = view.weighsOn == coffee.crema.core.DeviceRole.DoseScale
             // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
             val g = if (onDose) ui.doseReadingG(live).takeIf { ui.doseScaleUp } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
             val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
-            handLead(view, step, lead ?: RunLead.Instruction, now, HandFacts(g, flow, onDose, ui.weightUnit, canTap))
+            handLead(view, step, lead ?: RunLead.Instruction, now, HandFacts(g, flow, onDose, ui.weightUnit, scaleUp = if (onDose) ui.doseScaleUp else ui.scaleState == ScaleBleManager.State.READY, canTap = canTap))
         }
     }
 }
@@ -152,7 +167,7 @@ internal fun LeadCardBox(
     dimmed: Boolean,
     onCalibrate: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    words: @Composable ColumnScope.() -> Unit = {},
+    words: @Composable ColumnScope.(LeadCard?) -> Unit = {},
     under: @Composable ColumnScope.() -> Unit = {},
 ) {
     val copper = MaterialTheme.colorScheme.primary
@@ -181,7 +196,7 @@ internal fun LeadCardBox(
                 card.figure?.let { Figure(it, dimmed) }
                 card.bar?.let { ProgressTrack(it.fraction, it.measure.color, Modifier.padding(vertical = 3.dp)) }
             }
-            words()
+            words(card)
             card?.lines?.forEach { LeadLineText(it, onCalibrate) }
             under()
             total?.let { Text("This drink so far: $it", style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.testTag("recipe-lead-total")) }
@@ -263,7 +278,7 @@ private fun statusLabel(s: StepStatus): String? = when (s) {
 }
 
 /** What a step's row needs beside the step. */
-internal data class StepRowFacts(val unit: String, val tempUnit: String, /** "Oat · Small jug". */ val milk: String? = null, /** "Now", "Next" or "Follows". */ val tag: String? = null, val current: Boolean = false)
+internal data class StepRowFacts(val unit: String, val tempUnit: String, /** "Oat · Small jug". */ val milk: String? = null, /** "Now", "Next" or "Follows". */ val tag: String? = null, val current: Boolean = false, /** A Steam step's milk or time for this cup: "201 g". */ val steam: String? = null)
 
 /** The row's facts for [s]: [current] is the run's, [follows] the water that comes by itself after the shot. */
 internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?): StepRowFacts {
@@ -271,7 +286,14 @@ internal fun MainUiState.stepRow(s: StepView, current: String?, follows: String?
     // A machine step that waits for its start hasn't begun: it is next.
     val waits = isNow && s.group == StepGroup.Machine && !flowRunning() && !shotStarting && recipeRun.view?.starting == null && !waterCountingDown(recipeRun.view)
     val tag = statusLabel(s.status) ?: if (isNow) (if (waits) "Next" else "Now") else "Follows".takeIf { s.id == follows }
-    return StepRowFacts(weightUnit, tempUnit, stepMilk(s), tag, isNow)
+    return StepRowFacts(weightUnit, tempUnit, stepMilk(s), tag, isNow, steamAmount(s))
+}
+
+/** This cup's own milk or time for a Steam step [s]: what was weighed for it, else what was set; null for the recipe's. */
+private fun MainUiState.steamAmount(s: StepView): String? {
+    val cup = steamMilk.view?.step?.takeIf { it.stepId == s.id } ?: return null
+    cup.setS?.let { return steamSeconds(it) }
+    return (cup.milkG ?: cup.setMilkG)?.takeIf { cup.setMilkG != null || (s.detail as? StepDetail.Steam)?.content?.milkG != null }?.let { milkText(it, weightUnit) }
 }
 
 /**
@@ -286,7 +308,7 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
     val done = s.status == StepStatus.Done || s.status == StepStatus.Redone
     val over = done || s.status == StepStatus.Skipped || s.status == StepStatus.NotRun
     val record = if (over) s.record(f.unit) else null
-    val amount = if (over) record?.amount else s.amount(f.unit)
+    val amount = if (over) record?.amount else f.steam ?: s.amount(f.unit)
     val under = if (over) record?.under else s.under(f.milk, f.tempUnit)?.replace(" °", "\u00a0°")
     Row(
         Modifier
@@ -302,7 +324,7 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
         else PhIcon(stepIcon(s.kind), sizeDp = 16, tint = if (f.current) primary else quiet, contentDescription = null)
         Column(Modifier.weight(1f)) {
             Text(
-                s.label,
+                stepTitle(s),
                 style = if (compact) MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
                 else MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,

@@ -8,6 +8,8 @@ import coffee.crema.core.EndRuleWeightInner
 import coffee.crema.core.MachineState
 import coffee.crema.core.RecipeRunView
 import coffee.crema.core.RunLead
+import coffee.crema.core.RunScaleNote
+import coffee.crema.core.RunScaleNoteKind
 import coffee.crema.core.StartPolicy
 import coffee.crema.core.SteamNotSet
 import coffee.crema.core.SteamRunView
@@ -32,7 +34,9 @@ import coffee.crema.core.WaterPourView
 import coffee.crema.core.WeightRule
 import coffee.crema.ui.ProbePlan
 import coffee.crema.ui.SteamStepCard
+import coffee.crema.ui.SteamStepFacts
 import coffee.crema.ui.coreJson
+import coffee.crema.ui.steamStepCard
 import coffee.crema.ui.waterPourText
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -67,9 +71,12 @@ class RecipeLeadTest {
         assertEquals("180 g of 250 g", card.figure?.words())
         assertEquals(LeadBar(0.72f, LeadMeasure.Weight), card.bar)
         assertEquals("Step 1 of 2", card.eyebrow)
-        assertEquals(listOf("4.2 g/s", "Moves on by itself at 250 g.", "Then: Stir"), card.says())
-        // The number ticks, so only the line that says what happens next is read out.
-        assertEquals(listOf(false, true, false), card.lines.map { it.spoken })
+        assertEquals(listOf("4.2 g/s · moves on by itself at 250 g"), card.says())
+        // The flow ticks, so its line isn't read out.
+        assertEquals(listOf(false), card.lines.map { it.spoken })
+        val ice = step("Add ice", "add", "current").copy(ends = byWeight(100f), weighsFromG = 0f)
+        val add = handLead(run(ice, step("Shot", "shot", group = "machine")).copy(waitsForNext = false), ice, RunLead.Weight, 0, HandFacts(readingG = 62f, flowGPerS = 4.2f))
+        assertEquals(listOf("Moves on by itself at 100 g.", "Then: Shot"), add.says())
         // A light target keeps its decimal; nothing goes below zero.
         val tea = pour.copy(ends = byWeight(3f), weighsFromG = 0f)
         assertEquals("1.4 g of 3 g", handLead(run(tea), tea, RunLead.Weight, 0, HandFacts(readingG = 1.42f)).figure?.words())
@@ -79,14 +86,21 @@ class RecipeLeadTest {
     @Test fun `with no reading to trust, a step by weight shows its target and asks for Next`() {
         val pour = step("Pour", "pour", "current").copy(ends = byWeight(250f))
         val view = run(pour).copy(waitsForNext = true)
-        for (f in listOf(HandFacts(), HandFacts(readingG = 90f))) {
+        for ((f, line) in listOf(
+            HandFacts() to "No scale connected. Tap Next when it’s in.",
+            HandFacts(readingG = 90f, scaleUp = true) to "The scale is gone. Tap Next when it’s in.",
+            // A remote that can only look isn't told to tap.
+            HandFacts(canTap = false) to "No scale connected.",
+        )) {
             val card = handLead(view, pour, RunLead.Instruction, 0, f)
             assertEquals("250 g in total", card.figure?.words())
             assertNull(card.bar)
-            assertEquals(listOf("Tap Next when you’ve done it.", "Last step."), card.says())
+            assertEquals(listOf(line), card.says())
+            assertEquals(f.scaleUp, card.lines.single().tone == LeadLine.Tone.Warn)
         }
-        // A remote that can only look isn't told to tap.
-        assertEquals(listOf("Last step."), handLead(view, pour, RunLead.Instruction, 0, HandFacts(canTap = false)).says())
+        // The core's note on the scale says it already.
+        val noted = view.copy(scaleNote = RunScaleNote(RunScaleNoteKind.Lost, "Scale lost at 96 g."))
+        assertEquals(listOf("Tap Next when it’s in."), handLead(noted, pour, RunLead.Instruction, 0, HandFacts()).says())
     }
 
     @Test fun `a timed step counts down in whole seconds, and says whether it moves on`() {
@@ -96,13 +110,39 @@ class RecipeLeadTest {
         val card = handLead(view, bloom, RunLead.Time, 0, HandFacts())
         assertEquals("0:39 left of 0:45", card.figure?.let { "${it.number} ${it.of}" })
         assertEquals(LeadMeasure.Time, card.bar?.measure)
-        assertEquals(listOf("Pour to 50 g.", "Moves on by itself.", "Last step."), card.says())
+        assertEquals("Bloom" to "Pour", card.eyebrow to card.title)
+        assertEquals(listOf("Pour to 50 g.", "Moves on by itself."), card.says())
         assertEquals("0:00", handLead(view, bloom, RunLead.Time, 99_000, HandFacts()).figure?.number)
-        assertEquals("50 g is in. Stop pouring.", handLead(view, bloom.copy(targetMet = true), RunLead.Time, 0, HandFacts()).says().first())
+        val met = handLead(view, bloom.copy(targetMet = true), RunLead.Time, 0, HandFacts())
+        assertEquals("Wait" to listOf("50 g is in. Stop pouring."), met.title to met.says())
         // One that waits for a tap says so once its time is up.
-        val holds = bloom.copy(ends = byTimer(45, holds = true))
-        assertEquals("Crema tells you when it’s done.", handLead(view, holds, RunLead.Time, 0, HandFacts()).says().first())
-        assertEquals("Tap Next when you’ve done it.", handLead(view.copy(waitsForNext = true), holds, RunLead.Time, 0, HandFacts()).says().first())
+        val steep = step("Steep", "steep", "current").copy(ends = byTimer(45, holds = true))
+        val leaves = step("Remove the leaves", "instruction")
+        val held = run(steep, leaves).copy(waitsForNext = false, stepClock = at(38_400))
+        assertEquals(listOf("Crema tells you when it’s done.", "Then: Remove the leaves"), handLead(held, steep, RunLead.Time, 0, HandFacts()).says())
+        assertEquals(listOf("Tap Next when you’re ready.", "Then: Remove the leaves"), handLead(held.copy(waitsForNext = true), steep, RunLead.Time, 0, HandFacts()).says())
+    }
+
+    @Test fun `a timed pour short of its weight at 0 00 waits for Next, whatever its clock says`() {
+        val pour = step("Pour", "pour", "current").copy(ends = byTimer(30, weight(250f)), weighsFromG = 0f)
+        val zero = StepClock(remainingMs = 0, atMs = 0, running = false, counts = ClockCounts.Down)
+        val card = handLead(run(pour).copy(waitsForNext = true, stepClock = zero), pour, RunLead.Weight, 0, HandFacts(readingG = 180f, flowGPerS = 0f))
+        assertEquals(listOf("0.0 g/s", "Tap Next when it’s in."), card.says())
+        assertTrue(card.lines.last().spoken)
+        val before = handLead(run(pour).copy(waitsForNext = false, stepClock = zero.copy(remainingMs = 20_000)), pour, RunLead.Weight, 0, HandFacts(readingG = 180f, flowGPerS = 9f))
+        assertEquals(listOf("9.0 g/s · 0:20 left"), before.says())
+    }
+
+    @Test fun `each kind of step says its own words`() {
+        fun card(s: StepView, clock: StepClock? = null, lead: RunLead = RunLead.Instruction) = handLead(run(s).copy(waitsForNext = true, stepClock = clock), s, lead, 0, HandFacts())
+        val up = StepClock(remainingMs = 52_000, atMs = 0, running = true, counts = ClockCounts.Up)
+        val drains = card(step("Drawdown", "drawdown", "current").copy(ends = StepEnd(EndRule.Tap, holdsForTap = true, expectedS = 60u)), up, RunLead.Time)
+        assertEquals(listOf("Drawdown", "Let it drain", "0:52 usually about 1:00", "Tap Next when it has drained."), listOf(drains.eyebrow, drains.title, "${drains.figure?.number} ${drains.figure?.of}", drains.says().single()))
+        assertEquals("Last step. Tap Next when you’ve finished.", card(step("Press", "press", "current")).says().single())
+        assertEquals("Last step. Tap Next when you’ve done it.", card(step("Stir", "stir", "current")).says().single())
+        val second = step("Second", "pour", "current").copy(ends = byWeight(250f), weighsFromG = 0f)
+        val view = run(step("First", "pour", "done"), second, step("Third", "pour"))
+        assertEquals("Pour 2 of 3", handLead(view, second, RunLead.Weight, 0, HandFacts(readingG = 1f)).eyebrow)
     }
 
     @Test fun `an instruction has no number, and a pause says so`() {
@@ -110,9 +150,11 @@ class RecipeLeadTest {
         val card = handLead(run(ice).copy(waitsForNext = true), ice, RunLead.Instruction, 0, HandFacts())
         assertEquals("Waiting for you" to "Fill the glass with ice", card.eyebrow to card.title)
         assertNull(card.figure)
-        val paused = handLead(run(ice, phase = "paused").copy(waitsForNext = true), ice, RunLead.Instruction, 0, HandFacts())
-        assertEquals("Paused", paused.eyebrow)
-        assertEquals(listOf("Last step."), paused.says())
+        assertEquals(listOf("Last step. Tap Next when you’ve done it."), card.says())
+        val paused = pausedLead(card, canTap = true)
+        assertEquals("Paused" to "Fill the glass with ice", paused.eyebrow to paused.title)
+        assertEquals(listOf(LeadLine("Tap Resume to go on.", spoken = true)), paused.lines)
+        assertTrue(pausedLead(card, canTap = false).lines.isEmpty())
     }
 
     @Test fun `an older hub's run leads with what its view tells, never a weight with no zero`() {
@@ -139,9 +181,9 @@ class RecipeLeadTest {
         val lost = lead(WaterPourView(targetG = 165f, addedG = 61.7f, source = WaterPourSource.Estimate, status = WaterPourStatus.EstimatedStop))
         assertEquals(LeadLine.Tone.Warn, lost.lines.single().tone)
         val timed = lead(WaterPourView(targetS = 30f, addedG = 61.7f, source = WaterPourSource.Estimate))
-        assertEquals("12 s of 30 s", timed.figure?.words())
-        assertEquals("90 °C", timed.meta)
-        assertEquals(listOf("About 62 g"), timed.says())
+        assertEquals("12  / 30 s", timed.figure?.words())
+        assertEquals("about 62 g · 90 °C", timed.meta)
+        assertTrue(timed.lines.isEmpty())
         // No amount known yet: what was asked for, and no bar to fill.
         val none = lead(WaterPourView(targetG = 165f))
         assertEquals("165 g", none.figure?.words())
@@ -161,28 +203,45 @@ class RecipeLeadTest {
     private val asks = StepDetailSteamInner(milkG = 130f, milkFinishC = 60f)
 
     @Test fun `a Steam step shows the milk to add, then its time, or why none is set`() {
-        val weigh = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk", "Small jug"), milk(), asks, 91f, null, false, "g")
+        val weigh = steamWaitLead(SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk", "Small jug"), milk(), asks, 91f, null, false, "g")
         assertEquals("91 g of 130 g milk", weigh.figure?.words())
         assertEquals(0.7f, assertNotNull(weigh.bar).fraction, 0.001f)
-        val set = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.Set, "Steam set · 28 s", "128 g milk in Small jug", ready = true), milk(milkG = 128f), asks, null, null, false, "g")
+        val set = steamWaitLead(SteamStepCard(SteamStepCard.Kind.Set, "Steam set · 28 s", "128 g milk in Small jug", ready = true), milk(milkG = 128f), asks, null, null, false, "g")
         assertEquals("28 s for 128 g milk", set.figure?.words())
         assertEquals("Wand in the milk, then start steam", set.title)
-        val head = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.Set, "", ready = true), milk(milkG = 128f), asks, null, null, true, "g")
-        assertEquals("Press Steam on the group head", head.title)
-        val notSet = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "1.2 ml/s isn’t calibrated.", calibrate = true, ready = true), milk(seconds = null, notSet = SteamNotSet.TooLittle), asks, null, null, false, "g")
+        val head = steamWaitLead(SteamStepCard(SteamStepCard.Kind.Set, "", ready = true), milk(milkG = 128f), asks, null, null, true, "g")
+        assertEquals("Tap Start, then press Steam on the group head", head.title)
+        val asked = steamWaitLead(SteamStepCard(SteamStepCard.Kind.Set, "", ready = true), milk(milkG = 128f), asks, null, null, true, "g", asked = true)
+        assertEquals("Press Steam on the group head", asked.title)
+        val notSet = steamWaitLead(SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "1.2 ml/s isn’t calibrated.", calibrate = true, ready = true, reason = "1.2 ml/s isn’t calibrated."), milk(seconds = null, notSet = SteamNotSet.FlowNotCalibrated), asks, null, null, false, "g")
         assertNull(notSet.figure)
         assertEquals("Steam time not set. 1.2 ml/s isn’t calibrated.", notSet.says().single())
         assertTrue(notSet.lines.single().calibrate)
+        assertEquals("Wand in the milk, then start steam", notSet.title, "it can still steam")
+    }
+
+    @Test fun `why steam isn't ready leads, not the press`() {
+        fun lead(notSet: SteamNotSet, asked: Boolean = false): LeadCard {
+            val s = milk(milkG = 20f, notSet = notSet, source = SteamTimeSource.Machine)
+            return steamWaitLead(steamStepCard(s, asks, SteamStepFacts("Small jug", scale = true, fromMilk = true)), s, asks, null, null, false, "g", asked)
+        }
+        assertEquals("20 g milk is too little", lead(SteamNotSet.TooLittle).title)
+        assertEquals(listOf(LeadLine("Steam time not set.", LeadLine.Tone.Warn, spoken = true)), lead(SteamNotSet.TooLittle).lines)
+        assertEquals("20 g is more than Small jug holds", lead(SteamNotSet.OverCapacity).title)
+        val off = lead(SteamNotSet.SteamOff)
+        assertEquals("Steam is off" to null, off.title to off.figure)
+        val asked = lead(SteamNotSet.TooLittle, asked = true)
+        assertEquals("Wand in the milk, then start steam" to listOf("Steam time not set. 20 g milk is too little."), asked.title to asked.says())
     }
 
     @Test fun `with a milk probe, the step names the probe's stop once the milk is in`() {
         val plan = ProbePlan("60 °C", "5 °C", "timer backstop at 44 s")
-        val weigh = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk"), milk(), asks, 10f, plan, false, "g")
+        val weigh = steamWaitLead(SteamStepCard(SteamStepCard.Kind.Weigh, "Add 130 g milk"), milk(), asks, 10f, plan, false, "g")
         assertTrue(weigh.says().none { "backstop" in it })
-        val set = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.Set, "", ready = true), milk(milkG = 128f), asks, null, plan, false, "g")
+        val set = steamWaitLead(SteamStepCard(SteamStepCard.Kind.Set, "", ready = true), milk(milkG = 128f), asks, null, plan, false, "g")
         assertEquals("60 °C stops the steam", set.figure?.words())
         assertEquals(LeadLine("Milk 5 °C · timer backstop at 44 s", alpha = true), set.lines.last())
-        val notSet = steamWaitLead(steam, SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "Not calibrated.", ready = true), milk(seconds = null), asks, null, plan, false, "g")
+        val notSet = steamWaitLead(SteamStepCard(SteamStepCard.Kind.NotSet, "Steam time not set", "Not calibrated.", ready = true), milk(seconds = null), asks, null, plan, false, "g")
         assertEquals("Milk 5 °C · the probe stops it at 60 °C", notSet.says().last())
     }
 
@@ -191,6 +250,7 @@ class RecipeLeadTest {
         val card = steamRunLead(run, 12_900, null, "g")
         assertEquals("12 s of 34 s", card.figure?.words())
         assertEquals(listOf("142 g milk", "Stop at the group head."), card.says())
+        assertEquals("142 g milk in Small jug", steamRunLead(run, 12_900, null, "g", "Small jug").says().first())
         assertEquals("Lift the jug away", steamRunLead(run.copy(puffing = true), 30_000, null, "g").title)
     }
 
@@ -215,7 +275,8 @@ class RecipeLeadTest {
     @Test fun `a machine step that waits names the button that starts it`() {
         val shot = step("Shot", "shot", "current", "machine").copy(primary = "18 → 36 g", secondary = "Sample profile")
         assertEquals("Start the shot", shotWaitLead(shot, StartPolicy.AppStart).title)
-        assertEquals("Press Espresso on the group head", shotWaitLead(shot, StartPolicy.GroupHeadOnly).title)
+        assertEquals("Tap Start, then press Espresso on the group head", shotWaitLead(shot, StartPolicy.GroupHeadOnly).title)
+        assertEquals("Press Espresso on the group head", shotWaitLead(shot, StartPolicy.GroupHeadOnly, asked = true).title)
         assertEquals(listOf("18 → 36 g · Sample profile"), shotWaitLead(shot, StartPolicy.AppStart).says())
     }
 }

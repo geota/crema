@@ -188,6 +188,9 @@ class RecipeSteamPageTest {
         settle()
         seen("28\u00a0s  for 128 g milk")
         seen("Set on the DE1 from the milk weight.")
+        // One milk everywhere: the row's is what was weighed too.
+        val row = { compose.onAllNodes(hasText("128 g") and hasAnyAncestor(hasTestTag("recipe-run-step-current")), useUnmergedTree = true).fetchSemanticsNodes().size }
+        assertEquals(1, row())
         assertEquals(28f, ui.steamMilk.view?.step?.time?.seconds)
         compose.onNodeWithText("Wand in the milk, then start steam").performScrollToIfPhone(phone).assertIsDisplayed()
 
@@ -200,6 +203,7 @@ class RecipeSteamPageTest {
         assertTrue(!there("steam-run") && there("recipe-lead"), "one steam card")
         seen("of 28 s")
         seen("128 g milk")
+        assertEquals(1, row(), "while it steams")
         compose.onNodeWithTag("recipe-sooner").assertExists()
         compose.onNodeWithTag("recipe-stop").assertTextContains("Stop")
         assertTrue(!there("recipe-act-skip"))
@@ -375,7 +379,7 @@ class RecipeSteamPageTest {
         tapOn("TIME")
         tapOn("15")
         assertEquals(15f, step().setS)
-        seen("15\u00a0s  set for this cup")
+        seen("15\u00a0s  the time set for this cup")
         compose.onNodeWithContentDescription("Back to Example drink’s 130 g milk").performClick()
         VmHarness.idleUntil("back") { !run.busy && step().setS == null }
         settle()

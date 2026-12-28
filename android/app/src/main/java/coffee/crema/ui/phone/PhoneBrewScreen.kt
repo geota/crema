@@ -1340,107 +1340,7 @@ private fun RestingBody(
         // stored shot carries the recorded samples (curve) + the editable rating.
         val last = ui.lastShot
         if (last != null) {
-            val stored = remember(ui.history.version, last.id) { last.id?.let(historyRow) }
-            // The curve loads with the shot (#310 P4a): the row holds none.
-            val storedCurve by androidx.compose.runtime.produceState<List<coffee.crema.ui.TelemetrySample>>(emptyList(), stored?.id, stored?.summary) {
-                value = stored?.id?.let { loadShot(it) }?.samples.orEmpty()
-            }
-            Surface(
-                onClick = { onOpenLastShot(last.id) },
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    val ago = remember(last.completedAtMs) {
-                        last.completedAtMs.takeIf { it > 0L }?.let {
-                            coffee.crema.ui.relativeAgo(it)
-                        }
-                    }
-                    // Header — "Last shot · N ago" over the profile · bean (when known);
-                    // chevron hints the tap-through to History.
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Eyebrow(if (ago != null) "Last shot · $ago" else "Last shot")
-                            val ctx = stored?.let { listOfNotNull(it.profileName, it.beanLabel).joinToString(" · ") }
-                                ?.takeIf { it.isNotBlank() }
-                            if (ctx != null) Text(
-                                ctx,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        PhIcon("caret-right", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    // Actual extraction curve — recorded samples, mirroring the plan
-                    // curve in the Ready hero above (live = false: full shot, no cursor).
-                    Box(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(96.dp)
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
-                    ) {
-                        val samples = storedCurve
-                        if (samples.isNotEmpty()) {
-                            EnlargeableChart(Modifier.fillMaxSize()) { m ->
-                                CanvasShotChart(
-                                    samples = samples,
-                                    enabledChannels = ui.chartChannels,
-                                    live = false,
-                                    modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
-                                )
-                            }
-                        } else {
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text(
-                                    "No curve recorded for this shot.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                    // Outcome — Time · Yield · Ratio · Peak (same stat treatment as the hero strip).
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val y = convertWeight(last.yieldG, ui.weightUnit)
-                        val ratio = run {
-                            val yy = last.yieldG
-                            val d = stored?.doseG
-                            if (yy != null && d != null && d > 0f) formatRatio(d, yy) else "—"
-                        }
-                        val peak = convertPressure(last.peakPressure, ui.pressureUnit)
-                        ReadyParam("TIME", fmt("%.1f", last.durationMs / 1000.0), "s", Modifier.weight(1f))
-                        ReadyParam("YIELD", if (last.yieldG != null) y.value else "—", if (last.yieldG != null) y.unit else "", Modifier.weight(1f))
-                        ReadyParam("RATIO", ratio, "", Modifier.weight(1f))
-                        ReadyParam("PEAK", if (last.peakPressure != null) peak.value else "—", if (last.peakPressure != null) peak.unit else "", Modifier.weight(1f))
-                        // What ended the shot — moved here from the fired
-                        // highlights on the hero timer / dual chips (user
-                        // direction). Icon only — the SAME icon the condition
-                        // wears on the stop surfaces; a dash when unclassified.
-                        val si = stopIcon(ui.lastStopReason)
-                        ReadyParam("STOPPED", stopText(ui.lastStopReason), "", Modifier.weight(1f), icon = si)
-                    }
-                    // Tappable stars — inline quick-rate; persists to the stored shot. Its
-                    // own clickable, so a star tap doesn't also open History.
-                    if (stored != null) {
-                        CremaStarRating(
-                            stored.rating ?: 0,
-                            onChange = { r -> onRate(stored.id, r) },
-                            starDp = 18,
-                            emptyTint = MaterialTheme.colorScheme.outline,
-                        )
-                    }
-                }
-            }
+            LastShotCard(ui, last, loadShot, historyRow, onOpenLastShot, onRate)
         } else {
             // Dial-in card — the active bag's last STORED shot + its "next
             // time" plan (bean-workflow-unify §A2). Only when no session
@@ -1465,6 +1365,119 @@ private fun RestingBody(
         }
         status?.let {
             BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus, onOpenFlowCalibration = onOpenFlowCalibration, onConnectScale = onConnectScale)
+        }
+    }
+}
+
+/** The session's last shot: its curve, its numbers and its rating. Opens it in History. */
+@Composable
+internal fun LastShotCard(
+    ui: MainUiState,
+    last: coffee.crema.ui.LastShot,
+    loadShot: suspend (String) -> coffee.crema.history.StoredShot?,
+    historyRow: (String) -> coffee.crema.history.ShotRow?,
+    onOpenLastShot: (String?) -> Unit,
+    onRate: (String, Int) -> Unit,
+) {
+    val stored = remember(ui.history.version, last.id) { last.id?.let(historyRow) }
+    // The curve loads with the shot (#310 P4a): the row holds none.
+    val storedCurve by androidx.compose.runtime.produceState<List<coffee.crema.ui.TelemetrySample>>(emptyList(), stored?.id, stored?.summary) {
+        value = stored?.id?.let { loadShot(it) }?.samples.orEmpty()
+    }
+    Surface(
+        onClick = { onOpenLastShot(last.id) },
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            val ago = remember(last.completedAtMs) {
+                last.completedAtMs.takeIf { it > 0L }?.let {
+                    coffee.crema.ui.relativeAgo(it)
+                }
+            }
+            // Header — "Last shot · N ago" over the profile · bean (when known);
+            // chevron hints the tap-through to History.
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Eyebrow(if (ago != null) "Last shot · $ago" else "Last shot")
+                    val ctx = stored?.let { listOfNotNull(it.profileName, it.beanLabel).joinToString(" · ") }
+                        ?.takeIf { it.isNotBlank() }
+                    if (ctx != null) Text(
+                        ctx,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                PhIcon("caret-right", sizeDp = 16, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            // Actual extraction curve — recorded samples, mirroring the plan
+            // curve in the Ready hero above (live = false: full shot, no cursor).
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+            ) {
+                val samples = storedCurve
+                if (samples.isNotEmpty()) {
+                    EnlargeableChart(Modifier.fillMaxSize()) { m ->
+                        CanvasShotChart(
+                            samples = samples,
+                            enabledChannels = ui.chartChannels,
+                            live = false,
+                            modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                        )
+                    }
+                } else {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "No curve recorded for this shot.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            // Outcome — Time · Yield · Ratio · Peak (same stat treatment as the hero strip).
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val y = convertWeight(last.yieldG, ui.weightUnit)
+                val ratio = run {
+                    val yy = last.yieldG
+                    val d = stored?.doseG
+                    if (yy != null && d != null && d > 0f) formatRatio(d, yy) else "—"
+                }
+                val peak = convertPressure(last.peakPressure, ui.pressureUnit)
+                ReadyParam("TIME", fmt("%.1f", last.durationMs / 1000.0), "s", Modifier.weight(1f))
+                ReadyParam("YIELD", if (last.yieldG != null) y.value else "—", if (last.yieldG != null) y.unit else "", Modifier.weight(1f))
+                ReadyParam("RATIO", ratio, "", Modifier.weight(1f))
+                ReadyParam("PEAK", if (last.peakPressure != null) peak.value else "—", if (last.peakPressure != null) peak.unit else "", Modifier.weight(1f))
+                // What ended the shot — moved here from the fired
+                // highlights on the hero timer / dual chips (user
+                // direction). Icon only — the SAME icon the condition
+                // wears on the stop surfaces; a dash when unclassified.
+                val si = stopIcon(ui.lastStopReason)
+                ReadyParam("STOPPED", stopText(ui.lastStopReason), "", Modifier.weight(1f), icon = si)
+            }
+            // Tappable stars — inline quick-rate; persists to the stored shot. Its
+            // own clickable, so a star tap doesn't also open History.
+            if (stored != null) {
+                CremaStarRating(
+                    stored.rating ?: 0,
+                    onChange = { r -> onRate(stored.id, r) },
+                    starDp = 18,
+                    emptyTint = MaterialTheme.colorScheme.outline,
+                )
+            }
         }
     }
 }
