@@ -15,6 +15,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { finger } from '#lib/testing/pointers.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { RunActionKind, RunPhase } from '#lib/core/crema-core.js';
@@ -86,15 +87,18 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 	};
 	const label = () => big().textContent?.trim();
 	const settle = () => drive(new Promise<void>((r) => setTimeout(r, 200)));
-	const down = (b: HTMLElement) => b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+	const { down, up: lift } = finger(1);
 	const up = async (b: HTMLElement) => {
-		b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		lift(b);
 		await settle();
 	};
 	const tap = async () => {
-		const b = big();
-		down(b);
-		await up(b);
+		flushSync();
+		// A start that took another button's place takes a press after 1 s.
+		await vi.advanceTimersByTimeAsync(1_000);
+		// Another finger than `down`'s, which may still be on the glass.
+		finger(2).tap(big());
+		await settle();
 	};
 	const machine = async (state: number, sub = 0) => {
 		await drive(core.onNotification('De1State', new Uint8Array([state, sub]), performance.now()));
@@ -129,7 +133,6 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 		down(waking);
 		await machine(IDLE);
 		expect(label()).toBe('Start');
-		expect(big()).not.toBe(waking);
 		await up(waking);
 		const starting = big();
 		down(starting);
@@ -151,12 +154,12 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 		await settle();
 		expect(label()).toBe('Wake');
 
-		// A run: the hand step keeps End, the shot waiting to start is Wake.
+		// A run: the hand step keeps Next, the shot waiting to start is Wake.
 		await machine(IDLE);
 		await tap();
 		expect(view()).toMatchObject({ phase: RunPhase.Running, current: 's_setup001' });
 		await machine(SLEEP);
-		expect(label()).toBe('End');
+		expect(label()).toBe('Next');
 		await drive(app.localRecipeHandAction({ runId: view()!.runId!, action: RunActionKind.Next, stepId: 's_setup001' }));
 		await settle();
 		expect(view()?.current).toBe('s_shot0001');

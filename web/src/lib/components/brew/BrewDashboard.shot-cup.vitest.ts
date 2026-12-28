@@ -43,6 +43,9 @@ test("a recipe's dose is this cup's before Start, and stays as the shot started"
 		await drive(app.setCupValue(CupField.Dose, own.doseG + 1));
 		await settle();
 		expect(shot()).toMatchObject({ doseG: own.doseG + 1, doseChanged: true });
+		// The page's own numbers, before Start (#1495).
+		flushSync();
+		expect(host.querySelector('.crema-target-unit')?.textContent).toMatch(new RegExp(`^${own.doseG + 1}(\\.0)? g → `));
 
 		// Another pick ends it, and its Undo picks the recipe again with it.
 		getBrewSelectionStore().clearRecipe();

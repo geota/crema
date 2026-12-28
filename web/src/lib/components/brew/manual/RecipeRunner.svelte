@@ -1,72 +1,67 @@
 <script lang="ts">
 	/**
-	 * `RecipeRunner` — Brew's Manual page on the recipe runner (recipes-unified
-	 * §3.2, R10): the core's `RecipeRunView` in the dashboard's frame, and in
-	 * a page that started without recipes, the recipe and its steps to read.
+	 * `RecipeRunner` — a recipe on Brew (planning/specs/recipe-brew-page.md):
+	 * the page stays the same from the pick to the finished cup, and only the
+	 * card on top and the current step change.
 	 *
-	 * - Left column: the run clock, then the steps (glyph, label, the core's
-	 *   key numbers, status), the current one highlighted.
-	 * - On a phone the steps come last, under the step card: a long list would
-	 *   push the card's words off the screen.
-	 * - Tiles: Weight / Flow against the step's target, then the current step:
-	 *   its prep and body lines, its clock (the time left on a countdown) and
-	 *   progress, and the actions the core allows on it. Its label and numbers
-	 *   are its highlighted row, so the card doesn't repeat them.
-	 * - The big clock is the run's elapsed time; the card's is the step's.
-	 * - The step card flashes when a step is about to end, when its
-	 *   time or target is reached and when the next one starts, whatever the
-	 *   sound setting.
-	 * - While its shot runs Brew shows the espresso page instead (#856, X56);
-	 *   after it, `chart` is that shot's curve, under the step card.
-	 * - Before the run moves (no run, or armed): one card, the recipe and its
-	 *   steps, nothing else (Android's ready card, #1060): no clock at 0:00, no
-	 *   second card saying the same.
-	 * - A recipe that weighs on the dose scale (#877): the ready card shows that
-	 *   scale's live weight and a Tare button (Crema never tares it by itself),
-	 *   the tile its weight and flow, and the step card the core's note when it
-	 *   drops or comes back.
-	 * - A Steam step (#856): the milk to pour, the time set for it, then the
-	 *   steam itself; the minute after it, the wand and Top up 5 s wait under
-	 *   the next step or on the Done card. The weight tile is the jug's milk.
-	 * - A finished run's Done card in place of the runner: its recipe, total
-	 *   time, step lines, the History row's rating and Notes in History, with
-	 *   a close button. The next cup the core arms under it isn't shown; the
-	 *   foot's Start starts it.
+	 * - Before Start: with a shot or another machine step, `ready` is the
+	 *   profile page's own ready card for this recipe; under it what the cup
+	 *   needs (the dose scale, the hand brew's dose, who armed it, the water
+	 *   after the shot), then the steps. A recipe of hand steps only has its
+	 *   name and its steps.
+	 * - While it runs the lead card (`LeadCard`, `lead-card.ts`) says what to do
+	 *   now, how far along it is and what makes it move on. Under it the small
+	 *   actions the core allows, the steps, this drink's shot, and the machine.
+	 * - Water or steam running off the recipe (a chip, the group head) leads
+	 *   the page too, whatever its state.
+	 * - Done: the total time and what was made, the steps with what was
+	 *   recorded, the wand and Top up 5 s, the rating and the notes.
 	 *
-	 * The foot (Start / Pause / End) stays in `BrewDashboard`.
+	 * While its shot runs Brew shows the espresso page instead (#856, X56). The
+	 * big button stays in `BrewDashboard`, and so does the press guard the small
+	 * actions share with it. Nothing here tares, except the dose scale's button.
 	 */
-	import type { Snippet } from 'svelte';
-	import XIcon from 'phosphor-svelte/lib/XIcon';
-	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import { untrack, type Snippet } from 'svelte';
+	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import HouseIcon from 'phosphor-svelte/lib/HouseIcon';
+	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
 	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
-	import { ClockCounts, DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepKindName, WaterFollowKind, type RecipeRunView, type SteamRunView, type StepView } from '#lib/core/crema-core.js';
-	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
-	import { previewSteps, recipeWeighsOn, type FootPress, type RecipeRun } from '#lib/brew/recipe-run.svelte.js';
+	import XIcon from 'phosphor-svelte/lib/XIcon';
+	import { DeviceRole, RunActionKind, RunPhase, RunScaleNoteKind, StepGroup, StepKindName, WaterFollowKind, type RecipeRunView, type SteamRunView, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import { waterCountdownText } from '#lib/wasm/de1_wasm.js';
+	import type { DocRecipe } from '#lib/brew/recipes.svelte.js';
 	import { armedOver, canUndoHubRecipe, undoHubRecipe } from '#lib/brew/hub-recipe.svelte.js';
-	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
+	import { leadCard, mss, stepTitle, type LeadCardView } from '#lib/brew/lead-card.js';
 	import { methodLabel } from '#lib/brew/methods.js';
-	import type { ShotRow } from '#lib/history/model.js';
-	import StarRating from '#lib/components/common/StarRating.svelte';
 	import { recipeFlowRunning } from '#lib/brew/pick-gate.js';
-	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
-	import ExtractionTimer from '../ExtractionTimer.svelte';
-	import ChannelReadout from '../ChannelReadout.svelte';
-	import BrewDose from './BrewDose.svelte';
-	import ManualSteps from './ManualSteps.svelte';
-	import { currentRow, stepRows } from './step-rows.js';
-	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
-	import SteamRunCard from '#lib/components/steam/SteamRunCard.svelte';
-	import SteamStepCard from '#lib/components/steam/SteamStepCard.svelte';
+	import { PressGuard, type Control } from '#lib/brew/press-guard.js';
+	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
+	import { pressId, previewSteps, recipeWeighsOn, type RecipeRun, type RunFoot } from '#lib/brew/recipe-run.svelte.js';
+	import type { ShotRow } from '#lib/history/model.js';
 	import type { VesselReadout } from '#lib/scale/vessel.js';
-	import { stepCard, stepMilkG } from '#lib/steam/copy.js';
+	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
+	import type { TelemetrySample } from '#lib/state/index.js';
+	import { milkText, secondsText } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
+	import { probeDone } from '#lib/steam/probe.js';
+	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
+	import StarRating from '#lib/components/common/StarRating.svelte';
+	import StaticShotChart from '#lib/components/history/StaticShotChart.svelte';
+	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
+	import ChannelReadout from '../ChannelReadout.svelte';
+	import PhoneMachineStats from '../PhoneMachineStats.svelte';
+	import BrewDose from './BrewDose.svelte';
+	import LeadCard from './LeadCard.svelte';
+	import ManualSteps from './ManualSteps.svelte';
+	import { currentRow, doneRows, madeText, stepRows } from './step-rows.js';
+
+	type Reading = { value: string; unit: string };
 
 	let {
 		run,
+		guard = new PressGuard(),
 		recipe = null,
 		doneRow = null,
 		onRate,
@@ -74,15 +69,23 @@
 		connected,
 		weightG,
 		flowGs,
-		onTare,
-		tareFlash = false,
 		dose = null,
 		steam = null,
+		water = null,
+		shotS = null,
+		shot = null,
+		machine = null,
+		waterSetting = null,
 		onBrewDose,
 		phone = false,
+		ready,
+		last,
+		channels,
 		chart
 	}: {
 		run: RecipeRun;
+		/** Brew's press guard: the small actions share it with the big button. */
+		guard?: PressGuard;
 		/** Brew's selected recipe: the ready card's, before a run of it is armed. */
 		recipe?: DocRecipe | null;
 		/** The History row the finished run wrote, once it is read. */
@@ -94,12 +97,8 @@
 		connected: boolean;
 		weightG: number | null;
 		flowGs: number | null;
-		onTare?: () => void;
-		tareFlash?: boolean;
 		/** The dose scale, for a recipe that weighs on it. */
 		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
-		/** Set this cup's dose for the recipe's hand brew (#1215); null goes back. */
-		onBrewDose?: (recipeId: string, g: number | null, keepWater?: boolean) => void;
 		/** Brew's side of a Steam step. */
 		steam?: {
 			/** The steam running now, and for how long. */
@@ -116,426 +115,504 @@
 			/** The jug on that scale, as Brew's weight tile reads it. */
 			vessel: VesselReadout | null;
 			onStart: () => void;
-			onStop: () => void;
 		} | null;
-		/** One column: the step's card comes before the list, as on Android's phone. */
+		/** The hot water running now, for how long, and at what temperature. */
+		water?: { pour: WaterPourView | null; elapsedSec: number; tempC: number | null } | null;
+		/** Seconds of a shot running with no Shot step to show it. */
+		shotS?: number | null;
+		/** The shot this run has made: its curve, and "36.2 g · 28 s · 9.1 bar". */
+		shot?: { series: readonly TelemetrySample[]; line: string } | null;
+		/** The DE1's own readings. */
+		machine?: { group: Reading & { ok: boolean }; steam: Reading & { ok: boolean }; tank: { value: string; ok: boolean }; flow: string } | null;
+		/** "Off", with the way to change it: the hot water after the shot isn't automatic. */
+		waterSetting?: { onChange: () => void } | null;
+		/** Set this cup's dose for the recipe's hand brew (#1215); null goes back. */
+		onBrewDose?: (recipeId: string, g: number | null, keepWater?: boolean) => void;
+		/** One column. */
 		phone?: boolean;
-		/** The curve of the shot this run has made. */
+		/** What it starts with, as the profile page's ready card: a recipe with a machine step. */
+		ready?: Snippet;
+		/** Before Start, the shot before this one: under the steps, on a wide page where there's room. */
+		last?: Snippet;
+		/** Wide, before Start: the profile page's four readouts, for a recipe with a shot. */
+		channels?: Snippet;
+		/** Wide: the planned curve, then this drink's. */
 		chart?: Snippet;
 	} = $props();
 
 	const prefs = $derived(getSettingsStore().current);
 	const view = $derived(run.view);
-	const current = $derived(run.current);
-	/** The current step, when it is a Steam step. */
-	const steamDetail = $derived(run.live && current?.detail?.type === 'steam' ? current.detail.content : null);
-	/** The run weighs on the dose scale: the tile is that scale's. */
-	const runOnDose = $derived(runWeighsOn(view) === DeviceRole.DoseScale);
-	const doseG = $derived(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null);
-	const doseM = $derived(convertWeight(doseG, prefs.weightUnit));
-	/** The scale the tile shows: on a Steam step the one the milk is on. */
-	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : runOnDose);
-	const weightM = $derived(tileOnDose ? doseM : convertWeight(connected ? weightG : null, prefs.weightUnit));
+	const current = $derived(run.live ? run.current : undefined);
 	const steamMilk = getSteamMilkStore();
+	const probe = getMilkProbeStore();
+
+	// ── What the cup and the machine say ──
+	/** The current step, when it is a Steam step. */
+	const steamDetail = $derived(current?.detail?.type === 'steam' ? current.detail.content : null);
+	/** The recipe weighs on the dose scale: only Start starts it, armed or not. */
+	const onDose = $derived((run.armedOrLive || !recipe ? runWeighsOn(view) : recipeWeighsOn(recipe.id)) === DeviceRole.DoseScale);
+	const runScale = $derived(onDose ? { connected: dose?.connected === true, g: dose?.weightG ?? null, flow: dose?.flowGs ?? null } : { connected, g: weightG, flow: flowGs });
+	/** The scale the tile shows: on a Steam step the one the milk is on. */
+	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : onDose);
+	const tileScale = $derived(tileOnDose ? { connected: dose?.connected === true, g: dose?.weightG ?? null, flow: dose?.flowGs ?? null } : { connected, g: weightG, flow: flowGs });
+	/** The jug on it: the milk alone. */
+	const jug = $derived(steamDetail ? (steam?.vessel ?? null) : null);
+	/** With the jug off for the steam, the scale's minus says nothing. */
+	const jugOff = $derived(steamDetail !== null && parseFloat(jug?.number ?? String(tileScale.g ?? 0)) < 0);
+	const tileM = $derived(convertWeight(tileScale.connected && !jugOff ? tileScale.g : null, prefs.weightUnit));
+	const tileValue = $derived(jugOff ? '—' : (jug?.number ?? tileM.value));
+	/** The milk weighed for this step, while the jug is off for the steam: the wide tile keeps it. */
+	const weighedMilk = $derived.by(() => {
+		const g = jugOff ? (steam?.run?.milkG ?? steamStep?.milkG) : null;
+		return g == null ? null : milkText(g, prefs.weightUnit).split(' ');
+	});
+	const doseM = $derived(convertWeight(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null, prefs.weightUnit));
+	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
+	const scaleNote = $derived(run.live ? (view?.scaleNote ?? null) : null);
+	/** That scale's weight says nothing now. */
+	const blind = $derived(scaleNote != null && scaleNote.kind !== RunScaleNoteKind.Back);
+	/** The hot water after the shot (#864): its countdown, or why it waits. */
+	const follow = $derived(run.live ? (view?.waterFollow ?? null) : null);
+	const counting = $derived(follow?.kind === WaterFollowKind.Countdown);
+
 	/** The Steam step in this cup: what was set for it, and its time. */
 	const steamStep = $derived(steamDetail && steamMilk.view?.step?.stepId === current?.id ? (steamMilk.view?.step ?? null) : null);
-	/** The milk it asks for in this cup, grams. */
-	const askedG = $derived(steamDetail && steamStep ? stepMilkG(steamStep, steamDetail) : steamDetail?.milkG);
-	const targetM = $derived(convertWeight(current?.target?.g ?? askedG ?? null, prefs.weightUnit));
-	const steamCard = $derived.by(() => {
-		if (!steamDetail || !steamStep) return null;
-		const step = steamStep;
-		return stepCard(step, steamDetail, {
-			jug: jugName(step.containerId ?? steamDetail.vesselId),
-			scale: connected || dose?.connected === true,
-			fromMilk: prefs.steamFromMilk,
-			heater: steam?.heater ?? null,
-			flowMlS: steamMilk.view?.flowMlS,
+
+	const lead = $derived.by<LeadCardView | null>(() => {
+		const jugLabel = steamDetail ? jugName(steamStep?.containerId ?? steamDetail.vesselId) : null;
+		const waterStep = current?.detail?.type === 'water' ? current.detail.content.tempC : null;
+		return leadCard(view, {
 			weight: prefs.weightUnit,
-			temp: prefs.tempUnit
+			temp: prefs.tempUnit,
+			scaleG: runScale.connected && !blind ? runScale.g : null,
+			flowGs: runScale.connected && !blind ? runScale.flow : null,
+			scaleConnected: runScale.connected,
+			stepClockMs: run.stepClockMs,
+			groupHead: steam?.groupHead ?? false,
+			flowS: steam?.run ? steam.elapsedSec : (water?.elapsedSec ?? 0),
+			pour: water?.pour ?? null,
+			waterC: waterStep ?? water?.tempC ?? null,
+			shotS,
+			countdown: counting && follow ? waterCountdownText(follow.endsAtMs, run.now) : null,
+			steam: steam && {
+				run: steam.run,
+				step: steamStep,
+				milkG: steamMilk.view?.milkG ?? null,
+				jug: jugLabel,
+				probe: probe.view,
+				probeStops: probe.stopsNext,
+				facts: {
+					jug: jugLabel,
+					scale: connected || dose?.connected === true,
+					fromMilk: prefs.steamFromMilk,
+					heater: steam.heater,
+					flowMlS: steamMilk.view?.flowMlS,
+					weight: prefs.weightUnit,
+					temp: prefs.tempUnit
+				}
+			}
 		});
 	});
-	/** The weight tile on a Steam step: the milk in the jug, against the step's. */
-	const jugTile = $derived(steamDetail ? (steam?.vessel ?? null) : null);
-	const liveFlow = $derived(tileOnDose ? (dose?.connected ? dose.flowGs : null) : connected ? flowGs : null);
-	const flowVal = $derived(liveFlow != null && Number.isFinite(liveFlow) ? liveFlow.toFixed(1) : '—');
+	/** The drink's own clock, small: "0:41". */
+	const soFar = $derived(run.live ? mss(Math.floor(run.elapsedMs / 1000)) : null);
 
-	/** The run that just finished, in place of the runner. */
-	const finished = $derived(run.finished);
+	// ── Before Start ──
 	/** An armed run of Brew's recipe (or of whatever is armed, with no recipe selected). */
 	const armedHere = $derived(view?.runId != null && view.phase === RunPhase.Armed && (recipe == null || view.recipeId === recipe.id));
-	/** The ready card's steps: the armed run's, else the recipe's own as the core draws them. */
+	const next = $derived(armedHere ? view : recipe ? run.ready(recipe.id) : null);
+	const readySteps = $derived<StepView[]>(next?.steps ?? (recipe ? previewSteps(recipe.id) : []));
+	/** Only hand steps: nothing of the machine to show before Start. */
+	const byHand = $derived(!readySteps.some((s) => s.group === StepGroup.Machine));
+	const hasShot = $derived(readySteps.some((s) => s.kind === StepKindName.Shot));
 	/**
 	 * Whether a pour on the cup scale starts this cup: its first step is a
-	 * pour (Bloom, Pour). A Shot or another first step says nothing of
-	 * pouring (Android's ready card has no such line).
+	 * pour. A Shot or another first step says nothing of pouring.
 	 */
-	const startsOnPour = $derived.by(() => {
-		const k = view?.steps?.[0]?.kind;
-		return k === StepKindName.Bloom || k === StepKindName.Pour;
-	});
-	/** The ready card's recipe weighs on the dose scale: only Start starts it, armed or not. */
-	const readyOnDose = $derived((recipe ? recipeWeighsOn(recipe.id) : runWeighsOn(view)) === DeviceRole.DoseScale);
-	const ready = $derived(armedHere ? view : recipe ? run.ready(recipe.id) : null);
-	const readySteps = $derived<StepView[]>(ready?.steps ?? (recipe ? previewSteps(recipe.id) : []));
-	const readyName = $derived(recipe?.name ?? view?.recipeName ?? 'Recipe');
-	// A recipe of mixed steps has no method: no label, never "Steps".
-	const readyMethod = $derived(recipe?.method ? methodLabel(recipe.method) : null);
+	const startsOnPour = $derived(view?.steps[0]?.kind === StepKindName.Bloom || view?.steps[0]?.kind === StepKindName.Pour);
+	const over = $derived(armedHere ? armedOver(view) : null);
+	/** What the cup needs shows in its own card only when there is something to say. */
+	const hasNotes = $derived((onDose && run.enabled) || (armedHere && startsOnPour) || !!over || next?.brewDose?.open === true || !!next?.waterFollow?.body || waterSetting !== null || run.detachable);
 
-	const caption = $derived.by(() => {
-		switch (view?.phase) {
-			case RunPhase.Paused:
-				return 'Paused';
-			case RunPhase.Done:
-			case RunPhase.Ended:
-				return 'Finished';
-			case RunPhase.Running:
-				return current?.label ?? 'Brewing';
-			default:
-				return 'Ready';
-		}
-	});
+	/** The run that just finished, until the next one moves. */
+	const finished = $derived(run.finished);
+	/** What a milk probe made of the last steam (#857). */
+	const wand = $derived(steam?.rest && steamMilk.view?.topUp ? { topUp: steamMilk.view.topUp, probed: probeDone(probe.done, steamMilk.lastStop?.steamingS ?? null, prefs.tempUnit) } : null);
 
-	/** "m:ss" for a countdown, ms: whole seconds left, so it reads 0:40 at the start and 0:00 at the end. */
-	function countdown(ms: number): string {
-		return mss(Math.ceil(ms / 1000));
+	// ── The small actions ──
+	interface Small {
+		id: string;
+		label: string;
+		act: () => Promise<unknown>;
+		hand: boolean;
+		undo?: boolean;
 	}
-	function mss(s: number): string {
-		return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-	}
-	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
-	const scaleNote = $derived(view?.scaleNote ?? null);
-	/** While that scale's weight says nothing, neither does the step's target: only a time left is shown. */
-	const blind = $derived(scaleNote != null && scaleNote.kind !== RunScaleNoteKind.Back);
-	const stepCountsDown = $derived(view?.stepClock?.counts === ClockCounts.Down);
-
-	/**
-	 * What the step's buttons showed at pointer-down: a pointer click acts on
-	 * that alone, as the main button (#1057). A keyboard click acts on what
-	 * the focused button shows.
-	 */
-	let pressed: FootPress | null = null;
-	function stepClick(e: MouseEvent, kind: RunActionKind): void {
-		const press = e.detail ? pressed : null;
-		pressed = null;
-		void run.act(kind, undefined, press);
-	}
-
-	const rows = $derived(stepRows(view));
-	const currentIndex = $derived(currentRow(view));
-
-	/** The hot water after the shot (#864): its countdown, or why it waits. */
-	const water = $derived(run.live ? (view?.waterFollow ?? null) : null);
-	const waterCounts = $derived(water?.kind === WaterFollowKind.Countdown);
-
-	/** The current step's actions, as the core allows them. */
-	const stepActions = $derived.by(() => {
+	const step = (kind: RunActionKind, label: string, hand = true): Small => ({ id: kind, label, hand, act: () => run.act(kind) });
+	const detachShot: Small = { id: RunActionKind.Detach, label: 'Don’t count that shot', hand: false, undo: true, act: () => run.detach() };
+	/** The current step's actions, as the core allows them; the big button's own isn't repeated. */
+	const actions = $derived.by<Small[]>(() => {
 		const a = current?.actions;
-		// A steam on its step has its own buttons.
-		if (!a || !run.live || (steamDetail && steam?.run)) return [];
-		// While the machine pours, steams or pulls, the core takes no Pause or
-		// Skip: they wait for the flow (#1057).
-		const flowing = recipeFlowRunning();
+		if (!a) return [];
+		const end = step(RunActionKind.End, 'End', false);
+		const foot = run.foot;
+		// While the machine works the core takes no Pause or Skip (#1057). A
+		// steam only the group head stops leaves the way out of the recipe.
+		if (steam?.run && foot === 'none') return [end];
+		if (recipeFlowRunning() || steam?.run || water?.pour || shotS !== null) return [];
 		// In the countdown the choice is Skip, or the big Stop.
-		if (waterCounts) return a.skip ? [{ kind: RunActionKind.Skip, label: 'Skip', waits: flowing }] : [];
+		if (counting) return a.skip ? [step(RunActionKind.Skip, 'Skip')] : [];
+		const all: [RunFoot | null, boolean, Small][] = [
+			[null, run.phase === RunPhase.Running && !steamDetail, step(RunActionKind.Pause, 'Pause')],
+			['resume', run.phase === RunPhase.Paused, step(RunActionKind.Resume, 'Resume')],
+			['next', a.next, step(RunActionKind.Next, 'Next')],
+			['markDone', a.markDone, step(RunActionKind.MarkDone, 'Mark done')],
+			[null, a.back, step(RunActionKind.Back, 'Back')],
+			['redo', a.redo, step(RunActionKind.Redo, 'Redo')],
+			['skip', a.skip, step(RunActionKind.Skip, 'Skip')],
+			[null, true, end],
+			[null, run.detachable, detachShot]
+		];
+		return all.filter(([is, allowed]) => allowed && (is === null || is !== foot)).map(([, , s]) => s);
+	});
+	/** A small action's identity: the recipe, run and step it shows on. */
+	const control = (s: Small): Control => ({ id: `${s.id}|${pressId({ ...run.press, foot: 'none' })}`, starts: false, hand: s.hand, ends: !s.hand });
+
+	const g = untrack(() => guard);
+	$effect.pre(() => g.places(actions.map((s) => s.id).join()));
+
+	/** What the notes say that must be heard ({@link LeadCard}). */
+	const said = $derived.by((): string[] => {
+		if (!current) return [];
+		const both = (n: { title?: string; body?: string }): string => [n.title, n.body].filter(Boolean).join(' ');
 		return [
-			run.phase === RunPhase.Running && !steamDetail && { kind: RunActionKind.Pause, label: 'Pause', waits: flowing },
-			run.phase === RunPhase.Paused && { kind: RunActionKind.Resume, label: 'Resume' },
-			a.back && { kind: RunActionKind.Back, label: 'Back' },
-			a.redo && { kind: RunActionKind.Redo, label: 'Redo' },
-			a.skip && { kind: RunActionKind.Skip, label: 'Skip', waits: flowing },
-			a.markDone && { kind: RunActionKind.MarkDone, label: 'Mark done' },
-			a.next && { kind: RunActionKind.Next, label: 'Next' }
-		].filter((x): x is { kind: RunActionKind; label: string; waits?: boolean } => !!x);
+			current.prep,
+			current.body !== stepTitle(current) ? current.body : null,
+			current.note,
+			current.refusalNote,
+			scaleNote && both(scaleNote),
+			follow?.kind === WaterFollowKind.Waiting ? both(follow) : null
+		].filter((x): x is string => !!x);
 	});
 </script>
+
+{#snippet small(list: readonly Small[])}
+	{#if list.length > 0}
+		<div class="rr-actions">
+			{#each list as s (s.id)}
+				<button
+					type="button"
+					class="rr-btn"
+					aria-disabled={run.busy}
+					onpointerdown={(e) => g.down(control(s), e)}
+					onkeydown={(e) => g.key(e, control(s))}
+					onblur={g.blur}
+					onclick={(e) => {
+						// Not `disabled` while it waits: that would drop the keyboard's place.
+						if (g.take(e, control(s)) && !run.busy) void s.act();
+					}}
+				>
+					{#if s.undo}<ArrowCounterClockwiseIcon aria-hidden="true" />{/if}{s.label}
+				</button>
+			{/each}
+		</div>
+	{/if}
+{/snippet}
 
 <!-- This cup's dose for the hand brew, while it can change (designs/brew-dose). -->
 {#snippet brewDose(v: RecipeRunView | null | undefined)}
 	{#if v?.brewDose?.open}
 		{@const id = v.recipeId}
-		<BrewDose dose={v.brewDose} onSet={(g, keepWater) => onBrewDose?.(id, g, keepWater)} />
-	{/if}
-{/snippet}
-{#snippet doseLocked()}
-	{#if view?.brewDose?.lockedLine}<p class="rr-note rr-dose-locked" data-testid="brew-dose-locked">{view.brewDose.lockedLine}</p>{/if}
-{/snippet}
-{#snippet steaming()}
-	{#if steam?.run}
-		<SteamRunCard bare run={steam.run} elapsedSec={steam.elapsedSec} unit={prefs.weightUnit} onSooner={steamMilk.stopSooner} onStop={steam.onStop} />
-	{/if}
-{/snippet}
-<!-- A steam off its step (a top up, the group head), and the minute after one. -->
-{#snippet steamAfter()}
-	{#if steam?.run && !steamDetail}
-		<div class="rr-after">{@render steaming()}</div>
-	{:else if steam?.rest && steamMilk.view?.topUp}
-		<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
+		<BrewDose dose={v.brewDose} onSet={(grams, keepWater) => onBrewDose?.(id, grams, keepWater)} />
 	{/if}
 {/snippet}
 
-{#if !run.live}
-	<!-- The dashboard's frame (its padding), one column. -->
-	<div class="crema-dash-main rr-idle" data-testid="recipe-runner">
-		{#if finished}
-			{@const f = finished}
-			{@const totalMs = f.card.durationMs || doneRow?.record.duration || 0}
-			<!-- What the cup was (§3.12), in place of the runner until the next run moves or it is closed. -->
-			<section class="rr-sheet" aria-live="polite" data-testid="recipe-run-done">
-				<div class="rr-sheet-head">
-					<div class="t-eyebrow rr-accent">Done</div>
-					<button type="button" class="rr-close" aria-label="Close" onclick={() => run.closeFinished()}>
-						<XIcon aria-hidden="true" />
-					</button>
-				</div>
-				<h2 class="rr-title">{f.recipeName ?? 'Recipe'}</h2>
-				{#if totalMs > 0}<div class="rr-total" data-testid="recipe-done-total">{mss(Math.round(totalMs / 1000))}</div>{/if}
-				<ul class="rr-done">
-					{#each f.card.lines as line, i (i)}<li>{line}</li>{/each}
-				</ul>
-				{@render steamAfter()}
-				{#if f.card.resetLine}<p class="rr-note">{f.card.resetLine}</p>{/if}
-				{#if f.card.grindLine}<p class="rr-note">{f.card.grindLine}</p>{/if}
-				{#if doneRow}
-					{@const row = doneRow}
-					<div class="rr-rating">
-						<StarRating rating={row.metadata.rating} interactive size={24} onRate={(n) => onRate?.(row.id, n)} />
-					</div>
-					<button type="button" class="rr-link" onclick={() => onNotes?.(row.id)}>
-						<PencilSimpleIcon aria-hidden="true" /> Notes in History
-					</button>
-				{/if}
-			</section>
-		{:else}
-			<!-- Before the run moves: the recipe and its steps, in one card. -->
-			<section class="rr-sheet" data-testid="recipe-run-ready">
-				{#if readyMethod}<div class="t-eyebrow rr-accent">{readyMethod}</div>{/if}
-				<h2 class="rr-title">{readyName}</h2>
-				{#if readyOnDose && run.enabled}
-					<p class="rr-note">Tap Start when you pour</p>
-					<div class="rr-scale" data-testid="recipe-ready-dose">
-						<span class="rr-dot" class:is-on={dose?.connected} aria-hidden="true"></span>
-						{#if dose?.connected}
-							<span>Dose scale</span>
-							<span class="rr-scale-g">{doseM.value} {doseM.unit}</span>
-							<button type="button" class="rr-btn rr-scale-tare" onclick={dose.onTare}>Tare</button>
-						{:else}
-							<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
-						{/if}
-					</div>
-				{:else if armedHere && startsOnPour && !armedOver(view)}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
-				{#if armedHere && armedOver(view)}
-					<!-- A hub armed it (#865): where it came from, and the way back. -->
-					<p class="rr-note rr-armed" role="status" data-testid="recipe-armed-over">
-						<HouseIcon aria-hidden="true" />
-						<span>{armedOver(view)}</span>
-						{#if canUndoHubRecipe(view)}
-							<button type="button" class="rr-link" onclick={undoHubRecipe}>Undo</button>
-						{/if}
-					</p>
-				{/if}
-				{@render brewDose(ready)}
-				{#if readySteps.length > 0}
-					<ol class="rr-ready-steps">
-						{#each readySteps as s (s.id)}
-							<li>
-								<b>{s.label}</b>
-								{#if s.primary}<span class="rr-ready-spec">{s.primary}</span>{/if}
-								<!-- A shot's profile, a temperature: what Start will use. -->
-								{#if s.secondary}<span class="rr-ready-spec">{s.secondary}</span>{/if}
-							</li>
-						{/each}
-					</ol>
-				{/if}
-				{#if ready?.waterFollow?.body}<p class="rr-note" data-testid="recipe-water-ready">{ready.waterFollow.body}</p>{/if}
-			</section>
-		{/if}
-		{#if run.stopped}
-			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
-		{/if}
-	</div>
-{:else}
-<div class="crema-dash-main mb rr" data-testid="recipe-runner">
-	<div class="crema-dash-timercol">
-		<ExtractionTimer seconds={run.elapsedMs / 1000} step={caption} />
-		{#if !phone}
-			<ManualSteps items={rows} current={currentIndex} />
-			{@render doseLocked()}
-		{/if}
-	</div>
-	<div class="crema-dash-chartcol">
-		<div class="crema-readouts mb-tiles">
+{#snippet warning(title: string | undefined, body: string | undefined, testid: string, kind?: RunScaleNoteKind)}
+	<p class="rr-scale-note" data-kind={kind} data-testid={testid}>
+		{#if kind === RunScaleNoteKind.Back}<CheckIcon aria-hidden="true" />{:else}<WarningIcon aria-hidden="true" />{/if}
+		<span>{#if title}<b>{title}</b>{/if}{#if body}{' '}{body}{/if}</span>
+	</p>
+{/snippet}
+
+<!-- The step's own words, and what the core says of its scale and its water. -->
+{#snippet notes()}
+	{#if current}
+		{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
+		{#if current.body && current.body !== stepTitle(current)}<p class="rr-body">{current.body}</p>{/if}
+		{#if current.note}<p class="rr-note">{current.note}</p>{/if}
+		{#if current.refusalNote}<p class="rr-note">{current.refusalNote}</p>{/if}
+		{#if scaleNote}{@render warning(scaleNote.title, scaleNote.body, 'recipe-scale-note', scaleNote.kind)}{/if}
+		{#if follow?.kind === WaterFollowKind.Waiting}{@render warning(follow.title, follow.body, 'recipe-water-waits')}{/if}
+	{/if}
+{/snippet}
+
+{#snippet leadPart()}
+	{#if lead}
+		<LeadCard card={lead} flash={run.flash} stepId={run.live ? `${view?.runId}|${current?.id}` : null} {said} onCalibrate={steamMilk.openSheet} notes={run.live ? notes : undefined}>
+			<!-- A wide page has it among its readings. -->
+			{#if soFar && phone}<p class="sm-sub rr-sofar" data-testid="recipe-so-far">This drink so far: <span>{soFar}</span></p>{/if}
+			{#if run.live && steam?.rest && steamMilk.view?.topUp}
+				<div class="rr-after"><SteamAfter topUp={steamMilk.view.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} /></div>
+			{/if}
+			{#if run.live}{@render brewDose(view)}{/if}
+		</LeadCard>
+	{/if}
+{/snippet}
+
+{#snippet shotCard()}
+	{#if shot}
+		<section class="rr-sheet rr-shot" aria-label="This shot">
+			<div class="rr-shot-head"><b>This shot</b><span>{shot.line}</span></div>
+			<div class="rr-shot-curve"><StaticShotChart series={shot.series} height={96} compact /></div>
+		</section>
+	{/if}
+{/snippet}
+
+{#snippet tiles()}
+	{#if machine}
+		{@const m = machine}
+		<PhoneMachineStats
+			group={{ value: `${m.group.value}${m.group.unit}`, ok: m.group.ok }}
+			steam={{ value: `${m.steam.value}${m.steam.unit}`, ok: m.steam.ok }}
+			tank={m.tank}
+			scale={{ value: tileValue === '—' ? tileValue : `${tileValue}${tileM.unit}`, ok: tileScale.connected }}
+			scaleLabel={tileOnDose ? 'Dose' : 'Scale'}
+		/>
+	{/if}
+{/snippet}
+
+{#snippet readouts()}
+	{#if machine}
+		{@const m = machine}
+		<div class="crema-readouts">
+			{#if steamDetail || steam?.run}
+				<ChannelReadout icon="thermometer" label="STEAM" value={m.steam.value} unit={m.steam.unit} color="var(--tel-temp)" />
+				<ChannelReadout icon="cloud" label="STEAM FLOW" value={steam?.run ? m.flow : '—'} unit="ml/s" color="var(--tel-flow)" />
+			{:else}
+				<ChannelReadout icon="thermometer" label="GROUP" value={m.group.value} unit={m.group.unit} color="var(--tel-temp)" />
+				<ChannelReadout icon="cloud" label="STEAM" value={m.steam.value} unit={m.steam.unit} color="var(--tel-temp-2)" />
+			{/if}
 			<ChannelReadout
 				icon="scales"
-				label={tileOnDose ? 'DOSE SCALE' : 'WEIGHT'}
-				value={jugTile?.number ?? weightM.value}
-				unit={weightM.unit}
+				label={weighedMilk ? 'MILK' : tileOnDose ? 'DOSE SCALE' : jug ? 'MILK' : 'WEIGHT'}
+				value={weighedMilk?.[0] ?? tileValue}
+				unit={weighedMilk?.[1] ?? tileM.unit}
 				color="var(--tel-weight)"
-				dimmed={jugTile?.muted ?? false}
-				note={jugTile?.muted ? jugTile.line : null}
-				target={(current?.target || askedG != null) && run.live ? targetM.value : undefined}
-				secondaryLabel="FLOW"
-				secondaryValue={flowVal}
+				dimmed={jug?.muted ?? false}
+				note={jug?.muted ? jug.line : null}
+				secondaryLabel={jug || weighedMilk ? undefined : 'FLOW'}
+				secondaryValue={jug || weighedMilk ? undefined : tileScale.connected && tileScale.flow != null && Number.isFinite(tileScale.flow) ? tileScale.flow.toFixed(1) : '—'}
 				secondaryUnit="g/s"
 				secondaryColor="var(--tel-weight-2)"
-				onclick={connected && !run.live ? onTare : undefined}
-				flash={tareFlash}
 			/>
-			<div class="mb-step">
-				<div
-					class={['rr-card', { 'is-cue-step': run.flash === 'step' || run.flash === 'boundary', 'is-cue-approach': run.flash === 'approach' }]}
-					data-cue={run.flash ?? undefined}
-					aria-live="polite"
-				>
-					{#if current}
-						<!-- The step's label and numbers are its highlighted row; the card adds its clock, progress and actions. -->
-						{#if current.prep}<p class="rr-note">{current.prep}</p>{/if}
-						{#if current.body}<p class="rr-body">{current.body}</p>{/if}
-						<!-- The time left on a timed step, else the step's target: never a second
-						     elapsed clock, the big clock is the run's (Android's stepFigure). -->
-						{#if scaleNote}
-							<p class="rr-scale-note" data-kind={scaleNote.kind} data-testid="recipe-scale-note">
-								{#if scaleNote.kind === RunScaleNoteKind.Back}<CheckIcon aria-hidden="true" />{:else}<WarningIcon aria-hidden="true" />{/if}
-								<span><b>{scaleNote.title}</b>{#if scaleNote.body}{' '}{scaleNote.body}{/if}</span>
-							</p>
-						{/if}
-						{#if water?.kind === WaterFollowKind.Waiting}
-							<p class="rr-scale-note" data-testid="recipe-water-waits">
-								<WarningIcon aria-hidden="true" />
-								<span><b>{water.title}</b>{' '}{water.body}</span>
-							</p>
-						{/if}
-						{#if water && waterCounts}
-							<div class="rr-clock" data-testid="recipe-water-countdown">{waterCountdownText(water.endsAtMs, run.now)}</div>
-							{#if water.body}<p class="rr-body">{water.body}</p>{/if}
-						{:else if steamDetail && steam?.run}
-							{@render steaming()}
-						{:else if steamCard && steam}
-							<SteamStepCard card={steamCard} poured={(steamMilk.view?.milkG ?? 0) / (askedG || 1)} groupHead={steam.groupHead} onCalibrate={steamMilk.openSheet} />
-						{:else if stepCountsDown && run.stepClockMs != null}
-							<div class="rr-clock">{countdown(run.stepClockMs)} <span class="rr-clock-unit">left</span></div>
-						{:else if current.primary && !blind}
-							<div class="rr-clock">{current.primary}</div>
-						{/if}
-						{#if current.progress != null && !waterCounts && (!blind || stepCountsDown)}
-							<div class="rr-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(current.progress * 100)}>
-								<span style="width:{Math.min(100, Math.max(0, current.progress * 100))}%"></span>
-							</div>
-						{/if}
-						{#if stepActions.length > 0}
-							<div class="rr-actions">
-								{#each stepActions as a (a.kind)}
-									<button type="button" class="rr-btn" disabled={run.busy || a.waits} onpointerdown={() => (pressed = run.press)} onclick={(e) => stepClick(e, a.kind)}>{a.label}</button>
-								{/each}
-							</div>
-						{/if}
-						{@render steamAfter()}
-						{@render brewDose(view)}
-					{/if}
-				</div>
-			</div>
+			{#if soFar}
+				<ChannelReadout icon="timer" label="THIS DRINK" value={soFar} unit="" color="var(--fg-1)" />
+			{:else}
+				<ChannelReadout icon="drop" label="TANK" value={m.tank.value} unit="" color="var(--fg-1)" />
+			{/if}
 		</div>
-		{@render chart?.()}
-		{#if run.stopped}
-			<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
-		{/if}
-		{#if phone}
-			<ManualSteps items={rows} current={currentIndex} follow={false} />
-			{@render doseLocked()}
+	{/if}
+{/snippet}
+
+{#snippet stopped()}
+	{#if run.stopped}
+		<p class="rr-stopped" role="alert">The recipe is waiting to be saved. Reload to finish it.</p>
+	{/if}
+{/snippet}
+
+{#snippet locked()}
+	{#if run.live && view?.brewDose?.lockedLine}<p class="rr-note rr-dose-locked" data-testid="brew-dose-locked">{view.brewDose.lockedLine}</p>{/if}
+{/snippet}
+
+<!-- What the cup needs before Start. -->
+{#snippet cupNotes()}
+	{#if onDose && run.enabled}
+		<p class="rr-note">Tap Start when you pour</p>
+		<div class="rr-scale" data-testid="recipe-ready-dose">
+			<span class={['rr-dot', { 'is-on': dose?.connected }]} aria-hidden="true"></span>
+			{#if dose?.connected}
+				<span>Dose scale</span>
+				<span class="rr-scale-g">{doseM.value} {doseM.unit}</span>
+				<button type="button" class="rr-btn rr-scale-tare" onclick={dose.onTare}>Tare</button>
+			{:else}
+				<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
+			{/if}
+		</div>
+	{:else if armedHere && startsOnPour && !over}<p class="rr-note">{view?.startNote ?? 'Pour to start, or tap Start'}</p>{/if}
+	{#if over}
+		<!-- A hub armed it (#865): where it came from, and the way back. -->
+		<p class="rr-note rr-armed" role="status" data-testid="recipe-armed-over">
+			<HouseIcon aria-hidden="true" />
+			<span>{over}</span>
+			{#if canUndoHubRecipe(view)}
+				<button type="button" class="rr-link" onclick={undoHubRecipe}>Undo</button>
+			{/if}
+		</p>
+	{/if}
+	{@render brewDose(next)}
+	{#if next?.waterFollow?.body}<p class="rr-note" data-testid="recipe-water-ready">{next.waterFollow.body}</p>
+	{:else if waterSetting}
+		<p class="rr-note rr-setting" data-testid="recipe-water-setting">
+			<span>Hot water after the shot: Off</span><span aria-hidden="true">·</span>
+			<button type="button" class="sm-link" aria-label="Change hot water after the shot" onclick={waterSetting.onChange}>Change</button>
+		</p>
+	{/if}
+	{#if run.detachable}
+		{@render small([detachShot])}
+	{/if}
+{/snippet}
+
+{#snippet readyPart()}
+	{#if !byHand}
+		{@render ready?.()}
+		{#if hasNotes}<section class="rr-sheet">{@render cupNotes()}</section>{/if}
+	{:else}
+		<!-- A hand brew, or steps with no machine: the recipe and what it needs. -->
+		<section class="rr-sheet">
+			{#if recipe?.method}<div class="t-eyebrow rr-accent">{methodLabel(recipe.method)}</div>{/if}
+			<h2 class="rr-title">{recipe?.name ?? view?.recipeName ?? 'Recipe'}</h2>
+			{@render cupNotes()}
+		</section>
+	{/if}
+{/snippet}
+
+{#snippet readyStepsPart()}
+	{#if readySteps.length > 0}<ManualSteps items={stepRows({ steps: readySteps, current: undefined, waterFollow: next?.waterFollow })} />{/if}
+{/snippet}
+
+<!-- What the cup was (§3.12), until the next run moves or it is closed. -->
+{#snippet donePart()}
+	{#if finished}
+		{@const totalMs = finished.card.durationMs || doneRow?.record.duration || 0}
+		<section class="rr-sheet rr-donecard" data-testid="recipe-run-done">
+			<div class="rr-sheet-head">
+				<div class="t-eyebrow rr-accent">Done</div>
+				<button type="button" class="rr-close" aria-label="Close" onclick={() => run.closeFinished()}>
+					<XIcon aria-hidden="true" />
+				</button>
+			</div>
+			<h2 class="sr-only">{finished.recipeName ?? 'Recipe'}</h2>
+			<div class="rr-made">
+				{#if totalMs > 0}<span class="rr-total" data-testid="recipe-done-total">{mss(Math.round(totalMs / 1000))}</span>{/if}
+				<span class="rr-of">{madeText(finished)}</span>
+			</div>
+			{#if wand}
+				{#if wand.probed}<p class="sm-sub">{wand.probed.title}{#if wand.probed.sub}. {wand.probed.sub}{/if}</p>{/if}
+				{#if steam}<SteamAfter plain topUp={wand.topUp} lastStop={steamMilk.lastStop} onTopUp={steamMilk.topUp} onStart={steam.onStart} />{/if}
+			{/if}
+			{#if finished.card.resetLine}<p class="rr-note">{finished.card.resetLine}</p>{/if}
+			{#if finished.card.grindLine}<p class="rr-note">{finished.card.grindLine}</p>{/if}
+			<div class="sr-only" role="status">Done{madeText(finished) ? `. ${madeText(finished)}` : ''}</div>
+		</section>
+	{/if}
+{/snippet}
+
+{#snippet doneAfter()}
+	{#if doneRow}
+		{@const row = doneRow}
+		<div class="rr-rate">
+			<span class="rr-rate-l">Rate it</span>
+			<StarRating rating={row.metadata.rating} interactive size={24} onRate={(n) => onRate?.(row.id, n)} />
+			<button type="button" class="rr-link" aria-label="Notes in History" onclick={() => onNotes?.(row.id)}>
+				<PencilSimpleIcon aria-hidden="true" /> Notes
+			</button>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet top()}
+	{@render leadPart()}
+	{#if run.live}
+		{@render small(actions)}
+	{:else if finished}
+		{@render donePart()}
+	{:else}
+		{@render readyPart()}
+	{/if}
+{/snippet}
+
+{#snippet stepsPart()}
+	{#if run.live}
+		<ManualSteps items={stepRows(view)} current={currentRow(view)} follow={!phone} />
+		{@render locked()}
+	{:else if finished}
+		<ManualSteps items={doneRows(finished)} />
+		{@render doneAfter()}
+	{:else}
+		{@render readyStepsPart()}
+	{/if}
+{/snippet}
+
+{#if phone}
+	<div class="rr-page" data-testid="recipe-runner">
+		<div class="rr-page" data-testid={run.live || finished ? undefined : 'recipe-run-ready'}>
+			{@render top()}
+			{@render stepsPart()}
+		</div>
+		{#if run.live || finished}{@render shotCard()}{/if}
+		{#if run.live || finished || !byHand}{@render tiles()}{/if}
+		{#if hasShot && !run.live && !finished}{@render last?.()}{/if}
+		{@render stopped()}
+	</div>
+{:else}
+	<!-- The dashboard's own frame: the cards beside the readouts and the chart, or the steps where there is no curve. -->
+	{@const curve = chart !== undefined && (run.live || finished ? true : hasShot)}
+	{@const alone = byHand && !run.live && !finished && !lead}
+	<div class={['crema-dash-main', { 'rr-alone': alone }]} data-testid="recipe-runner">
+		<div class="crema-dash-timercol" data-testid={run.live || finished ? undefined : 'recipe-run-ready'}>
+			{@render top()}
+			{#if curve || alone}{@render stepsPart()}{/if}
+			{#if last && hasShot && !run.live && !finished}<div class="rr-last"><div>{@render last()}</div></div>{/if}
+			{@render stopped()}
+		</div>
+		{#if !alone}
+			<div class="crema-dash-chartcol">
+				{#if hasShot && channels && !run.live && !finished}{@render channels()}{:else}{@render readouts()}{/if}
+				{#if curve}{@render chart?.()}{:else}{@render stepsPart()}{/if}
+			</div>
 		{/if}
 	</div>
-</div>
 {/if}
 
 <style>
-	.mb-step {
-		grid-column: 2 / -1;
-		display: flex;
-		min-width: 0;
-	}
-	@container brew-chartcol (max-width: 440px) {
-		.mb-step {
-			grid-column: 1 / -1;
-		}
-	}
-	/* The weight tile's target stays on one line. */
-	.rr :global(.crema-readout-target) {
-		white-space: nowrap;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.rr-card {
-		flex: 1;
+	.rr-page {
 		display: flex;
 		flex-direction: column;
-		gap: 6px;
-		padding: 14px 16px;
-		border-radius: var(--radius-md);
-		background: rgba(var(--tint-rgb), 0.04);
-		font-family: var(--font-sans);
+		gap: 10px;
 	}
-	/* Visual cues: always on, whatever the sound and vibration settings. */
-	.rr-card.is-cue-step {
-		animation: rr-cue-flash 900ms var(--ease) 1;
+	/* Steps to do by hand, before Start: one column, as wide as they read well. */
+	.rr-alone {
+		grid-template-columns: minmax(0, 640px);
 	}
-	.rr-card.is-cue-approach {
-		animation: rr-cue-approach 900ms var(--ease) 1;
+	/* The height the steps leave: the last shot's card shows only where all of it fits. */
+	.rr-last {
+		flex: 1 1 0;
+		min-height: 0;
+		container-type: size;
 	}
-	@keyframes rr-cue-flash {
-		20% {
-			background: color-mix(in srgb, var(--copper-500) 22%, var(--bg-surface));
-			box-shadow: 0 0 0 4px color-mix(in srgb, var(--copper-500) 45%, transparent);
+	.rr-last > div {
+		display: none;
+	}
+	@container (min-height: 132px) {
+		.rr-last > div {
+			display: block;
 		}
 	}
-	@keyframes rr-cue-approach {
-		30% {
-			box-shadow: 0 0 0 3px color-mix(in srgb, var(--tel-weight) 55%, transparent);
-		}
+	.rr-sofar {
+		margin: 0;
 	}
-	/* The same colours, held still until the cue ends. */
-	@media (prefers-reduced-motion: reduce) {
-		.rr-card.is-cue-step,
-		.rr-card.is-cue-approach {
-			animation: none;
-		}
-		.rr-card.is-cue-step {
-			background: color-mix(in srgb, var(--copper-500) 22%, var(--bg-surface));
-			box-shadow: 0 0 0 4px color-mix(in srgb, var(--copper-500) 45%, transparent);
-		}
-		.rr-card.is-cue-approach {
-			box-shadow: 0 0 0 3px color-mix(in srgb, var(--tel-weight) 55%, transparent);
-		}
+	.rr-sofar span {
+		font-family: var(--font-mono);
+		font-variant-numeric: tabular-nums;
 	}
 	.rr-after {
 		margin: 8px 0;
 		padding-top: 10px;
 		border-top: 1px solid rgba(var(--tint-rgb), 0.1);
 	}
-	.rr-clock {
-		font-family: var(--font-mono);
-		font-size: 28px;
-		color: var(--fg-1);
-	}
-	.rr-clock-unit {
-		font-family: var(--font-sans);
-		font-size: 13px;
-		color: var(--fg-muted);
-	}
-	/* Before the run and after it: one card in the runner's place (Android's ready and Done cards). */
-	.rr-idle {
-		display: flex;
-		flex-direction: column;
-		align-items: stretch;
-		gap: 8px;
-	}
-	.rr-idle > * {
-		max-width: 640px;
-	}
 	.rr-sheet {
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
-		padding: 16px 18px;
+		padding: 14px 16px;
 		border-radius: 16px;
 		background: var(--bg-surface);
 		box-shadow: inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
@@ -556,12 +633,27 @@
 		font-weight: 400;
 		color: var(--fg-1);
 	}
+	.rr-made {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		gap: 2px 10px;
+		line-height: 1.1;
+	}
 	.rr-total {
 		font-family: var(--font-mono);
 		font-size: 40px;
 		font-weight: 500;
 		font-variant-numeric: tabular-nums;
+		letter-spacing: -1.5px;
 		color: var(--fg-1);
+	}
+	.rr-of {
+		font-size: 14px;
+		color: var(--fg-3);
+	}
+	.rr-donecard .sm-sub {
+		margin: 0;
 	}
 	.rr-close,
 	.rr-link {
@@ -579,44 +671,65 @@
 		font-size: 18px;
 	}
 	.rr-link {
-		align-self: flex-start;
 		padding: 6px 0;
 		font-size: 14px;
 		color: var(--fg-accent);
 	}
-	.rr-rating {
-		margin-top: 4px;
-	}
-	.rr-ready-steps {
-		list-style: none;
-		margin: 6px 0 0;
-		padding: 0;
+	.rr-rate {
 		display: flex;
-		flex-direction: column;
-		gap: 10px;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px 12px;
+		padding: 0 4px;
+		font-family: var(--font-sans);
 	}
-	.rr-ready-steps li {
+	.rr-rate-l {
+		font-size: 13px;
+		color: var(--fg-3);
+	}
+	.rr-rate .rr-link {
+		margin-left: auto;
+	}
+	.rr-shot-head {
 		display: flex;
-		flex-direction: column;
-		gap: 2px;
-		font-size: 14px;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 2px 10px;
+		font-size: 13px;
 		color: var(--fg-1);
 	}
-	.rr-ready-spec {
-		font-size: 13px;
-		color: var(--fg-muted);
+	.rr-shot-head b {
+		font-weight: 600;
+	}
+	.rr-shot-head span {
+		font-family: var(--font-mono);
+		font-size: 12px;
+		font-variant-numeric: tabular-nums;
+		color: var(--fg-3);
+	}
+	.rr-shot-curve {
+		height: 96px;
+		overflow: hidden;
+		border-radius: var(--radius-md);
+		background: var(--bg-page);
 	}
 	.rr-note,
 	.rr-body {
 		margin: 0;
-		font-size: 13px;
-		color: var(--fg-muted);
+		font: 13px/1.45 var(--font-sans);
+		color: var(--fg-3);
 	}
 	.rr-body {
 		color: var(--fg-2);
 	}
 	.rr-dose-locked {
-		padding: 10px 16px;
+		padding: 0 16px;
+	}
+	.rr-setting {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 2px 6px;
 	}
 	.rr-scale {
 		display: flex;
@@ -655,13 +768,13 @@
 		font-size: 14px;
 		color: var(--fg-1);
 	}
-	.rr-scale-note :global(svg) {
+	.rr-scale-note > :global(svg) {
 		flex: none;
 		margin-top: 2px;
 		font-size: 18px;
 		color: var(--warning);
 	}
-	.rr-scale-note[data-kind='back'] :global(svg) {
+	.rr-scale-note[data-kind='back'] > :global(svg) {
 		color: var(--success);
 	}
 	.rr-armed {
@@ -669,25 +782,18 @@
 		align-items: center;
 		gap: 8px;
 	}
-	.rr-progress {
-		height: 4px;
-		border-radius: 2px;
-		background: rgba(var(--tint-rgb), 0.12);
-		overflow: hidden;
-	}
-	.rr-progress > span {
-		display: block;
-		height: 100%;
-		background: var(--fg-accent);
-	}
 	.rr-actions {
 		display: flex;
 		flex-wrap: wrap;
-		gap: 8px;
-		margin-top: 4px;
+		/* Two rows of 44 px touch areas don't meet. */
+		gap: 14px 8px;
 	}
 	.rr-btn {
-		font: inherit;
+		position: relative;
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-family: var(--font-sans);
 		font-size: 13px;
 		padding: 6px 12px;
 		border-radius: var(--radius-pill);
@@ -696,22 +802,24 @@
 		color: var(--fg-1);
 		cursor: pointer;
 	}
-	.rr-btn:disabled {
+	/* The touch area, 44 px high. */
+	.rr-btn::before {
+		content: '';
+		position: absolute;
+		inset: -7px -4px;
+	}
+	.rr-btn:focus-visible,
+	.rr-link:focus-visible,
+	.rr-close:focus-visible {
+		outline: none;
+		box-shadow: var(--shadow-focus);
+	}
+	.rr-btn[aria-disabled='true'] {
 		opacity: 0.5;
 		cursor: default;
 	}
-	.rr-done {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 4px;
-		font-size: 14px;
-		color: var(--fg-1);
-	}
 	.rr-stopped {
-		margin: 8px 0 0;
+		margin: 0;
 		font-family: var(--font-sans);
 		font-size: 13px;
 		color: var(--danger);

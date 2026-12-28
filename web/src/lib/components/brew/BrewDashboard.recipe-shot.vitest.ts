@@ -16,6 +16,7 @@ vi.mock('#lib/history-db/start.js', async (importOriginal) => ({
 import '#lib/testing/dom-stubs.js';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { finger } from '#lib/testing/pointers.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { RunActionKind, RunPhase, StepStatus } from '#lib/core/crema-core.js';
@@ -84,12 +85,16 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		await drive(new Promise<void>((r) => setTimeout(r, 200)));
 		flushSync();
 	};
+	/** The shot's own curve: before it a wide page draws the planned one. */
+	const CURVE = '.crema-chart:not(.is-plan)';
 	const q = (sel: string) => host.querySelector(sel);
 	const text = (sel: string) => q(sel)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 	const big = () => q('.crema-bigbtn') as HTMLButtonElement;
 	const tap = async () => {
-		big().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-		big().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		flushSync();
+		// A start that took another button's place takes a press after 1 s.
+		await vi.advanceTimersByTimeAsync(1_000);
+		finger().tap(big());
 		await settle();
 	};
 	const machine = async (state: number, sub: number) => {
@@ -121,7 +126,7 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		const noShotPage = () => {
 			expect(text('.crema-bigbtn')).toBe('Stop');
 			expect(stepPage()).toBe(true);
-			expect(q('.crema-chart')).toBeNull();
+			expect(q(CURVE)).toBeNull();
 		};
 		await machine(4, 5);
 		await pour(2);
@@ -141,27 +146,28 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 			show(onPhone);
 			expect(app.localRecipeView?.runId ?? null).toBeNull();
 			expect(stepPage()).toBe(false);
-			expect(steps()).toEqual([expect.stringMatching(/^1 Instruction/), expect.stringMatching(/^2 Shot 18 → 36 g/), expect.stringMatching(/^3 Hot water 120 g/), expect.stringMatching(/^4 /)]);
+			expect(steps()).toEqual(['Prepare the cup', 'Shot Example 36 g', 'Hot water 120 g', 'Serve']);
 			expect(q('[data-testid="recipe-shot-steps"] [aria-current]')).toBeNull();
 			expect(text('[data-testid="recipe-shot-steps"]')).not.toContain('Now');
-			expect(q('.crema-chart')).not.toBeNull();
+			expect(q(CURVE)).not.toBeNull();
 			expect(text('.crema-bigbtn')).toBe('Stop');
 		}
 		await machine(2, 0);
 		expect(stepPage()).toBe(true);
-		expect(q('.crema-chart')).toBeNull();
+		expect(q(CURVE)).toBeNull();
 
 		await tap();
 		expect(view().current).toBe('s_setup001');
 		// A hand step keeps the step page, with no chart before the shot.
 		expect(stepPage()).toBe(true);
-		expect(q('.crema-chart')).toBeNull();
+		expect(q(CURVE)).toBeNull();
 		await drive(app.localRecipeHandAction({ runId: view().runId!, action: RunActionKind.Next, stepId: 's_setup001' }));
 		await settle();
 		expect(view().current).toBe('s_shot0001');
 		// Waiting for its Start, the Shot step is on the step page too.
 		expect(stepPage()).toBe(true);
-		expect(text('.rr-clock')).toBe('18 → 36 g');
+		expect(text('[data-testid="recipe-lead"]')).toContain('Start the shot 18 → 36 g');
+		expect(q('.is-plan')).not.toBeNull();
 
 		// Starting: the espresso page at once, Stop on the foot.
 		const tare = vi.spyOn(app, 'tareScale');
@@ -169,10 +175,10 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		expect(app.state.current.shotStarting).toBe(true);
 		const shotPage = () => {
 			expect(q('[data-testid="recipe-runner"]')).toBeNull();
-			expect(steps()).toEqual(['1 Instruction Done', expect.stringMatching(/^2 Shot 18 → 36 g.* Now$/), expect.stringMatching(/^3 Hot water 120 g/), expect.stringMatching(/^4 /)]);
-			expect(q('.crema-chart')).not.toBeNull();
+			expect(steps()).toEqual(['Done Prepare the cup', 'Shot Example Now 36 g', 'Hot water 120 g', 'Serve']);
+			expect(q(CURVE)).not.toBeNull();
 			expect(text('.crema-bigbtn')).toBe('Stop');
-			expect(q('.rr-clock')).toBeNull();
+			expect(q('[data-testid="recipe-lead"]')).toBeNull();
 		};
 		shotPage();
 		// A tap on the weight tile doesn't tare, as on the step page.
@@ -195,12 +201,12 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		expect(text('.crema-dash-targets')).toContain('target 1:2');
 		expect(text('.crema-readouts')).toContain('target 36.0 g');
 
-		// The same moment on a phone: its timer, the steps, its tiles, the chart.
+		// The same moment on a phone: its timer, its tiles, the steps, the chart.
 		show(true);
 		expect(q('.ptimer')).not.toBeNull();
 		expect(text('.ptimer-yield')).toContain('/ 36.0 g');
 		shotPage();
-		const order = ['.ptimer', '[data-testid="recipe-shot-steps"]', '.pbrew-chips', '.crema-chart'].map((s) => q(s)!);
+		const order = ['.ptimer', '.pbrew-chips', '[data-testid="recipe-shot-steps"]', '.crema-chart'].map((s) => q(s)!);
 		for (let i = 1; i < order.length; i++) {
 			expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		}
@@ -208,14 +214,14 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		// Over before its step is done (stopped after 2 s here; a shot that
 		// waits for the cup to settle too): the step page again, with the curve
 		// under the step card on a wide screen, and none on a phone.
-		const curve = () => stepPage() && q('.crema-dash-chartcol .crema-chart') !== null;
+		const curve = () => stepPage() && q('.crema-dash-chartcol .crema-chart:not(.is-plan)') !== null;
 		show(false);
 		await machine(2, 0);
 		expect(view().steps[1].status).toBe(StepStatus.Current);
 		expect(curve()).toBe(true);
 		show(true);
 		expect(stepPage()).toBe(true);
-		expect(q('.crema-chart')).toBeNull();
+		expect(q(CURVE)).toBeNull();
 
 		// A whole shot: its step is done, and a page opened since has its curve.
 		await machine(4, 5);
@@ -224,7 +230,7 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		await machine(2, 0);
 		expect(view().steps[1].status).toBe(StepStatus.Done);
 		expect(stepPage()).toBe(true);
-		expect(q('.crema-chart')).toBeNull();
+		expect(q(CURVE)).toBeNull();
 		show(false);
 		expect(curve()).toBe(true);
 
@@ -233,21 +239,22 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		await machine(6, 5);
 		expect(stepPage()).toBe(true);
 		expect(text('.crema-bigbtn')).toBe('Stop');
-		expect(q('.crema-chart')).not.toBeNull();
+		expect(q(CURVE)).not.toBeNull();
 		await machine(2, 0);
 		expect(view().current).toBe('s_serve001');
-		expect(q('.crema-chart')).not.toBeNull();
+		expect(q(CURVE)).not.toBeNull();
 
-		// The recipe ends: its curve goes with it.
+		// The recipe ends: its curve stays on the Done page, till the next cup.
 		const last = view().runId;
 		await drive(app.localRecipeHandAction({ runId: view().runId!, action: RunActionKind.Next, stepId: 's_serve001' }));
 		await settle();
 		expect(q('[data-testid="recipe-run-done"]')).not.toBeNull();
-		expect(q('.crema-chart')).toBeNull();
+		expect(q(CURVE)).not.toBeNull();
 
 		// The same recipe again, its shot stopped before the machine pours: the
 		// samples are still the last run's, so there is no curve.
 		await tap();
+		expect(q(CURVE)).toBeNull();
 		await drive(app.localRecipeHandAction({ runId: view().runId!, action: RunActionKind.Next, stepId: 's_setup001' }));
 		await settle();
 		expect(view()).toMatchObject({ phase: RunPhase.Running, current: 's_shot0001' });
@@ -259,7 +266,7 @@ test("a recipe's shot shows on the espresso page with the recipe's steps, then i
 		expect(app.state.current.shotStarting).toBe(false);
 		expect(app.state.current.shotTelemetry.length).toBeGreaterThan(0);
 		expect(stepPage()).toBe(true);
-		expect(q('.crema-chart')).toBeNull();
+		expect(q(CURVE)).toBeNull();
 		// Poured after all, it has its own.
 		await tap();
 		await machine(4, 5);
