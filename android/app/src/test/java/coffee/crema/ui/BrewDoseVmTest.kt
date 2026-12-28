@@ -159,13 +159,12 @@ class BrewDoseVmTest {
         type(vm, builtin.doseG + 5.0)
         val plan = own(vm).quickSavePlan()
         assertTrue(plan.needsName && plan.recipe?.copy == true)
-        val pickNotice = own(vm).cupPickUndo?.seq
         vm.quickSave("Example copy", toProfile = false); settle(vm)
         val copy = assertNotNull(own(vm).selectedRecipeId())
         VmHarness.idleUntil("the copy on Brew") { settle(vm); own(vm).recipeRun.dose?.recipeId == copy }
         assertEquals("Example copy", json(vm, copy)["name"]!!.jsonPrimitive.content)
         assertEquals(builtin.doseG + 5f, doseAndWater(json(vm, copy)).first)
-        assertEquals(pickNotice, own(vm).cupPickUndo?.seq, "leaving the built-in lost nothing")
+        assertNull(own(vm).cupPickUndo, "leaving the built-in lost nothing")
         assertEquals(CupDoseFrom.Recipe, dose(vm).from)
     }
 

@@ -717,18 +717,20 @@ internal class RecipeRunController(
     suspend fun <T> inTurn(block: suspend () -> T): T = ops.withLock { block() }
 
     /** The armed recipe as stored, with this cup's values in it; null when
-     *  Save has nothing for a recipe. On the lane, with the cup it is read with. */
-    fun recipeToSave(): coffee.crema.core.QuickSaveRecipe? {
+     *  Save has nothing for a recipe. [done]: with what the cup that is Done was
+     *  made with instead (#1494). On the lane, with the cup it is read with. */
+    fun recipeToSave(done: Boolean = false): coffee.crema.core.QuickSaveRecipe? {
         if (!ready()) return null
         // A typed dose needs no run: the recipe only has to be picked (#1215).
-        return listOfNotNull(state().view?.recipeId, uiFlow.value.selectedRecipeId()).distinct().firstNotNullOfOrNull(::toSave)
+        return listOfNotNull(state().view?.recipeId, uiFlow.value.selectedRecipeId()).distinct().firstNotNullOfOrNull { toSave(it, done) }
     }
 
-    private fun toSave(recipeId: String): coffee.crema.core.QuickSaveRecipe? {
+    private fun toSave(recipeId: String, done: Boolean): coffee.crema.core.QuickSaveRecipe? {
         val doc = recipeDocJson(recipeId) ?: return null
         return runCatching {
             val request = buildJsonObject { put("recipe", coreJson.parseToJsonElement(doc)) }
-            coreJson.decodeFromString(coffee.crema.core.QuickSaveRecipe.serializer().nullable, bridge.recipeQuickSaveJson(request.toString()))
+            val plan = if (done) bridge.recipeDoneSaveJson(request.toString()) else bridge.recipeQuickSaveJson(request.toString())
+            coreJson.decodeFromString(coffee.crema.core.QuickSaveRecipe.serializer().nullable, plan)
         }.getOrElse { e -> log("Reading what Save writes failed: ${e.message}"); null }
     }
 

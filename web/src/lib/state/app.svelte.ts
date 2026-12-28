@@ -52,6 +52,7 @@ import type {
 	BrewRecipe,
 	ButtonMapEntry,
 	CupChanges,
+	CupUndoRefusal,
 	CupField,
 	CupGrindInput,
 	CupView,
@@ -1774,8 +1775,11 @@ export class CremaApp {
 	 * `null` goes back to the recipe's (#1207). Never the person's own steam
 	 * time. The core's refusal changed nothing and is returned as its message.
 	 */
-	setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
-		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
+	async setSteamStep(runId: string, stepId: string, set: SteamSetTo | null): Promise<string | null> {
+		const refused = await this.#recipeTap((recipe) => this.#recipeAnswer(recipe.setSteamStep(this.#recipeNow(), runId, stepId, set)));
+		// The "This cup" chip lists it (#1494).
+		await this.refreshCup();
+		return refused;
 	}
 
 	/**
@@ -1787,6 +1791,15 @@ export class CremaApp {
 		void [this.localRecipeView, this.resolvedCup, getSteamMilkStore().view];
 		try {
 			return this.localRecipe?.toSave(doc) ?? null;
+		} catch {
+			return null;
+		}
+	}
+
+	/** As {@link recipeToSave}, with what the cup that is Done was made with (#1494): the Done line's Save. Null for nothing to save. */
+	recipeDoneSave(doc: unknown): QuickSaveRecipe | null {
+		try {
+			return this.localRecipe?.toSaveDone(doc) ?? null;
 		} catch {
 			return null;
 		}
@@ -2057,6 +2070,8 @@ export class CremaApp {
 				this.replayFiber === null
 			) {
 				// This cup changed (#662): save it, and read the next cup again.
+				// The core's Undo is of this end now, not the one offered.
+				if (event.type === 'CupEnded' && event.content.reason !== 'reset') this.#dropCupUndo();
 				if (event.type === 'CupChanged' && !this.localRecipe?.attributed) {
 					void this.core
 						.cupJson()
@@ -3544,7 +3559,7 @@ export class CremaApp {
 					if (e.type !== 'CupEnded' || saved || before === undefined || before === recipeId) continue;
 					const store = getProfileStore();
 					const name = recipeId ? getRecipeStore().doc(recipeId)?.name : store.activeId ? store.get(store.activeId)?.name : '';
-					this.#offerCupUndo(String(name ?? ''), { ended: e.content.ended, brewG: e.content.brew_g }, () => {
+					this.#offerPickedCupUndo(String(name ?? ''), { ended: e.content.ended, brewG: e.content.brew_g, steam: e.content.steam }, () => {
 						if (before === null) getBrewSelectionStore().clearRecipe();
 						else getBrewSelectionStore().pickRecipe(before);
 					});
@@ -3781,11 +3796,11 @@ export class CremaApp {
 	 * set applies. With nothing cleared the core gives no line.
 	 */
 	#offerPickUndo(before: string | null, picked: CremaProfile | null, ended: CupChanges): void {
-		this.#offerCupUndo(picked?.name ?? '', { ended }, () => getProfileStore().setActive(before));
+		this.#offerPickedCupUndo(picked?.name ?? '', { ended }, () => getProfileStore().setActive(before));
 	}
 
 	/** The core's line for what a pick of `name` cleared, with Undo: the cup, then `pickBack`. */
-	#offerCupUndo(name: string, cleared: { ended: CupChanges; brewG?: number }, pickBack: () => void): void {
+	#offerPickedCupUndo(name: string, cleared: { ended: CupChanges; brewG?: number; steam?: unknown }, pickBack: () => void): void {
 		const s = getSettingsStore().current;
 		const { line } = JSON.parse(
 			cupClearedLineJson(
@@ -3798,14 +3813,61 @@ export class CremaApp {
 			)
 		) as { line: string | null };
 		if (line === null) return;
-		toast.action(line, 'Undo', () => {
+		// What was picked before comes back only with its cup: past the window,
+		// or after a change since, Undo brings nothing back and the pick stays
+		// (#806 review).
+		this.offerCupUndo(line, { pickBack });
+	}
+
+	/** The offered Undo of this cup's end: its toast, and whether a pick ended it. The core keeps one, so a newer one takes this away. */
+	#cupUndo: { toast: number; picked: boolean } | null = null;
+
+	#dropCupUndo(): void {
+		const offered = this.#cupUndo;
+		this.#cupUndo = null;
+		if (offered) dismissToast(offered.toast);
+	}
+
+	/**
+	 * Offer the core's Undo of what `message` says ended: all of it, or the
+	 * core's words when something changed since. While a recipe's shot starts
+	 * it waits, offered again. `older` sets back one value of a profile's, which
+	 * the core no longer has; never a recipe's (#1494).
+	 */
+	offerCupUndo(message: string, then: { pickBack?: () => void; older?: () => void } = {}): void {
+		this.#dropCupUndo();
+		const id = toast.action(message, 'Undo', () => {
+			if (this.#cupUndo?.toast === id) this.#cupUndo = null;
 			void (async () => {
-				// What was picked before comes back only with its cup: past
-				// the window, or after a change since, Undo brings nothing
-				// back and the pick stays (#806 review).
-				if (await this.undoCupEnd()) pickBack();
+				const refused = await this.#undoCup();
+				if (!refused) then.pickBack?.();
+				else if (then.older && !this.cupIsRecipes()) then.older();
+				else {
+					toast.info(refused.message);
+					if (refused.waits) this.offerCupUndo(message, then);
+				}
 			})();
 		});
+		this.#cupUndo = { toast: id, picked: then.pickBack !== undefined };
+	}
+
+	/** The whole of what the last cup end cleared, or the core's reason why not. */
+	async #undoCup(): Promise<CupUndoRefusal | null> {
+		const refused = this.core.cupUndoRefusal(performance.now());
+		if (!refused) await this.undoCupEnd();
+		return refused;
+	}
+
+	/** A pick is undone by its own message: the cup it cleared comes back with it (#1494). */
+	async undoPickedCup(): Promise<void> {
+		if (!this.#cupUndo?.picked) return;
+		this.#dropCupUndo();
+		await this.#undoCup();
+	}
+
+	/** This cup's values are a recipe's one shot's, not a profile's (#1494). */
+	cupIsRecipes(): boolean {
+		return this.core.cupIsRecipes?.() ?? false;
 	}
 
 	/** Read the next cup from the core again, with its chip and ready-card lines. */
@@ -3899,7 +3961,7 @@ export class CremaApp {
 			this.applyCoreOutput((await this.core.setDesiredProfile(restored, performance.now())).output);
 		}
 		const out = await this.core.undoCupEnd(performance.now());
-		this.#cupTaken(out);
+		this.applyCoreOutput(out);
 		await this.refreshCup();
 		await this.refreshStopTargets();
 		return out?.events?.some((e) => e.type === 'CupChanged') ?? false;

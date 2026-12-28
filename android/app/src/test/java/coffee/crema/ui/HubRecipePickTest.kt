@@ -791,10 +791,10 @@ class HubRecipePickTest {
         assertEquals(20f to 40f, shot())
     }
 
-    /** ↺ and its Undo (#1494): the choice to keep the yield comes back too, and once the shot started
-     *  the Undo is refused in words and offered again. */
+    /** ↺ and its Undo (#1494): the choice to keep the yield comes back too, and once the shot
+     *  began the Undo is refused in words. */
     @Test
-    fun `a reset's Undo keeps the choice, and waits once the shot started`() {
+    fun `a reset's Undo keeps the choice, and is refused once the shot began`() {
         val vm = hub()
         assertEquals(CommandOutcome.Accepted, pick(vm, recipe(vm, "white")))
         val runId = assertNotNull(run(vm)?.runId)
@@ -815,7 +815,7 @@ class HubRecipePickTest {
         undo()
         assertEquals(18f to 36f, shot(), "the shot that started")
         assertEquals("The shot has started, so it can\u2019t change now", VmHarness.ownState(vm).userMessages.last())
-        assertNotNull(VmHarness.ownState(vm).cupResetUndo, "offered again")
+        assertNull(VmHarness.ownState(vm).cupResetUndo, "it has nothing to wait for")
     }
 
     /** Set before Start on a recipe only picked, the values are its own (#1490); another pick ends them, with Undo. */

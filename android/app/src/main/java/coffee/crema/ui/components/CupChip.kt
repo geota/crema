@@ -27,9 +27,11 @@ import coffee.crema.core.CupLine
 import coffee.crema.core.CupLineAction
 import coffee.crema.core.CupLineKind
 import coffee.crema.core.CupView
+import coffee.crema.core.QuickSaveRecipe
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.hasCupChanges
+import coffee.crema.ui.quickSaveInput
 import coffee.crema.ui.quickSavePlan
 
 /*
@@ -113,19 +115,20 @@ private fun CupItemRow(label: String, value: String, onReset: () -> Unit) {
 
 /**
  * Brew's ready-card lines for the next cup: "Back to 36 g · 93 °C for next
- * cup · Save" after a kept shot (Save puts the ended values back as this cup,
- * then saves them), and the unsaved grind with Save.
+ * cup · Save" after a kept shot, and the unsaved grind with Save. A recipe's
+ * Save writes the cup that was made, from its record (#1494); a profile's puts
+ * the ended values back as this cup, then saves them.
  */
 @Composable
 fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modifier = Modifier) {
     val lines = view?.lines.orEmpty()
     var pendingSave by remember { mutableStateOf(false) }
     var namePrompt by remember { mutableStateOf(false) }
+    var made by remember { mutableStateOf<QuickSaveRecipe?>(null) }
     val plan = ui.quickSavePlan()
-    // The ended values came back as this cup, milk alone too (#1494): now Save writes them.
-    val back = ui.hasCupChanges() || !view?.milkItems.isNullOrEmpty()
-    LaunchedEffect(pendingSave, ui.resolvedCup, back) {
-        if (pendingSave && back) {
+    // The ended values came back as this cup: now Save writes them.
+    LaunchedEffect(pendingSave, ui.resolvedCup) {
+        if (pendingSave && ui.hasCupChanges()) {
             pendingSave = false
             if (plan.needsName) namePrompt = true else vm.quickSave()
         }
@@ -133,8 +136,12 @@ fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modif
     if (lines.isNotEmpty()) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             lines.forEach { line -> CupLineRow(line) {
+                val done = if (line.kind == CupLineKind.Grind) null else vm.doneSave()
                 when {
                     line.kind == CupLineKind.Grind -> vm.saveBrewGrind()
+                    done?.copy == true -> made = done
+                    done != null -> vm.saveDone()
+                    vm.cupIsRecipes() -> Unit // Its card has gone, and the line with it.
                     // When nothing came back (the window passed), nothing is
                     // saved later on its own (#806 review).
                     else -> { pendingSave = true; vm.undoCupEnd { restored -> if (!restored) pendingSave = false } }
@@ -149,6 +156,15 @@ fun CupLines(view: CupView?, ui: MainUiState, vm: MainViewModel, modifier: Modif
             label = savePromptOf(plan).fieldLabel,
             onSave = { name -> namePrompt = false; vm.quickSave(name, savePromptOf(plan)) },
             onDismiss = { namePrompt = false },
+        )
+    }
+    made?.let { recipe ->
+        QuickSaveNameDialog(
+            title = "Save a copy",
+            seed = quickSavePlan(ui.quickSaveInput(recipe)).copyNameSeed,
+            label = QuickSavePrompt.RecipeCopy.fieldLabel,
+            onSave = { name -> made = null; vm.saveDone(name) },
+            onDismiss = { made = null },
         )
     }
 }

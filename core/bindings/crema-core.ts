@@ -4406,6 +4406,11 @@ export type Event =
 	ended: CupChanges;
 	/** The hand brew's typed dose it cleared, grams (#1215). */
 	brew_g?: number;
+	/**
+	 * The recipe's Steam steps it cleared, for a pick's line
+	 * (`CupClearedInput::steam`).
+	 */
+	steam?: unknown;
 }}
 	/**
 	 * The resolved hot-water target changed (the dose, the target yield a
@@ -4726,6 +4731,8 @@ export interface CupClearedInput {
 	ended: CupChanges;
 	/** The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`). */
 	brewG?: number;
+	/** The recipe's Steam steps it cleared (`CupEnded::steam`). */
+	steam?: unknown;
 	/** `"C"` or `"F"` (anything else reads as `"C"`). */
 	tempUnit: string;
 	/** `"g"` or `"oz"` (anything else reads as `"g"`). */
@@ -4899,6 +4906,11 @@ export interface RecipeShotCup {
 	 * ([`CupState::seq`]): a newer weigh replaces both.
 	 */
 	seq: number;
+	/**
+	 * The dose in `changes` is a weigh's, kept when its time was up: nobody
+	 * typed it, so it is never saved, and it goes when the weigh is used.
+	 */
+	doseWeighed: boolean;
 }
 
 /** An ended set, kept for Undo. */
@@ -4982,6 +4994,17 @@ export interface CupState {
 	changedAtMs?: number;
 	/** The last ended set, for Undo, until the next end or shot start. */
 	lastEnded?: EndedCup;
+}
+
+/** Why the last end can't be undone now. */
+export interface CupUndoRefusal {
+	/** The words for the person. */
+	message: string;
+	/**
+	 * It can be again once the shot that was started ends without one: the
+	 * Undo stays on offer.
+	 */
+	waits: boolean;
 }
 
 /** The chip, its list and the ready card's lines. */

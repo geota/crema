@@ -57,6 +57,9 @@ export function fakeCupApp<T extends object>(extra: T) {
 		setCupGrind: vi.fn(),
 		// Nothing of this cup is a recipe's.
 		recipeToSave: () => null,
+		recipeDoneSave: () => null,
+		cupIsRecipes: () => false,
+		offerCupUndo: vi.fn(),
 		// Brew's weight tile (#666): one scale, today's tile.
 		weightChip: () => 'Scale',
 		setCupValue: vi.fn(async (field: CupField, value: number | null) => {

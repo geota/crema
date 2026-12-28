@@ -215,6 +215,82 @@ class BrewSaveVmTest {
         assertEquals("25 s", own(vm).recipeRun.view!!.steps[1].primary)
     }
 
+    /** The Done line's Save (#1494): the cup that was made, whatever is set for the next one. */
+    @Test
+    fun `Done's Save writes the cup that was made, and its Undo puts the recipe back`() {
+        val vm = armed()
+        val run = own(vm).recipeRun.view!!.runId!!
+        setYield(vm, 40.0)
+        assertTrue(VmHarness.onMain("the steam time") { vm.recipeRun.setSteamStep(run, "s_steam000", RelaySteamStepSet.SteamS(25u.toUShort())) })
+        shot(vm)
+        de1(vm, 5, 7)
+        VmHarness.advance(25_000)
+        de1(vm, 2, 0)
+        VmHarness.idleUntil("the next cup") { tick(vm); own(vm).recipeRun.view?.let { it.runId != run && it.phase == RunPhase.Armed } == true }
+        VmHarness.idleUntil("the line") { tick(vm); vm.cupView()?.lines?.firstOrNull()?.text?.contains("18 g \u2192 45 g") == true }
+        assertEquals(45f, yieldNow(vm))
+        compose.setContent { coffee.crema.ui.theme.CremaTheme { val ui by vm.ui.collectAsState(); coffee.crema.ui.components.CupLines(vm.cupView(), ui, vm) } }
+        compose.onNodeWithText("Save").performClick()
+        settle(vm)
+        assertEquals(40f to 25f, storedYield(vm) to storedSteam(vm))
+        assertEquals("Saved to Example latte", own(vm).quickSaveUndo?.message)
+        VmHarness.idleUntil("the next cup is made with it") { tick(vm); yieldNow(vm) == 40f }
+        assertTrue(!own(vm).hasCupChanges() && vm.doneSave() == null)
+
+        vm.undoQuickSave(own(vm).quickSaveUndo!!.seq); settle(vm)
+        assertEquals(45f to 40f, storedYield(vm) to storedSteam(vm))
+        VmHarness.idleUntil("the next cup is the recipe's") { tick(vm); yieldNow(vm) == 45f }
+        assertNotNull(vm.doneSave(), "and its Save is there again")
+    }
+
+    /** A reset's Undo (#1494): all of it, or the core's words; never the old number set over what changed since. */
+    @Test
+    fun `a reset of the recipe's cup is undone whole, or not at all`() {
+        val vm = armed()
+        fun undo() { vm.undoCupReset(assertNotNull(own(vm).cupResetUndo).seq); settle(vm) }
+        fun resetYield() { vm.resetCupItem(assertNotNull(vm.cupView()).items.first { it.field == CupField.Yield }); settle(vm) }
+        setYield(vm, 40.0)
+        resetYield()
+        assertEquals(45f, yieldNow(vm))
+        undo()
+        assertEquals(40f, yieldNow(vm))
+
+        resetYield()
+        vm.setCupValue(CupField.BrewTemp, 91.0); settle(vm)
+        undo()
+        assertEquals(45f to 91f, own(vm).resolvedCup!!.let { it.yieldG.value to it.brewTemp.value })
+        assertEquals("That has already moved on", own(vm).userMessages.last())
+        assertNull(own(vm).cupResetUndo)
+    }
+
+    /** Another recipe ends the shot's values and the steam's; the Undo of that pick, by either message, brings back both. */
+    @Test
+    fun `a pick's Undo brings the whole cup back`() {
+        val vm = armed()
+        val profile = own(vm).profiles.first().id
+        val other = """{"v":1,"id":"recipe:other","name":"Another example","steps":[
+            {"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"$profile","name":"Example"},"doseG":17}],"createdAt":1,"updatedAt":1}"""
+        assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(other))
+        assertTrue(VmHarness.onMain("the pick") { vm.pickRecipe(id) }); settle(vm)
+        val run = own(vm).recipeRun.view!!.runId!!
+        setYield(vm, 40.0)
+        assertTrue(VmHarness.onMain("the steam time") { vm.recipeRun.setSteamStep(run, "s_steam000", RelaySteamStepSet.SteamS(25u.toUShort())) })
+        settle(vm)
+        val chip = assertNotNull(vm.cupView()?.chip)
+        assertTrue("25 s" in chip, chip)
+        for (own in listOf(false, true)) {
+            assertTrue(VmHarness.onMain("another pick") { vm.pickRecipe("recipe:other") }); settle(vm)
+            assertNull(vm.cupView()?.chip)
+            val cleared = assertNotNull(own(vm).cupPickUndo)
+            assertTrue("40 g" in cleared.message && "25 s" in cleared.message, cleared.message)
+            VmHarness.onMain("the Undo") { if (own) vm.undoCupPick(cleared.seq) else vm.undoRecipePick(assertNotNull(own(vm).recipePickUndo).seq) }
+            settle(vm)
+            assertEquals(id, own(vm).activeRecipeId)
+            assertEquals(chip, vm.cupView()?.chip, if (own) "by its own message" else "by the pick's")
+            assertNull(own(vm).cupPickUndo)
+        }
+    }
+
     private fun offersTheRecipe(phone: Boolean) {
         val vm = armed()
         assertEquals("s_steam000", own(vm).cupSteam()?.step?.stepId, "the Steam step is there before the DE1 says anything more")

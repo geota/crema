@@ -5472,6 +5472,14 @@ impl CremaBridge {
             .local_recipe_core()?
             .recipe_quick_save_json(request)
     }
+    /// The Done card's Save (#1494), `{recipe}` as stored: a
+    /// `QuickSaveRecipe` with what the cup that is Done was made with, stored
+    /// and told as any (`recipe_saved_json`); or `null` for nothing to save.
+    pub fn recipe_done_save_json(&self, request: &str) -> Result<String, String> {
+        self.state()
+            .local_recipe_core()?
+            .recipe_done_save_json(request)
+    }
     /// That recipe is stored, or with `undo` the one before it is again:
     /// `{facts?, at, recipe, validation, shotProfiles, cup, undo?}`; the
     /// answer is [`Self::recipe_action_outcome_json`]'s.
@@ -6371,6 +6379,18 @@ impl CremaBridge {
     /// change it.
     pub fn cup_change_refusal(&self) -> Option<String> {
         self.state().core.cup_change_refusal()
+    }
+
+    /// This cup's values are a recipe's one shot's, not a profile's: its Undo
+    /// is `undo_cup_end` alone, never a value set back.
+    pub fn cup_is_recipes(&self) -> bool {
+        self.state().core.cup_is_recipes()
+    }
+
+    /// Why `undo_cup_end` would bring nothing back now: a `CupUndoRefusal`
+    /// JSON, or `null` when it would bring back all of it.
+    pub fn cup_undo_refusal_json(&self, now_ms: f64) -> String {
+        self.state().core.cup_undo_refusal_json(now_ms as u64)
     }
 
     /// An editor of the recipe's values was opened (#1494): hot water that

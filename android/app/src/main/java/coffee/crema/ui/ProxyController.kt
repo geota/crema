@@ -202,7 +202,7 @@ class ProxyController(
      *  slice); the echo settles it. */
     private val showPending: (MachineCommand.Config) -> ConfigEcho = { ConfigEcho.NONE },
     /** The run and Shot step of the hub's recipe this remote shows ([RelayMachine]). */
-    private val hubShotOfRun: () -> Pair<String, String>? = { null },
+    private val hubShotOfRun: () -> coffee.crema.machine.HubShot? = { null },
     /** A remote session was welcomed, with the hub's name. Called before any
      *  frame of that session is applied. */
     private val onWelcomed: (hubName: String) -> Unit = {},

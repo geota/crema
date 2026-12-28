@@ -46,6 +46,7 @@ import type {
 	RecipeGrinderPick,
 	ProfileSyncStatus,
 	ResolvedCup,
+	CupUndoRefusal,
 	CupView,
 	CupViewRequest,
 	YieldMode,
@@ -804,6 +805,10 @@ export interface CremaCore {
 	): Promise<CoreOutput & { refused?: string }>;
 	/** Why this cup's dose and yield can't change now, for the person; null when they can. Synchronous. */
 	cupChangeRefusal(): string | null;
+	/** Why {@link undoCupEnd} would bring nothing back now; null when it would bring back all of it. Synchronous. */
+	cupUndoRefusal(nowMs: number): CupUndoRefusal | null;
+	/** This cup's values are a recipe's one shot's, not a profile's. Synchronous. */
+	cupIsRecipes(): boolean;
 	/** An editor of the recipe's values was opened: hot water that would start by itself waits for a Start (#864). */
 	recipeEditorOpened(nowMs: number): Promise<CoreOutput>;
 	/** Reset all of this cup's changes (`CupEnded`, reason `reset`, with Undo). */
@@ -1935,6 +1940,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		cupChangeRefusal() {
 			return bridge.cup_change_refusal() ?? null;
+		},
+		cupUndoRefusal(nowMs) {
+			return JSON.parse(bridge.cup_undo_refusal_json(nowMs)) as CupUndoRefusal | null;
+		},
+		cupIsRecipes() {
+			return bridge.cup_is_recipes();
 		},
 		async recipeEditorOpened(nowMs) {
 			return JSON.parse(bridge.recipe_editor_opened(nowMs)) as CoreOutput;

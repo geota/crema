@@ -20,7 +20,10 @@
 //!   ([`CremaCore::cup_saved`], with the saved profile), Reset
 //!   ([`CremaCore::reset_cup`], or ↺ on the last value) and a profile change
 //!   end it too, each with [`Event::CupEnded`]; [`CremaCore::undo_cup_end`]
-//!   restores it until the next change, end or shot start. An aborted shot,
+//!   restores all of it until the next change, end or shot start, or says
+//!   why not ([`CremaCore::cup_undo_refusal`]). A recipe with one shot keeps
+//!   its cup until it is Done (#1494); Done's Save then writes the run's own
+//!   record of it ([`CremaCore::recipe_done_save`]). An aborted shot,
 //!   a pick that keeps the profile, the DE1 sleeping (O3), a DE1 disconnect
 //!   ([`CremaCore::reset`]) and a reload leave it.
 //! - **Persisted.** Every change emits [`Event::CupChanged`]; the shell saves
@@ -733,7 +736,13 @@ impl CremaCore {
         let open = |at: Duration| locked || now.saturating_sub(at) <= CUP_UNDO_WINDOW;
         let last = self.user_session.cup.last_ended.as_ref();
         let Some(e) = last.filter(|_| self.cup_ended_at.is_none_or(open)) else {
-            return no(de1_domain::MOVED_ON, false);
+            // A shot that began took it with it.
+            let why = if locked {
+                de1_domain::SHOT_DOSE_LOCKED
+            } else {
+                de1_domain::MOVED_ON
+            };
+            return no(why, false);
         };
         let values = !e.changes.is_empty() || e.brew.is_some();
         if values && locked {

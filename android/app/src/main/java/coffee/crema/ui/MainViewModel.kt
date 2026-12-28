@@ -400,7 +400,7 @@ class MainViewModel @JvmOverloads constructor(
                     .onFailure { appendLog("Warm-up model save failed: ${it.message}") }
             }
         },
-        recipeToSave = { recipeRun.recipeToSave() },
+        recipeToSave = { done -> recipeRun.recipeToSave(done) },
         brewDose = { recipeRun.brewDose() },
         persistCup = {
             val blob = bridge.cupJson()
@@ -952,7 +952,7 @@ class MainViewModel @JvmOverloads constructor(
         cupSaved = { saved, wrote -> session.cupSaved(saved, wrote) },
         brewSave = object : BrewSaveCore {
             override suspend fun <T> inTurn(block: suspend () -> T): T = recipeRun.inTurn(block)
-            override suspend fun read(): BrewSaveCup = session.cupToSave()
+            override suspend fun read(done: Boolean): BrewSaveCup = session.cupToSave(done)
             override fun recipe(id: String): String? = guided.recipeDocJson(id)
             override fun putRecipe(doc: String): Boolean = guided.putRecipeDoc(doc)
             override suspend fun recipeSaved(doc: String, cup: kotlinx.serialization.json.JsonElement, undo: Boolean) =
@@ -1266,6 +1266,7 @@ class MainViewModel @JvmOverloads constructor(
                 override fun bag(id: String?) = selectBean(id)
                 override fun profile(id: String) = setActiveProfile(id)
                 override fun recipe(id: String?) = if (id == null) clearRecipe() else selectRecipe(id, guidedRecipe(id))
+                override fun cup() = session.undoPickedCup()
             },
             show = { notice -> _ui.update { it.copy(recipePickUndo = notice) } },
             notify = { notifyUser(it) },
@@ -1492,8 +1493,8 @@ class MainViewModel @JvmOverloads constructor(
     fun resetBrewDose(item: coffee.crema.core.CupBrewItem) {
         val of = effectiveState().brewDose() ?: return
         setBrewDose(of, null, null) {
-            cupResetUndo = null
-            _ui.update { it.copy(cupResetUndo = UndoNotice("${item.label} ${item.value} reset", ++cupResetSeq)) }
+            // A remote has no Undo of the hub's cup.
+            if (_ui.value.mirror == null) offerCupResetUndo("${item.label} ${item.value} reset", null)
         }
     }
 
@@ -3570,6 +3571,17 @@ class MainViewModel @JvmOverloads constructor(
     fun quickSave(copyName: String?, asked: QuickSavePrompt?) =
         quickSave(copyName, asNew = asked == QuickSavePrompt.AsNew, toProfile = asked != null && asked != QuickSavePrompt.RecipeCopy)
 
+    /** What the Done line's Save writes to the recipe (#1494): the cup that was made. Null for a profile's line. */
+    fun doneSave(): coffee.crema.core.QuickSaveRecipe? = if (_ui.value.mirror == null) recipeRun.recipeToSave(done = true) else null
+
+    /** Save [doneSave], a built-in's as a copy called [copyName]. */
+    fun saveDone(copyName: String? = null) {
+        viewModelScope.launch {
+            val outcome = library.quickSave(copyName, toProfile = false, done = true)
+            if (outcome is CommandOutcome.Refused) notifyUser(outcome.reason)
+        }
+    }
+
     /** Undo the in-place Quick Controls Save [seq]. */
     fun undoQuickSave(seq: Long) {
         viewModelScope.launch { library.undoQuickSave(seq) }
@@ -4824,11 +4836,20 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.CupField.Preinf -> c?.preinf?.value
         }?.toDouble()
         if (cupLocked()) return
+        val ofRecipe = cupIsRecipes()
         setCupValue(item.field, null)
-        if (before != null) {
-            cupResetUndo = item.field to before
-            _ui.update { it.copy(cupResetUndo = UndoNotice("${item.label} ${item.value} reset", ++cupResetSeq)) }
-        }
+        // A recipe's comes back whole, from the core alone; a remote has none of it (#1494).
+        if (before == null || ofRecipe && _ui.value.mirror != null) return
+        offerCupResetUndo("${item.label} ${item.value} reset", (item.field to before).takeUnless { ofRecipe })
+    }
+
+    /** This cup's values are a recipe's one shot's (the hub's, on a remote), not a profile's. */
+    fun cupIsRecipes(): Boolean = if (_ui.value.mirror == null) session.cupIsRecipes() else effectiveState().hubShotOfRun() != null
+
+    /** Offer the Undo of a reset; [older] is a profile's value to set back once the core no longer has it. */
+    private fun offerCupResetUndo(message: String, older: Pair<coffee.crema.core.CupField, Double>?) {
+        cupResetUndo = older
+        _ui.update { it.copy(cupResetUndo = UndoNotice(message, ++cupResetSeq)) }
     }
 
     /** Reset all of this cup's changes, with Undo (the core's, on the device holding the machine). */
@@ -4836,10 +4857,7 @@ class MainViewModel @JvmOverloads constructor(
         // The milk is still to come once the shot runs, and goes back.
         if (cupView()?.milkItems.isNullOrEmpty() && cupLocked()) return
         resetCup()
-        if (_ui.value.mirror == null) {
-            cupResetUndo = null
-            _ui.update { it.copy(cupResetUndo = UndoNotice("This cup\u2019s changes reset", ++cupResetSeq)) }
-        }
+        if (_ui.value.mirror == null) offerCupResetUndo("This cup\u2019s changes reset", null)
     }
 
     /** A recipe's shot has started here, so this cup keeps its values (#1494): said, and true. */
@@ -4855,24 +4873,25 @@ class MainViewModel @JvmOverloads constructor(
     private var cupResetUndo: Pair<coffee.crema.core.CupField, Double>? = null
     private var cupResetSeq = 0L
 
-    /** Undo the reset [seq]: one value set back, or the whole cup (the core's Undo). */
+    /** Undo the reset [seq]: the whole cup from the core, or its words when something
+     *  changed since. A profile's one value can be set back by itself. */
     fun undoCupReset(seq: Long) {
         val notice = _ui.value.cupResetUndo?.takeIf { it.seq == seq } ?: return
         _ui.update { it.copy(cupResetUndo = null) }
         val one = cupResetUndo
         cupResetUndo = null
-        // The core has the whole cup as it was, the recipe's Keep choice with it (#1494).
-        undoCupEnd { restored ->
+        // A newer edit to the value since wins (#806 review).
+        val setBack = { if (one != null && !effectiveState().fromCup(one.first)) setCupValue(one.first, one.second) }
+        if (_ui.value.mirror != null) return setBack()
+        session.undoCupEnd { refused ->
             when {
-                restored -> Unit
-                // A recipe's shot has started, which was said: the Undo stays for a start that fails.
-                _ui.value.mirror == null && session.cupChangeRefusal() != null -> {
-                    cupResetUndo = one
-                    _ui.update { it.copy(cupResetUndo = UndoNotice(notice.message, ++cupResetSeq)) }
+                refused == null -> Unit
+                one != null && !cupIsRecipes() -> setBack()
+                else -> {
+                    notifyUser(refused.message)
+                    // The shot is only starting: the Undo stays for a start that fails.
+                    if (refused.waits) offerCupResetUndo(notice.message, one)
                 }
-                // A newer edit to the value since wins (#806 review).
-                one == null || effectiveState().fromCup(one.first) -> Unit
-                else -> setCupValue(one.first, one.second)
             }
         }
     }
@@ -4896,7 +4915,7 @@ class MainViewModel @JvmOverloads constructor(
     /** Restore what the last cup end cleared (the device holding the
      *  machine); [onDone] hears whether anything came back. */
     fun undoCupEnd(onDone: (restored: Boolean) -> Unit = {}) {
-        if (_ui.value.mirror == null) session.undoCupEnd(onDone = onDone) else onDone(false)
+        if (_ui.value.mirror == null) session.undoCupEnd { refused -> onDone(refused == null) } else onDone(false)
     }
 
     // ── Full-app backup & restore (crema-backup/v1) ──────────────────────────

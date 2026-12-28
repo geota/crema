@@ -568,7 +568,10 @@ fn every_undo_is_whole_or_nothing() {
                         assert_eq!(out, CoreOutput::default(), "{ops:?}");
                         assert_eq!(core.cup(), &before, "{ops:?}");
                         assert_eq!(cup_view(&core, 0).chip, was, "{ops:?}");
-                        let waits = refused.message == SHOT_DOSE_LOCKED;
+                        let locked = refused.message == SHOT_DOSE_LOCKED;
+                        assert_eq!(locked, ops.contains(&Do::Start), "{ops:?}");
+                        // Only while there is something to wait for.
+                        let waits = locked && before.last_ended.is_some();
                         assert_eq!(refused.waits, waits, "{ops:?}");
                     }
                 }

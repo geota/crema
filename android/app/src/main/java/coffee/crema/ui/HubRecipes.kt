@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.machine.HubShot
 import coffee.crema.core.BrewPickLock
 import coffee.crema.core.BrewPickLockReason
 import coffee.crema.core.BrewRecipe
@@ -199,9 +200,14 @@ internal fun MainUiState.hubRunHolds(): RunHolds? = hubLiveRun()?.holds?.takeUnl
 internal fun MainUiState.hubRunShown(): RecipeRunView? = hubLiveRun()
     ?: mirror?.recipes?.recipeRun?.takeIf { it.phase == RunPhase.Armed && it.recipeId == mirror.pickedRecipe }
 
-/** The run and Shot step a change of this cup's dose or yield names, while a recipe of the hub's has them (#1494). */
-internal fun MainUiState.hubShotOfRun(): Pair<String, String>? =
-    hubRunShown()?.let { run -> run.shot?.stepId?.let { step -> run.runId?.to(step) } }
+/**
+ * The run and Shot step a change of this cup's dose or yield names, while a
+ * recipe of the hub's with one shot has them (#1494). An older hub names no
+ * step; null for a profile, and for a recipe with no shot or several.
+ */
+internal fun MainUiState.hubShotOfRun(): HubShot? = hubRunShown()
+    ?.takeIf { run -> run.shot != null || run.steps.count { it.kind == StepKindName.Shot } == 1 }
+    ?.let { run -> HubShot(run.runId, run.shot?.stepId) }
 
 /** The hub's steps beside its shot on this remote, or null for a run without a shot. */
 internal fun MainUiState.hubShotSteps(): ShotSteps? = hubRunShown()

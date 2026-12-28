@@ -398,6 +398,13 @@ impl CremaCore {
         }
     }
 
+    /// This cup's values are a recipe's one shot's, not a profile's: its Undo
+    /// is the core's alone, never a value set back.
+    #[must_use]
+    pub fn cup_is_recipes(&self) -> bool {
+        self.recipe_shot_scope().is_some()
+    }
+
     /// Why a remote's `adjustCup` or `resetCup` is refused; `None` with a
     /// profile on Brew. They name no recipe, and the one the remote shows may
     /// not be the one picked here: `setShotStep` names it.

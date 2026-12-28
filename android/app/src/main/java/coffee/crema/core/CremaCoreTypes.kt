@@ -3870,7 +3870,10 @@ data class EventCupEndedInner (
 	/// The changes it cleared.
 	val ended: CupChanges,
 	/// The hand brew's typed dose it cleared, grams (#1215).
-	val brew_g: Float? = null
+	val brew_g: Float? = null,
+	/// The recipe's Steam steps it cleared, for a pick's line
+	/// (`CupClearedInput::steam`).
+	val steam: kotlinx.serialization.json.JsonElement? = null
 )
 
 /// Generated type representing the anonymous struct variant `HotWaterTarget` of the `Event` Rust enum
@@ -4867,6 +4870,8 @@ data class CupClearedInput (
 	val ended: CupChanges,
 	/// The hand brew's typed dose it cleared, grams (`CupEnded::brew_g`).
 	val brewG: Float? = null,
+	/// The recipe's Steam steps it cleared (`CupEnded::steam`).
+	val steam: kotlinx.serialization.json.JsonElement? = null,
 	/// `"C"` or `"F"` (anything else reads as `"C"`).
 	val tempUnit: String,
 	/// `"g"` or `"oz"` (anything else reads as `"g"`).
@@ -5047,7 +5052,10 @@ data class RecipeShotCup (
 	val yieldSet: Boolean,
 	/// The place of the last typed dose or choice in the dose order
 	/// ([`CupState::seq`]): a newer weigh replaces both.
-	val seq: Long
+	val seq: Long,
+	/// The dose in `changes` is a weigh's, kept when its time was up: nobody
+	/// typed it, so it is never saved, and it goes when the weigh is used.
+	val doseWeighed: Boolean
 )
 
 /// An ended set, kept for Undo.
@@ -5115,6 +5123,16 @@ data class CupState (
 	val changedAtMs: Long? = null,
 	/// The last ended set, for Undo, until the next end or shot start.
 	val lastEnded: EndedCup? = null
+)
+
+/// Why the last end can't be undone now.
+@Serializable
+data class CupUndoRefusal (
+	/// The words for the person.
+	val message: String,
+	/// It can be again once the shot that was started ends without one: the
+	/// Undo stays on offer.
+	val waits: Boolean
 )
 
 /// The chip, its list and the ready card's lines.

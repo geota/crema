@@ -32,6 +32,9 @@ fun interface ConfigEcho {
     }
 }
 
+/** The one shot of the hub's recipe a remote shows; [stepId] is null from a hub that doesn't name it. */
+data class HubShot(val runId: String?, val stepId: String?)
+
 /**
  * A mirror's [MachineCommands]: every command goes to the primary, by its
  * relay policy (see [MachineCommand]).
@@ -63,7 +66,7 @@ class RelayMachine(
     private val hubNowMs: () -> Long?,
     /** A change of this cup while the hub's recipe has its values: its run and Shot step
      *  (#1494). Null: it goes as it is. */
-    private val shotOfRun: () -> Pair<String, String>? = { null },
+    private val shotOfRun: () -> HubShot? = { null },
 ) : MachineCommands {
 
     override fun execute(cmd: MachineCommand, onOutcome: (CommandOutcome) -> Unit) {
@@ -99,9 +102,14 @@ class RelayMachine(
             is MachineCommand.Config -> {
                 // A machine setting is read-only here: nothing shown, nothing sent.
                 if (!cmd.sentByRemotes()) return refuse(cmd, "Change on ${hubName()}", onOutcome)
+                val shot = shotOfRun()
+                val named = shot?.let { named(cmd, it) }
+                // Without its name the hub could change another recipe's cup (#1494).
+                if (shot != null && named == null && (cmd is MachineCommand.AdjustCup || cmd is MachineCommand.ResetCup)) {
+                    return refuse(cmd, SHOT_CUP_NAMELESS, onOutcome)
+                }
                 val echo = showConfig(cmd)
                 echo.refusedReason?.let { return refuse(cmd, it, onOutcome) }
-                val named = named(cmd)
                 scope.launch {
                     val outcome = forward(named ?: cmd)
                     echo.settle(outcome)
@@ -112,12 +120,10 @@ class RelayMachine(
         }
     }
 
-    /** [cmd] as a change of the shot of the hub's run; null when it isn't one, or has no such form:
-     *  the hub refuses it then, in words. */
-    private fun named(cmd: MachineCommand.Config): MachineCommand.SetShotStep? {
+    /** [cmd] as a change of [shot]; null when it isn't one, or the hub (an older one) can't be told so. */
+    private fun named(cmd: MachineCommand.Config, shot: HubShot): MachineCommand.SetShotStep? {
         val set = cmd.shotStepSet() ?: return null
-        val (run, step) = shotOfRun() ?: return null
-        return MachineCommand.SetShotStep(run, step, set, hubNowMs()?.coerceAtLeast(0)?.toULong() ?: return null)
+        return MachineCommand.SetShotStep(shot.runId ?: return null, shot.stepId ?: return null, set, hubNowMs()?.coerceAtLeast(0)?.toULong() ?: return null)
     }
 
     /** Refuse [cmd] here with [reason]: nothing is shown or sent. */
@@ -159,6 +165,9 @@ class RelayMachine(
     }
 
     companion object {
+        /** The core's words (`SHOT_CUP_NAMELESS`) for a change that names no recipe. */
+        const val SHOT_CUP_NAMELESS = "Change this cup on the recipe\u2019s card"
+
         /** The reason for a command that never reached the primary. */
         const val UNREACHABLE = "Couldn’t reach the machine"
         const val NOT_ON_MIRROR = "Not available on a remote — use the hub"

@@ -27,7 +27,7 @@ class RelayMachineTest {
     private var viewOnly = false
     /** The hub's clock as this remote reads it; null before the hub sent a time. */
     private var hubNow: Long? = 123_456L
-    private var shotOfRun: Pair<String, String>? = null
+    private var shotOfRun: HubShot? = null
 
     /** Config edits shown, and how each one's echo settled. */
     private val shown = CopyOnWriteArrayList<MachineCommand.Config>()
@@ -57,7 +57,7 @@ class RelayMachineTest {
             MachineCommand.ResetCup(CupField.Ratio) to "yield:reset",
             MachineCommand.ResetCup() to "reset",
         )
-        shotOfRun = "run:r" to "s_a"
+        shotOfRun = HubShot("run:r", "s_a")
         for ((cmd, value) in sets) {
             sent.clear()
             assertEquals(CommandOutcome.Accepted, run(cmd))
@@ -65,12 +65,31 @@ class RelayMachineTest {
         }
         assertEquals(sets.map { it.first }, shown.toList())
         assertEquals(sets.map { it.first to CommandOutcome.Accepted }, settled.toList())
-        // It has no temperature to name: the hub answers that one.
-        run(MachineCommand.ResetCup(CupField.BrewTemp))
-        assertEquals("resetCup", sent.last().method)
         shotOfRun = null
         run(sets.first().first)
         assertEquals("adjustCup", sent.last().method)
+    }
+
+    /** #1494: a hub that doesn't say which step it is (an older one) could take a change without its name for another recipe's. */
+    @Test
+    fun `a dial of a recipe the hub can't be told about is refused here`() {
+        val dials = listOf(
+            MachineCommand.AdjustCup(CupChanges(dose = 18.5f)), MachineCommand.AdjustCup(CupChanges(dose = 18.5f, yield = 40f)),
+            MachineCommand.ResetCup(CupField.Dose), MachineCommand.ResetCup(),
+        )
+        val words = CommandOutcome.Refused("Change this cup on the recipe\u2019s card")
+        for (shot in listOf(HubShot("run:r", null), HubShot(null, "s_a"))) {
+            shotOfRun = shot
+            for (cmd in dials) assertEquals(words, run(cmd), "$cmd of $shot")
+        }
+        shotOfRun = HubShot("run:r", "s_a")
+        // It has no temperature to name, and nothing has one without the hub's clock.
+        assertEquals(words, run(MachineCommand.ResetCup(CupField.BrewTemp)))
+        hubNow = null
+        assertEquals(words, run(dials.first()))
+        assertTrue(sent.isEmpty() && shown.isEmpty(), "sent $sent, shown $shown")
+        // Another setting is no part of it.
+        assertEquals(CommandOutcome.Accepted, run(MachineCommand.SetAutoTare(true)))
     }
 
     /** Run [cmd] through the relay to completion and return its outcome. */
