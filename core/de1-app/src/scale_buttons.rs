@@ -511,7 +511,7 @@ impl CremaCore {
         }) {
             return Err(ButtonRefusal::InRecipe);
         }
-        if self.recipe_picked {
+        if self.recipe_picked.is_some() {
             return Err(ButtonRefusal::RecipePicked);
         }
         if self.maintenance_in_progress() {
@@ -1227,7 +1227,9 @@ mod tests {
         undosed.as_object_mut().unwrap().remove("brew");
         for doc in [picked_json(), undosed.to_string()] {
             let mut core = ready_to_start();
-            let _ = core.set_picked_recipe_json(Some(&doc), 2_500).unwrap();
+            let _ = core
+                .set_picked_recipe_json(Some(&doc), None, 2_500)
+                .unwrap();
             let out = press(&mut core, 2, 3_000);
             assert_eq!(
                 actions(&out),
@@ -1243,9 +1245,9 @@ mod tests {
         }
         let mut core = ready_to_start();
         let _ = core
-            .set_picked_recipe_json(Some(&picked_json()), 2_500)
+            .set_picked_recipe_json(Some(&picked_json()), None, 2_500)
             .unwrap();
-        let _ = core.set_picked_recipe_json(None, 2_600).unwrap();
+        let _ = core.set_picked_recipe_json(None, None, 2_600).unwrap();
         let out = press(&mut core, 2, 3_000);
         assert_eq!(actions(&out), done(ButtonAction::StartStopShot));
         assert!(core.shot_starting());
@@ -1256,7 +1258,7 @@ mod tests {
     fn a_reset_keeps_the_pick_that_refuses_a_start() {
         let mut core = ready_to_start();
         let _ = core
-            .set_picked_recipe_json(Some(&picked_json()), 2_500)
+            .set_picked_recipe_json(Some(&picked_json()), None, 2_500)
             .unwrap();
         let _ = core.reset();
         let _ = report(&mut core, IDLE, 3_000);

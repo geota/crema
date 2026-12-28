@@ -88,9 +88,14 @@ export class BrewSelectionStore {
 		return sel?.kind === BrewSelectionKind.Recipe ? (this.recipes.get(sel.id) ?? null) : null;
 	});
 
-	/** Stored recipes outside the old step format (a machine step, a tea, mixed steps; Android #1066). */
+	/**
+	 * Recipes outside the old step format (a machine step, a tea, mixed steps;
+	 * Android #1066): the person's own, then the built-in drinks that aren't
+	 * hidden (#1488). A hidden one stays while it is the selection.
+	 */
 	get docRecipes(): DocRecipe[] {
-		return this.recipes.docOnlyRows;
+		const drinks = this.recipes.drinkRows.filter((r) => r.id === this.recipeId || !this.recipes.isHidden(r.id));
+		return [...this.recipes.docOnlyRows, ...drinks];
 	}
 
 	private docRecipeOf(id: string): DocRecipe | null {

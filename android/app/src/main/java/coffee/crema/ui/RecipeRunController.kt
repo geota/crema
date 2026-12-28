@@ -34,6 +34,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -568,27 +569,45 @@ internal class RecipeRunController(
 
     /**
      * Each Shot step's profile, frozen at arm (§3.5): the body its Start
-     * runs, by step id. A step whose profile isn't in the library has none,
-     * and its Start is refused.
+     * runs, by step id: the first the library has of those the core gives
+     * for it ("the bean's profile" follows the active bag). A step with none
+     * of them has its Start refused.
      */
-    private fun shotProfiles(doc: String): JsonObject = buildJsonObject {
-        val steps = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(doc).jsonObject["steps"] as? JsonArray }.getOrNull()
-        steps?.forEach { step ->
-            val o = step as? JsonObject ?: return@forEach
-            if ((o["kind"] as? JsonPrimitive)?.content != "shot") return@forEach
-            val stepId = (o["id"] as? JsonPrimitive)?.content ?: return@forEach
-            val profileId = ((o["profile"] as? JsonObject)?.get("id") as? JsonPrimitive)?.content ?: return@forEach
-            val body = library.profileJson(profileId) ?: return@forEach
-            put(stepId, kotlinx.serialization.json.Json.parseToJsonElement(body))
+    internal fun shotProfiles(doc: String): JsonObject = buildJsonObject {
+        val input = buildJsonObject {
+            put("doc", coreJson.parseToJsonElement(doc))
+            put("profiles", coreJson.encodeToJsonElement(coffee.crema.core.DrinkProfiles.serializer(), drinkProfiles(uiFlow.value)))
         }
+        val ids = runCatching { coreJson.parseToJsonElement(coffee.crema.core.recipeCall("shot_profile_ids", input.toString())).jsonObject }
+            .getOrElse { e -> log("Reading the shot's profile failed: ${e.message}"); null }
+        ids?.forEach { (stepId, from) ->
+            val body = from.jsonArray.firstNotNullOfOrNull { library.profileJson(it.jsonPrimitive.content) } ?: return@forEach
+            put(stepId, coreJson.parseToJsonElement(body))
+        }
+    }
+
+    /** [shotProfiles] of [doc] for the picked recipe; null until every profile is read. */
+    internal fun pickedProfiles(doc: String): JsonObject? = if (library.profilesKnown()) shotProfiles(doc) else null
+
+    /**
+     * What the selection gives the run's Shot steps now, which every Start
+     * brings: a pick just made may still wait for the lane, and the Start must
+     * not run the one before it (#1488).
+     */
+    internal fun startProfiles(): JsonObject? {
+        val recipeId = state().view?.recipeId ?: return null
+        val profiles = recipeDocJson(recipeId)?.let(::pickedProfiles) ?: return null
+        return buildJsonObject { put("recipeId", recipeId); put("shotProfiles", profiles) }
     }
 
     /** Recipe [recipeId] as it would start now, with this cup's dose; null when the core can't say. */
     fun readyView(recipeId: String): RecipeRunView? {
         val s = uiFlow.value
         return runCatching {
+            val doc = recipeDocJson(recipeId) ?: return null
             val request = buildJsonObject {
-                put("doc", kotlinx.serialization.json.Json.parseToJsonElement(recipeDocJson(recipeId) ?: return null))
+                put("doc", kotlinx.serialization.json.Json.parseToJsonElement(doc))
+                put("shotProfiles", shotProfiles(doc))
                 putJsonObject("units") { put("weight", s.weightUnit); put("temp", s.tempUnit) }
             }
             coreJson.decodeFromString(RecipeRunView.serializer(), bridge.recipeReadyViewJson(request.toString()))
@@ -668,7 +687,7 @@ internal class RecipeRunController(
             put("action", kind.string)
         }
         val input = buildJsonObject { put("kind", "action"); put("action", action) }
-        return applyOrRefuse(library.recipeHandInput(input, mono(), wallClock()))
+        return applyOrRefuse(library.recipeHandInput(input, mono(), wallClock()) { if (kind == RunActionKind.Start) startProfiles() else null })
     }
 
     /**
@@ -676,7 +695,7 @@ internal class RecipeRunController(
      * its run, step and age, and applies it. [tell] gets why not.
      */
     suspend fun relayedTap(method: String, args: String, tell: (String) -> Unit): Boolean = userOp(tell) {
-        val result = library.recipeRelayedTap(method, args) { mono() to wallClock() }
+        val result = library.recipeRelayedTap(method, args, ::startProfiles) { mono() to wallClock() }
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it, tell) }
         applyResult(result)
         true
@@ -749,7 +768,7 @@ internal class RecipeRunController(
         }
         // A flow on the DE1 or a shot starting: the core refuses it ("Finish
         // steaming first", "A shot is already starting"), a message only.
-        val result = library.recipeStartMachine(runId, step.id, mono(), wallClock())
+        val result = library.recipeStartMachine(runId, step.id, mono(), wallClock(), ::startProfiles)
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
         applyResult(result)
         true

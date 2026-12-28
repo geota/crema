@@ -26,6 +26,8 @@ export type SteamSetTo = { milkG: number } | { steamS: number };
 export interface RecipeHandResult { output: CoreOutput; events: unknown[]; note?: string }
 /** The core's typed, expected refusal of an action (`RecipeActionError::Refused`): it changed nothing, so it is only a message. */
 export interface RecipeRefusal { refused: string }
+/** What Brew's selection gives the Shot steps of recipe `recipeId` as a start is tapped. */
+export interface StartProfiles { recipeId: string; shotProfiles: Record<string, unknown> }
 
 /** A completion's facts from its own shot, for an entry stored without them. */
 function contentOf(shot: Record<string, unknown>, kept: boolean): RecipeCompletionContent {
@@ -223,15 +225,16 @@ export class RecipeCaptureCoordinator {
 
 	checkpoint(at: At): void { this.core.recipe_checkpoint_local_json(JSON.stringify({ at })); }
 
-	/** A hand step's input, or an action there. */
-	hand(at: At, input: RecipeHandInput): RecipeHandResult | RecipeRefusal {
-		return JSON.parse(this.core.recipe_hand_input_outcome_json(JSON.stringify({ at, input }))) as RecipeHandResult | RecipeRefusal;
+	/** A hand step's input, or an action there; `picked` as {@link action}'s. */
+	hand(at: At, input: RecipeHandInput, picked?: StartProfiles): RecipeHandResult | RecipeRefusal {
+		return JSON.parse(this.core.recipe_hand_input_outcome_json(JSON.stringify({ at, input, picked }))) as RecipeHandResult | RecipeRefusal;
 	}
 
 	/** Any other action (§3.10): Back, Redo, Mark done, and a machine step's
-	 * own, its Start included. */
-	action(at: At, action: RunAction): RecipeHandResult | RecipeRefusal {
-		return this.#refusedNow(JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ at, action }))) as RecipeHandResult | RecipeRefusal);
+	 * own, its Start included, which brings `picked`: the pick itself may
+	 * still wait its turn (#1488). */
+	action(at: At, action: RunAction, picked?: StartProfiles): RecipeHandResult | RecipeRefusal {
+		return this.#refusedNow(JSON.parse(this.core.recipe_action_outcome_json(JSON.stringify({ at, action, picked }))) as RecipeHandResult | RecipeRefusal);
 	}
 
 	/** Set a Steam step's milk or time for this cup; `null` goes back to the recipe's (#1207). */

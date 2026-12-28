@@ -384,6 +384,7 @@ class MainViewModel @JvmOverloads constructor(
         bridge = bridge,
         json = json,
         profileJson = { library.profileJson(it) },
+        startProfiles = { recipeRun.startProfiles()?.toString() },
         refreshHotWaterTarget = { machineConfig.refreshHotWaterTarget() },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         firmwareHolds = { firmwareHolds() },
@@ -963,7 +964,7 @@ class MainViewModel @JvmOverloads constructor(
                     session.brewDoseSavedAway(from)
                     selectRecipe(id, guidedRecipe(id))
                 }
-                return recipePicks.tryPick(recipeRequest(id, coffee.crema.core.PickOrigin.Picker), name, make)
+                return recipePicks.tryPick(recipeRequest(id, coffee.crema.core.PickOrigin.SaveAsNew), name, make)
             }
         },
         undoCupEnd = { restored -> if (_ui.value.mirror == null) session.undoCupEnd(restored) },
@@ -1315,6 +1316,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** Edit recipe [id] in the recipe editor; a built-in opens as its editable copy. */
     fun editRecipeDoc(owner: String, id: String) {
+        if (guided.isBuiltinDrink(id)) return duplicateStoredRecipeDoc(owner, id)
         val target = if (guided.isBuiltinRecipe(id)) duplicateBrewRecipe(id)?.id ?: return else id
         if (!guided.docEdits.open(owner, target)) notifyUser("That recipe can’t be opened here.")
     }
@@ -1327,6 +1329,7 @@ class MainViewModel @JvmOverloads constructor(
     /** A built-in's editable copy (credited), opened in its place. */
     fun duplicateRecipeDoc(id: String) {
         val owner = guided.docEdits.state.value?.owner ?: coffee.crema.ui.recipes.RecipeDocOwner.PROFILES
+        if (guided.isBuiltinDrink(id)) return duplicateStoredRecipeDoc(owner, id)
         val copy = duplicateBrewRecipe(id) ?: return
         guided.docEdits.open(owner, copy.id)
     }
@@ -1412,7 +1415,10 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The foot's Start on recipe [recipeId] that isn't armed yet: arm it and start it, one tap. */
     fun recipeStart(recipeId: String) {
-        viewModelScope.launch { recipeRun.armAndStart(recipeId) }
+        viewModelScope.launch {
+            // The pickers' recent ones, and its method's default, follow what was made (as the web).
+            if (recipeRun.armAndStart(recipeId)) guided.touchRecipe(recipeId)
+        }
     }
 
     /** Take [kind] on the run, on [stepId] or the step it lands on; with [pressed], only if the run is still there. */
@@ -2579,18 +2585,21 @@ class MainViewModel @JvmOverloads constructor(
         // restore); before the library and the boot are known, one that can't
         // be read says nothing.
         viewModelScope.launch {
-            _ui.state.map { Triple(it.activeRecipeId, it.brewLibrary, it.recipeRun.booted) to it }
-                .distinctUntilChanged { (a, _), (b, _) -> a.first == b.first && a.second === b.second && a.third == b.third }
-                .map { (_, st) ->
+            _ui.state.distinctUntilChanged { a, b ->
+                a.activeRecipeId == b.activeRecipeId && a.brewLibrary === b.brewLibrary && a.recipeRun.booted == b.recipeRun.booted &&
+                    a.profiles === b.profiles && drinkProfiles(a) == drinkProfiles(b)
+            }
+                .map { st ->
                     val known = st.builtinRecipes.isNotEmpty() && st.recipeRun.booted
                     val id = if (known) st.selectedRecipeId() else st.activeRecipeId
-                    id to id?.let(guided::recipeDocJson)
+                    val doc = id?.let(guided::recipeDocJson)
+                    Triple(id, doc, doc?.let { recipeRun.pickedProfiles(it)?.toString() })
                 }
                 .distinctUntilChanged()
-                .collect { (id, doc) ->
+                .collect { (id, doc, shotProfiles) ->
                     if (id != null && doc == null) return@collect
                     val name = doc?.let { (runCatching { json.parseToJsonElement(it) }.getOrNull() as? kotlinx.serialization.json.JsonObject)?.get("name") as? kotlinx.serialization.json.JsonPrimitive }?.content
-                    session.pushPickedRecipe(id, name ?: effectiveState().activeProfile()?.name.orEmpty(), doc)
+                    session.pushPickedRecipe(id, name ?: effectiveState().activeProfile()?.name.orEmpty(), doc, shotProfiles)
                 }
         }
         // The stored containers (#670): the core recognises a vessel by them.
@@ -3538,8 +3547,8 @@ class MainViewModel @JvmOverloads constructor(
             coffee.crema.core.BrewSelection(coffee.crema.core.BrewSelectionKind.Recipe, id),
         )
         _ui.update { it.copy(brewLibrary = it.brewLibrary.copy(activeRecipeId = stored.activeRecipeId)) }
-        // Recents follow the pick.
-        recipe?.let(guided::setDefaultBrewRecipe)
+        // A hand brew's method opens on it from the pick; any other recipe is recent once made ([recipeStart]).
+        if (recipe != null) guided.setDefaultBrewRecipe(recipe)
         persistPrefs()
     }
 

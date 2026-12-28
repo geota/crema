@@ -8,7 +8,9 @@
  *   Hoffmann, Kasuya, AeroPress, Stumptown, Hario …), bundled with the app
  *   and read-only, like the built-in DE1 profiles. Never persisted here and
  *   never written to a backup; "Duplicate to edit" makes an editable copy
- *   credited "Adapted from …". They can be hidden, never deleted.
+ *   credited "Adapted from …". They can be hidden, never deleted. The DE1's
+ *   drinks (`builtin_drinks`, #1488) are built-ins too, but only the step
+ *   editor and the runner read them ({@link RecipeStore.drinkRows}).
  * - **User recipes** — shell-persisted like beans (`localStorage` via the
  *   shared storage helpers), soft-deleted with tombstones so a future sync
  *   can reconcile.
@@ -27,7 +29,7 @@ import type {
 	StoreLoadNotes
 } from '#lib/core/crema-core.js';
 import { BrewStepKind, PickerLayout, PickerRole, StepAdvance } from '#lib/core/crema-core.js';
-import type { RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RecipeSummary, RunDetailRecipe } from '#lib/core/crema-core.js';
+import type { DrinkProfile, DrinkProfiles, RecipeLibraryQuery, RecipeLibraryView, RecipePickerView, RecipeSummary, RunDetailRecipe } from '#lib/core/crema-core.js';
 import {
 	isJsonObject,
 	noteStoreHealth,
@@ -45,6 +47,8 @@ import {
 	recipeEstimatedDurationJson,
 	recipePlannedPourTotalGJson
 } from '#lib/wasm/de1_wasm.js';
+import { getBeanStore } from '#lib/bean/store.svelte.js';
+import { getProfileStore } from '#lib/profiles/store.svelte.js';
 import { getCustomMethodStore, isCustomMethodId } from './custom-methods.svelte';
 import { methodLabel } from './methods';
 import { BUILTIN_LAST_USED_KEY, OLD_POINTERS_KEY, RECIPES_KEY, loadRecipeLibrary } from './recipe-library-load';
@@ -195,6 +199,13 @@ export interface DocRecipe {
 	method: string | null;
 	/** The icon picked for it, by name. */
 	icon?: string | null;
+	/** One of the library's built-in drinks: read-only, changed only through a copy (#1488). */
+	builtin?: boolean;
+	/** A built-in drink's one-line description. */
+	notes?: string | null;
+	/** Where a built-in drink's amounts come from. */
+	credit?: string | null;
+	sourceUrl?: string | null;
 }
 
 /** One stored row as today's screens read it (core `recipe_legacy_views`). */
@@ -225,6 +236,25 @@ export interface UnusableRecipe {
 
 function call<T>(fn: string, input: unknown): T {
 	return JSON.parse(recipeCall(fn, JSON.stringify(input))) as T;
+}
+
+/** The active bag's linked profile and the one selected on Brew, each while the library has it. */
+function drinkProfiles(): DrinkProfiles {
+	const profiles = getProfileStore();
+	const named = (id: string | null | undefined): DrinkProfile | undefined => {
+		const p = id ? profiles.get(id) : undefined;
+		return p && { id: p.id, name: p.name };
+	};
+	return { bean: named(getBeanStore().activeBean?.linkedProfileId), brew: named(profiles.activeId) };
+}
+
+/** The profiles each Shot step of a recipe can run now, by step id, the first to use first (the core's rule). */
+export function shotProfileIds(docJson: string): Record<string, string[]> {
+	try {
+		return call('shot_profile_ids', { doc: JSON.parse(docJson), profiles: drinkProfiles() });
+	} catch {
+		return {};
+	}
 }
 
 /** A built-in in the stored shape (built-ins don't change, so each is converted once). */
@@ -285,6 +315,19 @@ export class RecipeStore {
 		if (this.rows.length === 0) return [];
 		try {
 			return call<LegacyRow[]>('recipe_legacy_views', { rows: this.rows });
+		} catch {
+			return [];
+		}
+	});
+
+	/**
+	 * The built-in drinks as the core runs them, each Shot pinned to the
+	 * active bag's linked profile, else the one selected on Brew
+	 * (`builtin_drinks`, #1488). Never stored: they follow both.
+	 */
+	private readonly drinkDocs: (RecipeRow & { id: string; name: string })[] = $derived.by(() => {
+		try {
+			return call<(RecipeRow & { id: string; name: string })[]>('builtin_drinks', drinkProfiles());
 		} catch {
 			return [];
 		}
@@ -429,7 +472,7 @@ export class RecipeStore {
 			return v.opaque || !row ? null : JSON.stringify(row);
 		}
 		const builtin = builtinRecipes().find((r) => r.id === id);
-		const doc = builtin ? builtinDoc(builtin) : null;
+		const doc = builtin ? builtinDoc(builtin) : this.drinkDocs.find((d) => d.id === id);
 		return doc ? JSON.stringify(doc) : null;
 	}
 
@@ -455,7 +498,7 @@ export class RecipeStore {
 			...this.views.flatMap((v) =>
 				v.id ? [{ id: v.id, name: v.name ?? '', deletedAt: v.deletedAt ?? undefined, unreadable: v.opaque }] : []
 			),
-			...builtinRecipes().map((r) => ({ id: r.id, name: r.name, unreadable: false }))
+			...[...builtinRecipes(), ...this.drinkDocs].map((r) => ({ id: r.id, name: r.name, unreadable: false }))
 		];
 	}
 
@@ -469,6 +512,20 @@ export class RecipeStore {
 			.filter((v) => v.id && v.deletedAt == null && !v.opaque && v.recipe == null)
 			.map((v) => ({ id: v.id as string, name: v.name ?? '', method: v.method ?? null, icon: v.icon }))
 			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	/** The built-in drinks, hidden ones included, in the core's order (#1488). */
+	get drinkRows(): DocRecipe[] {
+		return this.drinkDocs.map((d) => ({
+			id: d.id,
+			name: d.name,
+			method: null,
+			icon: (d.icon as { name?: string } | null)?.name,
+			builtin: true,
+			notes: d.notes as string | null,
+			credit: d.credit as string | null,
+			sourceUrl: d.sourceUrl as string | null
+		}));
 	}
 
 	/** The live stored recipes this build can't read, by name. */
@@ -496,10 +553,10 @@ export class RecipeStore {
 	 * built-in in the stored shape, with its last use on this device.
 	 */
 	private get viewRecords(): RecipeRow[] {
-		const builtins = builtinRecipes().flatMap((r) => {
-			const doc = builtinDoc(r);
+		const docs = [...builtinRecipes().map((r) => ({ id: r.id, doc: builtinDoc(r) })), ...this.drinkDocs.map((d) => ({ id: d.id, doc: d }))];
+		const builtins = docs.flatMap(({ id, doc }) => {
 			if (!doc) return [];
-			const last = this.builtinLast[r.id];
+			const last = this.builtinLast[id];
 			return [last == null ? doc : { ...doc, lastUsedAt: last }];
 		});
 		return [...this.rows, ...builtins];
@@ -716,14 +773,17 @@ export class RecipeStore {
 	 * device only (`builtinLastUsedAt`, never backed up).
 	 */
 	touch(recipe: BrewRecipe): void {
+		if (!isBuiltinRecipe(recipe.id) && this.indexOf(recipe.id) < 0) this.upsert(recipe);
+		this.touchId(recipe.id);
+	}
+
+	/** Remember recipe `id` as just made, whatever its steps: the pickers' recent ones. */
+	touchId(id: string): void {
 		const now = Date.now();
-		if (isBuiltinRecipe(recipe.id)) {
-			this.builtinLast = { ...this.builtinLast, [recipe.id]: now };
+		if (isBuiltinRecipe(id)) {
+			this.builtinLast = { ...this.builtinLast, [id]: now };
 			this.persistBuiltinTimes();
-			return;
-		}
-		if (this.indexOf(recipe.id) < 0) this.upsert(recipe);
-		if (this.setRow(recipe.id, { lastUsedAt: now })) this.persist();
+		} else if (this.setRow(id, { lastUsedAt: now })) this.persist();
 	}
 
 	// ── Backup ───────────────────────────────────────────────────

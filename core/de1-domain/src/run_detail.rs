@@ -24,6 +24,7 @@ use crate::recipe::{
 };
 use crate::recipe_rules::{ResolveCup, ResolvedRecipe, ResolvedStep, resolve_steps, step_end};
 use crate::recipe_run::end_reason;
+use crate::recipe_templates::is_builtin_drink;
 use crate::recipe_update::{ShotNumbers, is_ratio_in_grams, same_yield, seconds, usable};
 use crate::recipe_view::{StepView, ViewUnits, mmss, step_views};
 use crate::run_history::{LegacyRunView, detach_run_shot, legacy_run_view};
@@ -740,7 +741,8 @@ pub fn run_detail_view(
 }
 
 /// The section of a guided brew from before recipes (§4.5): `None` for any
-/// other row. Make again needs exactly one recipe of its name.
+/// other row. Make again needs exactly one recipe of its name; a built-in
+/// drink's isn't one, as it's newer than every such row (#1488).
 fn legacy_detail_view(
     row: &Value,
     library: Option<&[RunDetailRecipe]>,
@@ -790,7 +792,7 @@ fn legacy_detail_view(
     let mut twins = library
         .unwrap_or_default()
         .iter()
-        .filter(|r| r.deleted_at.is_none() && r.name.trim() == name);
+        .filter(|r| r.deleted_at.is_none() && r.name.trim() == name && !is_builtin_drink(&r.id));
     let only = match (twins.next(), twins.next()) {
         (Some(r), None) if !r.unreadable => Some(r.id.clone()),
         _ => None,

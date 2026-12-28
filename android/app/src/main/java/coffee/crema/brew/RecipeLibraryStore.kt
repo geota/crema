@@ -2,6 +2,10 @@ package coffee.crema.brew
 
 import coffee.crema.core.BrewRecipe
 import coffee.crema.core.CustomBrewMethod
+import coffee.crema.core.DrinkProfiles
+import coffee.crema.core.PickerLayout
+import coffee.crema.core.PickerRole
+import coffee.crema.core.RecipePickerView
 import coffee.crema.core.defaultBuiltinRecipeId
 import coffee.crema.core.newRecipeId
 import coffee.crema.core.recipeCall
@@ -36,6 +40,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.io.File
 
 /**
@@ -97,6 +102,8 @@ class RecipeLibraryStore(
     private val defaultBuiltinId: (String) -> String? = ::defaultBuiltinRecipeId,
     /** The bundled, read-only built-ins (the core's catalogue). */
     val builtins: List<BrewRecipe> = BUILTIN_BREW_RECIPES,
+    /** The profiles a built-in drink's shot can use now: the active bag's, and Brew's. */
+    private val drinkProfiles: () -> DrinkProfiles = { DrinkProfiles() },
 ) {
     val libraryFile = File(dir, LIBRARY_FILE)
     val metaFile = File(dir, META_FILE)
@@ -104,6 +111,8 @@ class RecipeLibraryStore(
     val noticeFile = File(dir, NOTICE_FILE)
     private val old = RecipeFileStore(dir)
 
+    /** The built-in drinks' ids (#1488): the same whatever profile their shot has. */
+    private val drinkIds: Set<String> by lazy { readDrinks(DrinkProfiles()).mapNotNullTo(HashSet(), ::idOf) }
     private val builtinIds: Set<String> = builtins.mapTo(HashSet()) { it.id }
 
     /** One stored row as today's screens read it (core `recipe_legacy_views`). */
@@ -404,8 +413,45 @@ class RecipeLibraryStore(
     /** The user's own brewing methods, tombstones included. */
     val customMethods: List<CustomBrewMethod> get() = methods
 
-    /** Whether [id] is a built-in (catalogue membership). */
-    fun isBuiltin(id: String): Boolean = id in builtinIds
+    /** Whether [id] is a built-in (catalogue membership): a hand brew, or a drink of the DE1's. */
+    fun isBuiltin(id: String): Boolean = id in builtinIds || id in drinkIds
+
+    /**
+     * The built-in drinks (core `builtin_drinks`, #1488), hidden ones
+     * included, in the core's order: as the core runs them, each Shot on the
+     * active bag's linked profile, else the one selected on Brew. Never
+     * stored, and no `BrewRecipe`: they follow [drinkProfiles].
+     */
+    fun drinks(): List<JsonObject> {
+        val from = drinkProfiles()
+        lastDrinks?.let { (key, docs) -> if (key == from) return docs }
+        return readDrinks(from).also { if (it.isNotEmpty()) lastDrinks = from to it }
+    }
+
+    @Volatile private var lastDrinks: Pair<DrinkProfiles, List<JsonObject>>? = null
+
+    private fun readDrinks(from: DrinkProfiles): List<JsonObject> = runCatching {
+        CoreJson.parseToJsonElement(core("builtin_drinks", CoreJson.encodeToString(DrinkProfiles.serializer(), from))).jsonArray.map { it.jsonObject }
+    }.onFailure { log("builtin_drinks failed: ${it.message}") }.getOrDefault(emptyList())
+
+    /**
+     * Brew's phone picker as the core ranks it (recipes-unified §5.2, the
+     * web's `pickerView`): the pinned recipes, then those made last, hand
+     * brews and drinks as one list, at most three. Null when the core can't say.
+     */
+    fun phonePicker(): List<String>? = runCatching {
+        val made = builtins.mapNotNull { docJson(it.id) }.map { CoreJson.parseToJsonElement(it).jsonObject } + drinks()
+        val request = buildJsonObject {
+            putJsonArray("records") {
+                lib.rows.forEach { add(it) }
+                made.forEach { d -> add(builtinLast[idOf(d)]?.let { at -> JsonObject(d + ("lastUsedAt" to JsonPrimitive(at))) } ?: d) }
+            }
+            putJsonArray("hidden") { hidden.forEach { add(JsonPrimitive(it)) } }
+            put("layout", PickerLayout.Phone.string)
+            put("role", PickerRole.Local.string)
+        }
+        CoreJson.decodeFromString(RecipePickerView.serializer(), core("recipe_picker_view", request.toString())).ids
+    }.onFailure { log("recipe_picker_view failed: ${it.message}") }.getOrNull()
 
     /** A live user recipe today's screens can show, or a built-in, by id. */
     fun get(id: String): BrewRecipe? =
@@ -466,7 +512,7 @@ class RecipeLibraryStore(
             if (v.opaque || v.deletedAt != null) return null
             return lib.rows[idx].toString()
         }
-        val builtin = builtins.firstOrNull { it.id == id } ?: return null
+        val builtin = builtins.firstOrNull { it.id == id } ?: return drinks().firstOrNull { idOf(it) == id }?.toString()
         return runCatching {
             core("recipe_from_legacy", buildJsonObject { put("recipe", recipeJson(builtin)); put("nextPinRank", 0) }.toString())
         }.getOrNull()
@@ -554,14 +600,17 @@ class RecipeLibraryStore(
      * a built-in is remembered on this device only.
      */
     fun touch(recipe: BrewRecipe) {
+        if (!isBuiltin(recipe.id) && indexOf(recipe.id) < 0 && upsert(recipe) == null) return
+        touch(recipe.id)
+    }
+
+    /** Remember recipe [id] as just used, whatever its steps: a stored one, or a built-in. */
+    fun touch(id: String) {
         val now = clock()
-        if (isBuiltin(recipe.id)) {
-            builtinLast = builtinLast + (recipe.id to now)
+        if (isBuiltin(id)) {
+            builtinLast = builtinLast + (id to now)
             persistMeta()
-            return
-        }
-        if (indexOf(recipe.id) < 0 && upsert(recipe) == null) return
-        if (setRow(recipe.id, lastUsedAt = now)) persistLibrary()
+        } else if (setRow(id, lastUsedAt = now)) persistLibrary()
     }
 
     /** Replace the user's brewing methods and persist them. */

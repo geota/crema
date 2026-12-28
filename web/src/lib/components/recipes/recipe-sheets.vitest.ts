@@ -111,7 +111,7 @@ describe('New recipe', () => {
 		const active = vi.spyOn(getProfileStore(), 'activeId', 'get').mockReturnValue(null);
 		const onPick = vi.fn<(d: RecipeDocJson) => void>();
 		const root = render(NewRecipeSheet, { onPick });
-		const pick = (name: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!.click();
+		const pick = (name: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(name))!.click();
 		pick('Hot chocolate');
 		pick('Babyccino');
 		expect(onPick).toHaveBeenCalledTimes(2);
@@ -126,7 +126,7 @@ describe('New recipe', () => {
 		getProfileStore().save({ ...blankProfile(), id: 'profile:example', name: 'Example', dose: 18, yieldOut: 36 });
 		const onPick = vi.fn<(d: RecipeDocJson) => void>();
 		const root = render(NewRecipeSheet, { onPick });
-		const tile = (name: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)!;
+		const tile = (name: string) => [...root.querySelectorAll('button')].find((b) => b.textContent?.trim().startsWith(name))!;
 		tile('Flat white').click();
 		tile('Hot chocolate').click();
 		const steps = onPick.mock.calls.map(([d]) => (d as unknown as { steps: { kind: string; milkG?: number }[] }).steps);

@@ -29,6 +29,12 @@ impl RunSlot {
         self.0.as_mut()
     }
 
+    /// The run for the profiles it follows only (`shot_prepare`), while it
+    /// is armed: it has no Start to leave.
+    pub(super) const fn following(&mut self) -> Option<&mut RecipeRun> {
+        self.0.as_mut()
+    }
+
     /// Set a run up directly, past the rule above.
     #[cfg(test)]
     pub(crate) const fn for_test(&mut self) -> &mut Option<RecipeRun> {
@@ -44,6 +50,7 @@ impl CremaCore {
         if let Some(profiles) = run.and_then(RecipeRun::take_shot_profiles) {
             self.recipe_took_profiles(profiles);
         }
+        self.recipe_follow_picked();
     }
 
     /// Replace the recipe run, or clear it. The last run the old one closed

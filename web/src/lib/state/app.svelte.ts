@@ -38,6 +38,7 @@ import {
 	DeviceRole,
 	FollowStatus,
 	ForgetKind,
+	RunActionKind,
 	RunPhase,
 	StepGroup,
 	MachineState,
@@ -93,7 +94,7 @@ import {
 	type StoredShot
 } from '#lib/history/index.js';
 import { captureContext, commitShotCompletion, prepareOrdinaryShot, recipeShotPresenter, type ShotCompletedEvent, type ShotCompletionContext } from '#lib/history/shot-persistence.js';
-import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type SteamSetTo } from '#lib/history/recipe-capture.js';
+import { RecipeCaptureCoordinator, type RecipeHandInput, type RecipeHandResult, type RecipeRefusal, type StartProfiles, type SteamSetTo } from '#lib/history/recipe-capture.js';
 import { recipeChangesHeld, requireLocalRecipeWriterAdmission } from '#lib/history-db/recipe-capture.js';
 import { withinHistoryWait } from './app-boot.svelte.js';
 import { RecipesNotOpen } from './boot-admission.js';
@@ -133,7 +134,7 @@ import { forgetDeviceText } from '#lib/ble/device-copy.js';
 import { confirmText } from '#lib/components/shared/confirm-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
-import { runArmedOrLive, runLive } from '#lib/brew/recipe-run.svelte.js';
+import { runArmedOrLive, runLive, shotProfiles } from '#lib/brew/recipe-run.svelte.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
 import { canReloadNow, reloadDeferredLine, reloadInputsOf } from '#lib/pwa/update-gate.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
@@ -854,7 +855,7 @@ export class CremaApp {
 			this.#syncVessel(ScaleRole.Dose);
 			this.#pushContainers();
 			// Nor Brew's recipe: its effect runs only when the pick changes (#1216).
-			this.#pushPickedRecipe(this.#pickedRecipeDoc());
+			this.#pushPickedRecipe(this.#pickedRecipeDoc(), this.#pickedShotProfiles());
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1273,9 +1274,12 @@ export class CremaApp {
 			// Brew's recipe itself (#1216): its hand brew sets how much the dose
 			// scale takes. One that can't be read says nothing.
 			const pickedDoc = $derived.by(() => this.#pickedRecipeDoc());
+			// What its Shot steps would run now: a run that hasn't started follows (#1488).
+			const pickedProfiles = $derived.by(() => this.#pickedShotProfiles());
 			$effect(() => {
 				const doc = pickedDoc;
-				if (!this.#replaying) untrack(() => this.#pushPickedRecipe(doc));
+				const profiles = pickedProfiles;
+				if (!this.#replaying) untrack(() => this.#pushPickedRecipe(doc, profiles));
 			});
 			// A recipe pick's grinder message, at the bottom of Brew (#861).
 			const recipeApply = $derived.by(() => {
@@ -1404,7 +1408,7 @@ export class CremaApp {
 			// Dose-follow inputs that set or drop this cup's dose reading.
 			useCupWeightAsDose: (...args: Parameters<CremaCore['useCupWeightAsDose']>) => cup(() => raw.useCupWeightAsDose(...args), this.#recipeNow(args[0], args[1])),
 			setDoseFillEnabled: (enabled: boolean) => cup(() => raw.setDoseFillEnabled(enabled), now()),
-			setPickedRecipe: (docJson: string | null) => cup(() => raw.setPickedRecipe(docJson), now()),
+			setPickedRecipe: (docJson: string | null, shotProfilesJson?: string | null) => cup(() => raw.setPickedRecipe(docJson, shotProfilesJson), now()),
 			setDesiredProfile: (...args: Parameters<CremaCore['setDesiredProfile']>) => this.#orderedRecipeInput(() => raw.setDesiredProfile(...args), (result) => result.output, this.#recipeNow(args[1]), { device: true }),
 			// Scale lifecycle shares the weight notifications' FIFO: a reading
 			// queued behind another input runs against the scale state it
@@ -1617,7 +1621,7 @@ export class CremaApp {
 		void this.#waterFollowRev;
 		const s = getSettingsStore().current;
 		try {
-			const request = { doc: JSON.parse(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };
+			const request = { doc: JSON.parse(docJson), shotProfiles: shotProfiles(docJson), units: { weight: s.weightUnit, temp: s.tempUnit } };
 			const out = this.core.recipeReadyView?.(JSON.stringify(request));
 			return out ? (JSON.parse(out) as RecipeRunView) : null;
 		} catch {
@@ -1735,7 +1739,7 @@ export class CremaApp {
 
 	/** A run or hand-step action; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeHandAction(action: RunAction): Promise<string | null> {
-		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.hand(this.#recipeNow(), { kind: 'action', action })));
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.hand(this.#recipeNow(), { kind: 'action', action }, this.#startProfiles(action))));
 	}
 
 	/**
@@ -1760,7 +1764,7 @@ export class CremaApp {
 
 	/** Back, Redo or Mark done; the core's refusal (it changed nothing) is returned as its message. */
 	localRecipeRunnerAction(action: RunAction): Promise<string | null> {
-		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action)));
+		return this.#recipeTap((recipe) => this.#recipeAnswer(recipe.action(this.#recipeNow(), action, this.#startProfiles(action))));
 	}
 
 	/**
@@ -3489,6 +3493,24 @@ export class CremaApp {
 		return recipeId == null ? null : (getRecipeStore().docJson(recipeId) ?? undefined);
 	}
 
+	/** The profiles an arm of Brew's recipe would freeze now, by step id, as JSON; null for none picked, or before they are read. */
+	#pickedShotProfiles(): string | null {
+		const doc = this.#pickedRecipeDoc();
+		return doc && getProfileStore().loaded ? JSON.stringify(shotProfiles(doc)) : null;
+	}
+
+	/**
+	 * What Brew's selection gives the run's Shot steps now, which every Start
+	 * brings: a pick just made may still wait its turn, and the Start must not
+	 * run the one before it (#1488). None for any other `action`.
+	 */
+	#startProfiles(action?: RunAction): StartProfiles | undefined {
+		if (action && action.action !== RunActionKind.Start && action.action !== RunActionKind.StartMachine) return undefined;
+		const recipeId = this.localRecipeView?.recipeId;
+		const doc = recipeId && getProfileStore().loaded ? getRecipeStore().docJson(recipeId) : null;
+		return recipeId && doc ? { recipeId, shotProfiles: shotProfiles(doc) } : undefined;
+	}
+
 	/** The recipe whose typed dose went into a copy, about to be left for it. */
 	#brewDoseSavedAway: string | null = null;
 
@@ -3501,7 +3523,7 @@ export class CremaApp {
 	#pushedRecipeId: string | null = null;
 
 	/** Hand the core Brew's recipe; one that can't be read says nothing. */
-	#pushPickedRecipe(doc: string | null | undefined): void {
+	#pushPickedRecipe(doc: string | null | undefined, profiles: string | null): void {
 		if (doc === undefined) return;
 		const before = this.#pushedRecipeId;
 		const { recipeId } = this.brewPicks;
@@ -3509,7 +3531,7 @@ export class CremaApp {
 		const saved = before !== null && this.#brewDoseSavedAway === before;
 		if (before !== recipeId) this.#brewDoseSavedAway = null;
 		void this.core
-			.setPickedRecipe(doc)
+			.setPickedRecipe(doc, profiles)
 			.then((out) => {
 				this.applyCoreOutput(out);
 				// The typed dose shows only beside its own recipe.
@@ -4747,7 +4769,7 @@ export class CremaApp {
 		await this.pushStartSettings();
 		// Only this page's own Coffee button gets here: a remote starts no shot
 		// on a web hub.
-		const result = await this.core.startShot(profile, performance.now(), true);
+		const result = await this.core.startShot(profile, performance.now(), true, this.#startProfiles());
 		const ended = result.accepted
 			? new Promise<void>((resolve, reject) => {
 					this.#startWaiter = { resolve, reject };

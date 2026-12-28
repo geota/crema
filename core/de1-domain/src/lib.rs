@@ -672,8 +672,10 @@ pub use recipe_store::{
     recipe_store_load_json,
 };
 pub use recipe_templates::{
-    MilkOption, RecipeTemplateInfo, SteamStepOptions, TemplateCtx, recipe_from_template,
-    recipe_from_template_json, recipe_templates, recipe_templates_json, steam_step_options,
+    DrinkProfile, DrinkProfiles, MilkOption, NO_PROFILE_ISSUE, RecipeTemplateInfo,
+    SteamStepOptions, TemplateCtx, builtin_drinks, builtin_drinks_json, is_builtin_drink,
+    no_profile, recipe_from_template, recipe_from_template_json, recipe_templates,
+    recipe_templates_json, shot_profile_ids, shot_profile_ids_json, steam_step_options,
 };
 pub use recipe_update::{
     RecipeUpdateDiff, RecipeUpdateRow, apply_recipe_update, apply_recipe_update_json,
@@ -688,9 +690,9 @@ pub use recipe_view::{
     RecipeEditorView, RecipePage, RecipeRunView, RunClock, RunHolds, RunLead, RunPhase,
     RunScaleNote, RunScaleNoteKind, StepActions, StepClock, StepDetail, StepResult, StepStatus,
     StepView, UsuallyView, ViewUnits, WaterFollowKind, WaterFollowView, WaterMode,
-    recipe_armed_view, recipe_armed_view_json, recipe_brew_dose_step, recipe_chain,
-    recipe_doc_summary, recipe_doc_summary_json, recipe_editor_view, recipe_needs, recipe_page,
-    recipe_weighs_on, step_views, water_countdown_line, water_countdown_text,
+    name_bean_profiles, recipe_armed_view, recipe_armed_view_json, recipe_brew_dose_step,
+    recipe_chain, recipe_doc_summary, recipe_doc_summary_json, recipe_editor_view, recipe_needs,
+    recipe_page, recipe_weighs_on, step_views, water_countdown_line, water_countdown_text,
 };
 pub use replay::{
     ReplayMeta, ReplayMetaBean, ShotStartContext, fold_meta_jsonl, fold_meta_jsonl_json,

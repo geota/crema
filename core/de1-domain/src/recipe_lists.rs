@@ -99,7 +99,8 @@ fn live_rows(records: &[Value]) -> Vec<Row> {
 }
 
 /// The one order: pinned by rank, then by last made (newest first), then the
-/// never-made by name; opaque rows last, by name. Ties fall back to the id.
+/// never-made by name, the person's own before the built-ins; opaque rows
+/// last, by name. Ties fall back to the id.
 fn library_order(a: &Row, b: &Row) -> Ordering {
     let class = |r: &Row| match (r.doc().is_some(), r.pin(), r.last_used()) {
         (false, ..) => 3,
@@ -107,10 +108,12 @@ fn library_order(a: &Row, b: &Row) -> Ordering {
         (true, None, Some(_)) => 1,
         (true, None, None) => 2,
     };
+    let unmade_builtin = |r: &Row| class(r) == 2 && r.builtin();
     class(a)
         .cmp(&class(b))
         .then_with(|| a.pin().cmp(&b.pin()))
         .then_with(|| Reverse(a.last_used()).cmp(&Reverse(b.last_used())))
+        .then_with(|| unmade_builtin(a).cmp(&unmade_builtin(b)))
         .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         .then_with(|| a.id.cmp(&b.id))
 }
@@ -504,22 +507,60 @@ mod tests {
         let mut q = query();
         let v = recipe_library_view(&records, &hidden, &q);
         // Only built-ins hide.
-        assert_eq!(v.ids, ["builtin:kasuya-4-6", "recipe:mine"]);
+        assert_eq!(v.ids, ["recipe:mine", "builtin:kasuya-4-6"]);
         assert_eq!(v.hidden_count, 1);
         assert_eq!((v.builtin_chip.count, v.builtin_chip.selected), (1, true));
         q.show_hidden = true;
         assert_eq!(
             recipe_library_view(&records, &hidden, &q).ids,
             [
+                "recipe:mine",
                 "builtin:kasuya-4-6",
-                "builtin:aeropress-official",
-                "recipe:mine"
+                "builtin:aeropress-official"
             ]
         );
         q.show_builtins = false;
         let v = recipe_library_view(&records, &hidden, &q);
         assert_eq!(v.ids, ["recipe:mine"]);
         assert_eq!((v.builtin_chip.count, v.builtin_chip.selected), (2, false));
+    }
+
+    /// The built-in drinks hide and come back like the hand brews, and never
+    /// push the person's own recipes down (#1488).
+    #[test]
+    fn built_in_drinks_come_after_the_persons_own_recipes_and_hide() {
+        let mut records: Vec<Value> = crate::builtin_drinks(&crate::DrinkProfiles::default())
+            .iter()
+            .map(|d| serde_json::to_value(d).unwrap())
+            .collect();
+        records.push(
+            json!({"v": 1, "id": "recipe:own", "name": "Zed's Americano", "steps": [],
+            "createdAt": 1, "updatedAt": 1}),
+        );
+        let q = query();
+        let v = recipe_library_view(&records, &[], &q);
+        assert_eq!((v.ids.len(), v.builtin_chip.count), (18, 17));
+        assert_eq!(v.ids[0], "recipe:own");
+        let hidden = vec!["builtin:drink-latte".to_owned()];
+        let v = recipe_library_view(&records, &hidden, &q);
+        assert_eq!((v.ids.len(), v.hidden_count), (17, 1));
+        // One made lately is as recent as any other.
+        records[0]["lastUsedAt"] = json!(9);
+        let v = recipe_picker_view(
+            &records,
+            &hidden,
+            PickerLayout::Phone,
+            PickerRole::Local,
+            &[],
+        );
+        assert_eq!(v.ids, ["builtin:drink-espresso"]);
+        assert!(v.more && !v.collapsed);
+        let text = |t: &str| RecipeLibraryQuery {
+            text: t.into(),
+            ..query()
+        };
+        let found = recipe_library_view(&records, &[], &text("tonic")).ids;
+        assert_eq!(found, ["builtin:drink-espresso-tonic"]);
     }
 
     #[test]

@@ -22,6 +22,9 @@
 //! - **A paired remote or a headless source never ends a run that has
 //!   started** (X61, X69): nobody there sees its Undo. Such a pick is refused.
 //!   A run only armed doesn't refuse it.
+//! - **A copy a Save made never ends one either** (#1488): the drink goes on
+//!   and the copy waits in the library, also when the drink started after the
+//!   Save was planned (while its name was typed, say).
 //!
 //! The gate decides; it writes nothing. `CremaCore::commit_pick` asks it and
 //! ends the run; the shell then makes the selection, or shows the refusal's
@@ -280,6 +283,16 @@ pub fn pick_verdict(request: &PickRequest, facts: &PickFacts) -> PickVerdict {
         }
         PickTarget::Bag | PickTarget::Grinder => RunEffect::None,
     };
+    if request.target == PickTarget::Recipe
+        && request.origin == PickOrigin::SaveAsNew
+        && run.first_step_started
+        && matches!(effect, RunEffect::Ended { .. })
+    {
+        return PickVerdict::Refused {
+            reason: PickRefusal::Brew,
+            message: crate::quick_save::COPY_KEEPS_RUN.to_owned(),
+        };
+    }
     let remote = matches!(
         request.origin,
         PickOrigin::Relay(_) | PickOrigin::Headless(_)
@@ -331,6 +344,26 @@ mod tests {
             PickVerdict::Allowed { run_effect, .. } => *run_effect,
             PickVerdict::Refused { .. } => panic!("refused: {v:?}"),
         }
+    }
+
+    #[test]
+    fn a_saved_copy_never_ends_a_started_run() {
+        let copy = PickRequest {
+            origin: PickOrigin::SaveAsNew,
+            ..req(PickTarget::Recipe)
+        };
+        assert_eq!(
+            pick_verdict(&copy, &run(true, false, false)),
+            PickVerdict::Refused {
+                reason: PickRefusal::Brew,
+                message: "This drink goes on as it was".into(),
+            }
+        );
+        // One only armed is left for it, as by any pick.
+        assert!(matches!(
+            effect(&pick_verdict(&copy, &run(false, false, false))),
+            RunEffect::Ended { .. }
+        ));
     }
 
     #[test]

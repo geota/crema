@@ -367,6 +367,7 @@ mod tests {
                 name: body,
                 changed: true,
                 copy: false,
+                recipe_only: None,
             }),
             water_pour: None,
         };

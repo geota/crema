@@ -289,7 +289,10 @@ pub fn validate_recipe(doc: &RecipeDoc, facts: &RecipeFacts) -> Vec<RecipeIssue>
                         T::BlocksRun,
                         C::ProfileMissing,
                         id,
-                        format!("{} isn't in your profiles", name.trim()),
+                        crate::recipe_templates::no_profile_issue(pid, name).map_or_else(
+                            || format!("{} isn't in your profiles", name.trim()),
+                            str::to_owned,
+                        ),
                     ));
                 }
             }

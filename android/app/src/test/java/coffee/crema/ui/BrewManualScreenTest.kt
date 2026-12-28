@@ -89,7 +89,8 @@ class BrewManualScreenTest {
         val recipesTop = compose.onNodeWithTag("pick-section-recipes").fetchSemanticsNode().positionInRoot.y
         val profilesTop = compose.onNodeWithTag("pick-section-profiles").fetchSemanticsNode().positionInRoot.y
         assertTrue(recipesTop < profilesTop, "Recipes above Profiles")
-        compose.onNodeWithText("Espresso").assertDoesNotExist()
+        // (The drink called Espresso is a row, with its steps.)
+        compose.onNode(androidx.compose.ui.test.hasTextExactly("Espresso")).assertDoesNotExist()
         compose.onNodeWithText("Manual").assertDoesNotExist()
         // The search filters both sections: a recipe's name leaves no profile.
         compose.onNode(hasSetTextAction()).performTextInput(recipe.name)
@@ -178,6 +179,11 @@ class BrewManualScreenTest {
         val vm = vm()
         val profile = VmHarness.ownState(vm).profiles.first()
         vm.setActiveProfile(profile.id)
+        // Used ones, a method each: the picker lists the three used last.
+        VmHarness.ownState(vm).builtinRecipes.distinctBy { it.method }.take(4).forEach {
+            vm.setDefaultBrewRecipe(it)
+            Thread.sleep(2) // sleep-ok: each is used at its own millisecond
+        }
         val recipes = coffee.crema.ui.brewlog.recentBrewRecipes(VmHarness.ownState(vm), null)
         compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
         compose.waitForIdle()
@@ -230,7 +236,7 @@ class BrewManualScreenTest {
         assertEquals(listOf(NavRestore.PROFILES_RECIPES), routes)
         compose.onNode(hasText(vm.ui.value.activeProfile()!!.name) and hasClickAction()).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("All profiles →").performClick()
+        compose.onNodeWithText("All profiles →").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(listOf(NavRestore.PROFILES_RECIPES, NavRestore.PROFILES_ONLY), routes)
     }

@@ -3,15 +3,18 @@
 //! begin. A dose typed for it (#1215) goes the same way; the newest of the two
 //! wins. What scales with it is `resolve_steps`'s. Nothing here writes to a
 //! scale or the DE1.
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use de1_domain::{
     BREW_DOSE_LOCKED, BREW_DOSE_MAX_G, BREW_DOSE_MIN_G, BREW_DOSE_OTHER_RECIPE, BrewDose,
     BrewTyped, CupBrewInput, CupDoseFrom, CupEndReason, CupEvent, DoseReading, DoseWeigh,
     RecipeDoc, ResolveCup, RunPhase, StepKind, ViewUnits, brew_dose_label, cup_dose, dose_weigh,
-    recipe_armed_view, recipe_brew_dose_step, recipe_brew_step, typed_brew_dose,
+    name_bean_profiles, recipe_armed_view, recipe_brew_dose_step, recipe_brew_step,
+    typed_brew_dose,
 };
 
+use super::shot_prepare::profile_names;
 use crate::CremaCore;
 
 /// A recipe not armed yet, for [`CremaCore::recipe_ready_view_json`].
@@ -21,6 +24,9 @@ struct ReadyRequest {
     doc: serde_json::Value,
     #[serde(default)]
     units: ViewUnits,
+    /// Each Shot step's profile by step id, as an arm would take them.
+    #[serde(default)]
+    shot_profiles: BTreeMap<String, de1_domain::CremaProfile>,
 }
 
 /// [`CremaCore::set_brew_dose_json`]'s request.
@@ -77,11 +83,18 @@ impl CremaCore {
     /// Shells call it when the pick or the recipe changes, and at start once
     /// both are known.
     ///
+    /// `shot_profiles` is each Shot step's profile by step id, as an arm of
+    /// the recipe now would take them. Shells send it again when one changes
+    /// (the bag, its link, Brew's profile, an edit of one): a run that hasn't
+    /// started follows ([`CremaCore::recipe_follow_picked`]). A step missing
+    /// from it has none to use. `None` (not known yet) changes no run.
+    ///
     /// # Errors
     /// On malformed input, or a recipe that needs a newer Crema.
     pub fn set_picked_recipe_json(
         &mut self,
         doc: Option<&str>,
+        shot_profiles: Option<&str>,
         now_ms: u64,
     ) -> Result<crate::CoreOutput, String> {
         let doc = doc
@@ -90,9 +103,14 @@ impl CremaCore {
                 RecipeDoc::from_value(v).map_err(|e| e.to_string())
             })
             .transpose()?;
+        let shot_profiles = shot_profiles
+            .map(|p| serde_json::from_str(p).map_err(|e| e.to_string()))
+            .transpose()?;
         self.drop_replaced_brew_dose();
         self.picked_brew = doc.as_ref().and_then(any_brew_of);
-        self.recipe_picked = doc.is_some();
+        self.recipe_picked = doc
+            .clone()
+            .map(|doc| Box::new(super::PickedRecipe { doc, shot_profiles }));
         let now = crate::ms_to_duration(now_ms);
         let id = doc.as_ref().map(|d| d.id.as_str());
         let cup = &self.user_session.cup;
@@ -113,7 +131,8 @@ impl CremaCore {
             out = self.cup_event(&stored, now);
         }
         self.dose_brew_changed(&mut out);
-        Ok(out)
+        self.recipe_picked_changed(&mut out);
+        Ok(self.gate_read_only(out))
     }
 
     /// The hand brew the dose scale weighs beans for: the run's, else the
@@ -308,7 +327,8 @@ impl CremaCore {
 
     /// The recipe picked on Brew, before Start arms it: its armed view with
     /// the dose this cup would give it. `{ doc, units? }` in, a
-    /// `RecipeRunView` out with no run id.
+    /// `RecipeRunView` out with no run id. With `shotProfiles`, what an arm
+    /// would take, a Shot on "the bean's profile" says which one that is.
     ///
     /// # Errors
     /// On malformed input, or a recipe that needs a newer Crema.
@@ -318,6 +338,7 @@ impl CremaCore {
         let mut cup = ResolveCup::default();
         BrewDose::put(self.cup_brew_dose(&doc), &mut cup);
         let mut view = recipe_armed_view(&doc, &cup, &r.units, None);
+        name_bean_profiles(&mut view.steps, &profile_names(&r.shot_profiles));
         view.water_follow = self.water_follow_view(&view, &doc, &r.units);
         serde_json::to_string(&view).map_err(|e| e.to_string())
     }

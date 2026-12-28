@@ -162,10 +162,10 @@ class RecipeShareSheetTest {
             vm.importRows,
         )
         assertEquals(3, compose.onAllNodesWithTag("recipe-import-row").fetchSemanticsNodes().size)
-        assertEquals(1, vm.ui.value.brewLibrary.docRecipes.size, "nothing is written by looking")
+        assertEquals(1, vm.ui.value.brewLibrary.ownDocRecipes.size, "nothing is written by looking")
         tap("recipe-import-apply")
-        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.docRecipes.size == 2 }
-        assertEquals(setOf("Example flat white", "Example flat white (2)"), vm.ui.value.brewLibrary.docRecipes.map { it.name }.toSet())
+        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.ownDocRecipes.size == 2 }
+        assertEquals(setOf("Example flat white", "Example flat white (2)"), vm.ui.value.brewLibrary.ownDocRecipes.map { it.name }.toSet())
     }
 
     /** decaid writes the profile out in full: one that ships with Crema isn't added again. */
@@ -193,8 +193,8 @@ class RecipeShareSheetTest {
         compose.onNodeWithText(vm.recipeImport.value!!.rows.first().choice!!.options.first().name).performClick()
         compose.waitForIdle()
         tap("recipe-import-apply")
-        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.docRecipes.size == 1 }
-        val step = VmHarness.guidedBrew(vm).docEdits.stored(vm.ui.value.brewLibrary.docRecipes.single().id)!!.toString()
+        VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.ownDocRecipes.size == 1 }
+        val step = VmHarness.guidedBrew(vm).docEdits.stored(vm.ui.value.brewLibrary.ownDocRecipes.single().id)!!.toString()
         assertTrue(vm.ui.value.profiles.any { "\"${it.id}\"" in step }, step)
     }
 
@@ -211,7 +211,7 @@ class RecipeShareSheetTest {
         VmHarness.idleUntil("the import") { vm.ui.value.brewLibrary.unusableRecipes.isNotEmpty() }
         val r = vm.ui.value.brewLibrary.unusableRecipes.single()
         assertEquals("Example filter" to "Crema can’t guide xBloom recipes yet", r.name to r.why)
-        assertTrue(vm.ui.value.brewLibrary.docRecipes.isEmpty() && vm.ui.value.brewLibrary.brewRecipes.none { it.id == r.id })
+        assertTrue(vm.ui.value.brewLibrary.ownDocRecipes.isEmpty() && vm.ui.value.brewLibrary.brewRecipes.none { it.id == r.id })
         assertNull(VmHarness.guidedBrew(vm).recipeDocJson(r.id))
         vm.deleteBrewRecipe(r.id)
         assertTrue(vm.ui.value.brewLibrary.unusableRecipes.isEmpty())

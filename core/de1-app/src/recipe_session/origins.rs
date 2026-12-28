@@ -339,7 +339,7 @@ impl CremaCore {
                     .step_id
                     .as_deref()
                     .and_then(|id| self.recipe_step_profile(id))
-                    .ok_or("This shot's profile wasn't saved with the recipe · Arm it again")?;
+                    .ok_or_else(|| self.no_step_profile(action.step_id.as_deref()))?;
                 // Bound to the run and step until its Espresso goes out.
                 let origin = match origin {
                     ActionOrigin::LocalTap => StartOrigin::Here,
@@ -376,6 +376,26 @@ impl CremaCore {
                 }
                 Ok(out)
             }
+        }
+    }
+
+    /// Why the Shot step `step_id` has no profile to start on: there was none
+    /// for one that takes Brew's, else its body isn't here.
+    fn no_step_profile(&self, step_id: Option<&str>) -> &'static str {
+        let run = self.user_session.recipe_run.as_ref();
+        let takes_brews = run.is_some_and(|run| {
+            let step = run.doc().steps.iter().find(|s| Some(&*s.id) == step_id);
+            step.is_some_and(|s| match &s.kind {
+                de1_domain::StepKind::Shot(shot) => {
+                    super::shot_prepare::takes_brews_profile(run.doc(), shot)
+                }
+                _ => false,
+            })
+        });
+        if takes_brews {
+            de1_domain::NO_PROFILE_ISSUE
+        } else {
+            "This shot's profile wasn't saved with the recipe · Arm it again"
         }
     }
 

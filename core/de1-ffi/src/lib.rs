@@ -5727,16 +5727,19 @@ impl CremaBridge {
     }
     /// The recipe picked on Brew, a `RecipeDoc` JSON, or `None` for a profile
     /// (#1216): its hand brew sets how much the dose scale takes. Call it when
-    /// the pick or the recipe changes, and once both are known at start. A
-    /// JSON [`CoreOutput`].
+    /// the pick or the recipe changes, and once both are known at start.
+    /// `shot_profiles` is `{ stepId: CremaProfile }`, what an arm would take
+    /// now, sent again when one changes: a run not started follows. A JSON
+    /// [`CoreOutput`].
     pub fn set_picked_recipe(
         &self,
         doc_json: Option<String>,
+        shot_profiles: Option<String>,
         now_ms: u64,
     ) -> Result<String, CremaError> {
         let out = self
             .core()
-            .set_picked_recipe_json(doc_json.as_deref(), now_ms)
+            .set_picked_recipe_json(doc_json.as_deref(), shot_profiles.as_deref(), now_ms)
             .map_err(crema_err)?;
         Ok(self.emit(out))
     }
@@ -5758,7 +5761,7 @@ impl CremaBridge {
             .map_err(crema_err)
     }
     /// The recipe picked on Brew before Start arms it, with this cup's dose:
-    /// `{ doc, units? }` JSON in, a `RecipeRunView` JSON out.
+    /// `{ doc, units?, shotProfiles? }` JSON in, a `RecipeRunView` JSON out.
     pub fn recipe_ready_view_json(&self, request: String) -> Result<String, CremaError> {
         self.core()
             .recipe_ready_view_json(&request)
@@ -8036,12 +8039,24 @@ impl CremaBridge {
     /// whole start (sync, guard, pre-flush, Espresso). See
     /// [`CremaCore::start_shot`](de1_app::CremaCore::start_shot). Returns a
     /// JSON `StartShotResult`. `tapped_here`: false for a remote's start,
-    /// which never leads to the water after a shot (#864).
-    pub fn start_shot(&self, profile_json: String, now_ms: u64, tapped_here: bool) -> String {
+    /// which never leads to the water after a shot (#864). `picked_json`:
+    /// what an armed run that follows Brew takes first, `{recipeId,
+    /// shotProfiles}` (#1488); null with no recipe picked.
+    pub fn start_shot(
+        &self,
+        profile_json: String,
+        now_ms: u64,
+        tapped_here: bool,
+        picked_json: Option<String>,
+    ) -> String {
         let origin = StartOrigin::tapped_here(tapped_here);
-        let mut result = self
-            .core()
-            .start_shot_json(&profile_json, None, now_ms, origin);
+        let mut result = self.core().start_shot_json(
+            &profile_json,
+            None,
+            picked_json.as_deref(),
+            now_ms,
+            origin,
+        );
         if self.read_only.load(Ordering::Relaxed) {
             result.output.commands.clear();
         }

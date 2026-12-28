@@ -148,6 +148,18 @@ test('a pick ends the run it leaves, armed or between steps, with an Undo that o
 		expect(told().map((t) => t.message)).toEqual([`Picked “${EXAMPLE.name}”`]);
 		clearToasts();
 
+		// A Save's copy, asked for before the drink started: the drink goes on.
+		await betweenSteps();
+		const drinkRun = view()?.runId;
+		let why = '';
+		expect(pickSavedRecipe(OTHER.id, (message) => (why = message), true)).toBe(false);
+		expect(why).toBe('This drink goes on as it was');
+		expect(selection.recipeId).toBe(EXAMPLE.id);
+		expect(view()).toMatchObject({ runId: drinkRun, phase: RunPhase.Running });
+		await drive(run.act(RunActionKind.End));
+		await settle();
+		clearToasts();
+
 		// A home automation hub's pick (#1322): an armed recipe is left, Brew
 		// shows the profile, and nobody is offered an Undo.
 		selection.pickRecipe(EXAMPLE.id);

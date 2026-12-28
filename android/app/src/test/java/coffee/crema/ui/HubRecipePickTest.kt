@@ -557,6 +557,8 @@ class HubRecipePickTest {
         VmHarness.onMain("the hub's pick") { vm.pickProfile(otherProfile(vm)) }
         val seq = assertNotNull(VmHarness.ownState(vm).recipePickUndo).seq
         assertEquals(CommandOutcome.Accepted, pick(vm, second))
+        // The armed recipe's own profile shows on Brew once the core has said so.
+        VmHarness.settleCup(vm)
         val before = VmHarness.ownState(vm).let { Triple(it.activeRecipeId, it.activeProfileId, it.recipeRun.view?.runId) }
         VmHarness.onMain("Undo") { vm.undoRecipePick(seq) }
         VmHarness.idle()

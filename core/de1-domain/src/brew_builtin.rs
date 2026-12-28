@@ -17,7 +17,11 @@
 //!   drops them), and edited only through a copy ([`duplicate_recipe`]),
 //!   which credits the original ("Adapted from …").
 //!
-//! Every recipe carries a [`credit`](BrewRecipe::credit) and a
+//! The DE1's drinks are built-ins too, with the same rules, but live in
+//! [`recipe_templates`](crate::recipe_templates): they need a profile, so
+//! they are neither in this catalogue nor a [`BrewRecipe`].
+//!
+//! Every recipe here carries a [`credit`](BrewRecipe::credit) and a
 //! [`source_url`](BrewRecipe::source_url) pointing at its primary source.
 //! The numbers are the sources' own; the tests pin their shape (targets
 //! rise, the last pour lands on `water_g`, auto timed steps have a
@@ -36,6 +40,7 @@ use typeshare::typeshare;
 use crate::brew::{BrewRecipe, BrewStep, BrewStepKind, StepAdvance, normalize_brew_method};
 use crate::recipe::RecipeDoc;
 use crate::recipe_store::legacy_brew_recipe;
+use crate::recipe_templates::is_builtin_drink;
 
 /// The built-in recipes, embedded at compile time: a JSON list of
 /// [`RecipeDoc`]s with committed step ids (`recipes-unified.md` §2.10).
@@ -51,7 +56,7 @@ static BUILTIN_RECIPES: OnceLock<Vec<BrewRecipe>> = OnceLock::new();
 /// The reserved id namespace of the built-in recipes.
 pub const BUILTIN_RECIPE_ID_PREFIX: &str = "builtin:";
 
-/// How many built-in recipes Crema ships. The
+/// How many built-in hand brews Crema ships. The
 /// `builtin_brew_recipes_ship_the_full_catalogue` test pins it.
 pub const BUILTIN_BREW_RECIPE_COUNT: usize = 13;
 
@@ -122,13 +127,14 @@ pub fn builtin_brew_recipe(id: &str) -> Option<BrewRecipe> {
     catalogue().iter().find(|r| r.id == id).cloned()
 }
 
-/// Whether `id` names a built-in recipe — catalogue membership, like the
+/// Whether `id` names a built-in recipe, a hand brew of the catalogue or a
+/// drink ([`builtin_drinks`](crate::builtin_drinks)) — membership, like the
 /// shells' `isBuiltinProfile`. Built-ins are read-only: the shells offer
 /// "Duplicate to edit" instead of "Edit", never delete them, and never
 /// persist or back them up.
 #[must_use]
 pub fn is_builtin_recipe(id: &str) -> bool {
-    catalogue().iter().any(|r| r.id == id)
+    catalogue().iter().any(|r| r.id == id) || is_builtin_drink(id)
 }
 
 /// The id of `method`'s default built-in recipe (any case / padding), or

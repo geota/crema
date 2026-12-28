@@ -41,8 +41,7 @@ afterEach(() => {
 	resetAppBootForTest();
 });
 
-it('a picked machine-step recipe heads Brew, is listed, offers Start and opens in the editor', async () => {
-	getBrewSelectionStore().pickRecipe(DOC.id);
+async function open(): Promise<HTMLElement> {
 	const app = {
 		state: getCremaUiState(),
 		weightChip: () => 'Scale',
@@ -63,6 +62,12 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 	});
 	flushSync();
 	await tick();
+	return target;
+}
+
+it('a picked machine-step recipe heads Brew, is listed, offers Start and opens in the editor', async () => {
+	getBrewSelectionStore().pickRecipe(DOC.id);
+	const target = await open();
 	const squash = (el: Element | null | undefined) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
 
 	// The header: its name, its steps for a line, no "Steps".
@@ -90,4 +95,27 @@ it('a picked machine-step recipe heads Brew, is listed, offers Start and opens i
 	flushSync();
 	await tick();
 	expect(document.querySelector('[data-testid="recipe-save"]')).not.toBeNull();
+});
+
+/** #1488: the ready card names the profile the shot will use, and a change to a built-in goes to a copy. */
+it('a built-in drink names its profile before Start, follows Brew’s, and is edited as a copy', async () => {
+	const profiles = getProfileStore();
+	const [first, second] = profiles.all;
+	profiles.activeId = first.id;
+	getBrewSelectionStore().pickRecipe('builtin:drink-flat-white');
+	const target = await open();
+	const shot = () => [...target.querySelectorAll('[data-testid="recipe-runner"] .ms-step')].find((row) => row.textContent?.includes('Shot'))?.textContent;
+	expect(shot()).toContain(first.name);
+	profiles.activeId = second.id;
+	flushSync();
+	expect(shot()).toContain(second.name);
+
+	const own = () => getRecipeStore().docOnlyRows.filter((r) => r.name === 'Flat white (copy)');
+	expect(own()).toEqual([]);
+	[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Duplicate to edit')!.click();
+	flushSync();
+	await tick();
+	expect(document.querySelector('[data-testid="recipe-save"]')).not.toBeNull();
+	expect(own()).toHaveLength(1);
+	expect(getBrewSelectionStore().runnerRecipe?.id).toBe(own()[0].id);
 });
