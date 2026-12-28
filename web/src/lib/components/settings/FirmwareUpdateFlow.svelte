@@ -728,4 +728,8 @@
 		margin-left: auto;
 		justify-content: flex-end;
 	}
+	.fu-panel .st-btn:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
 </style>
