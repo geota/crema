@@ -824,7 +824,9 @@ impl CremaCore {
     }
     /// Set a Steam step's grams or seconds for this cup, `{facts?, at, runId,
     /// stepId, set: {"milkG": 150} | {"steamS": 25} | null}`; `null` goes back
-    /// to the recipe's. The answer is a run action's, an expected refusal
+    /// to the recipe's. An empty `runId`, as a ready card has, is the picked
+    /// recipe's before Start: the value waits for the arm, and the run view
+    /// is of an ended run until then. The answer is a run action's, an expected refusal
     /// `{"refused": message}` included.
     pub fn recipe_set_steam_step_json(&mut self, request: &str) -> Result<String, String> {
         refusal_as_result(self.recipe_set_steam_step_wire(request))

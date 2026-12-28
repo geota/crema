@@ -395,15 +395,38 @@ fn a_group_head_shot_locks_when_seen_and_done_ends_the_cup() {
     );
 }
 
+/// 61 s on: the Done card has faded, by the wake the shell gives the run.
+fn fade(core: &mut CremaCore) {
+    let t = crate::duration_to_ms(core.clock) + 61_000;
+    let _ = core.on_tick(t);
+    stored_all(core);
+    let _ = core
+        .recipe_live_hand_input(crate::RecipeHandInput::Tick, now(t), None)
+        .unwrap();
+    stored_all(core);
+    assert!(core.recipe_run_view().unwrap().done.is_none());
+}
+
+/// The apps keep the card on screen past the core's fade.
 #[test]
-fn a_done_cup_cant_be_saved_once_its_card_has_gone() {
+fn a_done_cup_can_be_saved_after_its_card_fades() {
     let (mut core, doc) = ready(json!([grams()[0]]));
+    let lines = |core: &CremaCore| cup_view(core, 0).lines.len();
     let _ = set(&mut core, CupField::Dose, 20.0);
     pull(&mut core);
     assert!(core.recipe_run_view().unwrap().done.is_some());
     assert!(core.recipe_done_save(&doc).is_some());
-    let _ = core.on_tick(crate::duration_to_ms(core.clock) + 61_000);
-    assert!(cup_view(&core, 0).lines.is_empty());
+    fade(&mut core);
+    assert_eq!(lines(&core), 1);
+    assert!(core.recipe_done_save(&doc).is_some());
+    // A change for the next cup hides the line; taken off, it is back.
+    let _ = set(&mut core, CupField::Dose, 19.0);
+    assert_eq!(lines(&core), 0);
+    let _ = set(&mut core, CupField::Dose, None);
+    assert_eq!(lines(&core), 1);
+    // Left open until the next day.
+    let _ = core.on_tick(crate::duration_to_ms(core.clock) + 8 * 3_600_000);
+    assert_eq!(lines(&core), 0);
     assert_eq!(core.recipe_done_save(&doc), None);
 }
 

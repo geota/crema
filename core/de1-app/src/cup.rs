@@ -701,9 +701,8 @@ impl CremaCore {
             }
             return CoreOutput::default();
         }
-        let steam: Vec<_> = (self.user_session.cup.last_ended.iter())
-            .flat_map(|e| e.steam.iter().map(|s| (s.step_id.clone(), Some(s.set))))
-            .collect();
+        let last = self.user_session.cup.last_ended.as_ref();
+        let steam = last.map(|e| e.steam.clone()).unwrap_or_default();
         let mut out = self.cup_event(&CupEvent::Undo, now);
         if steam.is_empty() {
             return out;
@@ -711,8 +710,11 @@ impl CremaCore {
         let left = self.user_session.recipe_run.as_ref();
         if left.is_some_and(RecipeRun::disarmed) {
             // The next arm of the recipe takes them.
-            self.change_recipe_run(RecipeRun::leave_steam);
+            self.change_recipe_run(|run| run.leave_steam(&steam));
         } else {
+            let steam: Vec<_> = (steam.into_iter())
+                .map(|s| (s.step_id, Some(s.set)))
+                .collect();
             self.put_steam_steps(&steam, now, &mut out);
         }
         if !out.events.iter().any(|e| matches!(e, Event::CupChanged)) {
