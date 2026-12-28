@@ -26,16 +26,22 @@
 //! 1358 as Early access — but this table records *Decent's* channels, since
 //! that is where a user updating today gets firmware from.
 //!
-//! ## Vendor builds
+//! ## The channel that isn't Decent's own
 //!
 //! **1359** is a build Decent made for Decenza (delivered 2026-10-30; Decenza
 //! `6f81941b`, `resources/firmware/manifest.json`), never published in de1app
-//! or decaid and on none of Decent's channels. It answers a requested
+//! or decaid and on none of Decent's own channels. It answers a requested
 //! `SteamRinse` with `Steam` (see `de1-app`'s `machine_requests`). Its row is
-//! [`KnownBuildState::Vendor`]: it classifies as
-//! [`FirmwareBuildStatus::VendorBuild`], not "newer than known", and never
-//! counts as the newest build, so crema never shows it as an update. The
-//! updater lists it for the user to pick (`firmware_image`, build 1359).
+//! [`KnownBuildState::Vendor`] on [`FirmwareChannel::NightlyDecenza`], which is
+//! not an official channel ([`FirmwareChannel::is_official`]). So there are two
+//! answers to "what is newest", and they are never mixed:
+//!
+//! - [`newest_known_firmware_build`]: Decent's newest, on its own channels.
+//!   Updates and the updater's first choice go by this one alone.
+//! - [`FirmwareBuildReport::newest_pre_release`]: a build on another channel, only while it is
+//!   newer than Decent's newest. The updater offers it for the user to pick
+//!   (`firmware_image::offered_firmware`). Once Decent serves the same build or
+//!   a newer one there is no such answer.
 //!
 //! ## Maintenance
 //!
@@ -49,22 +55,37 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 /// Revision of [`KNOWN_FIRMWARE_BUILDS`]. Bump on every edit to the table.
-pub const KNOWN_FIRMWARE_BUILDS_REVISION: u32 = 2;
+pub const KNOWN_FIRMWARE_BUILDS_REVISION: u32 = 3;
 
-/// The date the table's channel columns were last checked against Decent's
+/// The date the table's official channels were last checked against Decent's
 /// live update channels (ISO 8601).
 pub const KNOWN_FIRMWARE_BUILDS_VERIFIED: &str = "2026-11-19";
 
-/// One of Decent's de1app update channels.
+/// Where a firmware build is published. Decent makes every build; three of the
+/// channels are its own (de1app's), and one is another app's.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DecentFirmwareChannel {
+pub enum FirmwareChannel {
     /// `de1plus` — de1app's default (stable) channel.
     Stable,
     /// `de1beta`.
     Beta,
     /// `de1nightly`.
     Nightly,
+    /// Pre-releases Decent makes for the Decenza app, served by Decenza's
+    /// public GitHub repository. Not an official channel.
+    NightlyDecenza,
+}
+
+impl FirmwareChannel {
+    /// Whether Decent itself serves this channel.
+    #[must_use]
+    pub const fn is_official(self) -> bool {
+        match self {
+            Self::Stable | Self::Beta | Self::Nightly => true,
+            Self::NightlyDecenza => false,
+        }
+    }
 }
 
 /// Whether a build in the table is a live release or one Decent withdrew.
@@ -74,8 +95,8 @@ pub enum KnownBuildState {
     Released,
     /// Published, then withdrawn — Decent reverted to an older build.
     RolledBack,
-    /// Made by Decent for another app and never on Decent's channels (1359,
-    /// for Decenza).
+    /// Made by Decent for another app and never on Decent's own channels
+    /// (1359, for Decenza).
     Vendor,
 }
 
@@ -90,8 +111,8 @@ pub struct KnownFirmwareBuild {
     /// The de1app commit that shipped it; empty for a vendor build, which
     /// de1app never shipped.
     pub de1app_commit: &'static str,
-    /// Decent channels serving this build on [`KNOWN_FIRMWARE_BUILDS_VERIFIED`].
-    pub channels: &'static [DecentFirmwareChannel],
+    /// The channels serving this build on [`KNOWN_FIRMWARE_BUILDS_VERIFIED`].
+    pub channels: &'static [FirmwareChannel],
     /// Released, rolled back, or a vendor build.
     pub state: KnownBuildState,
 }
@@ -106,7 +127,7 @@ pub const KNOWN_FIRMWARE_BUILDS: &[KnownFirmwareBuild] = &[
         build: 1333,
         released: "2022-11-14",
         de1app_commit: "360f4def",
-        channels: &[DecentFirmwareChannel::Stable, DecentFirmwareChannel::Beta],
+        channels: &[FirmwareChannel::Stable, FirmwareChannel::Beta],
         state: KnownBuildState::Released,
     },
     KnownFirmwareBuild {
@@ -148,17 +169,17 @@ pub const KNOWN_FIRMWARE_BUILDS: &[KnownFirmwareBuild] = &[
         build: 1358,
         released: "2026-08-10",
         de1app_commit: "25a66f66",
-        channels: &[DecentFirmwareChannel::Nightly],
+        channels: &[FirmwareChannel::Nightly],
         state: KnownBuildState::Released,
     },
     // Decent's special build for Decenza, delivered 2026-10-30 as
     // fwupdate-1C5874E1-1359.dat (Decenza 6f81941b, manifest.json "early
-    // access"); not in de1app, not on any Decent channel.
+    // access"); not in de1app, not on any channel of Decent's own.
     KnownFirmwareBuild {
         build: 1359,
         released: "2026-10-30",
         de1app_commit: "",
-        channels: &[],
+        channels: &[FirmwareChannel::NightlyDecenza],
         state: KnownBuildState::Vendor,
     },
     // Shipped 2023-09-18, reverted to 1333 on 2024-01-18 (c8087ad0). Its
@@ -191,8 +212,9 @@ pub enum FirmwareBuildStatus {
     /// A build Decent published and then withdrew (e.g. 1363). Not "newer",
     /// whatever its number.
     RolledBack,
-    /// A build Decent made for another app, on none of its channels (1359,
-    /// Decenza's). Not "newer than known", and nothing to update from.
+    /// A pre-release Decent made for another app, on none of its own channels
+    /// (1359, Decenza's). Whether it is still the newest one is
+    /// [`FirmwareBuildReport::newest_pre_release`].
     VendorBuild,
     /// Above the newest released build and not a known rolled-back one —
     /// released after this table was written.
@@ -209,17 +231,23 @@ pub struct FirmwareBuildReport {
     pub status: FirmwareBuildStatus,
     /// The installed build, when known.
     pub installed: Option<u32>,
-    /// The newest released build crema knows about.
+    /// Decent's newest: the newest released build on its own channels. Never
+    /// a pre-release from another channel.
     pub newest_build: u32,
+    /// The newest pre-release from another channel (Decenza's), only while it
+    /// is newer than `newest_build`.
+    pub newest_pre_release: Option<u32>,
+    /// Decent has a newer build on its own channels than the installed one.
+    pub official_update: bool,
     /// The build Decent's stable channel serves.
     pub stable_build: u32,
     /// The build Decent's beta channel serves.
     pub beta_build: u32,
     /// The build Decent's nightly channel serves.
     pub nightly_build: u32,
-    /// The Decent channels serving the installed build today (empty when
+    /// The channels serving the installed build today (empty when
     /// none do, or the build is unknown).
-    pub channels: Vec<DecentFirmwareChannel>,
+    pub channels: Vec<FirmwareChannel>,
     /// [`KNOWN_FIRMWARE_BUILDS_REVISION`].
     pub table_revision: u32,
     /// [`KNOWN_FIRMWARE_BUILDS_VERIFIED`].
@@ -232,22 +260,42 @@ pub fn known_firmware_build(build: u32) -> Option<&'static KnownFirmwareBuild> {
     KNOWN_FIRMWARE_BUILDS.iter().find(|row| row.build == build)
 }
 
-/// The newest released (not rolled-back) build in the table.
+/// Decent's newest: the newest released build in the table, never a rolled-back
+/// one or a pre-release from another channel.
 #[must_use]
 pub fn newest_known_firmware_build() -> u32 {
-    KNOWN_FIRMWARE_BUILDS
-        .iter()
+    newest_official_in(KNOWN_FIRMWARE_BUILDS)
+}
+
+/// [`newest_known_firmware_build`] over `rows`.
+fn newest_official_in(rows: &[KnownFirmwareBuild]) -> u32 {
+    rows.iter()
         .filter(|row| row.state == KnownBuildState::Released)
         .map(|row| row.build)
         .max()
         .unwrap_or(0)
 }
 
+/// The newest build on a channel that isn't Decent's own, only while it is
+/// newer than every build Decent serves itself.
+pub(crate) fn newest_pre_release_in(rows: &[KnownFirmwareBuild]) -> Option<u32> {
+    let official = newest_official_in(rows);
+    rows.iter()
+        .filter(|row| row.state == KnownBuildState::Vendor)
+        .filter(|row| row.channels.iter().any(|c| !c.is_official()))
+        .map(|row| row.build)
+        .max()
+        .filter(|&build| build > official)
+}
+
 /// The build `channel` serves, per the table.
 #[must_use]
-pub fn decent_channel_build(channel: DecentFirmwareChannel) -> u32 {
-    KNOWN_FIRMWARE_BUILDS
-        .iter()
+pub fn channel_build(channel: FirmwareChannel) -> u32 {
+    channel_build_in(KNOWN_FIRMWARE_BUILDS, channel)
+}
+
+fn channel_build_in(rows: &[KnownFirmwareBuild], channel: FirmwareChannel) -> u32 {
+    rows.iter()
         .find(|row| row.channels.contains(&channel))
         .map_or(0, |row| row.build)
 }
@@ -260,10 +308,15 @@ pub fn decent_channel_build(channel: DecentFirmwareChannel) -> u32 {
 /// build, and the ranges either side of them.
 #[must_use]
 pub fn classify_firmware_build(installed: Option<u32>) -> FirmwareBuildReport {
+    classify_in(KNOWN_FIRMWARE_BUILDS, installed)
+}
+
+/// [`classify_firmware_build`] against `rows`.
+fn classify_in(rows: &[KnownFirmwareBuild], installed: Option<u32>) -> FirmwareBuildReport {
     let installed = installed.filter(|&b| b != 0);
-    let newest = newest_known_firmware_build();
-    let stable = decent_channel_build(DecentFirmwareChannel::Stable);
-    let row = installed.and_then(known_firmware_build);
+    let newest = newest_official_in(rows);
+    let stable = channel_build_in(rows, FirmwareChannel::Stable);
+    let row = installed.and_then(|b| rows.iter().find(|row| row.build == b));
     let status = match installed {
         None => FirmwareBuildStatus::Unknown,
         Some(_) if row.is_some_and(|r| r.state == KnownBuildState::RolledBack) => {
@@ -278,13 +331,25 @@ pub fn classify_firmware_build(installed: Option<u32>) -> FirmwareBuildReport {
         Some(b) if b > stable => FirmwareBuildStatus::BetweenStableAndNewest,
         Some(_) => FirmwareBuildStatus::OlderThanStable,
     };
+    let official_update = match status {
+        FirmwareBuildStatus::Unknown
+        | FirmwareBuildStatus::Newest
+        | FirmwareBuildStatus::NewerThanKnown => false,
+        FirmwareBuildStatus::VendorBuild => installed.is_some_and(|b| newest > b),
+        FirmwareBuildStatus::Stable
+        | FirmwareBuildStatus::BetweenStableAndNewest
+        | FirmwareBuildStatus::OlderThanStable
+        | FirmwareBuildStatus::RolledBack => true,
+    };
     FirmwareBuildReport {
         status,
         installed,
         newest_build: newest,
+        newest_pre_release: newest_pre_release_in(rows),
+        official_update,
         stable_build: stable,
-        beta_build: decent_channel_build(DecentFirmwareChannel::Beta),
-        nightly_build: decent_channel_build(DecentFirmwareChannel::Nightly),
+        beta_build: channel_build_in(rows, FirmwareChannel::Beta),
+        nightly_build: channel_build_in(rows, FirmwareChannel::Nightly),
         channels: row.map(|r| r.channels.to_vec()).unwrap_or_default(),
         table_revision: KNOWN_FIRMWARE_BUILDS_REVISION,
         table_verified: KNOWN_FIRMWARE_BUILDS_VERIFIED.to_string(),
@@ -301,7 +366,7 @@ pub fn classify_firmware_build_json(installed: Option<u32>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn status(build: u32) -> FirmwareBuildStatus {
@@ -310,11 +375,12 @@ mod tests {
 
     #[test]
     fn the_table_matches_decents_channels_on_the_verified_date() {
-        assert_eq!(KNOWN_FIRMWARE_BUILDS_REVISION, 2);
+        assert_eq!(KNOWN_FIRMWARE_BUILDS_REVISION, 3);
         assert_eq!(KNOWN_FIRMWARE_BUILDS_VERIFIED, "2026-11-19");
-        assert_eq!(decent_channel_build(DecentFirmwareChannel::Stable), 1333);
-        assert_eq!(decent_channel_build(DecentFirmwareChannel::Beta), 1333);
-        assert_eq!(decent_channel_build(DecentFirmwareChannel::Nightly), 1358);
+        assert_eq!(channel_build(FirmwareChannel::Stable), 1333);
+        assert_eq!(channel_build(FirmwareChannel::Beta), 1333);
+        assert_eq!(channel_build(FirmwareChannel::Nightly), 1358);
+        assert_eq!(channel_build(FirmwareChannel::NightlyDecenza), 1359);
         assert_eq!(newest_known_firmware_build(), 1358);
     }
 
@@ -329,23 +395,32 @@ mod tests {
                 pair[1].build
             );
         }
-        // Each channel serves exactly one build, and never a rolled-back one.
+        // Each channel serves exactly one build, never a rolled-back one, and
+        // another app's builds are never on one of Decent's own.
         for channel in [
-            DecentFirmwareChannel::Stable,
-            DecentFirmwareChannel::Beta,
-            DecentFirmwareChannel::Nightly,
+            FirmwareChannel::Stable,
+            FirmwareChannel::Beta,
+            FirmwareChannel::Nightly,
+            FirmwareChannel::NightlyDecenza,
         ] {
             let rows: Vec<_> = KNOWN_FIRMWARE_BUILDS
                 .iter()
                 .filter(|r| r.channels.contains(&channel))
                 .collect();
             assert_eq!(rows.len(), 1, "{channel:?}");
-            assert_eq!(rows[0].state, KnownBuildState::Released);
+            if channel.is_official() {
+                assert_eq!(rows[0].state, KnownBuildState::Released);
+            } else {
+                assert_ne!(rows[0].state, KnownBuildState::RolledBack);
+            }
         }
+        // Decent's newest is on one of its own channels.
+        let newest = known_firmware_build(newest_known_firmware_build()).unwrap();
+        assert!(newest.channels.iter().any(|c| c.is_official()));
         // The table starts at the stable build.
         assert_eq!(
             KNOWN_FIRMWARE_BUILDS[0].build,
-            decent_channel_build(DecentFirmwareChannel::Stable)
+            channel_build(FirmwareChannel::Stable)
         );
     }
 
@@ -371,7 +446,7 @@ mod tests {
         let report = classify_firmware_build(Some(1358));
         assert_eq!(report.status, FirmwareBuildStatus::Newest);
         assert_eq!(report.installed, Some(1358));
-        assert_eq!(report.channels, vec![DecentFirmwareChannel::Nightly]);
+        assert_eq!(report.channels, vec![FirmwareChannel::Nightly]);
     }
 
     #[test]
@@ -380,7 +455,7 @@ mod tests {
         assert_eq!(report.status, FirmwareBuildStatus::Stable);
         assert_eq!(
             report.channels,
-            vec![DecentFirmwareChannel::Stable, DecentFirmwareChannel::Beta]
+            vec![FirmwareChannel::Stable, FirmwareChannel::Beta]
         );
     }
 
@@ -439,13 +514,82 @@ mod tests {
         let report = classify_firmware_build(Some(1359));
         assert_eq!(report.status, FirmwareBuildStatus::VendorBuild);
         assert_eq!(report.installed, Some(1359));
-        assert!(report.channels.is_empty());
-        // Never the newest: crema doesn't show it as an update.
+        assert_eq!(report.channels, vec![FirmwareChannel::NightlyDecenza]);
+        // The newest pre-release, never Decent's newest.
         assert_eq!(report.newest_build, 1358);
+        assert_eq!(report.newest_pre_release, Some(1359));
+        assert!(!report.official_update);
         assert_eq!(
             known_firmware_build(1359).map(|r| r.state),
             Some(KnownBuildState::Vendor)
         );
+    }
+
+    /// The table as it would be with Decent's nightly on `build`.
+    pub(crate) fn with_nightly_on(build: u32) -> Vec<KnownFirmwareBuild> {
+        let mut rows: Vec<_> = KNOWN_FIRMWARE_BUILDS
+            .iter()
+            .filter(|row| row.build != build)
+            .copied()
+            .collect();
+        for row in &mut rows {
+            if row.channels == [FirmwareChannel::Nightly] {
+                row.channels = &[];
+            }
+        }
+        let also_decenzas = known_firmware_build(build).is_some_and(|r| !r.channels.is_empty());
+        rows.push(KnownFirmwareBuild {
+            build,
+            released: "2027-01-15",
+            de1app_commit: "0000000a",
+            channels: if also_decenzas {
+                &[FirmwareChannel::Nightly, FirmwareChannel::NightlyDecenza]
+            } else {
+                &[FirmwareChannel::Nightly]
+            },
+            state: KnownBuildState::Released,
+        });
+        rows
+    }
+
+    #[test]
+    fn a_pre_release_counts_only_while_it_is_newer_than_decents_newest() {
+        assert_eq!(newest_pre_release_in(KNOWN_FIRMWARE_BUILDS), Some(1359));
+        for build in [1359, 1360] {
+            let rows = with_nightly_on(build);
+            assert_eq!(newest_official_in(&rows), build);
+            assert_eq!(newest_pre_release_in(&rows), None, "{build}");
+        }
+    }
+
+    #[test]
+    fn a_de1_on_1359_is_told_of_a_newer_build_of_decents() {
+        let on = |rows: &[KnownFirmwareBuild]| {
+            let r = classify_in(rows, Some(1359));
+            (r.status, r.newest_build, r.official_update)
+        };
+        let vendor = FirmwareBuildStatus::VendorBuild;
+        assert_eq!(on(KNOWN_FIRMWARE_BUILDS), (vendor, 1358, false));
+        assert_eq!(on(&with_nightly_on(1360)), (vendor, 1360, true));
+        let newest = FirmwareBuildStatus::Newest;
+        assert_eq!(on(&with_nightly_on(1359)), (newest, 1359, false));
+    }
+
+    #[test]
+    fn a_pre_release_is_never_an_update_for_an_installed_build() {
+        for (build, update) in [
+            (1320, true),
+            (1333, true),
+            (1352, true),
+            (1358, false),
+            (1363, true),
+            (1400, false),
+        ] {
+            let report = classify_firmware_build(Some(build));
+            assert_eq!(report.official_update, update, "{build}");
+            assert_eq!(report.newest_build, 1358, "{build}");
+        }
+        assert!(!classify_firmware_build(None).official_update);
     }
 
     #[test]
@@ -469,10 +613,12 @@ mod tests {
         assert_eq!(json["status"], "RolledBack");
         assert_eq!(json["installed"], 1363);
         assert_eq!(json["newestBuild"], 1358);
+        assert_eq!(json["newestPreRelease"], 1359);
+        assert_eq!(json["officialUpdate"], true);
         assert_eq!(json["stableBuild"], 1333);
         assert_eq!(json["betaBuild"], 1333);
         assert_eq!(json["nightlyBuild"], 1358);
-        assert_eq!(json["tableRevision"], 2);
+        assert_eq!(json["tableRevision"], 3);
         assert_eq!(json["tableVerified"], "2026-11-19");
 
         let json: serde_json::Value =

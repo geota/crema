@@ -79,9 +79,9 @@ internal class FirmwareController(
         scope = firmwareScope,
         core = firmwareCore,
         catalog = object : coffee.crema.firmware.FirmwareCatalog {
-            override fun manifest() = json.decodeFromString(
+            override fun offered() = json.decodeFromString(
                 kotlinx.serialization.builtins.ListSerializer(coffee.crema.core.FirmwareArtifact.serializer()),
-                coffee.crema.core.firmwareManifest(),
+                coffee.crema.core.offeredFirmware(),
             )
             override fun preselected(installed: UInt?) = coffee.crema.core.preselectedFirmware(installed)
             override fun validate(image: ByteArray) = json.decodeFromString(

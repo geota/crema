@@ -2451,7 +2451,6 @@ export type { GrinderFollowView } from './crema-core';
 export type { CupChanges, ProfileSyncStatus } from './crema-core';
 export type {
 	FirmwareArtifact,
-	FirmwareSource,
 	FirmwareImageCheck,
 	FirmwareImageError,
 	FlashAction,
@@ -2462,7 +2461,7 @@ export type {
 	FlashStatus,
 	FlashStep
 } from './crema-core';
-export { FlashPhase, DecentFirmwareChannel } from './crema-core';
+export { FlashPhase, FirmwareChannel } from './crema-core';
 export type { Event, Command, ModeInfo, RangeCapability } from './crema-core';
 export type { CalibrationRefusal } from './crema-core';
 // Telemetry wire types — now typeshare-generated (review #01 F24); replaced the

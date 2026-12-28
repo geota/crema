@@ -5,21 +5,21 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import { DecentFirmwareChannel } from '#lib/core/crema-core.js';
-import { downloadFirmwareImage, imageProblem, pinnedFirmware, verifyImageFor } from './source';
+import { FirmwareChannel } from '#lib/core/crema-core.js';
+import { downloadFirmwareImage, imageProblem, offeredFirmware, verifyImageFor } from './source';
 import { powerOk } from './power';
 
 beforeAll(initTestWasm);
 
-describe('pinnedFirmware', () => {
+describe('offeredFirmware', () => {
 	it("lists Decent's 1333 and 1358, then 1359 from Decenza's repository", () => {
-		const m = pinnedFirmware();
-		expect(m.map((a) => [a.build, a.source])).toEqual([
-			[1333, { type: 'DecentChannel', content: DecentFirmwareChannel.Stable }],
-			[1358, { type: 'DecentChannel', content: DecentFirmwareChannel.Nightly }],
-			[1359, { type: 'DecenzaRepo' }]
+		const m = offeredFirmware();
+		expect(m.map((a) => [a.build, a.channel])).toEqual([
+			[1333, FirmwareChannel.Stable],
+			[1358, FirmwareChannel.Nightly],
+			[1359, FirmwareChannel.NightlyDecenza]
 		]);
-		expect(m[2].channels).toEqual([]);
+		expect(m[2].channels).toEqual([FirmwareChannel.NightlyDecenza]);
 		expect(m[2].urls).toEqual([
 			'https://raw.githubusercontent.com/Kulitorum/Decenza/6f81941bd808dd9630c3f4db40572bf788603724/resources/firmware/de1/de1-1359.bin'
 		]);
@@ -31,7 +31,7 @@ describe('pinnedFirmware', () => {
 });
 
 describe('verifyImageFor', () => {
-	const nightly = () => pinnedFirmware()[1];
+	const nightly = () => offeredFirmware()[1];
 
 	it('refuses a foreign file with a plain reason', () => {
 		const v = verifyImageFor(nightly(), new Uint8Array(4096).fill(0x42));
@@ -57,7 +57,7 @@ describe('verifyImageFor', () => {
 	});
 
 	it('maps every error type to copy', () => {
-		expect(imageProblem({ ok: false, byteLength: 3, sha256: '', error: { type: 'TooShort', content: { length: 3 } } }, nightly().source)).toContain('too small');
+		expect(imageProblem({ ok: false, byteLength: 3, sha256: '', error: { type: 'TooShort', content: { length: 3 } } }, nightly().channel)).toContain('too small');
 	});
 });
 
@@ -66,14 +66,14 @@ describe('downloadFirmwareImage', () => {
 		const fetchFn = (async () => {
 			throw new TypeError('Failed to fetch');
 		}) as unknown as typeof fetch;
-		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(offeredFirmware()[0], fetchFn);
 		expect(r).toEqual({ kind: 'blocked', detail: 'Failed to fetch' });
 	});
 
 	it('rejects a downloaded file that does not match the manifest', async () => {
 		const fetchFn = (async () =>
 			new Response(new Uint8Array(4096).fill(1))) as unknown as typeof fetch;
-		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(offeredFirmware()[0], fetchFn);
 		expect(r.kind).toBe('rejected');
 	});
 
@@ -83,13 +83,13 @@ describe('downloadFirmwareImage', () => {
 			seen.push(url);
 			return new Response('nope', { status: 503 });
 		}) as unknown as typeof fetch;
-		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
-		expect(seen).toEqual(pinnedFirmware()[0].urls);
+		const r = await downloadFirmwareImage(offeredFirmware()[0], fetchFn);
+		expect(seen).toEqual(offeredFirmware()[0].urls);
 		expect(r).toEqual({ kind: 'blocked', detail: 'HTTP 503' });
 	});
 
 	it('says when 1359 is gone or out of reach, with no file to pick by hand', async () => {
-		const wanted = pinnedFirmware()[2];
+		const wanted = offeredFirmware()[2];
 		const answer = (f: () => Promise<Response>) =>
 			downloadFirmwareImage(wanted, f as unknown as typeof fetch);
 		expect(await answer(async () => new Response('404: Not Found', { status: 404 }))).toEqual({
@@ -107,7 +107,7 @@ describe('downloadFirmwareImage', () => {
 	});
 
 	it("never says that Decent serves 1359's file", async () => {
-		const wanted = pinnedFirmware()[2];
+		const wanted = offeredFirmware()[2];
 		const huge = (async () =>
 			new Response('x', { headers: { 'content-length': '99999999' } })) as unknown as typeof fetch;
 		expect(await downloadFirmwareImage(wanted, huge)).toEqual({
@@ -124,7 +124,7 @@ describe('downloadFirmwareImage', () => {
 		const { readFile } = await import('node:fs/promises');
 		const bytes = new Uint8Array(await readFile(`${dir}/de1-1359.bin`));
 		const fetchFn = (async () => new Response(bytes)) as unknown as typeof fetch;
-		expect((await downloadFirmwareImage(pinnedFirmware()[2], fetchFn)).kind).toBe('ok');
+		expect((await downloadFirmwareImage(offeredFirmware()[2], fetchFn)).kind).toBe('ok');
 	});
 
 	it('accepts the real file when available (CREMA_FIRMWARE_DIR)', async () => {
@@ -133,7 +133,7 @@ describe('downloadFirmwareImage', () => {
 		const { readFile } = await import('node:fs/promises');
 		const bytes = new Uint8Array(await readFile(`${dir}/de1plus.dat`));
 		const fetchFn = (async () => new Response(bytes)) as unknown as typeof fetch;
-		const r = await downloadFirmwareImage(pinnedFirmware()[0], fetchFn);
+		const r = await downloadFirmwareImage(offeredFirmware()[0], fetchFn);
 		expect(r.kind).toBe('ok');
 	});
 });

@@ -732,7 +732,7 @@ impl FirmwareFlash {
         let line = format!(
             "start: build {} ({:?}), {} bytes, sha256 {}, {} writes; Sleep requested",
             self.artifact.build,
-            self.artifact.source,
+            self.artifact.channel,
             self.image.len(),
             self.artifact.sha256,
             self.chunk_count

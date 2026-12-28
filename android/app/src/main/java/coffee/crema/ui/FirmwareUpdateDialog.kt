@@ -44,9 +44,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.ble.De1BleManager
 import coffee.crema.core.ConfirmAction
 import coffee.crema.core.ConfirmQuestion
-import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FirmwareBuildStatus
-import coffee.crema.core.FirmwareSource
 import coffee.crema.ui.components.confirmGate
 import coffee.crema.ui.components.typedMatches
 import coffee.crema.ui.components.typedWord
@@ -63,12 +61,12 @@ import coffee.crema.firmware.UNCONFIRMED
 import coffee.crema.firmware.VERIFY_OFFLINE
 import coffee.crema.firmware.blockerText
 import coffee.crema.firmware.cancelQuestion
+import coffee.crema.firmware.channelLabel
 import coffee.crema.firmware.etaText
 import coffee.crema.firmware.failureText
 import coffee.crema.firmware.waitingText
 import coffee.crema.firmware.phaseLabel
 import coffee.crema.firmware.serverName
-import coffee.crema.firmware.sourceLabel
 import coffee.crema.firmware.powerCycleLinkAction
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
@@ -188,16 +186,11 @@ private fun ColumnScope.WarningStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
     )
 }
 
-/**
- * How a pinned image relates to the installed build; `warn` = a downgrade. One
- * that isn't on Decent's channels (1359) is never shown as an update.
- */
-internal fun relation(artifact: FirmwareArtifact, installed: UInt?): Pair<String, Boolean>? {
+/** How a pinned build relates to the installed one; `warn` = a downgrade. */
+private fun relation(build: UInt, installed: UInt?): Pair<String, Boolean>? {
     installed ?: return null
-    val build = artifact.build
     val rolledBack = firmwareBuildReport(installed)?.status == FirmwareBuildStatus.RolledBack
     return when {
-        artifact.source == FirmwareSource.DecenzaRepo && (rolledBack || build > installed) -> null
         rolledBack -> "Replaces the withdrawn installed build" to false
         build > installed -> "Newer than installed" to false
         build == installed -> "Reinstalls the installed build" to false
@@ -229,8 +222,8 @@ private fun ColumnScope.ChooseStep(ui: FirmwareFlowUi, flow: FirmwareUpdateContr
             ) {
                 RadioButton(selected = chosen, onClick = null)
                 Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Build ${a.build} · ${sourceLabel(a.source)}", style = MaterialTheme.typography.titleSmall)
-                    relation(a, installed)?.let { (text, warn) ->
+                    Text("Build ${a.build} · ${channelLabel(a.channel)}", style = MaterialTheme.typography.titleSmall)
+                    relation(a.build, installed)?.let { (text, warn) ->
                         Text(
                             text,
                             style = MaterialTheme.typography.labelSmall,
@@ -252,7 +245,7 @@ private fun ColumnScope.ChooseStep(ui: FirmwareFlowUi, flow: FirmwareUpdateContr
 private fun ColumnScope.SourceStep(ui: FirmwareFlowUi, flow: FirmwareUpdateController) {
     val a = ui.selected ?: return
     if (ui.downloading) {
-        Text("Downloading build ${a.build} from ${serverName(a.source)}…", style = MaterialTheme.typography.bodyMedium)
+        Text("Downloading build ${a.build} from ${serverName(a.channel)}…", style = MaterialTheme.typography.bodyMedium)
         LinearProgressIndicator(progress = { ui.downloadProgress }, modifier = Modifier.fillMaxWidth())
     }
     ui.sourceProblem?.let { Banner(it) }
@@ -278,12 +271,12 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Kv("Installed", installed?.toString() ?: "—")
-        Kv("Installing", "${a.build} · ${sourceLabel(a.source)}")
+        Kv("Installing", "${a.build} · ${channelLabel(a.channel)}")
         Kv("Verified", "SHA-256 ${a.sha256.take(12)}…")
         val lo = Math.round(a.chunkCount.toDouble() * 0.03 / 60)
         Kv("Takes about", "$lo–${lo + 10} min")
     }
-    if (relation(a, installed)?.second == true) Banner("This rolls the DE1 back to an older build.")
+    if (relation(a.build, installed)?.second == true) Banner("This rolls the DE1 back to an older build.")
     if (ui.blockers.isNotEmpty()) Banner(ui.blockers.joinToString("\n") { "• " + blockerText(it) })
     ui.startProblem?.let { Banner(it) }
     // The flash's gate, from the core's table (#602): its word, in any case.

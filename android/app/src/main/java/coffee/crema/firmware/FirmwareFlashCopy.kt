@@ -1,11 +1,10 @@
 package coffee.crema.firmware
 
 import coffee.crema.ble.De1BleManager
-import coffee.crema.core.DecentFirmwareChannel
+import coffee.crema.core.FirmwareChannel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FirmwareImageCheck
 import coffee.crema.core.FirmwareImageError
-import coffee.crema.core.FirmwareSource
 import coffee.crema.core.FlashBlocker
 import coffee.crema.core.FlashFailure
 import coffee.crema.core.FlashPhase
@@ -72,27 +71,22 @@ fun waitingText(s: FlashStatus): String {
     return "$now$unsure Crema keeps other commands away from the DE1 until then."
 }
 
-fun channelLabel(channel: DecentFirmwareChannel): String = when (channel) {
-    DecentFirmwareChannel.Stable -> "Stable"
-    DecentFirmwareChannel.Beta -> "Beta"
-    DecentFirmwareChannel.Nightly -> "Nightly (early access)"
+fun channelLabel(channel: FirmwareChannel): String = when (channel) {
+    FirmwareChannel.Stable -> "Stable"
+    FirmwareChannel.Beta -> "Beta"
+    FirmwareChannel.Nightly -> "Nightly (early access)"
+    FirmwareChannel.NightlyDecenza -> "Nightly (Decenza)"
 }
 
-/** What the picker calls an image, after its build number. */
-fun sourceLabel(source: FirmwareSource): String = when (source) {
-    is FirmwareSource.DecentChannel -> channelLabel(source.content)
-    FirmwareSource.DecenzaRepo -> "Decenza build"
-}
-
-/** Who serves the file. */
-fun serverName(source: FirmwareSource): String = when (source) {
-    is FirmwareSource.DecentChannel -> "Decent"
-    FirmwareSource.DecenzaRepo -> "Decenza’s GitHub"
+/** Who serves a channel's file. */
+fun serverName(channel: FirmwareChannel): String = when (channel) {
+    FirmwareChannel.Stable, FirmwareChannel.Beta, FirmwareChannel.Nightly -> "Decent"
+    FirmwareChannel.NightlyDecenza -> "Decenza’s GitHub"
 }
 
 /** Why the file didn't arrive. Nothing goes to the DE1 before it is verified. */
 fun downloadProblem(artifact: FirmwareArtifact, error: Exception): String {
-    val server = serverName(artifact.source)
+    val server = serverName(artifact.channel)
     val gone = (error as? FirmwareHttpException)?.status in listOf(404, 410)
     val what = if (gone) {
         "$server no longer has the file for build ${artifact.build}."
@@ -155,12 +149,12 @@ fun failureText(f: FlashFailure): String = when (f) {
 }
 
 /** Plain-English reason a firmware file from [source] was refused. */
-fun imageProblem(check: FirmwareImageCheck, source: FirmwareSource): String = when (val e = check.error) {
+fun imageProblem(check: FirmwareImageCheck, channel: FirmwareChannel): String = when (val e = check.error) {
     is FirmwareImageError.TooShort -> "This file is too small to be DE1 firmware."
     FirmwareImageError.BengleImage -> "This is Bengle firmware. Crema only updates classic DE1 machines."
     is FirmwareImageError.NotADe1Image -> "This file isn’t DE1 firmware."
     is FirmwareImageError.NotInManifest ->
-        "${serverName(source)} is serving DE1 build ${e.content.build}, but not a copy Crema has verified (it may be newer, or damaged). Crema only installs builds it knows byte for byte; update Crema to get it."
+        "${serverName(channel)} is serving DE1 build ${e.content.build}, but not a copy Crema has verified (it may be newer, or damaged). Crema only installs builds it knows byte for byte; update Crema to get it."
     is FirmwareImageError.Malformed -> "This file failed a firmware check (${e.content.reason})."
     null -> "This file could not be checked."
 }

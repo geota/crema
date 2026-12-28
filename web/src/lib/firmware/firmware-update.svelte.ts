@@ -22,7 +22,7 @@ import type {
 import { FlashPhase } from '#lib/core/index.js';
 import { describeError } from '#lib/utils/error.js';
 import { FlashDriver, type FlashCore, type FlashIo, type FlashKeepAlive } from './flash-driver';
-import { downloadFirmwareImage, pinnedFirmware, preselectedFirmwareId, verifyImageFor } from './source';
+import { downloadFirmwareImage, offeredFirmware, preselectedFirmwareId, verifyImageFor } from './source';
 import { FLASH_REFUSED_FOR_RESTORE, type MachineBusy } from '#lib/restore/tab-safety.js';
 
 /** {@link MachineBusy} reasons: a flash starting, handed over, then running.
@@ -180,7 +180,7 @@ export class FirmwareUpdateController {
 	private machine: string | null = null;
 
 	constructor(private readonly deps: FirmwareUpdateDeps) {
-		this.artifacts = pinnedFirmware();
+		this.artifacts = offeredFirmware();
 		this.store = deps.store === undefined ? defaultStore() : deps.store;
 		this.driver = new FlashDriver(deps.core, deps.io, {
 			onStatus: (s) => {

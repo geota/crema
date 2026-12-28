@@ -3,9 +3,9 @@
  *
  * Crema never bundles firmware. The image is fetched at runtime from Decent's
  * own update channel (`fast.decentespresso.com/download/sync/<channel>/fw/
- * bootfwupdate.dat`, the file de1app syncs — `de1plus/updater.tcl:969`), or
- * build 1359 from Decenza's public GitHub repository, and must match the core's pinned manifest byte for byte before it can be
- * flashed.
+ * bootfwupdate.dat`, the file de1app syncs — `de1plus/updater.tcl:969`), or for
+ * build 1359 from Decenza's public GitHub repository, and must match the core's
+ * pinned manifest byte for byte before it can be flashed.
  *
  * Decent's server sends no `Access-Control-Allow-Origin` header (probed
  * 2026-10-11), so a browser `fetch` from crema's origin is normally refused.
@@ -15,13 +15,13 @@
  * send the header, so a failed 1359 download has no such fallback.
  */
 
-import { firmwareManifest, preselectedFirmware, validateFirmwareImage } from '#lib/wasm/de1_wasm.js';
-import type { FirmwareArtifact, FirmwareImageCheck, FirmwareSource } from '#lib/core/index.js';
+import { offeredFirmware as offeredFirmwareJson, preselectedFirmware, validateFirmwareImage } from '#lib/wasm/de1_wasm.js';
+import { FirmwareChannel, type FirmwareArtifact, type FirmwareImageCheck } from '#lib/core/index.js';
 import { serverName } from './flash-copy';
 
-/** The pinned images (Decent's channels, stable first, then 1359). */
-export function pinnedFirmware(): FirmwareArtifact[] {
-	return JSON.parse(firmwareManifest()) as FirmwareArtifact[];
+/** The images the updater lists. The core decides which; nothing is filtered here. */
+export function offeredFirmware(): FirmwareArtifact[] {
+	return JSON.parse(offeredFirmwareJson()) as FirmwareArtifact[];
 }
 
 /** The id of the image to select on opening, for the installed build (`null` = not read). */
@@ -42,7 +42,7 @@ export type ImageVerdict =
 export function verifyImageFor(wanted: FirmwareArtifact, bytes: Uint8Array): ImageVerdict {
 	const check = checkFirmwareImage(bytes);
 	if (!check.ok || check.artifact == null) {
-		return { ok: false, problem: imageProblem(check, wanted.source), check };
+		return { ok: false, problem: imageProblem(check, wanted.channel), check };
 	}
 	if (check.artifact.id !== wanted.id) {
 		return {
@@ -54,8 +54,8 @@ export function verifyImageFor(wanted: FirmwareArtifact, bytes: Uint8Array): Ima
 	return { ok: true, image: bytes, check };
 }
 
-/** Plain-English reason a file was refused, for an image that `source` serves. */
-export function imageProblem(check: FirmwareImageCheck, source: FirmwareSource): string {
+/** Plain-English reason a file was refused, for an image from `channel`. */
+export function imageProblem(check: FirmwareImageCheck, channel: FirmwareChannel): string {
 	const e = check.error;
 	switch (e?.type) {
 		case 'TooShort':
@@ -63,7 +63,7 @@ export function imageProblem(check: FirmwareImageCheck, source: FirmwareSource):
 		case 'BengleImage':
 			return 'This is Bengle firmware. Crema only updates classic DE1 machines.';
 		case 'NotADe1Image':
-			return source.type === 'DecentChannel'
+			return channel !== FirmwareChannel.NightlyDecenza
 				? "This file isn't DE1 firmware. Use the bootfwupdate.dat file from Decent."
 				: "This file isn't DE1 firmware.";
 		case 'NotInManifest':
@@ -89,7 +89,7 @@ export async function downloadFirmwareImage(
 	fetchFn: typeof fetch = fetch,
 	onProgress?: (received: number, total: number) => void
 ): Promise<DownloadResult> {
-	const server = serverName(artifact.source);
+	const server = serverName(artifact.channel);
 	let detail = 'no URL';
 	let gone = false;
 	for (const url of artifact.urls) {
@@ -119,7 +119,7 @@ export async function downloadFirmwareImage(
 		if (verdict.ok) return { kind: 'ok', image: verdict.image, check: verdict.check };
 		return { kind: 'rejected', problem: verdict.problem };
 	}
-	if (artifact.source.type === 'DecentChannel') return { kind: 'blocked', detail };
+	if (artifact.channel !== FirmwareChannel.NightlyDecenza) return { kind: 'blocked', detail };
 	const what = gone
 		? `${server} no longer has the file for build ${artifact.build}.`
 		: `Couldn't download the firmware from ${server} (${detail}).`;

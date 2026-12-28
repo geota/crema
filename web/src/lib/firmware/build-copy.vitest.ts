@@ -29,18 +29,36 @@ describe('firmwareBuildReport (wasm bridge)', () => {
 });
 
 describe('firmwareCardCopy', () => {
-	it("1359 is Decent's build for Decenza, not newer than known", () => {
+	it('1359 is the newest pre-release, from Decenza', () => {
 		const c = copy(1359);
-		expect(c.title).toBe('Build 1359 · Decenza build');
-		expect(c.note).toContain("isn't on Decent's channels");
+		expect(c.title).toBe('Build 1359 · newest, pre-release');
+		expect(c.note).toBe(
+			"Nightly (Decenza): a build Decent made for the Decenza app. Newest on Decent's own channels: build 1358 (nightly)."
+		);
 		expect(c.offerUpdate).toBe(false);
 	});
 
-	it('1358 is the newest release, no update offered', () => {
+	it("once Decent has a newer build, 1359 isn't the newest and gets that one", () => {
+		const r = { ...firmwareBuildReport(1359), newestBuild: 1360, nightlyBuild: 1360, newestPreRelease: undefined, officialUpdate: true };
+		const c = firmwareCardCopy(r, true);
+		expect(c.title).toBe('Build 1359 · pre-release');
+		expect(c.note).toContain('Newer: build 1360 (nightly).');
+		expect(c.offerUpdate).toBe(true);
+	});
+
+	it("1358 is Decent's newest, with a newer pre-release and no update", () => {
 		const c = copy(1358);
-		expect(c.title).toBe('Build 1358 · newest');
-		expect(c.note).toBe('Decent has no newer build. Its stable channel is on build 1333.');
+		expect(c.title).toBe("Build 1358 · Decent's newest");
+		expect(c.note).toBe(
+			"Decent's stable channel is on build 1333. A newer pre-release, build 1359 (Decenza), is available."
+		);
 		expect(c.offerUpdate).toBe(false);
+		const none = firmwareCardCopy({ ...firmwareBuildReport(1358), newestPreRelease: undefined }, true);
+		expect(none.note).toBe("Decent's stable channel is on build 1333. There is no newer build.");
+	});
+
+	it('no older build is pointed at the pre-release', () => {
+		for (const b of [1320, 1333, 1352, 1363]) expect(copy(b).note).not.toContain('1359');
 	});
 
 	it('1333 is Decent stable, never "up to date", and offers 1358', () => {

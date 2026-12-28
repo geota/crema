@@ -1,12 +1,11 @@
 package coffee.crema.firmware
 
 import coffee.crema.ble.De1BleManager
-import coffee.crema.core.DecentFirmwareChannel
+import coffee.crema.core.FirmwareChannel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FirmwareImageCheck
 import coffee.crema.core.FirmwareImageError
 import coffee.crema.core.FirmwareImageErrorNotInManifestInner
-import coffee.crema.core.FirmwareSource
 import coffee.crema.core.FlashBlocker
 import coffee.crema.core.FlashFailure
 import coffee.crema.core.FlashFailureVerifyFailedInner
@@ -14,9 +13,8 @@ import coffee.crema.core.FlashPhase
 import coffee.crema.core.FlashShellConditions
 import coffee.crema.core.FlashStatus
 import coffee.crema.core.FlashStep
-import coffee.crema.core.firmwareManifest
+import coffee.crema.core.offeredFirmware
 import coffee.crema.core.preselectedFirmware
-import coffee.crema.ui.relation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -35,17 +33,15 @@ import kotlin.test.assertTrue
 /** The flow's gating (web `firmware-update.vitest.ts` parity) + its copy. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class FirmwareUpdateControllerTest {
-    private fun artifact(build: UInt, channel: DecentFirmwareChannel) = FirmwareArtifact(
-        id = "de1-$build", build = build, source = FirmwareSource.DecentChannel(channel), channels = listOf(channel),
+    private fun artifact(build: UInt, channel: FirmwareChannel) = FirmwareArtifact(
+        id = "de1-$build", build = build, channel = channel, channels = listOf(channel),
         urls = listOf("https://fast.decentespresso.com/x/$build"), byteLength = 16u, sha256 = "a".repeat(64),
         boardMarker = 0xDE100001u, bodyByteCount = 1u, cpuByteCount = 1u, chunkCount = 1u,
         releaseNotes = "", provenance = "",
     )
-    private val stable = artifact(1333u, DecentFirmwareChannel.Stable)
-    private val nightly = artifact(1358u, DecentFirmwareChannel.Nightly)
-    private val decenza = artifact(1359u, DecentFirmwareChannel.Nightly).copy(
-        source = FirmwareSource.DecenzaRepo, channels = emptyList(),
-    )
+    private val stable = artifact(1333u, FirmwareChannel.Stable)
+    private val nightly = artifact(1358u, FirmwareChannel.Nightly)
+    private val decenza = artifact(1359u, FirmwareChannel.NightlyDecenza)
 
     private fun status(
         phase: FlashPhase,
@@ -145,7 +141,7 @@ class FirmwareUpdateControllerTest {
         scope = this,
         core = core,
         catalog = object : FirmwareCatalog {
-            override fun manifest() = listOf(stable, nightly, decenza)
+            override fun offered() = listOf(stable, nightly, decenza)
             override fun preselected(installed: UInt?) = preselectedFirmware(installed)
             override fun validate(image: ByteArray) = check
         },
@@ -174,29 +170,20 @@ class FirmwareUpdateControllerTest {
     }
 
     @Test
-    fun decenzas1359IsListedButNeverPreselectedNorShownAsAnUpdate() = runTest {
+    fun decenzas1359IsListedButNeverPreselected() = runTest {
         val builds = listOf(1238u, 1333u, 1337u, 1341u, 1342u, 1346u, 1352u, 1356u, 1358u, 1359u, 1363u, 1400u)
         for (installed in builds + null) {
             val c = controller(installed = installed); c.open(); runCurrent()
             assertEquals(1358u, c.ui.value.selected?.build, "$installed")
             assertTrue(decenza in c.ui.value.artifacts)
-            val line = relation(decenza, installed)?.first
-            val expected = when (installed) {
-                1359u -> "Reinstalls the installed build"
-                1400u -> "Older than installed build 1400 (downgrade)"
-                else -> null
-            }
-            assertEquals(expected, line, "$installed")
         }
-        assertEquals("Newer than installed", relation(nightly, 1333u)?.first)
-        assertEquals("Older than installed build 1359 (downgrade)" to true, relation(nightly, 1359u))
     }
 
     @Test
     fun beforeItIsChosen1359SaysWhatItIsAndWhereItComesFrom() {
-        val pinned = Json.decodeFromString(ListSerializer(FirmwareArtifact.serializer()), firmwareManifest()).last()
-        assertEquals("Build 1359 · Decenza build", "Build ${pinned.build} · ${sourceLabel(pinned.source)}")
-        for (words in listOf("hot water", "early build", "Decent made for the Decenza app", "isn't on Decent's own channels", "Decenza's GitHub")) {
+        val pinned = Json.decodeFromString(ListSerializer(FirmwareArtifact.serializer()), offeredFirmware()).last()
+        assertEquals("Build 1359 · Nightly (Decenza)", "Build ${pinned.build} · ${channelLabel(pinned.channel)}")
+        for (words in listOf("Pre-release.", "hot water", "early build", "Decent made for the Decenza app", "isn't on Decent's own channels", "Decenza's GitHub")) {
             assertContains(pinned.releaseNotes, words)
         }
     }
@@ -237,8 +224,8 @@ class FirmwareUpdateControllerTest {
         assertEquals("Decenza’s GitHub is serving a file far too large to be DE1 firmware.", huge.ui.value.sourceProblem)
 
         val other = FirmwareImageCheck(ok = false, byteLength = 16u, sha256 = "b", error = FirmwareImageError.NotInManifest(FirmwareImageErrorNotInManifestInner(1360u, "b")))
-        assertContains(imageProblem(other, decenza.source), "Decenza’s GitHub is serving DE1 build 1360")
-        assertContains(imageProblem(other, nightly.source), "Decent is serving DE1 build 1360")
+        assertContains(imageProblem(other, decenza.channel), "Decenza’s GitHub is serving DE1 build 1360")
+        assertContains(imageProblem(other, nightly.channel), "Decent is serving DE1 build 1360")
     }
 
     @Test

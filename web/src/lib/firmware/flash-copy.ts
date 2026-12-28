@@ -6,9 +6,8 @@
 
 import type { De1State } from '#lib/ble/index.js';
 import {
-	DecentFirmwareChannel,
+	FirmwareChannel,
 	FlashPhase,
-	type FirmwareSource,
 	type FlashBlocker,
 	type FlashFailure,
 	type FlashStatus
@@ -22,26 +21,23 @@ export const ALPHA_POINTS: readonly string[] = [
 	"You'll need to switch the DE1 off and on at the end."
 ];
 
-/** "Stable" / "Nightly (early access)". */
-export function channelLabel(channel: DecentFirmwareChannel): string {
+/** "Stable" / "Nightly (early access)" / "Nightly (Decenza)". */
+export function channelLabel(channel: FirmwareChannel): string {
 	switch (channel) {
-		case DecentFirmwareChannel.Stable:
+		case FirmwareChannel.Stable:
 			return 'Stable';
-		case DecentFirmwareChannel.Beta:
+		case FirmwareChannel.Beta:
 			return 'Beta';
-		case DecentFirmwareChannel.Nightly:
+		case FirmwareChannel.Nightly:
 			return 'Nightly (early access)';
+		case FirmwareChannel.NightlyDecenza:
+			return 'Nightly (Decenza)';
 	}
 }
 
-/** What the picker calls an image, after its build number. */
-export function sourceLabel(source: FirmwareSource): string {
-	return source.type === 'DecentChannel' ? channelLabel(source.content) : 'Decenza build';
-}
-
-/** Who serves the file. */
-export function serverName(source: FirmwareSource): string {
-	return source.type === 'DecentChannel' ? 'Decent' : "Decenza's GitHub";
+/** Who serves a channel's file. */
+export function serverName(channel: FirmwareChannel): string {
+	return channel === FirmwareChannel.NightlyDecenza ? "Decenza's GitHub" : 'Decent';
 }
 
 /** The heading for a phase. */

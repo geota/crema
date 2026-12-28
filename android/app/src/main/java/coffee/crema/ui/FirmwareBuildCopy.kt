@@ -52,39 +52,36 @@ fun firmwareCardCopy(r: FirmwareBuildReport, connected: Boolean): FirmwareCardCo
     }
     val newest = "build ${r.newestBuild}" +
         if (r.nightlyBuild == r.newestBuild && r.stableBuild != r.newestBuild) " (nightly)" else ""
+    // Decent's newest and the newest pre-release are two answers: say which.
+    val preRelease = r.newestPreRelease?.takeIf { it != b }
+        ?.let { "A newer pre-release, build $it (Decenza), is available." }
+    fun card(title: String, vararg note: String?) =
+        FirmwareCardCopy("Build $b · $title", note.filterNotNull().joinToString(" "), r.officialUpdate)
     return when (r.status) {
-        FirmwareBuildStatus.Newest -> FirmwareCardCopy(
-            "Build $b · newest",
-            if (r.stableBuild == b) {
-                "Decent has no newer build."
-            } else {
-                "Decent has no newer build. Its stable channel is on build ${r.stableBuild}."
-            },
-            false,
+        FirmwareBuildStatus.Newest -> card(
+            "Decent’s newest",
+            if (r.stableBuild == b) null else "Decent’s stable channel is on build ${r.stableBuild}.",
+            preRelease ?: "There is no newer build.",
         )
-        FirmwareBuildStatus.Stable -> FirmwareCardCopy("Build $b · stable", "Decent’s stable build. Newer: $newest.", true)
+        FirmwareBuildStatus.Stable -> card("stable", "Decent’s stable build. Newer: $newest.")
         FirmwareBuildStatus.BetweenStableAndNewest ->
-            FirmwareCardCopy("Build $b · newer than stable", "Newer than Decent’s stable build ${r.stableBuild}. Newest: $newest.", true)
-        FirmwareBuildStatus.OlderThanStable -> FirmwareCardCopy(
-            "Build $b · older than stable",
-            "Decent stable is build ${r.stableBuild}; the newest is $newest.",
-            true,
+            card("newer than stable", "Newer than Decent’s stable build ${r.stableBuild}. Decent’s newest: $newest.")
+        FirmwareBuildStatus.OlderThanStable ->
+            card("older than stable", "Decent stable is build ${r.stableBuild}; Decent’s newest is $newest.")
+        FirmwareBuildStatus.RolledBack -> card(
+            "withdrawn",
+            "Decent withdrew this build and went back to build ${r.stableBuild}.",
+            if (b > r.newestBuild) "Its number is higher, but it isn’t newer than build ${r.newestBuild}." else null,
         )
-        FirmwareBuildStatus.RolledBack -> FirmwareCardCopy(
-            "Build $b · withdrawn",
-            "Decent withdrew this build and went back to build ${r.stableBuild}." +
-                if (b > r.newestBuild) " Its number is higher, but it isn’t newer than build ${r.newestBuild}." else "",
-            true,
+        FirmwareBuildStatus.VendorBuild -> card(
+            if (r.newestPreRelease == b) "newest, pre-release" else "pre-release",
+            "Nightly (Decenza): a build Decent made for the Decenza app.",
+            if (r.officialUpdate) "Newer: $newest." else "Newest on Decent’s own channels: $newest.",
+            preRelease,
         )
-        FirmwareBuildStatus.VendorBuild -> FirmwareCardCopy(
-            "Build $b · Decenza build",
-            "A build Decent made for the Decenza app; it isn’t on Decent’s channels. Decent’s newest is $newest.",
-            false,
-        )
-        FirmwareBuildStatus.NewerThanKnown -> FirmwareCardCopy(
-            "Build $b · newer than Crema knows",
-            "Newer than build ${r.newestBuild}, the newest in Crema’s list (checked ${r.tableVerified}).",
-            false,
+        FirmwareBuildStatus.NewerThanKnown -> card(
+            "newer than Crema knows",
+            "Newer than build ${r.newestBuild}, Decent’s newest in Crema’s list (checked ${r.tableVerified}).",
         )
         FirmwareBuildStatus.Unknown -> FirmwareCardCopy("Build not read yet", "Waiting for the DE1 to report its firmware build.", false)
     }

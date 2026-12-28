@@ -70,7 +70,7 @@ fun interface FirmwareFetcher {
 
 /** The core's manifest + validation (free FFI functions in production). */
 interface FirmwareCatalog {
-    fun manifest(): List<FirmwareArtifact>
+    fun offered(): List<FirmwareArtifact>
 
     /** The id of the image to select on opening, for the installed build. */
     fun preselected(installed: UInt?): String?
@@ -205,7 +205,7 @@ class FirmwareUpdateController(
             _ui.update { it.copy(step = FlowStep.Flash, status = status) }
             return@launch
         }
-        val artifacts = runCatching { catalog.manifest() }.getOrDefault(emptyList())
+        val artifacts = runCatching { catalog.offered() }.getOrDefault(emptyList())
         image = null
         _ui.value = FirmwareFlowUi(
             step = FlowStep.Warning,
@@ -281,12 +281,12 @@ class FirmwareUpdateController(
     /** null when [bytes] is the chosen image, else why not. */
     private fun verify(artifact: FirmwareArtifact, bytes: ByteArray): String? {
         if (bytes.size.toLong() > artifact.byteLength.toLong() * 2) {
-            return "${serverName(artifact.source)} is serving a file far too large to be DE1 firmware."
+            return "${serverName(artifact.channel)} is serving a file far too large to be DE1 firmware."
         }
         val check = catalog.validate(bytes)
         val found = check.artifact
         return when {
-            !check.ok || found == null -> imageProblem(check, artifact.source)
+            !check.ok || found == null -> imageProblem(check, artifact.channel)
             found.id != artifact.id ->
                 "This file is build ${found.build}, not build ${artifact.build}."
             else -> null

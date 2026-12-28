@@ -6046,23 +6046,10 @@ data class FilterPillsInput (
 	val selected: String? = null
 )
 
-/// Who serves an image.
+/// Where a firmware build is published. Decent makes every build; three of the
+/// channels are its own (de1app's), and one is another app's.
 @Serializable
-sealed class FirmwareSource {
-	/// Decent's update server; the channel crema labels the image with.
-	@Serializable
-	@SerialName("DecentChannel")
-	data class DecentChannel(val content: DecentFirmwareChannel): FirmwareSource()
-	/// Decenza's public GitHub repository: a build Decent made for that app,
-	/// on none of Decent's channels.
-	@Serializable
-	@SerialName("DecenzaRepo")
-	object DecenzaRepo: FirmwareSource()
-}
-
-/// One of Decent's de1app update channels.
-@Serializable
-enum class DecentFirmwareChannel(val string: String) {
+enum class FirmwareChannel(val string: String) {
 	/// `de1plus` — de1app's default (stable) channel.
 	@SerialName("Stable")
 	Stable("Stable"),
@@ -6072,6 +6059,10 @@ enum class DecentFirmwareChannel(val string: String) {
 	/// `de1nightly`.
 	@SerialName("Nightly")
 	Nightly("Nightly"),
+	/// Pre-releases Decent makes for the Decenza app, served by Decenza's
+	/// public GitHub repository. Not an official channel.
+	@SerialName("NightlyDecenza")
+	NightlyDecenza("NightlyDecenza"),
 }
 
 /// One DE1 firmware image, made by Decent, that crema knows how to verify.
@@ -6081,10 +6072,10 @@ data class FirmwareArtifact (
 	val id: String,
 	/// The build the header carries and the DE1 reports afterwards.
 	val build: UInt,
-	/// Who serves this image.
-	val source: FirmwareSource,
-	/// Every Decent channel serving this exact file on the verified date.
-	val channels: List<DecentFirmwareChannel>,
+	/// The channel crema labels this image with; it says who serves the file.
+	val channel: FirmwareChannel,
+	/// Every channel serving this exact file on the verified date.
+	val channels: List<FirmwareChannel>,
 	/// Download URLs, preferred first.
 	val urls: List<String>,
 	/// Exact file length in bytes.
@@ -6129,8 +6120,9 @@ enum class FirmwareBuildStatus(val string: String) {
 	/// whatever its number.
 	@SerialName("RolledBack")
 	RolledBack("RolledBack"),
-	/// A build Decent made for another app, on none of its channels (1359,
-	/// Decenza's). Not "newer than known", and nothing to update from.
+	/// A pre-release Decent made for another app, on none of its own channels
+	/// (1359, Decenza's). Whether it is still the newest one is
+	/// [`FirmwareBuildReport::newest_pre_release`].
 	@SerialName("VendorBuild")
 	VendorBuild("VendorBuild"),
 	/// Above the newest released build and not a known rolled-back one —
@@ -6147,17 +6139,23 @@ data class FirmwareBuildReport (
 	val status: FirmwareBuildStatus,
 	/// The installed build, when known.
 	val installed: UInt? = null,
-	/// The newest released build crema knows about.
+	/// Decent's newest: the newest released build on its own channels. Never
+	/// a pre-release from another channel.
 	val newestBuild: UInt,
+	/// The newest pre-release from another channel (Decenza's), only while it
+	/// is newer than `newest_build`.
+	val newestPreRelease: UInt? = null,
+	/// Decent has a newer build on its own channels than the installed one.
+	val officialUpdate: Boolean,
 	/// The build Decent's stable channel serves.
 	val stableBuild: UInt,
 	/// The build Decent's beta channel serves.
 	val betaBuild: UInt,
 	/// The build Decent's nightly channel serves.
 	val nightlyBuild: UInt,
-	/// The Decent channels serving the installed build today (empty when
+	/// The channels serving the installed build today (empty when
 	/// none do, or the build is unknown).
-	val channels: List<DecentFirmwareChannel>,
+	val channels: List<FirmwareChannel>,
 	/// [`KNOWN_FIRMWARE_BUILDS_REVISION`].
 	val tableRevision: UInt,
 	/// [`KNOWN_FIRMWARE_BUILDS_VERIFIED`].

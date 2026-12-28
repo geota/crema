@@ -4481,12 +4481,12 @@ pub fn classify_firmware_build(installed: Option<u32>) -> String {
     de1_domain::classify_firmware_build_json(installed)
 }
 
-/// The pinned manifest of the DE1 firmware images crema can verify, as
-/// a JSON array of `FirmwareArtifact`. See `de1_domain::firmware_manifest`.
-#[wasm_bindgen(js_name = firmwareManifest)]
+/// The DE1 firmware images the updater lists, as a JSON array of
+/// `FirmwareArtifact`; the shells filter nothing themselves. See `de1_domain::offered_firmware`.
+#[wasm_bindgen(js_name = offeredFirmware)]
 #[must_use]
-pub fn firmware_manifest() -> String {
-    de1_domain::firmware_manifest_json()
+pub fn offered_firmware() -> String {
+    de1_domain::offered_firmware_json()
 }
 
 /// The id of the manifest image the updater selects when it opens, for an
@@ -7962,9 +7962,9 @@ mod tests {
 
     #[test]
     fn firmware_flash_facades_speak_json() {
-        let manifest = firmware_manifest();
-        assert!(manifest.contains(r#""build":1333"#) && manifest.contains(r#""build":1358"#));
-        assert!(manifest.contains("fast.decentespresso.com/download/sync/de1nightly"));
+        let offered = offered_firmware();
+        assert!(offered.contains(r#""build":1333"#) && offered.contains(r#""build":1358"#));
+        assert!(offered.contains("fast.decentespresso.com/download/sync/de1nightly"));
         assert_eq!(
             preselected_firmware(Some(1358)).as_deref(),
             Some("de1-1358")

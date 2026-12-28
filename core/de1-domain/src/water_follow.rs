@@ -178,7 +178,7 @@ pub fn follow_setting(facts: &MachineFacts, may_try: bool) -> WaterFollowSetting
             };
             format!(
                 "This DE1 starts hot water only from its group head, {has}. This needs firmware \
-                 {GROUP_HEAD_FOLLOW_BUILD}: Settings › Machine › Update firmware."
+                 {GROUP_HEAD_FOLLOW_BUILD} or newer: Settings › Machine › Update firmware."
             )
         },
         ..hidden
@@ -418,7 +418,7 @@ mod tests {
                 old.note,
                 format!(
                     "This DE1 starts hot water only from its group head, {has} This needs \
-                     firmware 1359: Settings › Machine › Update firmware."
+                     firmware 1359 or newer: Settings › Machine › Update firmware."
                 )
             );
         }
