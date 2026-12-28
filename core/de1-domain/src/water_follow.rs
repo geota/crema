@@ -172,8 +172,9 @@ pub fn follow_setting(facts: &MachineFacts, may_try: bool) -> WaterFollowSetting
         shown: follow_offered(FollowClass::GroupHead, may_try),
         note: if build < GROUP_HEAD_FOLLOW_BUILD {
             format!(
-                "This DE1 starts hot water only from its group head. That changes with \
-                 firmware {GROUP_HEAD_FOLLOW_BUILD}; it has {build}."
+                "This DE1 starts hot water only from its group head, and has firmware \
+                 {build}. This needs {GROUP_HEAD_FOLLOW_BUILD}, a build Decent made for the \
+                 Decenza app; Crema doesn’t offer it."
             )
         } else {
             format!(
@@ -408,7 +409,10 @@ mod tests {
         assert!(head.enabled && head.untested);
         assert!(head.note.ends_with("the water needs no press."));
         for (build, words) in [
-            (1333, "firmware 1359; it has 1333."),
+            (
+                1333,
+                "has firmware 1333. This needs 1359, a build Decent made for the Decenza app; Crema doesn’t offer it.",
+            ),
             (1363, "Decent withdrew."),
         ] {
             let old = follow_setting(&facts(3, build, 1), true);
