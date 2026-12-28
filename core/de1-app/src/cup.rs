@@ -705,9 +705,10 @@ impl CremaCore {
     /// shells show; they compute no fallback of their own.
     ///
     /// With a recipe of one Shot step on Brew, armed or only picked, that
-    /// step's.
+    /// step's. A shot from the group head with no run armed is the profile's.
     pub fn resolved_cup(&self, defaults: &BrewDefaults) -> ResolvedCup {
-        if let Some(shot) = self.recipe_shot_scope() {
+        let shot = self.recipe_shot_scope();
+        if let Some(shot) = shot.filter(|s| !self.shot_going_without(s)) {
             return resolve_cup(&self.recipe_shot_inputs(&shot, defaults));
         }
         let profile = self.profile_sync.desired_profile().map(|(p, _)| p.clone());

@@ -1020,6 +1020,7 @@ pub struct RecipeRun {
     last_progress_mono: u64,
     done: Option<DoneCard>,
     /// The Steam steps that cup had set, for a Save from its Done card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     done_steam: Vec<SavedSteam>,
     done_fades_mono: Option<u64>,
     flow: Option<RunningFlow>,

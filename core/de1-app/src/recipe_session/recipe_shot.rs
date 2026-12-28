@@ -179,14 +179,26 @@ impl CremaCore {
         })
     }
 
-    /// `scope`'s shot was started, or is done: nothing changes its values.
+    /// A shot was asked for, runs, or settles its result.
+    fn shot_going(&self) -> bool {
+        self.starting_mode() == Some(ActiveMode::Espresso)
+            || self
+                .flow_lock()
+                .is_some_and(|lock| lock.reason == PickLockReason::Shot)
+    }
+
+    /// The shot going is a profile's, from the group head, with the recipe
+    /// picked and no run armed: none of the recipe's values are in it.
+    pub(crate) fn shot_going_without(&self, scope: &ShotScope) -> bool {
+        !scope.in_run && self.shot_going()
+    }
+
+    /// `scope`'s shot was started, or is done, or another one is going:
+    /// nothing changes its values.
     pub(crate) fn recipe_shot_locked(&self, scope: &ShotScope) -> bool {
-        scope.in_run
-            && (self.starting_mode() == Some(ActiveMode::Espresso)
-                || self
-                    .flow_lock()
-                    .is_some_and(|lock| lock.reason == PickLockReason::Shot)
-                || self.recipe_selected_run().is_none_or(|run| {
+        self.shot_going()
+            || (scope.in_run
+                && self.recipe_selected_run().is_none_or(|run| {
                     // The DE1 was lost during it: it may still be pouring.
                     run.shot_unsettled()
                         || run

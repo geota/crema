@@ -257,7 +257,7 @@ class RecipeStoreSelectionVmTest {
         assertEquals(a(vm).id, sent())
     }
 
-    @Test fun `once the recipe is ended, Brew shows the profile's own yield, as the DE1 holds it`() {
+    @Test fun `once the recipe is ended, the DE1 holds the profile's own yield, and Brew the picked recipe's`() {
         val vm = session()
         armed(vm)
         act(vm, RunActionKind.Start)
@@ -268,8 +268,13 @@ class RecipeStoreSelectionVmTest {
         settle(vm)
         assertEquals(b(vm).id, state(vm).activeProfileId)
         assertEquals(fingerprint(vm, b(vm).id), sync(vm).lastPushed, "B without the recipe's values is on the DE1")
-        assertEquals(b(vm).yieldOut, state(vm).resolvedCup?.yieldG?.value?.toFloat(), "the cup")
         assertEquals(b(vm).yieldOut, state(vm).stopTargets?.weightConfiguredG, "the target")
+        // The recipe is still picked: this cup is its next one (#1494).
+        assertNotNull(state(vm).activeRecipeId)
+        assertEquals(41f, state(vm).resolvedCup?.yieldG?.value?.toFloat(), "the recipe's cup")
+        vm.pickProfile(b(vm).id)
+        settle(vm)
+        assertEquals(b(vm).yieldOut, state(vm).resolvedCup?.yieldG?.value?.toFloat(), "the profile's cup")
     }
 
     // ── Two at once ──────────────────────────────────────────────────────

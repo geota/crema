@@ -1210,3 +1210,15 @@ fn a_recipe_with_a_machine_step_keeps_the_cup_scale() {
     weigh(&mut run, DeviceRole::CupScale, 100.0, 2_000);
     assert_eq!(current(&run).as_deref(), Some("s_water001"));
 }
+
+/// A run saved before the milk of a finished cup was kept has no such field,
+/// and still resumes.
+#[test]
+fn a_run_saved_without_the_finished_cups_milk_resumes() {
+    let run = armed(v60(), RunArm::default());
+    let saved = run.snapshot(now(5_000));
+    let text = saved.to_string();
+    assert!(!text.contains("done_steam") && !text.contains("doneSteam"));
+    let (back, _) = RecipeRun::resume(saved, now(6_000), Default::default()).unwrap();
+    assert_eq!(back.run_id(), run.run_id());
+}

@@ -473,6 +473,29 @@ fn a_link_lost_mid_shot_keeps_the_lock() {
     }
 }
 
+/// A shot from the group head with the recipe picked and not armed is the
+/// profile's: its targets are what the cup shows, and nothing changes until
+/// it is over. The recipe's values wait for its own shot.
+#[test]
+fn a_group_head_shot_without_a_run_shows_what_the_de1_runs() {
+    let (mut core, doc) = picked(grams());
+    let _ = set(&mut core, CupField::Dose, 20.0);
+    let yield_g = |core: &CremaCore| core.resolved_cup(&BrewDefaults::default()).yield_g.value;
+    assert_eq!(yield_g(&core), 40.0);
+    let t = crate::duration_to_ms(core.clock);
+    let _ = core.on_notification(Source::De1State, &[4, 5], t + 100);
+    let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, t + 350);
+    let daily = profile("profile:daily").yield_out;
+    assert_ne!(daily, 40.0);
+    assert_eq!((yield_g(&core), stop_g(&core)), (daily, daily));
+    assert!(core.cup_change_refusal().is_some());
+    let _ = core.on_notification(Source::De1State, &[2, 0], t + 30_000);
+    let _ = core.on_tick(t + 45_000);
+    assert_eq!(core.cup_change_refusal(), None);
+    assert_eq!(yield_g(&core), 40.0);
+    assert_eq!(shows(&core, &doc), (20.0, 40.0));
+}
+
 /// Lost mid-shot and found idle, the shot is unconfirmed and its values stay
 /// what it ran with; Redo is another shot, open again.
 #[test]
