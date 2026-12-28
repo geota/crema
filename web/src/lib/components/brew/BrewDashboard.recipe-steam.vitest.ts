@@ -49,9 +49,9 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 
 		await hold(0, 1_500);
 		await hold(JUG_G, 1_500);
-		expect(text()).toContain('Add 130 g milk');
+		expect(text()).toContain('Add milk to the jug 0 g of 130 g milk');
 		await hold(JUG_G + 128, 3_000);
-		expect(text()).toContain('128 g milk in Small jug');
+		expect(text()).toContain('Wand in the milk, then start steam 28 s for 128 g milk');
 		const seconds = steam.view?.step?.time.seconds;
 		expect(seconds).toBe(28);
 
@@ -62,11 +62,12 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		expect(await drive(started.mock.results[1].value)).toBeNull();
 		await machine(5, 7, 28_000);
 		expect(label()).toBe('Stop');
-		expect(text()).toContain('128 g milk · stops at');
+		expect(text()).toContain('128 g milk in Small jug');
 		await machine(2, 0);
 		// The last step: the run is done, its card says what was steamed.
 		expect(view().phase).not.toBe(RunPhase.Running);
-		expect(text()).toMatch(/Steam · 128 g · 0:2[89]/);
+		expect(host.querySelector('[data-testid="recipe-run-done"]')?.textContent).toContain('128 g milk');
+		expect(text()).toMatch(/Steam 2[89] s ?128 g/);
 		// Hot water, then a shot, begun meanwhile: Start steam would end them.
 		const offered = () => (flushSync(), [...host.querySelectorAll('button')].some((b) => b.textContent?.trim() === 'Top up 5 s'));
 		expect(offered()).toBe(true);

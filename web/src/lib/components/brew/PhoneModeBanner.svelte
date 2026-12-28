@@ -1,5 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
+	import WarningIcon from 'phosphor-svelte/lib/WarningIcon';
+	import type { PourWords } from '#lib/brew/water-pour.js';
 	/**
 	 * `PhoneModeBanner` — the running service mode on the phone Brew screen
 	 * (Android `ModeStatusBanner`): its name, live counter and temperature, a
@@ -13,6 +15,7 @@
 		onStop,
 		stopLabel = 'Stop',
 		sooner,
+		pour = null,
 		children
 	}: {
 		label: string;
@@ -27,6 +30,8 @@
 		stopLabel?: string;
 		/** Steam's −5 s (#848). */
 		sooner?: { enabled: boolean; onTap: () => void } | null;
+		/** The hot water poured, on its own line, and what its stop goes by. */
+		pour?: PourWords | null;
 		/** Lines under the bar. */
 		children?: Snippet;
 	} = $props();
@@ -47,7 +52,16 @@
 			{/key}
 		{/if}
 	</div>
+	{#if pour}
+		<div class="pmode-amount" data-testid="water-amount">
+			{#if pour.about}<span>about</span>{' '}{/if}<b>{pour.value}</b>{#if pour.unit}{' '}<span>{pour.unit}</span>{/if}{#if pour.of}{' '}<span>{pour.of}</span>{/if}
+		</div>
+	{/if}
 	<div class="pmode-bar"><span style:width="{pct}%"></span></div>
+	{#if pour?.status}
+		<div class="pmode-status"><WarningIcon aria-hidden="true" /><span>{pour.status}</span></div>
+	{/if}
+	{#if pour}<div class="sr-only" role="status">{pour.status ?? ''}</div>{/if}
 	{@render children?.()}
 </section>
 
@@ -129,6 +143,33 @@
 	.pmode-stop:focus-visible {
 		outline: none;
 		box-shadow: var(--shadow-focus);
+	}
+	.pmode-amount {
+		display: flex;
+		align-items: baseline;
+		gap: 6px;
+		font-family: var(--font-sans);
+		font-size: 14px;
+		color: var(--fg-2);
+	}
+	.pmode-amount b {
+		font-family: var(--font-mono);
+		font-size: 28px;
+		font-weight: 500;
+		font-variant-numeric: tabular-nums;
+		line-height: 1.1;
+		color: var(--fg-1);
+	}
+	.pmode-status {
+		display: flex;
+		gap: 8px;
+		font: 13px/1.45 var(--font-sans);
+		color: var(--warning);
+	}
+	.pmode-status > :global(svg) {
+		flex: none;
+		margin-top: 2px;
+		font-size: 15px;
 	}
 	.pmode-bar {
 		height: 5px;

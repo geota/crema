@@ -87,7 +87,7 @@ describe('Brew in Manual mode (wide)', () => {
 		expect(button(root, 'Duplicate to edit'), 'Quick Controls gives way').toBeDefined();
 		expect(button(root, 'Quick Controls')).toBeUndefined();
 
-		expect(root.querySelectorAll('.rr-ready-steps li')).toHaveLength(recipe.steps!.length);
+		expect(root.querySelectorAll('.ms-step')).toHaveLength(recipe.steps!.length);
 		expect(text(root, '[data-testid="recipes-off"]')).toBe('Recipes can’t run until your shot history opens.');
 
 		const foot = root.querySelector<HTMLElement>('.crema-foot-actions')!;

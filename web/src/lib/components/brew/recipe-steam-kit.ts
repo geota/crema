@@ -6,6 +6,7 @@
 import '#lib/testing/dom-stubs.js';
 import { expect, vi, type Mock } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
+import { finger } from '#lib/testing/pointers.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import BrewDashboard from './BrewDashboard.svelte';
 import { CalibrationSource, type ConnectSweepSettings } from '#lib/core/crema-core.js';
@@ -79,9 +80,10 @@ export async function steamBrew(bootHistoryDb: Mock) {
 	};
 	const label = () => big().textContent?.trim();
 	const tap = async () => {
-		const b = big();
-		b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-		b.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+		big();
+		// A start that took another button's place takes a press after 1 s.
+		await vi.advanceTimersByTimeAsync(1_000);
+		finger().tap(big());
 		await settle();
 	};
 	const feed = async (source: Parameters<CremaCore['onNotification']>[0], data: Uint8Array) =>

@@ -40,6 +40,11 @@ export function brewReadiness(
 	return 'ready';
 }
 
+/** The status line in words. */
+export function readinessLabel(r: BrewReadiness): string {
+	return { 'not-connected': 'Not connected', syncing: 'Syncing with the DE1…', asleep: 'Asleep', heating: 'Heating…', ready: 'Ready to brew' }[r];
+}
+
 /** A temperature as a chip shows it: whole degrees, no unit (`148°`). */
 function compactDegrees(celsius: number, unit: TempUnit): string {
 	return `${Math.round(Number(convertTemp(celsius, unit).value))}°`;

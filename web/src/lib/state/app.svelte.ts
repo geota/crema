@@ -29,7 +29,7 @@ import {
 	type CremaCore
 } from '#lib/core/index.js';
 import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
-import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe, WaterFollowSetting } from '#lib/core/crema-core.js';
+import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe, RecipeShotPreview, WaterFollowSetting, WaterPourView } from '#lib/core/crema-core.js';
 import { ownedByBrew, setGrinderApplySink, type BrewPicks, type GrinderApplyOwner } from '#lib/grinder/apply.js';
 import { RecipeApplyToast } from '#lib/grinder/recipe-apply-toast.js';
 import { recipeGrinderPick } from '#lib/brew/recipe-doc.js';
@@ -1624,6 +1624,37 @@ export class CremaApp {
 			return null;
 		}
 	}
+	/** What of the run says which shot comes next and what it is, not its clocks and weights: the preview's part of it. */
+	readonly #shotLeft = $derived.by(() => {
+		const v = this.localRecipeView;
+		const shots = v?.steps.filter((s) => s.detail?.type === 'shot').map((s) => [s.id, s.status, s.primary, s.secondary]);
+		return JSON.stringify([v?.runId, v?.recipeId, v?.phase, v?.current, shots]);
+	});
+	/**
+	 * The shot recipe `docJson` would pull next, on the profile and with the
+	 * numbers its Start would use: Brew's ready card. `null` with no Shot step
+	 * left, a profile that isn't in the library, or a core that can't answer.
+	 */
+	recipeShotPreview(docJson: string, shotProfiles: Record<string, unknown>): RecipeShotPreview | null {
+		void this.resolvedCup;
+		void this.#shotLeft;
+		try {
+			const request = { doc: JSON.parse(docJson), shotProfiles, defaults: this.brewDefaults() };
+			const out = this.core.recipeShotPreview?.(JSON.stringify(request));
+			return out ? (JSON.parse(out) as RecipeShotPreview | null) : null;
+		} catch {
+			return null;
+		}
+	}
+	/** The hot water running now, read afresh each time: the caller asks again as the machine and the scale report. */
+	waterPour(): WaterPourView | null {
+		try {
+			const out = this.core.waterPourView?.();
+			return out ? (JSON.parse(out) as WaterPourView | null) : null;
+		} catch {
+			return null;
+		}
+	}
 	/** Whether this app runs recipes on the core (the stage-2 boot). */
 	get localRecipesEnabled(): boolean { return this.localRecipe != null; }
 	/** Whether local recipe input stopped and needs a reload to recover. */
@@ -1768,8 +1799,11 @@ export class CremaApp {
 	}
 
 	/** Take a shot out of the run; the core's refusal (it changed nothing) is returned as its message. */
-	detachLocalRecipeShot(action: RunAction, shotId: string): Promise<string | null> {
-		return this.#recipeTap((recipe) => recipe.detach(this.#recipeNow(), action, shotId)?.refused ?? null);
+	async detachLocalRecipeShot(action: RunAction, shotId: string): Promise<string | null> {
+		const refused = await this.#recipeTap((recipe) => recipe.detach(this.#recipeNow(), action, shotId)?.refused ?? null);
+		// Its curve is no longer this run's.
+		if (refused === null && this.shotRecipeRun === action.runId) this.shotRecipeRun = null;
+		return refused;
 	}
 
 	// ---- CoreOutput plumbing ----------------------------------------------

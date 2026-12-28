@@ -14,7 +14,6 @@ import MilkProbeCard from './MilkProbeCard.svelte';
 import ProbeFirstSheet from './ProbeFirstSheet.svelte';
 import SteamRestCard from './SteamRestCard.svelte';
 import SteamRunCard from './SteamRunCard.svelte';
-import SteamStepCard from './SteamStepCard.svelte';
 
 Element.prototype.animate = vi.fn(() => ({ cancel: vi.fn(), finish: vi.fn() }) as unknown as Animation);
 
@@ -123,7 +122,7 @@ describe('the steaming card', () => {
 	});
 });
 
-describe('Brew at rest, and a recipe’s step', () => {
+describe('Brew at rest', () => {
 	const rest = (v: object, phone = false) =>
 		render(SteamRestCard as never, { view: { flowMlS: 1.2, ...v }, lastStop: { steamingS: 34, milkG: 142 }, unit: 'g', phone, onTopUp: vi.fn(), onCalibrate: vi.fn() });
 	const note = { note: { milkG: 142, containerId: '', seconds: 34 } };
@@ -140,13 +139,6 @@ describe('Brew at rest, and a recipe’s step', () => {
 		expect(rest({ topUp: SteamTopUp.Offered }).text()).toContain('Stopped at 60 °C · peaked 63 °C 34 s of steam · 142 g milk Wipe the wand.');
 		set({ ...base, done: { ...done, stop: MilkStopCause.Timer, reading_at_stop_c: 52 } });
 		expect(rest({ topUp: SteamTopUp.Offered }).text()).toContain('The timer stopped it at 34 s The milk was at 52 °C, not 60 °C.');
-	});
-	it('a step by milk names the temperature; a step for a time keeps its time', () => {
-		const step = (kind: string, title: string) => render(SteamStepCard as never, { card: { kind, title, sub: '', calibrate: false, ready: true }, poured: 1, groupHead: false, onCalibrate: vi.fn() }).text();
-		expect(step('set', 'Steam set · 28 s')).toContain('Steam stops at 60 °C Milk 5 °C · timer backstop at 44 s Alpha');
-		expect(step('notSet', 'Steam time not set')).toContain('Steam time not set Milk 5 °C · the probe stops it at 60 °C Alpha');
-		set({ ...base, path: MilkStopPath.Off, targetC: undefined });
-		expect(step('time', 'Steam for 20 s')).toBe('Steam for 20 s Wand in the milk, then start steam.');
 	});
 });
 
