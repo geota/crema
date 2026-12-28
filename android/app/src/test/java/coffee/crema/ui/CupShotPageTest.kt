@@ -437,11 +437,16 @@ class CupShotPageTest {
         waterWaits(phone = false) { compose.onNode(rowEdit).performSemanticsAction(SemanticsActions.OnClick) }
         compose.onNodeWithTag("steam-step-sheet").assertExists()
         vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))
-        shown()
+        steamShows { it.step.setS == 30f }
         assertTrue(says("30 s"))
         compose.onNode(hasText("Reset") and hasAnyAncestor(hasTestTag("steam-step-sheet"))).performClick()
+        steamShows { !it.isSet }
+    }
+
+    /** A Steam step's value is set on the recipe route's own thread, then shown. */
+    private fun steamShows(has: (CupSteam) -> Boolean) {
+        VmHarness.idleUntil("the screen has the Steam step's value") { (ui.cupSteam() ?: ui.recipeRun.steam)?.let(has) == true }
         shown()
-        assertTrue(!assertNotNull(ui.cupSteam()).isSet)
     }
 
     /** Before Start: this cup's milk waits for the run, on the row and the chip, and Reset takes it off. */
@@ -455,15 +460,15 @@ class CupShotPageTest {
         val reset = hasText("Reset") and sheet
         compose.onNode(reset).assertIsNotEnabled()
         compose.onNode(hasText("150") and sheet).performClick()
-        shown()
+        steamShows { it.step.setMilkG == 150f }
         assertTrue(says("150 g milk for this cup · Example drink’s 200 g milk"))
         assertTrue(assertNotNull(vm.cupView()?.chip).contains("150 g"))
         assertTrue(!run.live && !ui.shotStarting && run.view?.phase != coffee.crema.core.RunPhase.Armed, "it starts and arms nothing")
         compose.onNode(reset).assertIsEnabled().performClick()
-        shown()
+        steamShows { !it.isSet }
         assertNull(vm.cupView()?.chip)
         compose.onNode(hasText("150") and sheet).performClick()
-        shown()
+        steamShows { it.step.setMilkG == 150f }
         compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
         compose.waitForIdle()
         start()
@@ -480,7 +485,7 @@ class CupShotPageTest {
     @Test
     fun `the chip's list stops the water that follows`() = waterWaits(phone = false) {
         vm.setSteamStep(assertNotNull(ui.cupSteam()), coffee.crema.core.RelaySteamStepSet.SteamS(30u))
-        shown()
+        steamShows { it.step.setS == 30f }
         assertEquals(WaterFollowKind.Follows, run.view?.waterFollow?.kind, "a value alone")
         compose.onNode(hasText(assertNotNull(vm.cupView()?.chip)) and androidx.compose.ui.test.hasClickAction()).performSemanticsAction(SemanticsActions.OnClick)
     }
