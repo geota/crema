@@ -4,7 +4,8 @@
 //! not zero the scale (Auto *done*) and only on V1.4.2 and later. An Ultra
 //! gets `07` then `01` only on a fresh Done, and never a fallback. Every tare
 //! path watches for the landing. The scale timer is stopped before its reset,
-//! and checked after the shot's reset and start.
+//! and checked after the shot's reset and start. An Ultra is asked its mode at
+//! the shot's start, and gets no timer commands in weight mode.
 
 use de1_domain::{HotWaterDose, HotWaterMode};
 use de1_scale::bookoo;
@@ -53,7 +54,8 @@ pub(crate) fn serial(fw: u16) -> Vec<u8> {
     f
 }
 
-/// A `03 0e` settings reply with `mode` active (0 Flow-Rate, 1 Timer, 2 Auto).
+/// A `03 0e` settings reply with `mode` active (0 Flow-Rate, 1 Timer, 2 Auto on
+/// a Mini; 0 weight, 1 timing, 2 ratio on an Ultra).
 pub(crate) fn settings(mode: u8) -> Vec<u8> {
     let mut f = vec![0u8; 20];
     f[..2].copy_from_slice(&[0x03, 0x0E]);
@@ -502,7 +504,7 @@ fn bookoo_shot_start_sends_stop_then_reset() {
 
 #[test]
 fn a_timer_that_does_not_move_is_restarted_once_and_reported() {
-    // A Mini in Timer mode, and an Ultra in any mode.
+    // A Mini in Timer mode, and an Ultra whose mode is unknown.
     for (fw, mode) in [(143, Some(1)), (403, None)] {
         let mut core = bookoo_core(fw, mode);
         let (_, _, outs) = timer_shot(&mut core, |_| 0, |_| 0);
@@ -753,4 +755,456 @@ fn a_finished_brew_heard_before_the_drop_is_forgotten() {
         let sent = usize::from(!lost);
         assert_eq!((cup, dose), (sent, sent), "lost {lost}");
     }
+}
+
+// ── A Bookoo Ultra's mode at a shot's start ─────────────────────────
+
+/// The Ultra's modes as its `03 0e` reply numbers them.
+const WEIGHT: u8 = 0;
+const TIMING: u8 = 1;
+const RATIO: u8 = 2;
+
+/// A simulated Bookoo: its timer follows the commands except in an Ultra's
+/// weight mode, and it answers `0F` with its mode `answers_after` ms later.
+struct Sim {
+    mode: u8,
+    ignores_timer: bool,
+    answers_after: Option<u64>,
+    reply_at: Option<u64>,
+    running_since: Option<u64>,
+    timer: u64,
+    /// The timer doesn't move, whatever it is sent.
+    stuck: bool,
+}
+
+impl Sim {
+    fn new(mode: u8, answers_after: Option<u64>) -> Self {
+        Self {
+            mode,
+            ignores_timer: mode == WEIGHT,
+            answers_after,
+            reply_at: None,
+            running_since: None,
+            timer: 0,
+            stuck: false,
+        }
+    }
+
+    fn timer_at(&self, t: u64) -> u32 {
+        ms(self.timer + self.running_since.map_or(0, |since| t - since))
+    }
+
+    fn take(&mut self, frame: &[u8], t: u64) {
+        if frame == bookoo::QUERY_SETTINGS {
+            self.reply_at = self.answers_after.map(|after| t + after);
+        }
+        if self.ignores_timer || self.stuck {
+            return;
+        }
+        if frame == bookoo::TIMER_START {
+            self.running_since.get_or_insert(t);
+        } else if frame == bookoo::TIMER_STOP {
+            self.timer = u64::from(self.timer_at(t));
+            self.running_since = None;
+        } else if frame == bookoo::TIMER_RESET && self.running_since.is_none() {
+            self.timer = 0;
+        }
+    }
+}
+
+fn frame_name(frame: &[u8]) -> &'static str {
+    match frame {
+        f if f == bookoo::TARE => "tare",
+        f if f == bookoo::TARE_AND_START => "tare+start",
+        f if f == bookoo::TIMER_START => "start",
+        f if f == bookoo::TIMER_STOP => "stop",
+        f if f == bookoo::TIMER_RESET => "reset",
+        f if f == bookoo::QUERY_SETTINGS => "query",
+        _ => "other",
+    }
+}
+
+type Sent = Vec<(u64, &'static str)>;
+
+/// Preheat, first flow and the end of [`whole_shot`]'s shot.
+const PREHEAT: u64 = 1_000;
+const FLOW: u64 = 5_000;
+const END: u64 = 12_000;
+
+/// A whole shot on `core` with auto-tare on and a 200 g cup, against `sim`,
+/// in 20 ms steps with a reading every 100 ms: every frame the scale was sent
+/// and when, and the timer events. `at` runs before each step.
+fn whole_shot_with(
+    core: &mut CremaCore,
+    sim: &mut Sim,
+    mut at: impl FnMut(&mut CremaCore, &mut Sim, u64),
+) -> (Sent, Vec<ScaleTimerStage>) {
+    // The connect queries ride on the first reading.
+    core.on_notification(Source::ScaleWeight, &grams(200.0), 700);
+    core.on_notification(Source::De1State, &[2, 0], 900);
+    let mut sent = Sent::new();
+    let mut all = Vec::new();
+    let mut zero = 0.0;
+    for t in (PREHEAT..END + 3_000).step_by(20) {
+        at(core, sim, t);
+        let mut outs = Vec::new();
+        for (when, state) in [(PREHEAT, [4, 1]), (FLOW, [4, 4]), (END, [2, 0])] {
+            if t == when {
+                outs.push(core.on_notification(Source::De1State, &state, t));
+            }
+        }
+        if sim.reply_at.is_some_and(|reply| reply <= t) {
+            sim.reply_at = None;
+            outs.push(core.on_notification(Source::ScaleCommand, &settings(sim.mode), t));
+        }
+        if t % 100 == 0 {
+            let reading = frame(200.0 - zero, sim.timer_at(t));
+            outs.push(core.on_notification(Source::ScaleWeight, &reading, t));
+        }
+        for out in outs {
+            for data in writes(&out) {
+                sim.take(&data, t);
+                if data == bookoo::TARE {
+                    zero = 200.0;
+                }
+                sent.push((t, frame_name(&data)));
+            }
+            all.push(out);
+        }
+    }
+    (sent, timer_events(&all))
+}
+
+fn whole_shot(core: &mut CremaCore, sim: &mut Sim) -> (Sent, Vec<ScaleTimerStage>) {
+    whole_shot_with(core, sim, |_, _, _| {})
+}
+
+/// `sent` without the query: what the scale was told to do.
+fn commands(sent: &Sent) -> Sent {
+    sent.iter()
+        .copied()
+        .filter(|(_, f)| *f != "query")
+        .collect()
+}
+
+fn queries(sent: &Sent) -> Vec<u64> {
+    let asked = sent.iter().filter(|(_, f)| *f == "query");
+    asked.map(|(t, _)| *t).collect()
+}
+
+/// When the shot-start tare goes out in [`whole_shot`].
+const TARED: u64 = 1_300;
+
+/// The frames a shot sent before Crema asked the mode, on a timer that runs.
+fn plain_shot() -> Sent {
+    vec![
+        (PREHEAT, "stop"),
+        (PREHEAT, "reset"),
+        (TARED, "tare"),
+        (FLOW, "start"),
+        (END, "stop"),
+    ]
+}
+
+/// The same on a timer that stays at 0: the retry a second after the start.
+fn retried_shot() -> Sent {
+    let mut sent = plain_shot();
+    let retry = ["stop", "reset", "start"].map(|f| (FLOW + 1_000, f));
+    sent.splice(4..4, retry);
+    sent
+}
+
+/// Weight mode: the tare alone, asked once, whether the mode was known before
+/// the shot or only from the answer.
+#[test]
+fn an_ultra_in_weight_mode_gets_no_timer_commands() {
+    for fw in [310, 403] {
+        let mut core = bookoo_core(fw, Some(WEIGHT));
+        let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
+        assert_eq!(sent, vec![(PREHEAT, "query"), (TARED, "tare")], "fw {fw}");
+        assert!(events.is_empty(), "fw {fw}");
+
+        // Last known in timing mode, or not known: the reset goes out with
+        // the question, and nothing after the answer.
+        for last in [Some(TIMING), None] {
+            let mut core = bookoo_core(fw, last);
+            let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
+            assert_eq!(
+                sent,
+                vec![
+                    (PREHEAT, "stop"),
+                    (PREHEAT, "reset"),
+                    (PREHEAT, "query"),
+                    (TARED, "tare"),
+                ],
+                "fw {fw}, last {last:?}"
+            );
+            assert!(events.is_empty(), "fw {fw}, last {last:?}");
+        }
+    }
+}
+
+/// Timing and ratio mode: every frame as before, and the retry.
+#[test]
+fn an_ultra_in_timing_or_ratio_mode_gets_the_same_commands() {
+    for fw in [310, 403] {
+        for mode in [TIMING, RATIO] {
+            for stuck in [false, true] {
+                let case = format!("fw {fw}, mode {mode}, stuck {stuck}");
+                let mut core = bookoo_core(fw, Some(mode));
+                let mut sim = Sim::new(mode, Some(60));
+                sim.stuck = stuck;
+                let (sent, events) = whole_shot(&mut core, &mut sim);
+                assert_eq!(queries(&sent), vec![PREHEAT], "{case}");
+                let expected = if stuck { retried_shot() } else { plain_shot() };
+                assert_eq!(commands(&sent), expected, "{case}");
+                let reported = if stuck {
+                    vec![ScaleTimerStage::AfterStart]
+                } else {
+                    vec![]
+                };
+                assert_eq!(events, reported, "{case}");
+            }
+        }
+    }
+}
+
+/// Last known in weight mode, then switched on the scale, which says nothing:
+/// the held reset goes out with the answer, the rest as before.
+#[test]
+fn a_reset_held_on_an_old_weight_mode_goes_out_with_the_answer() {
+    for mode in [TIMING, RATIO] {
+        let mut core = bookoo_core(310, Some(WEIGHT));
+        let (sent, events) = whole_shot(&mut core, &mut Sim::new(mode, Some(60)));
+        let mut expected = plain_shot();
+        expected[0].0 = PREHEAT + 60;
+        expected[1].0 = PREHEAT + 60;
+        assert_eq!(commands(&sent), expected, "mode {mode}");
+        assert!(events.is_empty(), "mode {mode}");
+    }
+}
+
+/// No answer, one that isn't understood, or a corrupt one: as before.
+#[test]
+fn an_ultra_whose_mode_stays_unknown_gets_the_same_commands() {
+    for last in [None, Some(TIMING)] {
+        // No answer, on a scale that takes timer commands and one that
+        // ignores them (and so gets the retry).
+        let mut core = bookoo_core(310, last);
+        let (sent, _) = whole_shot(&mut core, &mut Sim::new(TIMING, None));
+        assert_eq!(commands(&sent), plain_shot(), "last {last:?}");
+        let mut core = bookoo_core(310, last);
+        let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, None));
+        assert_eq!(commands(&sent), retried_shot(), "last {last:?}");
+        assert_eq!(events, vec![ScaleTimerStage::AfterStart]);
+        // An index with no known meaning (3 is automatic ready in `0C`).
+        let mut core = bookoo_core(310, last);
+        let (sent, _) = whole_shot(&mut core, &mut Sim::new(3, Some(60)));
+        assert_eq!(commands(&sent), plain_shot(), "last {last:?}");
+        // A corrupt weight-mode reply.
+        let mut core = bookoo_core(310, last);
+        let (sent, _) = whole_shot_with(&mut core, &mut Sim::new(TIMING, None), |core, _, t| {
+            if t == PREHEAT + 60 {
+                let mut bad = settings(WEIGHT);
+                bad[19] ^= 0xFF;
+                core.on_notification(Source::ScaleCommand, &bad, t);
+            }
+        });
+        assert_eq!(commands(&sent), plain_shot(), "last {last:?}");
+    }
+    // Last known in weight mode and no answer: the same frames in the same
+    // order, the held reset at first flow.
+    let mut core = bookoo_core(310, Some(WEIGHT));
+    let (sent, _) = whole_shot(&mut core, &mut Sim::new(TIMING, None));
+    assert_eq!(
+        commands(&sent),
+        vec![
+            (TARED, "tare"),
+            (FLOW, "stop"),
+            (FLOW, "reset"),
+            (FLOW, "start"),
+            (END, "stop"),
+        ]
+    );
+}
+
+/// A shot that ends before first flow with no answer still sends the held
+/// reset and the stop; with weight mode answered, nothing.
+#[test]
+fn a_shot_with_no_flow_ends_as_the_answer_says() {
+    for (answers, expected) in [(false, &["stop", "reset", "stop"][..]), (true, &[][..])] {
+        let mut core = bookoo_core(310, Some(WEIGHT));
+        core.set_auto_tare(false);
+        core.on_notification(Source::ScaleWeight, &grams(0.0), 700);
+        core.on_notification(Source::De1State, &[2, 0], 900);
+        let mut outs = vec![core.on_notification(Source::De1State, &[4, 1], 1_000)];
+        if answers {
+            outs.push(core.on_notification(Source::ScaleCommand, &settings(WEIGHT), 1_060));
+        }
+        outs.push(core.on_notification(Source::De1State, &[2, 0], 3_000));
+        let sent: Vec<_> = outs
+            .iter()
+            .flat_map(timer_writes)
+            .map(|f| frame_name(&f))
+            .collect();
+        assert_eq!(sent, expected, "answers {answers}");
+    }
+}
+
+/// The answer comes after the start went out: no retry and no report, and the
+/// start gets its stop.
+#[test]
+fn a_weight_mode_answer_after_the_start_ends_the_retry_and_keeps_the_stop() {
+    let late = FLOW - PREHEAT + 500;
+    let mut core = bookoo_core(310, None);
+    let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(late)));
+    assert_eq!(commands(&sent), plain_shot());
+    assert!(events.is_empty());
+    // In timing mode it changes nothing.
+    let mut core = bookoo_core(310, None);
+    let (sent, events) = whole_shot(&mut core, &mut Sim::new(TIMING, Some(late)));
+    assert_eq!(commands(&sent), plain_shot());
+    assert!(events.is_empty());
+    // Late, but before first flow: the start isn't sent.
+    let mut core = bookoo_core(310, Some(WEIGHT));
+    let (sent, _) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(3_000)));
+    assert_eq!(commands(&sent), vec![(TARED, "tare")]);
+}
+
+/// The user switches the Ultra to weight mode during the shot and a settings
+/// change reads it: the start went out, so the stop does too.
+#[test]
+fn a_mode_switched_during_the_shot_keeps_the_stop() {
+    let mut core = bookoo_core(310, Some(TIMING));
+    let mut sim = Sim::new(TIMING, Some(60));
+    let (sent, events) = whole_shot_with(&mut core, &mut sim, |core, sim, t| {
+        if t == FLOW + 3_000 {
+            sim.mode = WEIGHT;
+            sim.ignores_timer = true;
+            core.on_notification(Source::ScaleCommand, &settings(WEIGHT), t);
+        }
+    });
+    assert_eq!(commands(&sent), plain_shot());
+    assert!(events.is_empty());
+}
+
+/// The link drops between the question and the answer. The mode is unknown on
+/// the next link, whose frames are the ones it always got: the start and the
+/// stop, and no reset meant for the link that went.
+#[test]
+fn a_link_lost_before_the_answer_leaves_the_mode_unknown() {
+    for again in SHELLS {
+        for last in [WEIGHT, TIMING] {
+            let mut core = bookoo_core(310, Some(last));
+            core.set_auto_tare(false);
+            core.on_notification(Source::ScaleWeight, &grams(0.0), 700);
+            core.on_notification(Source::De1State, &[2, 0], 900);
+            core.on_notification(Source::De1State, &[4, 1], 1_000);
+            lose_link(&mut core, again);
+            if again {
+                core.connect_scale("BOOKOO_SC_U", &[]);
+                core.on_notification(Source::ScaleCommand, &serial(310), 2_000);
+            } else {
+                core.scale_link_ready();
+            }
+            let flow = core.on_notification(Source::De1State, &[4, 4], 2_500);
+            let end = core.on_notification(Source::De1State, &[2, 0], 9_000);
+            let case = format!("again {again}, last {last}");
+            assert_eq!(timer_writes(&flow), [bookoo::TIMER_START], "{case}");
+            assert_eq!(timer_writes(&end), [bookoo::TIMER_STOP], "{case}");
+        }
+    }
+}
+
+/// The next link's own settings reply says weight mode before first flow: no
+/// start and no stop there.
+#[test]
+fn a_mode_read_on_the_next_link_counts_at_first_flow() {
+    let mut core = bookoo_core(310, Some(TIMING));
+    core.on_notification(Source::De1State, &[2, 0], 900);
+    core.on_notification(Source::De1State, &[4, 1], 1_000);
+    core.scale_link_lost();
+    core.scale_link_ready();
+    core.on_notification(Source::ScaleCommand, &settings(WEIGHT), 2_000);
+    let flow = core.on_notification(Source::De1State, &[4, 4], 2_500);
+    let end = core.on_notification(Source::De1State, &[2, 0], 9_000);
+    assert!(timer_writes(&flow).is_empty());
+    assert!(timer_writes(&end).is_empty());
+}
+
+/// The DE1 drops mid-pour: its stop follows the same rule.
+#[test]
+fn a_dropped_de1_stops_no_timer_in_weight_mode() {
+    for (mode, stops) in [(WEIGHT, 0), (TIMING, 1)] {
+        let mut core = bookoo_core(310, Some(mode));
+        core.on_notification(Source::De1State, &[2, 0], 900);
+        core.on_notification(Source::De1State, &[4, 1], 1_000);
+        core.on_notification(Source::ScaleCommand, &settings(mode), 1_060);
+        core.on_notification(Source::De1State, &[4, 4], 2_500);
+        assert_eq!(timer_writes(&core.de1_link_lost()).len(), stops);
+    }
+}
+
+/// A Mini, a Bookoo whose firmware is unknown and another make are never
+/// asked, and get what they always got, index 0 and all.
+#[test]
+fn only_an_ultra_is_asked_its_mode() {
+    for mode in [Some(0), Some(1), Some(2), None] {
+        let mut core = bookoo_core(143, mode);
+        let (sent, _) = whole_shot(&mut core, &mut Sim::new(1, Some(60)));
+        assert_eq!(sent, plain_shot(), "mini, mode {mode:?}");
+    }
+    let mut core = CremaCore::new();
+    core.connect_scale("BOOKOO_SC", &[]);
+    core.on_notification(Source::ScaleCommand, &settings(0), 200);
+    let (sent, _) = whole_shot(&mut core, &mut Sim::new(1, Some(60)));
+    assert_eq!(sent, plain_shot(), "firmware unknown");
+    let mut core = CremaCore::new();
+    core.connect_scale("FELICITA", &[]);
+    let start = {
+        core.on_notification(Source::De1State, &[2, 0], 900);
+        core.on_notification(Source::De1State, &[4, 1], 1_000)
+    };
+    assert_eq!(writes(&start).len(), 1, "a Felicita's reset alone");
+}
+
+/// The user's own timer buttons send what they always did, in weight mode too.
+#[test]
+fn the_timer_buttons_still_send_in_weight_mode() {
+    let mut core = bookoo_core(310, Some(WEIGHT));
+    let start = bookoo::TIMER_START.to_vec();
+    let stop = bookoo::TIMER_STOP.to_vec();
+    let reset = bookoo::TIMER_RESET.to_vec();
+    assert_eq!(writes(&core.start_timer()), vec![start]);
+    assert_eq!(writes(&core.stop_timer()), vec![stop.clone()]);
+    assert_eq!(writes(&core.reset_timer()), vec![stop, reset]);
+}
+
+/// The answer changes no tare: an Ultra V4 heard finishing its automatic brew
+/// tares with `07` then `01` at the shot's start whatever mode it answers.
+#[test]
+fn the_answer_changes_no_shot_start_tare() {
+    for answer in [WEIGHT, TIMING, RATIO] {
+        let mut core = bookoo_core(403, Some(TIMING));
+        core.on_notification(Source::ScaleCommand, &ultra_event(0), 400);
+        let (sent, _) = whole_shot(&mut core, &mut Sim::new(answer, Some(60)));
+        let tares: Sent = commands(&sent)
+            .into_iter()
+            .filter(|(_, f)| f.starts_with("tare"))
+            .collect();
+        assert_eq!(
+            tares,
+            vec![(TARED, "tare+start"), (TARED, "tare")],
+            "answer {answer}"
+        );
+    }
+}
+
+/// A shot first seen mid-pour sends the timer nothing, so it asks nothing.
+#[test]
+fn an_unseen_shot_asks_no_mode() {
+    let mut core = bookoo_core(310, None);
+    core.on_notification(Source::ScaleWeight, &grams(20.0), 300);
+    let out = core.on_notification(Source::De1State, &[4, 5], 1_000);
+    assert_eq!(count(&out, bookoo::QUERY_SETTINGS), 0);
 }
