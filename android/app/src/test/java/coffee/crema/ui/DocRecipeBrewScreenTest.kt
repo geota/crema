@@ -168,11 +168,6 @@ class DocRecipeBrewScreenTest {
         compose.onNodeWithTag("recipe-main").performClick()
     }
 
-    /** No big button: the step was lost, or only the group head ends this steam. */
-    private fun noFoot() {
-        for (tag in listOf("recipe-main", "recipe-stop", "recipe-wake")) compose.onNodeWithTag(tag).assertDoesNotExist()
-    }
-
     private fun foot(label: String) {
         val stop = label == "Stop" || label == "Purge"
         compose.onNodeWithTag("recipe-stop").run { if (stop) assertIsDisplayed().assertIsEnabled().assertTextContains(label) else assertDoesNotExist() }
@@ -456,8 +451,9 @@ class DocRecipeBrewScreenTest {
         de1(vm, 4, 5)
         val messages = vm.ui.value.userMessages.size
         held("recipe-stop", 2, 0)
-        // The shot left no record here: its step is lost, and the small actions say what became of it.
-        noFoot()
+        // The shot left no record here: its step is lost, and the button asks what became of it.
+        foot("Mark done")
+        compose.onNodeWithTag("recipe-act-markDone").assertDoesNotExist()
         assertTrue(VmHarness.ownState(vm).recipeRun.live, "Stop landed on something")
         // End, held as steam begins: not a Stop, nor an End.
         held("recipe-act-end", 5, 7)

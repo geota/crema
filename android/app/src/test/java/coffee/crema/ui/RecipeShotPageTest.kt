@@ -392,6 +392,25 @@ class RecipeShotPageTest {
     }
 
     @Test
+    fun `a shot taken out of the recipe takes its curve along`() {
+        brew(phone = false) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        start()
+        pour()
+        de1(2, 0)
+        stepPage("after the shot", curve = true)
+        // It can go once it is saved.
+        VmHarness.idleUntil("the shot is saved") { VmHarness.advance(200); VmHarness.library(vm).recipeInputSettled && VmHarness.rows(vm).any { it.run != null } }
+        settle()
+        compose.waitForIdle()
+        VmHarness.advance(400)
+        compose.onNodeWithTag("recipe-detach").assertTextContains("Don’t count that shot").performClick()
+        VmHarness.idleUntil("taken out") { !run.busy && VmHarness.rows(vm).none { it.run != null } }
+        compose.waitForIdle()
+        assertTrue(run.live)
+        assertTrue(!there("recipe-curve") && !there("recipe-detach"))
+    }
+
+    @Test
     fun `a Shot step skipped shows no earlier shot's curve`() {
         brew(phone = false) { shot -> listOf(hand("s_one00001", "Warm"), shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
         pour()

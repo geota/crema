@@ -799,6 +799,8 @@ internal class RecipeRunController(
         }?.id ?: return@userOp refuse("Couldn't find that shot")
         val result = library.recipeDetach(offer.runId, offer.stepId, shotId, mono(), wallClock())
         (result["refused"] as? JsonPrimitive)?.content?.let { return@userOp refuse(it) }
+        // Its curve is no longer this drink's.
+        updateUi { if (it.recipeRun.shotRunId == offer.runId) it.copy(recipeRun = it.recipeRun.copy(shotRunId = null)) else it }
         notify("Taken out of this recipe")
         true
     }

@@ -287,7 +287,7 @@ internal fun StepRow(s: StepView, f: StepRowFacts, modifier: Modifier = Modifier
     val over = done || s.status == StepStatus.Skipped || s.status == StepStatus.NotRun
     val record = if (over) s.record(f.unit) else null
     val amount = if (over) record?.amount else s.amount(f.unit)
-    val under = if (over) record?.under else s.under(f.milk, f.tempUnit)
+    val under = if (over) record?.under else s.under(f.milk, f.tempUnit)?.replace(" °", "\u00a0°")
     Row(
         Modifier
             .fillMaxWidth()

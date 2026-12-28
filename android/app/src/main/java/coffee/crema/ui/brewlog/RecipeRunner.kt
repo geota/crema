@@ -189,7 +189,7 @@ internal fun followingStep(view: RecipeRunView?): String? =
 /** The actions that wait for a flow on the DE1 to end. */
 private val FLOW_WAITS = setOf(RunActionKind.Pause, RunActionKind.Skip)
 
-/** The small actions under the lead card, as the core allows them. Next and Resume are the big button ([runFoot]). */
+/** The small actions under the lead card, as the core allows them. Next, Resume and a lost step's first way on are the big button ([runFoot]). */
 internal fun stepActions(run: RecipeRunUi): List<Pair<RunActionKind, String>> {
     val step = run.current ?: return emptyList()
     if (!run.live) return emptyList()
@@ -416,7 +416,7 @@ internal fun HubRunFoot(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
     // app, and only while the run is going: paused, it says Resume first.
     val offered = when (foot) {
         RunFoot.StartMachine, RunFoot.StartSteam -> ui.runStartPolicy() == StartPolicy.AppStart && run.phase == RunPhase.Running
-        RunFoot.Start, RunFoot.Next -> true
+        RunFoot.Start, RunFoot.Next, RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> true
         // The hub's own, or nothing to press.
         RunFoot.Resume, RunFoot.Arm, RunFoot.Wake, RunFoot.Stop, RunFoot.Purge, RunFoot.None -> false
     }
@@ -458,6 +458,7 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
         RunFoot.Start -> RunActionKind.Start
         RunFoot.StartMachine, RunFoot.StartSteam -> RunActionKind.StartMachine
         RunFoot.Next -> RunActionKind.Next
+        RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> foot.recovers?.first
         RunFoot.Arm, RunFoot.Resume, RunFoot.Wake, RunFoot.Stop, RunFoot.Purge, RunFoot.None -> null
     }
     vm.pressGuard.Shows(BIG_BUTTON, listOf(foot, run.press))
@@ -465,12 +466,12 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
         key(foot, run.press) {
             if (foot == RunFoot.Wake) WakeButton(vm, Modifier, tag = "hub-run-wake")
             else if (asks != null) StartBrewButton(
-                icon = when (foot) { RunFoot.StartSteam -> "cloud"; RunFoot.Next -> "arrow-right"; else -> "play" },
+                icon = if (foot.recovers != null) null else when (foot) { RunFoot.StartSteam -> "cloud"; RunFoot.Next -> "arrow-right"; else -> "play" },
                 enabled = !waiting,
                 modifier = Modifier,
-                label = when (foot) { RunFoot.StartSteam -> "Start steam"; RunFoot.Next -> "Next"; else -> "Start" },
+                label = foot.recovers?.second ?: when (foot) { RunFoot.StartSteam -> "Start steam"; RunFoot.Next -> "Next"; else -> "Start" },
                 tag = "hub-run-main",
-                onClick = { if (vm.pressGuard.takes(BIG_BUTTON, starts = foot != RunFoot.Next)) vm.hubRecipeAct(asks, run.press) },
+                onClick = { if (vm.pressGuard.takes(BIG_BUTTON, starts = foot.starts)) vm.hubRecipeAct(asks, run.press) },
             )
         }
     }
@@ -882,9 +883,11 @@ private fun RunActions(vm: MainViewModel, ui: MainUiState, remote: Boolean = fal
         !remote && now < o.untilMs && coffee.crema.ui.RecipeRunController.detachTakes(view) && view.steps.any { it.id == o.stepId && it.kind == StepKindName.Shot }
     }
     if (actions.isEmpty() && offer == null) return
+    // The big button's own isn't repeated.
+    val big = runFoot(run, view.recipeId).recovers?.first
     FlowRow(Modifier.fillMaxWidth().watchPresses(vm.pressGuard).testTag("recipe-actions"), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         // The next step's button is another one, as the foot's.
-        actions.forEach { (kind, label) -> key(kind, view.press) {
+        actions.filter { (kind) -> kind != big }.forEach { (kind, label) -> key(kind, view.press) {
             CremaButton(
                 onClick = {
                     if (vm.pressGuard.takes(SMALL_BUTTONS, starts = false)) {
@@ -962,15 +965,24 @@ private const val SMALL_BUTTONS = "small"
 private const val TOP_UP = "top up"
 
 /** What the foot's big button does now; None: nothing to press here. */
-internal enum class RunFoot { Arm, Start, StartMachine, StartSteam, Wake, Next, Resume, Stop, Purge, None }
+internal enum class RunFoot { Arm, Start, StartMachine, StartSteam, Wake, Next, Resume, MarkDone, Redo, Skip, Stop, Purge, None }
+
+/** What became of a step the run lost track of, as the big button says it. */
+private val RunFoot.recovers: Pair<RunActionKind, String>?
+    get() = when (this) {
+        RunFoot.MarkDone -> RunActionKind.MarkDone to "Mark done"
+        RunFoot.Redo -> RunActionKind.Redo to "Redo"
+        RunFoot.Skip -> RunActionKind.Skip to "Skip"
+        else -> null
+    }
 
 /**
  * The big button (web's foot). Before the run moves it is Start: Arm arms
  * [recipe] and starts it in the same tap; an armed run's Start starts it (a
  * Shot or Hot water step's start goes to the machine). On a hand step it is
  * Next, on a paused run Resume, and a machine step that waits starts its flow,
- * a Steam step with its own Start steam (#856). None for a machine step the
- * run lost track of: the small actions say what became of it. All of it only
+ * a Steam step with its own Start steam (#856). A machine step the
+ * run lost track of asks what became of it: Mark done, else Redo, else Skip. All of it only
  * with no flow to stop ([brewStop]), whatever the run or its step: this foot
  * is in Brew's place.
  */
@@ -985,6 +997,9 @@ internal fun runFoot(run: RecipeRunUi, recipeId: String): RunFoot {
         step?.group == StepGroup.Hand -> if (step.actions.next) RunFoot.Next else RunFoot.None
         step?.group == StepGroup.Machine && step.status == StepStatus.Current ->
             if (step.kind == StepKindName.Steam) RunFoot.StartSteam else RunFoot.StartMachine
+        step?.actions?.markDone == true -> RunFoot.MarkDone
+        step?.actions?.redo == true -> RunFoot.Redo
+        step?.actions?.skip == true -> RunFoot.Skip
         else -> RunFoot.None
     }
 }
@@ -1077,11 +1092,12 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
             RunFoot.Wake -> key(foot) { WakeButton(vm, wide, tag = "recipe-wake") }
             RunFoot.None -> Unit
             // Its run and step too: the next cup's Start, or the next step's, is another button.
-            RunFoot.Arm, RunFoot.Start, RunFoot.StartMachine, RunFoot.StartSteam, RunFoot.Next, RunFoot.Resume -> key(foot, press, recipe.id) { StartBrewButton(
+            RunFoot.Arm, RunFoot.Start, RunFoot.StartMachine, RunFoot.StartSteam, RunFoot.Next, RunFoot.Resume, RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> key(foot, press, recipe.id) { StartBrewButton(
                 icon = when (foot) {
                     RunFoot.StartSteam -> "cloud"
                     RunFoot.Next -> "arrow-right"
                     RunFoot.Resume -> "play"
+                    RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> null
                     else -> methodIcon(recipe.method)
                 },
                 enabled = enabled,
@@ -1090,6 +1106,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                     foot == RunFoot.StartSteam -> "Start steam"
                     foot == RunFoot.Next -> "Next"
                     foot == RunFoot.Resume -> "Resume"
+                    foot.recovers != null -> foot.recovers?.second.orEmpty()
                     withWater && (foot == RunFoot.Arm || foot == RunFoot.StartMachine) -> "Start shot + water"
                     !run.live && run.finishedOf(recipe.id) != null -> "Start again"
                     else -> "Start"
@@ -1103,6 +1120,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                         RunFoot.StartMachine, RunFoot.StartSteam -> vm.recipeAct(RunActionKind.StartMachine, pressed = press)
                         RunFoot.Next -> vm.recipeAct(RunActionKind.Next, pressed = press)
                         RunFoot.Resume -> vm.recipeAct(RunActionKind.Resume, pressed = press)
+                        RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> foot.recovers?.let { (kind) -> vm.recipeAct(kind, pressed = press) }
                         RunFoot.Stop, RunFoot.Purge, RunFoot.Wake, RunFoot.None -> Unit
                     }
                 },

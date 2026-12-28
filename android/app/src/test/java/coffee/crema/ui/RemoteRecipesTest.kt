@@ -453,7 +453,8 @@ class RemoteRecipesTest {
         compose.onNodeWithTag("recipe-act-redo").assertDoesNotExist()
         fixture.push(snapshot(withStep(hubRun("running", "s_steam001"), "s_steam001", status = "unconfirmed", actions = redo)))
         compose.waitForIdle()
-        tap("recipe-act-redo", "recipeStep", "run:two,s_steam001,redo")
+        compose.onNodeWithTag("hub-run-main").assertTextContains("Redo")
+        tap("hub-run-main", "recipeStep", "run:two,s_steam001,redo")
     }
 
     /** The hub's run with its hand brew's dose (#1215): [g] g, typed or not. */
