@@ -304,7 +304,7 @@ export interface UiSnapshot {
 	readonly scaleAutoStopFor: Readonly<Record<number, number>>;
 	/** Whether the scale's anti-mistouch toggle is shown as on (two-way). */
 	readonly scaleAntiMistouch: boolean;
-	/** The scale's active display-mode index (0/1/2), or null (two-way). */
+	/** The scale's active display mode, an id of its `modes`, or null (two-way). */
 	readonly scaleActiveMode: number | null;
 	/** A rolling event log, newest first. See {@link LogLine}. */
 	readonly eventLog: readonly LogLine[];

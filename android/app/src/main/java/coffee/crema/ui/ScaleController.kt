@@ -494,9 +494,9 @@ internal class ScaleController(
     /**
      * Switch the connected scale to display mode [modeId]. Asks the core for
      * the command bytes, then routes the result through the shared command
-     * path. Switching a mode is **three** `Command.WriteScale` entries; the
-     * core emits them in order and [CoreLane.applyOutput]'s `commands.forEach`
-     * loop preserves that order, so all three reach `ScaleBleManager` in
+     * path. Switching a mode is one `Command.WriteScale` per mode the scale
+     * has; the core emits them in order and [CoreLane.applyOutput]'s
+     * `commands.forEach` loop preserves that order, so all of them reach `ScaleBleManager` in
      * sequence. Capability-gated: the core emits commands only for a scale that
      * exposes switchable modes and only for a listed [modeId].
      *

@@ -1673,7 +1673,7 @@ private fun ConfigToggle(
  * A row of buttons, one per scale-reported display [modes] entry, each
  * labelled with the mode's name. Tapping a button calls [onSetMode] with the
  * mode's `id`, which the view model forwards to the core's `setScaleMode` —
- * which yields three ordered `WriteScale` commands.
+ * which yields one ordered `WriteScale` command per mode.
  *
  * Two-way: the scale reports its active display mode on its `ff12` command
  * channel (the `03 0e` settings response), so [selectedMode] tracks that real

@@ -860,10 +860,12 @@ pub enum Event {
         /// serial response, `None` for a `03 0e` settings response.
         anti_mistouch: Option<bool>,
         /// The scale's active display-mode index (`0` = Flow-Rate, `1` =
-        /// Timer, `2` = Auto) — `Some` only for a `03 0e` settings response.
+        /// Timer, `2` = Auto, `5` = single weight on a Bookoo Mini; an id of
+        /// `ScaleCapabilities::modes`) — `Some` only for a `03 0e` settings
+        /// response.
         active_mode: Option<u8>,
-        /// The scale's enabled-modes bitmask (bit `n` set when mode `n` is
-        /// enabled) — `Some` only for a `03 0e` settings response.
+        /// The scale's enabled-modes bitmask, as it sends it (a Bookoo Mini's
+        /// single weight, id `5`, is bit 3) — `Some` only for a `03 0e` settings response.
         enabled_modes: Option<u8>,
         /// The scale's serial number — `Some` only for a `03 0c` serial
         /// response.

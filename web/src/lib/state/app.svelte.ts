@@ -4699,8 +4699,8 @@ export class CremaApp {
 	}
 
 	/**
-	 * Switch the scale display mode to `modeId`. Switching is three
-	 * `WriteScale` commands the core emits in order; {@link applyCoreOutput}'s
+	 * Switch the scale display mode to `modeId`. Switching is one
+	 * `WriteScale` command per mode, which the core emits in order; {@link applyCoreOutput}'s
 	 * loop preserves that order. Optimistic, then stream-confirmed.
 	 */
 	async setScaleMode(modeId: number): Promise<void> {

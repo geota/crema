@@ -4067,12 +4067,14 @@ export type Event =
 	anti_mistouch?: boolean;
 	/**
 	 * The scale's active display-mode index (`0` = Flow-Rate, `1` =
-	 * Timer, `2` = Auto) — `Some` only for a `03 0e` settings response.
+	 * Timer, `2` = Auto, `5` = single weight on a Bookoo Mini; an id of
+	 * `ScaleCapabilities::modes`) — `Some` only for a `03 0e` settings
+	 * response.
 	 */
 	active_mode?: number;
 	/**
-	 * The scale's enabled-modes bitmask (bit `n` set when mode `n` is
-	 * enabled) — `Some` only for a `03 0e` settings response.
+	 * The scale's enabled-modes bitmask, as it sends it (a Bookoo Mini's
+	 * single weight, id `5`, is bit 3) — `Some` only for a `03 0e` settings response.
 	 */
 	enabled_modes?: number;
 	/**
@@ -12086,7 +12088,7 @@ export interface ScaleCapabilities {
 	/**
 	 * The modes whose auto-stop condition is set separately — empty when the
 	 * scale has one auto-stop setting (or none). A Bookoo Ultra on firmware
-	 * 4+ lists Timing (`1`) and Ratio (`2`): the shell shows one selector per
+	 * 4+ lists Flow rate (`1`) and Ratio (`2`): the shell shows one selector per
 	 * entry and sets it with `set_scale_auto_stop_for(target, mode)`. The
 	 * scale doesn't echo these settings, so the shell keeps what it last set.
 	 */
