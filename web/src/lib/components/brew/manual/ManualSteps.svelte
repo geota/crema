@@ -8,6 +8,7 @@
 	 */
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
+	import type { Snippet } from 'svelte';
 	import { stepIcon } from '#lib/components/recipes/step-glyph.js';
 	import type { StepRow } from './step-rows.js';
 
@@ -15,7 +16,8 @@
 		items,
 		current = null,
 		follow = true,
-		shown = null
+		shown = null,
+		head
 	}: {
 		items: readonly StepRow[];
 		/** The current step's index; `null` = none (the brew finished). */
@@ -24,6 +26,8 @@
 		follow?: boolean;
 		/** How many rows show at a time, from the current one, however tall the text; null for all that fit. */
 		shown?: number | null;
+		/** Above the steps, in their card. */
+		head?: Snippet;
 	} = $props();
 
 	/**
@@ -74,6 +78,7 @@
 {/snippet}
 
 <section class="ms" aria-label="Recipe steps">
+	{#if head}<div class="ms-head">{@render head()}</div>{/if}
 	<ol class="ms-list" {@attach followCurrent}>
 		{#each items as row, i (i)}
 			{@const now = i === current}
@@ -112,6 +117,10 @@
 		border-radius: 16px;
 		box-shadow: inset 0 1px 0 rgba(var(--tint-rgb), 0.04);
 		overflow: hidden;
+	}
+	.ms-head {
+		flex: none;
+		border-bottom: 1px solid rgba(var(--tint-rgb), 0.08);
 	}
 	.ms-list {
 		list-style: none;

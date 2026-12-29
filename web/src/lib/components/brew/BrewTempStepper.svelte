@@ -19,7 +19,14 @@
 	import { getSettingsStore, formatTemp } from '#lib/settings/index.js';
 	import { celsius_to_fahrenheit as celsiusToFahrenheit } from '#lib/wasm/de1_wasm.js';
 
-	let { params }: { params: BrewParamState } = $props();
+	let {
+		params,
+		of = 'profile'
+	}: {
+		params: BrewParamState;
+		/** Whose temperature a change is measured from. */
+		of?: 'profile' | 'recipe';
+	} = $props();
 
 	const p = $derived(params.current);
 	const prefs = $derived(getSettingsStore().current);
@@ -57,7 +64,7 @@
 				? celsiusToFahrenheit(p.brewTemp) - celsiusToFahrenheit(seed)
 				: p.brewTemp - seed;
 		const sign = delta > 0 ? '+' : '−';
-		return `${sign}${Math.abs(delta).toFixed(1)} °${prefs.tempUnit === 'F' ? 'F' : 'C'} from profile`;
+		return `${sign}${Math.abs(delta).toFixed(1)} °${prefs.tempUnit === 'F' ? 'F' : 'C'} from ${of}`;
 	});
 </script>
 
@@ -97,7 +104,7 @@
 					type="button"
 					class="bts-reset"
 					onclick={() => params.resetKey('brewTemp')}
-					aria-label="Reset brew temperature to the profile's {tempSeedLabel}"
+					aria-label="Reset brew temperature to the {of}'s {tempSeedLabel}"
 				>
 					Reset
 				</button>

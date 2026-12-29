@@ -1,7 +1,7 @@
 /**
- * A recipe's dose, yield and milk changed on its own card for one cup (#1494,
- * designs/recipe-this-cup), on the real core: the dose stepper and its line,
- * the rows' sheets, a start they lock at, and the Done card's Save. Its own
+ * A recipe's dose, yield and milk changed from Brew for one cup (#1494,
+ * designs/recipe-this-cup), on the real core: the line over the steps, Quick
+ * Controls and the milk's sheet, a start they lock at, and the Done card's Save. Its own
  * file: the local recipe session is one per module load.
  */
 import { vi } from 'vitest';
@@ -34,11 +34,16 @@ Element.prototype.animate = vi.fn((_frames: unknown, options: { duration?: numbe
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-test('dose, yield and milk change on the card for this cup, until the shot starts', async () => {
+test('dose, yield and milk change for this cup, until the shot starts', async () => {
 	const { app, core, host, settle, big, label, tap, machine, hold, close } = await steamBrew(bootHistoryDb);
 	const words = (e: Element | null | undefined) => e?.textContent?.replace(/\s+/g, ' ').trim();
 	const q = (sel: string) => (flushSync(), host.querySelector<HTMLElement>(sel));
-	const card = () => words(q('[data-testid="shot-dose"]'));
+	/** The shot's line; its changed numbers. */
+	const card = () => words(q('[data-testid="shot-line"]'));
+	const changed = () => (flushSync(), [...host.querySelectorAll('[data-testid="shot-line"] .is-changed')].map(words));
+	const quick = () => (flushSync(), host.querySelector<HTMLElement>('.qsheet.is-open'));
+	/** The sheet's line under the dose. */
+	const follows = () => words(quick()!.querySelector('[data-testid="shot-follows"]'));
 	const named = (name: string, root: ParentNode = document) =>
 		(flushSync(), [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => (b.getAttribute('aria-label') ?? words(b)) === name));
 	const click = async (name: string, root: ParentNode = document) => {
@@ -50,7 +55,7 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 	};
 	/** The step rows, with those that open an editor. */
 	const rows = () => (flushSync(), [...host.querySelectorAll('.ms-step')].map((r) => `${words(r)}${r.querySelector('.ms-edit') ? ' ✎' : ''}${r.querySelector('.is-changed') ? ' *' : ''}`));
-	const sheet = () => (flushSync(), [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((d) => /Shot yield|Steam milk/.test(d.textContent ?? '')));
+	const sheet = () => (flushSync(), [...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find((d) => /Steam milk/.test(d.textContent ?? '')));
 	const doc = () => (getRecipeStore().doc(FLAT_WHITE.id) as unknown as typeof FLAT_WHITE).steps;
 	const opened = vi.spyOn(core, 'recipeEditorOpened');
 	const opens = () => opened.mock.calls.splice(0).length;
@@ -63,68 +68,90 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 	};
 	try {
 		await settle();
-		expect(card()).toBe('Dose 18.0 g → 36 g 1:2');
+		expect(card()).toBe('18 g → 36 g · 1:2');
+		expect(changed()).toEqual([]);
 		expect(rows()).toEqual(['Shot Example 36 g ✎', 'Steam Oat 130 g ✎']);
+		// Over the steps, in their card; no dose card of its own.
+		expect(q('.ms [data-testid="shot-line"]')).not.toBeNull();
+		expect(q('.crema-target')).toBeNull();
 		opens();
 
-		// The line under the dose: Keep holds through another dose, Scale lets go.
-		await click('Increase Dose');
+		// The line opens Quick Controls on the recipe's own dose.
+		await click('Change shot dose, 18 grams');
 		expect(opens()).toBe(1);
-		await click('Increase Dose');
-		expect(card()).toMatch(/^Dose Typed 19\.0 g → 38 g 1:2 /);
-		expect(q('.bd-result')!.classList).toContain('is-changed');
+		expect(quick()).not.toBeNull();
+		expect(follows()).toBe('As in the recipe');
+		// Under the dose: Keep holds through another dose, Scale lets go.
+		await click('Increase Dose', quick()!);
+		await click('Increase Dose', quick()!);
+		expect(card()).toBe('19 g → 38 g · 1:2');
+		expect(changed()).toEqual(['19 g', '38 g', '1:2']);
+		expect(follows()).toBe('Yield follows: 38 g · 1:2 Keep 36 g Back to 18 g');
 		expect(rows()[0]).toBe('Shot Example 38 g ✎ *');
 		// The chip is in the recipe's header, in its last line's place: no row of its own.
 		expect(words(q('.bh-header .cup-chip'))).toBe('This cup · 19 g · 38 g');
 		expect(q('.cup-chip-row')).toBeNull();
-		await click('Keep 36 g');
-		await click('Increase Dose');
-		expect(card()).toMatch(/^Dose Typed 19\.5 g → 36 g 1:1\.8/);
-		expect(q('.bd-result')!.classList).not.toContain('is-changed');
-		await click('Scale to 39 g');
-		expect(card()).toContain('→ 39 g 1:2');
-		await click('Back to 18 g');
-		expect(card()).toBe('Dose 18.0 g → 36 g 1:2');
+		await click('Keep 36 g', quick()!);
+		await click('Increase Dose', quick()!);
+		expect(card()).toBe('19.5 g → 36 g · 1:1.8');
+		expect(changed()).toEqual(['19.5 g']);
+		await click('Scale to 39 g', quick()!);
+		expect(card()).toBe('19.5 g → 39 g · 1:2');
+		// A double tap on Keep takes no part of what comes in its place.
+		finger().tap(named('Keep 36 g', quick()!)!);
+		await settle();
+		expect(card()).toBe('19.5 g → 36 g · 1:1.8');
+		finger().tap(named('Scale to 39 g', quick()!)!);
+		await settle();
+		expect(card()).toBe('19.5 g → 36 g · 1:1.8');
+		await vi.advanceTimersByTimeAsync(DOUBLE_TAP_MS);
+		await click('Back to 18 g', quick()!);
+		expect(card()).toBe('18 g → 36 g · 1:2');
 
-		// A weigh that comes late: the yield stays the recipe's.
+		// A weigh that comes late: the yield stays the recipe's, and it is no change of the person's.
 		await weigh(18.4);
-		expect(card()).toMatch(/^Dose Weighed 18\.4 g → 36 g/);
-		await click('Increase Dose');
-		expect(card()).toContain('Typed');
+		expect(card()).toBe('18.4 g → 36 g · 1:2 Weighed');
+		expect(changed()).toEqual([]);
+		expect(follows()).toMatch(/^Weighed · Yield stays 36 g/);
+		await click('Increase Dose', quick()!);
+		expect(card()).not.toContain('Weighed');
 		await weigh(18);
+		// Closed, the focus is on what opened it.
+		await click('Close', quick()!);
+		expect(quick()).toBeNull();
+		expect(document.activeElement).toBe(q('[data-testid="shot-line"]'));
 
-		// The shot's row opens its yield, and Start under it takes no part of
-		// the tap that closes it, nor of a double tap.
+		// The shot's row opens it too, on the dose, and Start under it takes no
+		// part of the tap that closes it, nor of a double tap.
 		opens();
 		q('.ms-edit')!.click();
 		await settle();
 		expect(opens()).toBe(1);
-		expect(sheet()?.textContent).toContain('Shot yield');
-		// The way it is held alone is a change too: 1:x, still 36 g.
-		const reset = () => named('Reset', sheet()!)!.getAttribute('aria-disabled');
-		expect(reset()).toBe('true');
-		await click('1:x', sheet()!);
+		expect(named('Increase Dose', quick()!)).toBeDefined();
+		// The way the yield is held alone is a change too: 1:x, still 36 g.
+		await click('1:x', quick()!);
 		expect(app.cupView?.chip).toBe('This cup · 1:2');
-		expect(reset()).toBe('false');
-		await click('Reset', sheet()!);
+		await click('Reset', quick()!);
 		expect(app.cupView?.chip ?? null).toBeNull();
-		expect(reset()).toBe('true');
-		await click('Increase Yield', sheet()!);
+		await click('Increase Yield', quick()!);
 		expect(rows()[0]).toBe('Shot Example 36.5 g ✎ *');
-		await click('Reset', sheet()!);
-		expect(rows()[0]).toBe('Shot Example 36 g ✎');
-		await click('Increase Yield', sheet()!);
+		// The milk too, before Start; Reset puts all of it back.
+		await click('150 g', quick()!);
+		expect(rows()[1]).toMatch(/150 g ✎ \*$/);
+		await click('Reset', quick()!);
+		expect(rows()).toEqual(['Shot Example 36 g ✎', 'Steam Oat 130 g ✎']);
+		await click('Increase Yield', quick()!);
 		const start = big();
 		expect(label()).toBe('Start');
 		const id = app.localRecipeView?.runId ?? null;
-		named('Close', sheet()!)!.click();
+		named('Close', quick()!)!.click();
 		flushSync();
 		finger().tap(start);
 		await vi.advanceTimersByTimeAsync(START_HOLD_MS - 100);
 		finger().tap(start);
 		await settle();
 		expect(app.localRecipeView?.runId ?? null).toBe(id);
-		expect(sheet()).toBeUndefined();
+		expect(quick()).toBeNull();
 
 		// The same tap on the backdrop, over the page's own Hot water.
 		const asked = vi.spyOn(app, 'requestMachineState').mockResolvedValue(undefined as never);
@@ -133,7 +160,7 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 			await vi.advanceTimersByTimeAsync(START_HOLD_MS);
 			q('.ms-edit')!.click();
 			await settle();
-			finger().tap(document.querySelector('.psheet-scrim')!);
+			finger().tap(q('.qsheet-scrim')!);
 			await vi.advanceTimersByTimeAsync(wait);
 			finger().tap(water());
 			expect(asked).not.toHaveBeenCalled();
@@ -146,15 +173,18 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		asked.mockRestore();
 		await settle();
 
-		// Start: made with the changes. A change while it starts is refused, in words.
-		await click('Increase Dose');
+		// Start: made with the changes. A change while it starts is refused,
+		// in words.
+		await click('Change shot dose, 18 grams');
+		await click('Increase Dose', quick()!);
 		const made = app.recipeReadyView(JSON.stringify(getRecipeStore().doc(FLAT_WHITE.id)))!.shot!.doseG;
 		expect(made).toBeGreaterThan(18);
+		await click('Close', quick()!);
 		await tap();
 		expect(app.state.current.shotStarting).toBe(true);
 		expect(await app.setRecipeShot({ recipeId: FLAT_WHITE.id, stepId: 's_shot0001', field: CupField.Dose, value: 21 })).toBe('The shot has started, so it can’t change now');
 		await machine(4, 5, 12_000);
-		expect(q('[data-testid="shot-dose"]')).toBeNull();
+		expect(q('[data-testid="shot-line"]')).toBeNull();
 		expect(host.querySelector('.ms-edit')).toBeNull();
 		const locked = app.localRecipeView!.shot!;
 		expect(locked).toMatchObject({ open: false, doseG: made });
@@ -220,7 +250,7 @@ test('dose, yield and milk change on the card for this cup, until the shot start
 		getBrewSelectionStore().pickRecipe('recipe:other');
 		await settle();
 		expect(q('[data-testid="recipe-run-done"]')).toBeNull();
-		expect(card()).toBe('Dose 18.0 g → 36 g 1:2');
+		expect(card()).toBe('18 g → 36 g · 1:2');
 	} finally {
 		close();
 	}
