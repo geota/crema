@@ -181,49 +181,75 @@ class CupShotPageTest {
         shown()
     }
 
-    /** Type [g] into the dose's own field, and leave it there. */
-    private fun typing(g: String) {
-        compose.onNode(hasContentDescription(shot.doseLabel)).performSemanticsAction(SemanticsActions.OnClick)
+    private val quick = hasAnyAncestor(hasTestTag("quick-controls"))
+
+    /** Quick Controls, by a tap on the shot's line. */
+    private fun openQuick() {
+        compose.onNodeWithTag("shot-dose").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
-        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("shot-dose"))).performTextReplacement(g)
+        assertTrue(there("quick-controls"))
     }
 
-    /** Type [g] into the dose's own field, with the keyboard's Done. */
-    private fun type(g: String) {
+    private fun dismiss() {
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+    }
+
+    /** Type [g] into the dose's field in Quick Controls, and leave it there. */
+    private fun typing(g: String) {
+        if (!there("quick-controls")) openQuick()
+        compose.onNode(hasContentDescription(shot.doseLabel)).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction() and quick).performTextReplacement(g)
+    }
+
+    /** Type [g] into the dose's field, with the keyboard's Done, and close Quick Controls unless [stay]. */
+    private fun type(g: String, stay: Boolean = false) {
         typing(g)
-        compose.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("shot-dose"))).performImeAction()
+        compose.onNode(hasSetTextAction() and quick).performImeAction()
         shown()
+        if (!stay) dismiss()
     }
 
     private val chip = hasText("This cup", substring = true)
 
-    /** Where − and + are, with what the card has at that height. */
-    private fun stepperButtons() = compose.onAllNodes(androidx.compose.ui.test.hasClickAction() and hasAnyAncestor(hasTestTag("shot-dose")))
-        .fetchSemanticsNodes().map { it.boundsInRoot }.filter { it.width == it.height }.also { assertEquals(2, it.size) }
+    /** The shot's line on the page. */
+    private fun line(text: String) = compose.onNodeWithTag("shot-dose").assertTextContains(text.replace(" g", "\u00a0g"))
+
+    /** What of the shot's line is drawn as changed: copper and italic. */
+    private fun changedInLine(): List<String> {
+        val text = compose.onNodeWithTag("shot-dose").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.Text].first()
+        return text.spanStyles.filter { it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic }.map { text.text.substring(it.start, it.end).replace('\u00a0', ' ') }
+    }
 
     private fun doseChanges(phone: Boolean) {
         brew(phone)
-        compose.onNodeWithTag("shot-dose").assertIsDisplayed()
+        compose.onNodeWithTag("shot-dose").assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        assertEquals(shot.doseLabel, compose.onNodeWithTag("shot-dose").fetchSemanticsNode().config[SemanticsActions.OnClick].label)
+        line("18 g → 36 g · 1:2")
+        assertEquals(emptyList(), changedInLine())
         val start = compose.onNodeWithTag("recipe-main").getUnclippedBoundsInRoot()
+        openQuick()
         assertTrue(!says("Yield follows") && !says("Back to 18 g"))
-        val steppers = stepperButtons()
-        type("20")
-        // The chip came, in the heading or the header, and longer numbers: nothing moved.
-        assertEquals(steppers, stepperButtons())
-        compose.onNode(chip and hasAnyAncestor(hasTestTag(if (phone) "dose-chip" else "header-chip")), useUnmergedTree = true).assertExists()
+        type("20", stay = true)
+        compose.onNode(chip and if (phone) hasAnyAncestor(hasTestTag("quick-controls")).not() else hasAnyAncestor(hasTestTag("header-chip")), useUnmergedTree = true).assertExists()
         assertEquals(20f to 40f, shot.doseG to shot.yieldG)
-        assertTrue(says("Typed") && says("Yield follows: 40 g · 1:2") && says("20 → 40 g"), "the card and the row")
+        assertTrue(says("Typed") && says("Yield follows: 40 g · 1:2") && says("20 → 40 g"), "the sheet and the row")
+        line("20 g → 40 g · 1:2")
+        assertEquals(listOf("20 g", "40 g"), changedInLine())
         assertEquals(start, compose.onNodeWithTag("recipe-main").getUnclippedBoundsInRoot(), "Start stays where it was")
         // Keep's place has Scale next: a double tap keeps.
         tap(assertNotNull(shot.yieldAction).label)
         assertTrue(says("Yield stays 36 g"))
         tap(assertNotNull(shot.yieldAction).label)
         assertTrue(says("Yield stays 36 g"), "the second tap of a double")
-        type("21")
+        type("21", stay = true)
         assertEquals(21f to 36f, shot.doseG to shot.yieldG)
+        assertEquals(listOf("21 g"), changedInLine())
         tap(assertNotNull(shot.backLabel))
         assertTrue(!shot.doseChanged && !shot.yieldChanged && !says("Typed"))
         assertTrue(!run.live && !ui.shotStarting, "nothing started")
+        dismiss()
         // An edit, then Start at once: the shot runs with it, and says so.
         type("20")
         start()
@@ -247,27 +273,28 @@ class CupShotPageTest {
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone the dose changes for one cup, and locks at Start`() = doseChanges(phone = true)
 
-    private fun yieldSheet(phone: Boolean) {
+    private fun yieldRow(phone: Boolean) {
         brew(phone)
-        val row = compose.onNode(rowEdit)
+        val row = compose.onNode(rowEdit and hasTestTag("shot-dose").not())
         row.performScrollTo().assertHeightIsAtLeast(48.dp)
         row.performClick()
         compose.waitForIdle()
-        assertTrue(there("shot-yield-sheet"))
-        compose.onNode(hasText("40") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))).performClick()
+        assertTrue(there("quick-controls"))
+        compose.onNode((hasText("40") or hasText("40.0")) and androidx.compose.ui.test.hasClickAction() and quick).performScrollTo().performClick()
         shown()
         assertEquals(18f to 40f, shot.doseG to shot.yieldG)
         // Its Reset is the recipe's own again; the mode is Quick Controls' g | 1:x.
-        compose.onNode(hasText("Reset") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))).performClick()
+        val reset = hasText("Reset") and quick
+        compose.onNode(reset).performScrollTo().performClick()
         shown()
         assertEquals(36f, shot.yieldG)
-        val reset = hasText("Reset") and hasAnyAncestor(hasTestTag("shot-yield-sheet"))
         compose.onNode(reset).assertIsNotEnabled()
         // The same 36 g as a ratio is a change too.
-        vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Ratio(200u))
+        compose.onNode(hasText("1:x", ignoreCase = true) and androidx.compose.ui.test.hasClickAction() and quick).performScrollTo().performClick()
         shown()
+        assertEquals(36f to YieldTarget.Ratio(2f), shot.yieldG to shot.yieldTarget)
         assertTrue(!shot.yieldChanged)
-        compose.onNode(reset).assertIsEnabled().performClick()
+        compose.onNode(reset).assertIsEnabled().performScrollTo().performClick()
         shown()
         compose.onNode(reset).assertIsNotEnabled()
         vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Ratio(250u))
@@ -276,45 +303,40 @@ class CupShotPageTest {
         // Closed by the recipe itself: the tap that was for the sheet starts nothing.
         VmHarness.onMain("another pick") { vm.pickProfile(ui.profiles.first().id) }
         shown()
-        assertTrue(!there("shot-yield-sheet"))
+        assertTrue(!there("quick-controls"))
         assertTrue(!there("shot-dose") && !rowsOpen(), "a profile's page is as it was")
     }
 
     @Test
-    fun `on the tablet the Shot row opens the yield`() = yieldSheet(phone = false)
+    fun `on the tablet the Shot row opens Quick Controls`() = yieldRow(phone = false)
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `on the phone the Shot row opens the yield`() = yieldSheet(phone = true)
+    fun `on the phone the Shot row opens Quick Controls`() = yieldRow(phone = true)
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `a tap that closes the sheet and lands on Start starts nothing`() {
         brew(phone = true)
         VmHarness.advance(5_000)
-        compose.onNode(rowEdit).performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithTag("shot-yield-sheet").assertExists()
+        openQuick()
         // Back closes it, as a tap beside it does.
-        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
-        compose.waitForIdle()
-        assertTrue(!there("shot-yield-sheet"))
+        dismiss()
+        assertTrue(!there("quick-controls"))
         compose.onNodeWithTag("recipe-main").performClick()
         shown()
         assertTrue(!ui.shotStarting && !run.live)
         start()
     }
 
-    /** The second tap of a double beside the yield's sheet can land on Hot water, which starts the DE1 (BrewModeButtonsTest has the taps). */
+    /** The second tap of a double beside the sheet can land on Hot water, which starts the DE1 (BrewModeButtonsTest has the taps). */
     @Test
     fun `a closing sheet holds Hot water back for a second`() {
         brew(phone = false)
         VmHarness.advance(5_000)
-        compose.onNode(rowEdit).performScrollTo().performClick()
-        compose.waitForIdle()
-        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
-        compose.waitForIdle()
-        assertTrue(!there("shot-yield-sheet") && !vm.pressGuard.takesUncovered("brew-water"))
+        openQuick()
+        dismiss()
+        assertTrue(!there("quick-controls") && !vm.pressGuard.takesUncovered("brew-water"))
         VmHarness.advance(1_100)
         assertTrue(vm.pressGuard.takesUncovered("brew-water"))
     }
@@ -327,7 +349,8 @@ class CupShotPageTest {
         weigh(19f)
         assertEquals(CupDoseFrom.Scale, shot.from)
         assertTrue(says("Weighed"))
-        assertTrue(shot.doseChanged && !shot.doseTyped, "upright, with its badge")
+        assertTrue(shot.doseChanged && !shot.doseTyped)
+        assertEquals(emptyList(), changedInLine(), "upright, and it says so")
         val yields = shot.yieldG
         start()
         weigh(22f)
@@ -599,13 +622,14 @@ class CupShotPageTest {
         brew(phone, byHand = """"brew":{"method":"v60","doseG":15,"water":{"mode":"grams","value":250}},""") {
             listOf("""{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}""", shotStep())
         }
-        assertTrue(there("brew-dose") && there("shot-dose"), "both doses")
-        val tops = { listOf("brew-dose", "shot-dose", "recipe-main").map { compose.onNodeWithTag(it).fetchSemanticsNode().positionInRoot } }
+        assertTrue(there("brew-dose") && there("shot-dose"), "the stepper and the line")
+        val tops = { listOf("brew-dose", "recipe-main").map { compose.onNodeWithTag(it).fetchSemanticsNode().positionInRoot } }
         val before = tops()
         vm.setBrewDose(assertNotNull(ui.recipeRun.dose), 16.0)
         VmHarness.idleUntil("the dose") { ui.recipeRun.dose?.view?.g == 16f }
         shown()
         assertEquals(1, compose.onAllNodes(chip, useUnmergedTree = true).fetchSemanticsNodes().size)
+        if (phone) compose.onNode(chip and hasAnyAncestor(hasTestTag("dose-chip")), useUnmergedTree = true).assertExists()
         assertEquals(before, tops())
     }
 
@@ -675,27 +699,29 @@ class CupShotPageTest {
         side("steam-step-sheet", "Time")
         assertTrue(assertNotNull(run.steam).let { it.step.setS == null && it.step.setMilkG == null }, "${run.steam?.step}")
         dismiss()
-        compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the yield row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == shot.yieldLabel }).performScrollTo().performClick()
+        openQuick()
+        compose.onNode(hasText("36") and hasText("g") and quick).performClick()
         compose.waitForIdle()
-        half("shot-yield-sheet", "36" to "45")
-        side("shot-yield-sheet", "1:x")
+        compose.onNode(hasSetTextAction() and quick).performTextReplacement("45")
+        side("quick-controls", "1:x")
         assertEquals(36f to YieldTarget.Ratio(2f), shot.yieldG to shot.yieldTarget)
     }
 
-    private fun dismiss() {
-        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
-        compose.waitForIdle()
-    }
-
-    /** Start with the number still in its field, no Done: the shot runs with it. */
+    /** Quick Controls closed with the number still in its field, no Done, then Start: the shot runs with it. */
     private fun startTakesTyped(phone: Boolean) {
         brew(phone)
         VmHarness.advance(5_000)
         typing("20")
         assertEquals(18f, shot.doseG, "not taken yet")
         // The core is busy as Start is tapped: the dose still gets there first.
-        VmHarness.coreLane(vm).post { Thread.sleep(400) } // sleep-ok: the core stays busy past the start that must wait for it
+        val busy = java.util.concurrent.CountDownLatch(1)
+        VmHarness.coreLane(vm).post { busy.await() }
+        dismiss()
+        VmHarness.advance(1_100)
         compose.onNodeWithTag("recipe-main").performClick()
+        compose.waitForIdle()
+        assertTrue(!ui.shotStarting && !run.live, "it waits")
+        busy.countDown()
         VmHarness.idleUntil("the shot is starting") { ui.shotStarting }
         shown()
         assertEquals(20f to 40f, shot.doseG to shot.yieldG)
@@ -703,13 +729,13 @@ class CupShotPageTest {
     }
 
     @Test
-    fun `on the tablet Start takes a dose still being typed`() = startTakesTyped(phone = false)
+    fun `on the tablet Start takes a dose left half typed in Quick Controls`() = startTakesTyped(phone = false)
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `on the phone Start takes a dose still being typed`() = startTakesTyped(phone = true)
+    fun `on the phone Start takes a dose left half typed in Quick Controls`() = startTakesTyped(phone = true)
 
-    /** A hand step before the shot: its dose can still change there, with the chip in its heading. */
+    /** A hand step before the shot: its dose can still change there, and the chip stays. */
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone the chip stays through a hand step before the shot`() {
@@ -720,48 +746,16 @@ class CupShotPageTest {
         VmHarness.idleUntil("the hand step") { run.live && run.view?.current == "s_serve001" }
         shown()
         compose.onNodeWithTag("recipe-lead").assertExists()
-        compose.onNode(chip and hasAnyAncestor(hasTestTag("dose-chip")), useUnmergedTree = true).assertExists()
+        compose.onNode(chip, useUnmergedTree = true).assertExists()
         // Next takes a typed one too.
         typing("21")
+        dismiss()
         VmHarness.advance(1_100)
         compose.onNodeWithTag("recipe-main").performClick()
         VmHarness.idleUntil("the shot's turn") { run.view?.current == "s_shot0001" }
         shown()
         assertEquals(21f, shot.doseG)
     }
-
-    /** The yield is beside the stepper on a normal tablet, and the longest one doesn't move + or −. */
-    private fun yieldBeside(phone: Boolean) {
-        brew(phone)
-        val before = stepperButtons()
-        fun result() = compose.onNodeWithTag("shot-result").fetchSemanticsNode().boundsInRoot
-        val room = result()
-        assertTrue(room.left > before.maxOf { it.right } && room.top < before.maxOf { it.bottom }, "beside: $room, $before")
-        for (unit in listOf("g", "oz")) {
-            vm.setWeightUnit(unit)
-            shown()
-            assertTrue(unit in shot.result.split(" "), "at once: ${shot.result}")
-            for (yields in listOf(1005, 360)) {
-                vm.setRecipeShot(assertNotNull(ui.cupShot()), RelayShotStepSet.Yield(yields.toUShort()))
-                shown()
-                assertEquals(yields / 10f, shot.yieldG)
-                assertTrue(unit in shot.result.split(" "), shot.result)
-                assertEquals(before, stepperButtons(), shot.result)
-                assertEquals(room.width, result().width, shot.result)
-                val laidOut = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-                compose.onNode(hasText("→", substring = true) and hasAnyAncestor(hasTestTag("shot-result")), useUnmergedTree = true)
-                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(laidOut) }
-                laidOut.single().run { assertTrue(multiParagraph.intrinsics.maxIntrinsicWidth <= room.width, "cut off: ${shot.result}") }
-            }
-        }
-    }
-
-    @Test
-    fun `on the tablet the yield is beside the stepper, which stays put`() = yieldBeside(phone = false)
-
-    @Test
-    @Config(qualifiers = "w411dp-h891dp")
-    fun `on the phone the yield is beside the stepper, which stays put`() = yieldBeside(phone = true)
 
     @Test
     fun `the chip's list stops the water that follows`() = waterWaits(phone = false) {
@@ -777,6 +771,8 @@ class CupShotPageTest {
         typing("20")
         val busy = java.util.concurrent.CountDownLatch(1)
         VmHarness.coreLane(vm).post { busy.await() }
+        dismiss()
+        VmHarness.advance(1_100)
         try {
             compose.onNodeWithTag("recipe-main").performClick()
             compose.waitForIdle()
@@ -800,9 +796,7 @@ class CupShotPageTest {
     fun `a Start that waits is dropped as a sheet opens`() {
         brew(phone = false)
         whileHeld {
-            compose.onNode(androidx.compose.ui.test.SemanticsMatcher("the yield row") { it.config.getOrNull(SemanticsActions.OnClick)?.label == shot.yieldLabel }).performScrollTo().performClick()
-            compose.waitForIdle()
-            assertTrue(there("shot-yield-sheet"))
+            openQuick()
         }
         nothingStarted()
     }
@@ -819,7 +813,7 @@ class CupShotPageTest {
     @Test
     fun `a Start that waits is dropped at a press elsewhere`() {
         brew(phone = false)
-        whileHeld { compose.onNodeWithTag("shot-result").performClick(); compose.waitForIdle() }
+        whileHeld { compose.onNodeWithTag("recipe-run-ready").performClick(); compose.waitForIdle() }
         nothingStarted()
     }
 
@@ -836,6 +830,8 @@ class CupShotPageTest {
         typing("20")
         val busy = java.util.concurrent.CountDownLatch(1)
         VmHarness.coreLane(vm).post { busy.await() }
+        dismiss()
+        VmHarness.advance(1_100)
         compose.onNodeWithTag("recipe-main").performClick()
         compose.onNodeWithTag("recipe-lead").performClick()
         busy.countDown()
@@ -902,4 +898,79 @@ class CupShotPageTest {
         assertTrue(!there("steam-step-sheet"))
         assertEquals(180f, assertNotNull(ui.cupSteam()).step.setMilkG)
     }
+
+    /** Before Start: Quick Controls has the recipe's shot, not the profile's that is picked under it (X91). */
+    private fun recipesOwn(phone: Boolean) {
+        brew(phone) { listOf(shotStep().replace(""""doseG":18,"yieldTarget":{"mode":"grams","value":36}""", """"doseG":15,"tempOffsetC":2,"yieldTarget":{"mode":"grams","value":33}"""), hand) }
+        val step = ui.profiles.first()
+        val active = ui.profiles.first { it.brewTemp != step.brewTemp && it.id != step.id }
+        // The profile under the recipe is another.
+        (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update { it.copy(activeProfileId = active.id) }
+        shown()
+        assertNull(run.view?.runId, "nothing armed")
+        // Its button, not the line.
+        quickButton(phone)
+        assertTrue(there("quick-controls"))
+        val own = assertNotNull(ui.resolvedCup).brewTemp.value
+        fun number(text: String) = compose.onAllNodes(hasText(text) and quick, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        assertTrue(number("15") || number("15.0"), "the recipe's dose")
+        assertTrue(number("33") || number("33.0"), "the recipe's yield")
+        assertTrue(number(fmt("%.1f", own)) || number(fmt("%.0f", own)), "the recipe's temperature: $own")
+        assertTrue(says("your saved recipe is never changed"))
+        val dial = assertNotNull(vm.recipeShotDial(assertNotNull(ui.cupShot())))
+        assertEquals(step.id, dial.profileId)
+        assertEquals(own - 2.0, assertNotNull(dial.dial).anchor, 0.05)
+
+        // An edit there is the recipe's cup.
+        type("16", stay = true)
+        vm.setCupValue(CupField.BrewTemp, own + 1.0)
+        shown()
+        assertEquals(16f, shot.doseG)
+        assertEquals(own + 1f, assertNotNull(ui.resolvedCup).brewTemp.value)
+        assertTrue(says("+3.0 °C from profile"), "from the recipe's profile")
+        assertTrue(vm.cupIsRecipes())
+        assertEquals("Save to Example drink", ui.quickSavePlan().label)
+        assertEquals(active, ui.profiles.first { it.id == active.id }, "the profile is as it was")
+        dismiss()
+        // Nor is it a profile's cup.
+        VmHarness.onMain("a profile") { vm.pickProfile(active.id) }
+        shown()
+        assertEquals(assertNotNull(active.brewTemp), assertNotNull(ui.resolvedCup).brewTemp.value)
+        assertTrue(CupField.entries.none { ui.fromCup(it) }, "${ui.resolvedCup}")
+    }
+
+    /** The sliders in the title bar, or beside Edit recipe. */
+    private fun quickButton(phone: Boolean) {
+        compose.onNode(hasContentDescription(if (phone) "sliders-horizontal" else "Quick Controls")).performClick()
+        compose.waitForIdle()
+    }
+
+    @Test
+    fun `on the tablet Quick Controls has the recipe's own numbers before Start`() = recipesOwn(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone Quick Controls has the recipe's own numbers before Start`() = recipesOwn(phone = true)
+
+    /** The shot starts at the group head: Quick Controls goes, with what was half typed in it. */
+    private fun closesAtStart(phone: Boolean) {
+        brew(phone)
+        arm()
+        type("20", stay = true)
+        typing("25")
+        de1(4, 4)
+        VmHarness.idleUntil("the run has the shot") { run.live }
+        shown()
+        assertTrue(!there("quick-controls"))
+        compose.onNodeWithTag("recipe-stop").assertIsDisplayed()
+        assertEquals(20f to 40f, shot.doseG to shot.yieldG)
+        assertTrue(ui.userMessages.none { "can\u2019t change now" in it }, "nothing was sent: ${ui.userMessages}")
+    }
+
+    @Test
+    fun `on the tablet Quick Controls closes as the shot starts`() = closesAtStart(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone Quick Controls closes as the shot starts`() = closesAtStart(phone = true)
 }

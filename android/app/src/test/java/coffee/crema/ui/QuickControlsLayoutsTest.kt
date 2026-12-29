@@ -107,7 +107,7 @@ class QuickControlsLayoutsTest {
         assertEquals(8f to 88f, vm.ui.value.run { qcFlushTimeS to qcFlushTempC })
     }
 
-    /** With a recipe armed, only a Steam step to come has something to set in Quick Controls (#1207). */
+    /** With a recipe armed, its one shot (X91) or a Steam step to come (#1207) has something to set in Quick Controls. */
     private fun armed(phone: Boolean) {
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
@@ -117,7 +117,9 @@ class QuickControlsLayoutsTest {
             """{"v":1,"id":"$id","name":"$id","steps":[{"id":"s_shot0000","kind":"shot","profile":{"type":"profile","id":"$profile","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}}$more],"createdAt":1,"updatedAt":1}""",
         ))
         store("recipe:shot", "")
-        store("recipe:steam", """,{"id":"s_steam000","kind":"steam","steamS":40}""")
+        val second = """,{"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"$profile","name":"Example"},"doseG":18}"""
+        store("recipe:shots", second)
+        store("recipe:steam", """$second,{"id":"s_steam000","kind":"steam","steamS":40}""")
         VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(NotificationSource.DE1_STATE, byteArrayOf(2, 0), android.os.SystemClock.elapsedRealtime().toULong()))
         show(phone)
         val label = if (phone) "sliders-horizontal" else "Quick Controls"
@@ -135,7 +137,9 @@ class QuickControlsLayoutsTest {
             compose.waitForIdle()
         }
         arm("recipe:shot", steam = false)
-        assertEquals(0, offered(), "no Steam step")
+        assertEquals(1, offered(), "one shot")
+        arm("recipe:shots", steam = false)
+        assertEquals(0, offered(), "two shots, no Steam step")
         arm("recipe:steam", steam = true)
         assertEquals(1, offered(), "a Steam step to come")
     }

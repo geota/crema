@@ -34,6 +34,9 @@ data class BrewDial(
     }
 }
 
+/** The profile a recipe's shot runs, as Quick Controls needs it (X91): its library id and its [dial], measured from the profile's own. */
+data class ShotDial(val profileId: String?, val dial: BrewDial?)
+
 /** [BrewDial] for a `CremaProfile` JSON; `null` when there is none or the core
  *  can't read it. [range] / [preinfusion] are the core's `brewTempRange` /
  *  `preinfusionDial`. */

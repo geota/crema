@@ -70,7 +70,10 @@ import androidx.compose.ui.unit.sp
 import coffee.crema.core.Bean
 import coffee.crema.profiles.CremaProfile
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
+import coffee.crema.ui.brewlog.doseBadge
 import coffee.crema.ui.components.CremaButton
+import coffee.crema.ui.doseTyped
 import coffee.crema.ui.components.QuickSaveNameDialog
 import coffee.crema.ui.components.QuickSavePrompt
 import coffee.crema.ui.components.title
@@ -117,6 +120,8 @@ fun QuickControlsSheet(
     cup: coffee.crema.core.ResolvedCup?,
     /** Whether a value is this cup's own change (italics, ↺, Reset). */
     fromCup: (coffee.crema.core.CupField) -> Boolean,
+    /** The recipe on Brew's one shot (X91): its dose and yield, in place of [cup]'s. */
+    shot: coffee.crema.ui.brewlog.QuickShot? = null,
     pinnedProfiles: List<CremaProfile>,
     favBeans: List<Bean>,
     activeProfileId: String?,
@@ -209,8 +214,8 @@ fun QuickControlsSheet(
     // The next cup as the core resolves it (#662): this cup's changes over the
     // profile's own (its brew temp as the core anchors it), or Settings ›
     // Brew defaults with none. No fallback of the sheet's own.
-    val dose = cup?.dose?.value?.toDouble() ?: active?.dose?.toDouble() ?: 0.0
-    val yieldOut = cup?.yieldG?.value?.toDouble() ?: active?.yieldOut?.toDouble() ?: 0.0
+    val dose = shot?.dose ?: cup?.dose?.value?.toDouble() ?: active?.dose?.toDouble() ?: 0.0
+    val yieldOut = shot?.yieldG ?: cup?.yieldG?.value?.toDouble() ?: active?.yieldOut?.toDouble() ?: 0.0
     val brewTemp = cup?.brewTemp?.value?.toDouble() ?: brewDial?.anchor ?: active?.brewTemp?.toDouble() ?: 0.0
     val preinf = cup?.preinf?.value?.toDouble() ?: brewDial?.preinfS ?: (active?.preinfuseSeconds?.toDouble() ?: 0.0)
     val hasCupChanges = coffee.crema.core.CupField.entries.any(fromCup)
@@ -239,8 +244,9 @@ fun QuickControlsSheet(
     // The card's note: the temperature, or the dose (its mode stands for it).
     val waterGate = gate(if (waterMode == WaterMode.Temp) Setting.QC_HOT_WATER_TEMP else Setting.QC_HOT_WATER_MODE)
     val flushGate = gate(if (flushMode == FlushMode.Time) Setting.QC_FLUSH_TIME else Setting.QC_FLUSH_TEMP)
-    val brewGate = gate(Setting.BREW_PARAMS)
-    val doseGrindGate = if (doseGrindMode == DoseGrindMode.Dose) brewGate else gate(Setting.QC_GRIND)
+    val cupGate = gate(Setting.BREW_PARAMS)
+    val brewGate = shot?.brewGate ?: cupGate
+    val doseGrindGate = if (doseGrindMode == DoseGrindMode.Dose) cupGate else gate(Setting.QC_GRIND)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -253,7 +259,8 @@ fun QuickControlsSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp)
-                .padding(bottom = 32.dp),
+                .padding(bottom = 32.dp)
+                .testTag("quick-controls"),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // ── Header ───────────────────────────────────────────────────────
@@ -265,7 +272,7 @@ fun QuickControlsSheet(
                 Column {
                     Text("Quick Controls", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        "Tweaks apply to the next shot — your saved profile is never changed.",
+                        if (shot != null) "Tweaks apply to this cup — your saved recipe is never changed." else "Tweaks apply to the next shot — your saved profile is never changed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -302,7 +309,7 @@ fun QuickControlsSheet(
                     }
                     // Always visible like the web QuickSheet; enabled only once a
                     // tweak exists so it never reads as a dead control.
-                    CremaButton(onClick = onResetCup, variant = CremaButtonVariant.Text, icon = "arrow-counter-clockwise", label = "Reset", enabled = hasCupChanges && brewGate.editable || cupSteam?.run { isSet && this.gate.editable } == true)
+                    CremaButton(onClick = onResetCup, variant = CremaButtonVariant.Text, icon = "arrow-counter-clockwise", label = "Reset", enabled = hasCupChanges && cupGate.editable || cupSteam?.run { isSet && this.gate.editable } == true)
                     CremaIconButton(icon = "x", onClick = onDismiss)
                 }
             }
@@ -318,7 +325,7 @@ fun QuickControlsSheet(
                     CremaSearchPill(
                         query = favQuery,
                         onQueryChange = { favQuery = it },
-                        placeholder = "Search profiles + beans",
+                        placeholder = if (shot != null) "Search beans" else "Search profiles + beans",
                         modifier = Modifier.width(220.dp),
                         compact = true,
                     )
@@ -359,9 +366,9 @@ fun QuickControlsSheet(
                         value = if (doseGrindMode == DoseGrindMode.Dose) dose else grind,
                         unit = if (doseGrindMode == DoseGrindMode.Dose) "g" else grindScale.unit.takeIf { it.isNotBlank() },
                         // Grind: the active grinder's scale (#488); a typed value outside it is kept.
-                        min = if (doseGrindMode == DoseGrindMode.Dose) QcBounds.DOSE_MIN_G else minOf(grindScale.min, grindScale.max).toDouble(),
-                        max = if (doseGrindMode == DoseGrindMode.Dose) QcBounds.DOSE_MAX_G else maxOf(grindScale.min, grindScale.max).toDouble(),
-                        step = if (doseGrindMode == DoseGrindMode.Dose) 0.1 else grindScale.step.toDouble().takeIf { it.isFinite() && it > 0 } ?: 0.1,
+                        min = if (doseGrindMode == DoseGrindMode.Dose) shot?.view?.minG?.toDouble() ?: QcBounds.DOSE_MIN_G else minOf(grindScale.min, grindScale.max).toDouble(),
+                        max = if (doseGrindMode == DoseGrindMode.Dose) shot?.view?.maxG?.toDouble() ?: QcBounds.DOSE_MAX_G else maxOf(grindScale.min, grindScale.max).toDouble(),
+                        step = if (doseGrindMode == DoseGrindMode.Dose) shot?.view?.stepG?.toDouble() ?: 0.1 else grindScale.step.toDouble().takeIf { it.isFinite() && it > 0 } ?: 0.1,
                         fmt = if (doseGrindMode == DoseGrindMode.Dose) niceFmt else ({ v -> coffee.crema.beans.grindText(v, grindScale) }),
                         chips = if (doseGrindMode == DoseGrindMode.Dose) listOf(16.0, 17.0, 18.0, 19.0, 20.0) else grindChips.takeIf { it.isNotEmpty() },
                         chipRing = if (doseGrindMode == DoseGrindMode.Grind && savedGrind != null) { c -> kotlin.math.abs(c - savedGrind) < 1e-6 } else null,
@@ -373,6 +380,9 @@ fun QuickControlsSheet(
                         onText = if (doseGrindMode == DoseGrindMode.Grind) onGrindText else null,
                         style = CremaStepperStyle.Boxed,
                         gate = doseGrindGate,
+                        changed = doseGrindMode == DoseGrindMode.Dose && shot?.view?.doseTyped == true,
+                        valueLabel = shot?.view?.doseLabel.takeIf { doseGrindMode == DoseGrindMode.Dose },
+                        editKey = shot?.key,
                         header = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) {
@@ -380,11 +390,12 @@ fun QuickControlsSheet(
                                 }
                                 // "● Bag 4.2" where Yield shows 1:2, while the grind differs from the bag's.
                                 if (unsavedGrind != null) coffee.crema.ui.components.UnsavedGrindMarker(unsavedGrind, unsavedGrindExplanation)
-                                if (doseGrindMode == DoseGrindMode.Dose) doseLine.badge?.let { coffee.crema.ui.components.DoseStepperBadge(it) }
+                                if (doseGrindMode == DoseGrindMode.Dose) (if (shot != null) doseBadge(shot.view.from) else doseLine.badge)?.let { coffee.crema.ui.components.DoseStepperBadge(it) }
                             }
                         },
                     )
                     if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onDoseAction)
+                    shot?.Follows()
                     coffee.crema.ui.components.GrinderApplyFooter(grinderApplyNote, onUndoGrinderApply)
                   }
                 },
@@ -393,8 +404,10 @@ fun QuickControlsSheet(
                 // setting. Either one off greys the value.
                 { m ->
                     YieldStepper(
-                        dose, yieldOut, ratio = (cup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble(),
-                        modifier = m, enabled = stopOnWeight && yieldTarget != false, gate = brewGate,
+                        dose, yieldOut, ratio = if (shot != null) shot.ratio else (cup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble(),
+                        // A recipe's yield is more than where the shot stops: its hot water goes by it.
+                        modifier = m, enabled = shot != null || stopOnWeight && yieldTarget != false, gate = cupGate,
+                        changed = shot?.view?.yieldChanged == true, editKey = shot?.key, modeEnabled = shot?.modeEnabled != false,
                         dot = { if (yieldTarget != null) CremaDotToggle(yieldTarget, { onYieldTarget(!yieldTarget) }, label = yieldTargetLabel(yieldTarget)) },
                         onSet = onSetCup, onMode = onYieldMode,
                     )
@@ -423,6 +436,7 @@ fun QuickControlsSheet(
                             onChange = { if (brewMode == BrewMode.Temp) onSetCup(coffee.crema.core.CupField.BrewTemp, it) else onSetCup(coffee.crema.core.CupField.Preinf, it) },
                             style = CremaStepperStyle.Boxed,
                             gate = brewGate,
+                            editKey = shot?.key,
                             header = {
                                 CremaSplitLabel(prefix = "Brew", options = listOf(SplitOption("temp", "Temp"), SplitOption("preinf", "Pre-infuse")), value = brewMode.value, onChange = { brewMode = BrewMode.of(it) })
                             },
@@ -561,7 +575,7 @@ fun QuickControlsSheet(
                             rowItems.forEach { it(Modifier.weight(1f)) }
                         }
                     }
-                    GateNotes(listOf("Dose and grind" to doseGrindGate, "Brew" to brewGate, "Steam" to steamGate, "Hot water" to waterGate, "Flush" to flushGate))
+                    GateNotes(listOfNotNull("Dose and grind" to doseGrindGate, ("Yield" to cupGate).takeIf { shot?.brewGate != null }, "Brew" to brewGate, "Steam" to steamGate, "Hot water" to waterGate, "Flush" to flushGate))
                 }
             }
 
@@ -678,7 +692,7 @@ internal fun PreinfusionNotAdjustableNote() {
 
 /**
  * This cup's yield, g | 1:x (#662): in ratio the stepper is the ratio and the
- * superscript the core's grams. Quick Controls' and a recipe's Shot row's (#1494).
+ * superscript the core's grams.
  */
 @Composable
 internal fun YieldStepper(

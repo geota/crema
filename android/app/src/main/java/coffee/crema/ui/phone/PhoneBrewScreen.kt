@@ -129,7 +129,10 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.platform.testTag
 import coffee.crema.ui.WaterPourText
 import coffee.crema.ui.brewlog.BIG_BUTTON
+import coffee.crema.ui.brewlog.LocalDoseChip
+import coffee.crema.ui.brewlog.LocalOpenQuick
 import coffee.crema.ui.brewlog.PressGuard
+import coffee.crema.ui.brewlog.quickControlsShown
 import coffee.crema.ui.cupShot
 import coffee.crema.ui.brewlog.Covered
 import coffee.crema.ui.brewlog.Shows
@@ -202,14 +205,7 @@ fun PhoneBrewScreen(
     val hubRun = ui.hubRunShown()
     val hubPage = hubRun?.takeIf { !manual && !running }
 
-    var quickOpen by remember { mutableStateOf(false) }
-    // Closed by the water, not by hand.
-    var quickEnded by remember { mutableStateOf(false) }
-    val quickDrafts = remember { coffee.crema.ui.components.SheetDrafts { !quickEnded } }
-    coffee.crema.ui.ClosesForWater(ui) {
-        quickEnded = quickOpen
-        quickOpen = false
-    }
+    val quick = coffee.crema.ui.brewlog.rememberQuickSheet(vm, ui)
     vm.pressGuard.OnPage()
     var devicesOpen by rememberDevicesSheetOpen(ui)
     var menuOpen by remember { mutableStateOf(false) }
@@ -220,8 +216,8 @@ fun PhoneBrewScreen(
             CremaPhoneTopBar(
                 title = "Brew",
                 actions = listOfNotNull(
-                    // As on the tablet: a recipe has its own editor, so only its Steam step to come needs them (#1207).
-                    BarAction("sliders-horizontal") { vm.openCupEditor { quickEnded = false; quickOpen = true } }.takeIf { !manual || runnerRecipe != null && ui.cupSteam() != null },
+                    // As on the tablet: for a recipe, its shot (X91) and its Steam step to come (#1207).
+                    BarAction("sliders-horizontal", onClick = quick::open).takeIf { ui.quickControlsShown() },
                     BarAction(if (connected) "bluetooth-connected" else "bluetooth", accent = connected) { devicesOpen = true },
                     BarAction("gear-six") { onNav("settings") },
                     BarAction("dots-three-vertical") { menuOpen = true },
@@ -304,10 +300,10 @@ fun PhoneBrewScreen(
                 }
             }
             // Under the strip, as on the tablet: over it, it hid the profile's name.
-            // With a dose stepper it is in that heading, where it moves nothing.
+            // With a hand brew's dose stepper it is in that heading, where it moves nothing.
             val chipShown = coffee.crema.ui.brewlog.cupChipShown(vm, ui, cupView, manual, runnerRecipe, hubPage)
-            val doseChip = (if (hubPage != null || runnerRecipe != null && !recipeShot) coffee.crema.ui.brewlog.doseStepperOn(ui, runnerRecipe, hubPage) else null)
-                ?.let { shot -> coffee.crema.ui.brewlog.DoseChip(shot) { if (chipShown) coffee.crema.ui.components.CupChip(cupView, ui, vm) } }
+            val chipInDose = (hubPage != null || runnerRecipe != null && !recipeShot) && coffee.crema.ui.brewlog.doseStepperOn(ui, runnerRecipe, hubPage)
+            val doseChip: (@Composable () -> Unit)? = if (chipInDose) { { if (chipShown) coffee.crema.ui.components.CupChip(cupView, ui, vm) } } else null
             if (chipShown && doseChip == null) coffee.crema.ui.components.CupChip(cupView, ui, vm, Modifier.padding(horizontal = 4.dp))
 
             EmptyBagBanner(ui, onSelectBag = vm::setActiveBean, Modifier.padding(vertical = 4.dp))
@@ -354,9 +350,9 @@ fun PhoneBrewScreen(
 
             // The espresso page has no banner of its own for a lost hub.
             if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
-            if (hubPage != null) CompositionLocalProvider(coffee.crema.ui.brewlog.LocalDoseChip provides doseChip) {
+            if (hubPage != null) CompositionLocalProvider(LocalDoseChip provides doseChip, LocalOpenQuick provides quick::open) {
                 coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
-            } else if (runnerRecipe != null && !recipeShot) CompositionLocalProvider(coffee.crema.ui.brewlog.LocalDoseChip provides doseChip) {
+            } else if (runnerRecipe != null && !recipeShot) CompositionLocalProvider(LocalDoseChip provides doseChip, LocalOpenQuick provides quick::open) {
                 // The recipe runner (R12).
                 coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav, onSettings = onSettings)
             } else if (running || recipeShot) {
@@ -452,14 +448,14 @@ fun PhoneBrewScreen(
         }
     }
 
-    if (quickOpen) {
+    if (quick.shows(ui)) {
         vm.pressGuard.Covered()
-        androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quickDrafts) {
+        CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quick.drafts) {
         PhoneQuickSheet(
             ui = ui,
             active = active,
             vm = vm,
-            onDismiss = { quickOpen = false },
+            onDismiss = quick::close,
         )
         }
     }
@@ -1596,10 +1592,10 @@ internal fun ReadyHero(
 @Composable
 internal fun ReadyShot(
     ui: MainUiState, profile: CremaProfile?, dose: Double, yieldOut: Double, brewTemp: Float, preinfS: Double,
-    /** A recipe's dose stepper in the targets' place, while it can change (#1494). */
-    stepper: (@Composable () -> Unit)? = null,
+    /** A recipe's own line in the targets' place, while its shot can change (X91). */
+    line: (@Composable () -> Unit)? = null,
 ) {
-    if (stepper != null) stepper() else ReadyTargets(ui, dose, yieldOut)
+    if (line != null) line() else ReadyTargets(ui, dose, yieldOut)
     // Plan curve — the full target profile, dimmed.
     Box(
         Modifier

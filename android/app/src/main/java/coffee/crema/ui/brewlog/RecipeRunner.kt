@@ -370,7 +370,7 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
                     BrewDoseCard(of, Modifier.padding(horizontal = 16.dp), vm::recipeEditorOpened) { g, keepWater -> vm.setBrewDose(of, g, keepWater) }
                 }
             }
-            ui.openShot(run.recipeId)?.let { of -> CremaCard(Modifier.fillMaxWidth()) { ShotDoseCard(vm, of, Modifier.padding(horizontal = 16.dp)) } }
+            ui.openShot(run.recipeId)?.let { of -> CremaCard(Modifier.fillMaxWidth()) { ShotDoseLine(ui, of, Modifier.padding(horizontal = 16.dp)) } }
             RunStepsCard(vm, shown, Modifier.fillMaxWidth(), scroll = false)
         }
         wide -> WidePage(
@@ -743,11 +743,11 @@ private fun RecipeReady(vm: MainViewModel, ui: MainUiState, recipe: coffee.crema
             ui, shot.profile,
             dose = shot.cup.dose.value.toDouble(), yieldOut = shot.cup.yieldG.value.toDouble(),
             brewTemp = shot.cup.brewTemp.value, preinfS = shot.cup.preinf.value.toDouble(),
-            stepper = ui.openShot(recipe.id)?.let { of -> { ShotDoseCard(vm, of) } },
+            line = ui.openShot(recipe.id)?.let { of -> { ShotDoseLine(ui, of, style = SHOT_LINE_LARGE) } },
         ) else {
-            // The dose stands also while the shot's profile isn't known yet ([doseStepperOn] counts on it).
+            // The dose stands also while the shot's profile isn't known yet.
             val open = ui.openShot(recipe.id)
-            if (open != null) ShotDoseCard(vm, open)
+            if (open != null) ShotDoseLine(ui, open, style = SHOT_LINE_LARGE)
             else readyAmount(first, ui.weightUnit, ui.tempUnit)?.let { Figure(it, tag = "recipe-ready-amount") }
         }
     }
@@ -784,6 +784,8 @@ internal fun RecipeReadySteps(
     recipe: coffee.crema.ui.DocRecipe,
     /** Nothing above says which recipe this is. */
     named: Boolean = false,
+    /** Its shot, with no card above that has it: the line over the steps (X91). */
+    shot: coffee.crema.ui.CupShot? = null,
     modifier: Modifier = Modifier,
     onSettings: (String) -> Unit,
 ) {
@@ -805,6 +807,7 @@ internal fun RecipeReadySteps(
                 if (onDose) ReadyDoseScale(vm, ui)
                 dose?.let { of -> BrewDoseCard(of, onOpen = vm::recipeEditorOpened) { g, keepWater -> vm.setBrewDose(of, g, keepWater) } }
             }
+            shot?.let { ShotDoseLine(ui, it, Modifier.padding(horizontal = 16.dp)) }
             steps.forEach { s -> StepRow(s, ui.stepRow(s, current = null, follows = null), Modifier.padding(vertical = 7.dp), edit = rows.edit(s)) }
             ui.cupShot()?.takeIf { it.recipeId == recipe.id }?.view?.lockedLine?.let { BrewDoseLocked(it, "shot-locked") }
             ready?.waterFollow?.body?.let { Note(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("recipe-water-ready")) }
@@ -886,20 +889,19 @@ internal fun cupChipShown(vm: MainViewModel, ui: MainUiState, view: coffee.crema
 }
 
 /**
- * The dose stepper a phone's page of [recipe], or of the [hub]'s run, has now,
- * for the "This cup" chip in its heading: true the shot's, false the hand
- * brew's; null when there is none, so the chip stands over the page.
+ * Whether a phone's page of [recipe], or of the [hub]'s run, has a hand brew's
+ * dose stepper now: the "This cup" chip is in its heading then, where it moves
+ * nothing, and over the page without one.
  */
-internal fun doseStepperOn(ui: MainUiState, recipe: coffee.crema.ui.DocRecipe?, hub: RecipeRunView?): Boolean? {
+internal fun doseStepperOn(ui: MainUiState, recipe: coffee.crema.ui.DocRecipe?, hub: RecipeRunView?): Boolean {
+    if (hub != null) return hubDose(ui) != null
     val run = ui.recipeRun
     val at = when {
-        hub != null -> hub.recipeId
         run.live -> run.view?.recipeId
         recipe == null || run.finishedOf(recipe.id) != null -> null
         else -> recipe.id
-    } ?: return null
-    val hand = if (hub != null) hubDose(ui) != null else run.dose?.let { it.recipeId == at && it.view.open } == true
-    return if (ui.openShot(at) != null) true else false.takeIf { hand }
+    } ?: return false
+    return run.dose?.let { it.recipeId == at && it.view.open } == true
 }
 
 /**
@@ -966,7 +968,7 @@ private fun RunLeadCard(vm: MainViewModel, ui: MainUiState, now: Long, modifier:
             if (water?.kind == WaterFollowKind.Waiting) WaterWaits(water)
             if (water != null && counting) WaterCountdown(water, now)
             // Hand steps first: the shot can still change.
-            ui.openShot(view?.recipeId)?.let { of -> ShotDoseCard(vm, of) }
+            ui.openShot(view?.recipeId)?.let { of -> ShotDoseLine(ui, of) }
             // A machine step first: the hand brew's dose can still change.
             (if (remote) hubDose(ui) else run.dose?.takeIf { run.live && it.recipeId == view?.recipeId && it.view.open })?.let { of ->
                 BrewDoseCard(of, onOpen = vm::recipeEditorOpened) { g, keepWater -> vm.setBrewDose(of, g, keepWater) }
