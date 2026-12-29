@@ -34,7 +34,7 @@
 	import type { Bean, Roaster } from '#lib/bean/index.js';
 
 	let {
-		profiles,
+		profiles: pinned,
 		selectedProfileId,
 		onSelectProfile,
 		beans,
@@ -43,8 +43,8 @@
 		onSelectBean,
 		profileLock = null
 	}: {
-		/** The pinned profiles to show as favourite chips. */
-		profiles: readonly CremaProfile[];
+		/** The pinned profiles to show as favourite chips; null for a strip of beans alone. */
+		profiles: readonly CremaProfile[] | null;
 		/** The active profile's id (the highlighted chip), or `null`. */
 		selectedProfileId: string | null;
 		/** Called with the chosen profile. */
@@ -65,6 +65,7 @@
 		profileLock?: string | null;
 	} = $props();
 
+	const profiles = $derived(pinned ?? []);
 	/** The live search query — applies to both halves of the strip. */
 	let query = $state('');
 	// The scroll container — captured by the attachment for the nudge buttons.
@@ -170,8 +171,8 @@
 		<MagnifyingGlassIcon aria-hidden="true" />
 		<input
 			bind:value={query}
-			placeholder="Search profiles + beans"
-			aria-label="Search profiles and beans"
+			placeholder={pinned ? 'Search profiles + beans' : 'Search beans'}
+			aria-label={pinned ? 'Search profiles and beans' : 'Search beans'}
 		/>
 		{#if query}
 			<button class="qfstrip-search-clear" onclick={() => (query = '')} aria-label="Clear search">
@@ -229,7 +230,7 @@
 		{#if !hasAny}
 			<div class="qfstrip-empty">
 				{#if !hasAnyPinned}
-					No pinned profiles or beans — pin one from Profiles or Beans
+					{pinned ? 'No pinned profiles or beans — pin one from Profiles or Beans' : 'No pinned beans — pin one from Beans'}
 				{:else if query}
 					No matches for "{query}"
 				{:else}

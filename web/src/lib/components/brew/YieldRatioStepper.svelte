@@ -20,8 +20,7 @@
 	let {
 		params,
 		dotOn = false,
-		onDot,
-		seedTip = true
+		onDot
 	}: {
 		params: BrewParamState;
 		/**
@@ -33,8 +32,6 @@
 		dotOn?: boolean;
 		/** Called when the user clicks the dot. The parent flips state. */
 		onDot?: () => void;
-		/** Name the default on hover. A recipe's own yield isn't in {@link params}. */
-		seedTip?: boolean;
 	} = $props();
 	/** The steppers' ranges, from the core's table (F8). */
 	const b = quickControlBounds();
@@ -52,7 +49,7 @@
 	 * tooltip ("Overriding default 36 g") on hover.
 	 */
 	const yieldOverridden = $derived(params.isOverridden('yield'));
-	const yieldTip = $derived(seedTip ? `Overriding default ${formatWeight(params.seedOf('yield'), prefs.weightUnit)}` : undefined);
+	const yieldTip = $derived(`Overriding default ${formatWeight(params.seedOf('yield'), prefs.weightUnit)}`);
 </script>
 
 <div>

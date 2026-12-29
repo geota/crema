@@ -63,7 +63,7 @@ test('milk set before Start waits on the ready card, and Start uses it', async (
 		expect(q('[data-testid="recipe-run-ready"]')).not.toBeNull();
 		expect(q('[data-testid="recipe-run-done"]')).toBeNull();
 		expect(q('.rr-actions')).toBeNull();
-		expect(q('[data-testid="shot-dose"]')).not.toBeNull();
+		expect(q('[data-testid="shot-line"]')).not.toBeNull();
 		expect(host.querySelector('.crema-bigbtn')?.textContent?.trim()).toBe('Start');
 	};
 	try {

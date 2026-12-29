@@ -103,20 +103,27 @@ test('the Steam card sets this cup, and a weigh after it is stored with no tap',
 		expect(own).not.toHaveBeenCalled();
 		expect(getSettingsStore().current.qcSteamTimeS).toBe(ownS);
 
-		// Ended: the card is the person's own time again.
+		// Ended, then picked for the next cup.
 		const { runId } = app.localRecipeView!;
 		await tap();
 		await machine(4, 5, 12_000);
+		// The next shot closed the sheet that was open on it.
+		expect(sheetOpen()).toBe(false);
 		await machine(2, 0);
+		quick()!.click();
+		await settle();
 		expect(line()).toBe('Example flat white’s 130 g milk · 28 s');
 		expect(sheetOpen()).toBe(true);
 		expect(await drive(app.localRecipeRunnerAction({ runId: runId!, action: RunActionKind.End }))).toBeNull();
 		await settle();
 		flushSync();
-		expect(host.querySelector('.qsheet .cup-line')).toBeNull();
-		// No Steam step is left: the sheet closes, its button goes, and the next cup doesn't open it.
-		expect(sheetOpen()).toBe(false);
-		expect(quick()).toBeNull();
+		// The recipe is still picked: its next cup's shot and milk.
+		expect(line()).toBe('Example flat white’s 130 g milk · 28 s');
+		expect(sheetOpen()).toBe(true);
+		expect(quick()).not.toBeNull();
+		[...host.querySelectorAll<HTMLButtonElement>('.qsheet-cta')].find((b) => b.textContent?.trim() === 'Close')!.click();
+		await settle();
+		// The button stays for the milk to come.
 		await tap();
 		await machine(4, 5, 1_000);
 		expect(quick()).not.toBeNull();

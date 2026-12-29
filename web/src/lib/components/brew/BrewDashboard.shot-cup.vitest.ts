@@ -45,7 +45,7 @@ test("a recipe's dose is this cup's before Start, and stays as the shot started"
 		expect(shot()).toMatchObject({ doseG: own.doseG + 1, doseChanged: true });
 		// The page's own numbers, before Start (#1495).
 		flushSync();
-		expect(host.querySelector('[data-testid="shot-dose"] .qcs-num')?.textContent?.trim()).toBe((own.doseG + 1).toFixed(1));
+		expect(host.querySelector('[data-testid="shot-line"]')?.textContent).toContain(`${own.doseG + 1} g`);
 
 		// Another pick ends it, and its Undo picks the recipe again with it.
 		getBrewSelectionStore().clearRecipe();

@@ -17,12 +17,14 @@
 	import type { GrindView } from '#lib/brew/grind-view.js';
 	import { getBrewGrind } from '#lib/brew/grind-session.svelte.js';
 	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
+	import type { RecipeShotView } from '#lib/core/crema-core.js';
 
 	let {
 		params,
 		grind = null,
 		dose = null,
-		onDoseAction
+		onDoseAction,
+		shot = null
 	}: {
 		params: BrewParamState;
 		/**
@@ -33,6 +35,8 @@
 		 */
 		dose?: DoseStepperView | null;
 		onDoseAction?: (kind: DoseAction) => void;
+		/** A recipe's one shot, when the dose is its (X91): the core's range and step. */
+		shot?: RecipeShotView | null;
 		/**
 		 * The active grinder's scale and the unsaved-grind marker (#488). With
 		 * none, today's 0–20 range from the core's table.
@@ -114,9 +118,9 @@
 			value={p.dose}
 			name="Dose"
 			dimension="weight"
-			min={b.doseG.min}
-			max={b.doseG.max}
-			step={b.doseG.step}
+			min={shot?.minG ?? b.doseG.min}
+			max={shot?.maxG ?? b.doseG.max}
+			step={shot?.stepG ?? b.doseG.step}
 			onChange={(v) => params.set('dose', v)}
 			overridden={doseOverridden}
 			overriddenTooltip="Overriding default {doseSeedLabel}"

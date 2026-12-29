@@ -19,6 +19,8 @@
 	import type { GrindView } from '#lib/brew/grind-view.js';
 	import type { DoseAction, DoseStepperView } from '#lib/brew/dose-brew.js';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
+	import RecipeSheetLine from './RecipeSheetLine.svelte';
+	import type { RecipeSheet } from './recipe-sheet.js';
 	import SteamStepper from './SteamStepper.svelte';
 	import type { CupSteam } from '#lib/steam/cup-steam.js';
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
@@ -36,6 +38,8 @@
 		onToggleAutoTare,
 		onToggleSteamEco,
 		steamCup = null,
+		recipe = null,
+		tab = $bindable('dial'),
 		onSave,
 		saveEnabled = false,
 		saveIncludesGrind = false,
@@ -56,6 +60,10 @@
 		onToggleSteamEco: (enabled: boolean) => void;
 		/** The recipe's Steam step the Steam card sets for this cup (#1207). */
 		steamCup?: CupSteam | null;
+		/** The recipe on Brew, when the sheet sets its one shot (X91); null for a profile. */
+		recipe?: RecipeSheet | null;
+		/** The section shown. */
+		tab?: 'dial' | 'chart' | 'shot';
 		/** Save: each changed part to its owner (`#lib/brew/quick-save.js`). */
 		onSave?: () => void;
 		/** Save has something to write; off otherwise. */
@@ -83,7 +91,6 @@
 		{ id: 'chart', label: 'Chart' },
 		{ id: 'shot', label: 'Shot' }
 	] as const;
-	let tab = $state<(typeof TABS)[number]['id']>('dial');
 
 	const shotToggles = $derived([
 		{ label: 'Stop on weight', on: prefs.stopOnWeight, flip: onToggleStopOnWeight },
@@ -119,7 +126,7 @@
 	{open}
 	{onClose}
 	title="Quick Controls"
-	subtitle="Applies to the next shot — your saved profile is never changed."
+	subtitle={recipe ? 'For this cup only.' : 'Applies to the next shot — your saved profile is never changed.'}
 >
 	<div class="pqs">
 		<div class="pqs-tabs" role="group" aria-label="Quick Controls section">
@@ -135,14 +142,15 @@
 
 		{#if tab === 'dial'}
 			<div class="pqs-grid">
-				<div class="pqs-cell"><DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} /></div>
+				<div class="pqs-cell"><DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} shot={recipe?.shot} /></div>
 				<div class="pqs-cell">
-					<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
+					<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={recipe ? undefined : onToggleYieldTarget} />
 				</div>
-				<div class="pqs-cell"><BrewTempStepper {params} /></div>
+				{#if recipe}<div class="pqs-cell is-wide"><RecipeSheetLine {recipe} /></div>{/if}
+				<div class="pqs-cell"><BrewTempStepper {params} of={recipe ? 'recipe' : 'profile'} /></div>
 				<div class="pqs-cell"><PreinfFlushStepper {params} /></div>
-				<div class="pqs-cell is-wide"><SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} /></div>
-				<div class="pqs-cell is-wide"><WaterStepper {params} /></div>
+				{#if !recipe || steamCup}<div class="pqs-cell is-wide"><SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} /></div>{/if}
+				{#if !recipe}<div class="pqs-cell is-wide"><WaterStepper {params} /></div>{/if}
 			</div>
 		{:else if tab === 'chart'}
 			<p class="pqs-hint">Which channels draw on the live chart.</p>

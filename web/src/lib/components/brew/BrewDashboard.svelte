@@ -199,6 +199,7 @@
 	import LiveChart from './LiveChart.svelte';
 	import ChartModal from '#lib/components/shared/ChartModal.svelte';
 	import QuickSheet from './QuickSheet.svelte';
+	import type { RecipeSheet } from './recipe-sheet.js';
 	import CupChip from './CupChip.svelte';
 	import CupLines from './CupLines.svelte';
 	import CupSheet from './manual/CupSheet.svelte';
@@ -627,19 +628,21 @@
 	 * different profile, an edited Settings default) re-seeds it — no sentinel,
 	 * no state-syncing `$effect`.
 	 */
-	/** The active profile's brew-temperature dial range and anchor (core-owned). */
-	const activeBrewTempRange = $derived(activeProfile ? brewTempRange(activeProfile) : null);
-	/** The active profile's pre-infusion dial (core-owned range, seed, adjustable). */
-	const activePreinfusionDial = $derived(activeProfile ? preinfusionDial(activeProfile) : null);
-	/** The level under this cup: the profile's own values, or the app defaults (↺'s target). */
+	/** What Quick Controls sets the next cup of: a recipe's one shot, as the recipe has it, else the active profile. */
+	const dialProfile = $derived.by(() => shotOwn ?? activeProfile);
+	/** Its brew-temperature dial range and anchor (core-owned). */
+	const activeBrewTempRange = $derived(dialProfile ? brewTempRange(dialProfile) : null);
+	/** Its pre-infusion dial (core-owned range, seed, adjustable). */
+	const activePreinfusionDial = $derived(dialProfile ? preinfusionDial(dialProfile) : null);
+	/** The level under this cup: the recipe's or the profile's own values, or the app defaults (↺'s target). */
 	const belowSeed = $derived.by<BrewParamSeed>(() => {
-		if (activeProfile) {
+		if (dialProfile) {
 			// The core's anchor (the profile's own brew temp) and pre-infusion
 			// total — the values an override is measured from.
 			return {
-				dose: activeProfile.dose,
-				yield: activeProfile.yieldOut,
-				brewTemp: activeBrewTempRange?.anchor ?? activeProfile.brewTemp,
+				dose: dialProfile.dose,
+				yield: dialProfile.yieldOut,
+				brewTemp: activeBrewTempRange?.anchor ?? dialProfile.brewTemp,
 				preinf: activePreinfusionDial?.seconds ?? 0
 			};
 		}
@@ -1847,26 +1850,22 @@
 		const shot = r && recipeRun.ready(r.id)?.shot;
 		return shot ? { recipeId: r.id, shot } : null;
 	});
-	/** Its yield, as Quick Controls' stepper reads and writes it: a write names the recipe and the step. */
-	const shotParams = new BrewParamState(
-		() => ({ ...paramSeed, dose: shotCup?.shot.doseG ?? paramSeed.dose, yield: shotCup?.shot.yieldG ?? paramSeed.yield }),
-		undefined,
-		undefined,
-		undefined,
-		undefined,
-		{
-			...cupAccess,
-			fromCup: (key) => key === 'yield' && shotCup?.shot.yieldChanged === true,
-			write: (key, value) => setShotValue(CUP_FIELD[key], value),
-			writeRatio: (x) => setShotValue(CupField.Ratio, x),
-			yieldTarget: () => shotCup?.shot.yieldTarget ?? null
-		}
-	);
-	function setShotValue(field: CupField, value: number | null): void {
-		if (shotCup) void setRecipeShot({ recipeId: shotCup.recipeId, stepId: shotCup.shot.stepId, field, value });
-	}
-	/** This cup has its own yield, or only its own way of holding it (g or 1:x): the core lists both. */
-	const yieldSet = $derived(app?.cupView?.items.some((i) => i.field === CupField.Yield || i.field === CupField.Ratio) ?? false);
+	/** That shot's profile with the step's values, and nothing of this cup's: what its changes are measured from. */
+	const shotOwn = $derived.by<CremaProfile | null>(() => {
+		if (!shotCup) return null;
+		const { recipeId, shot } = shotCup;
+		const body = previewProfiles[shot.stepId] as CremaProfile | undefined;
+		const own = previewSteps(recipeId).find((s) => s.id === shot.stepId)?.detail;
+		if (!body || own?.type !== 'shot') return null;
+		const { doseG, yieldTarget, tempOffsetC, preinfS } = own.content;
+		return effectiveCremaProfile(body, {
+			dose: doseG,
+			yield: yieldTarget?.mode === 'grams' ? yieldTarget.value : undefined,
+			ratio: yieldTarget?.mode === 'ratio' ? yieldTarget.value : undefined,
+			brewTemp: tempOffsetC == null ? undefined : brewTempRange(body).anchor + tempOffsetC,
+			preinf: preinfS
+		});
+	});
 	/** Done's "Back to … for next cup", for as long as the core has the cup it would save; undefined for a recipe without one shot. */
 	const doneBackTo = $derived(recipeRun.finished && shotCup ? (app?.cupView?.lines.find((l) => l.kind === CupLineKind.BackTo) ?? null) : undefined);
 	// The core says so when asked: ask as the card comes.
@@ -1874,12 +1873,12 @@
 	$effect(() => {
 		if (doneCard !== undefined) untrack(() => void app?.refreshCup());
 	});
-	/** A dose row is on the page: the phone's "This cup" chip is on it. */
+	/** A hand brew's dose row is on the page: the phone's "This cup" chip is on it. */
 	const doseRow = $derived.by(() => {
 		if (!manual || recipeShot || (recipeRun.finished && !recipeRun.live)) return false;
 		const r = selection.runnerRecipe;
 		const at = runOnBrew ?? (r && recipeRun.ready(r.id));
-		return at?.shot?.open === true || at?.brewDose?.open === true;
+		return at?.brewDose?.open === true;
 	});
 
 	/** A tea, say: nothing of the bag goes into it. */
@@ -2832,13 +2831,7 @@
 	});
 	/** What the milk sheet sets: the armed run's step, else the picked recipe's. */
 	const milkCup = $derived(steamCup ?? steamWaits);
-	/**
-	 * Manual has no Quick Controls (brew modes §3), except while the recipe has
-	 * a Steam step to come: the Steam card sets it for this cup (#1207).
-	 */
-	const quickOffered = $derived(!manual || steamCup !== null);
-
-	// ── This cup's yield and milk, from their steps' rows (#1494) ──
+	// ── This cup's shot and milk, from their steps' rows (#1494, X91) ──
 	/** The steps whose row opens an editor now: nothing runs on the DE1 but the count to the water, which opening one ends. */
 	const cupEdits = $derived.by(() => {
 		const free = !steamRun && recipeRun.view?.starting == null && (!footStops || waterCountingDown(recipeRun.view));
@@ -2847,32 +2840,61 @@
 			// A recipe with one shot; the others keep their milk in Quick Controls.
 			milk: free && shotCup ? (milkCup?.step.stepId ?? null) : null,
 			steam: milkCup?.step ?? null,
-			open: (what: 'yield' | 'milk') => void openCupSheet(what)
+			openShot: openQuickOnDose,
+			openMilk: () => void openMilkSheet()
 		};
 	});
-	let cupSheet = $state.raw<{ what: 'yield' | 'milk'; recipeId: string; stepId: string } | null>(null);
-	/** What it last showed, while it slides away. */
-	let cupSheetWhat = $state<'yield' | 'milk'>('yield');
-	const cupSheetAt = (what: 'yield' | 'milk') => {
-		const stepId = what === 'yield' ? cupEdits.shot : cupEdits.milk;
+	/**
+	 * A recipe has Quick Controls while its one shot can change (X91), or while
+	 * it has a Steam step to come: the Steam card sets that for this cup (#1207).
+	 */
+	const quickOffered = $derived(!manual || steamCup !== null || cupEdits.shot !== null);
+	/** The phone sheet's section. */
+	let quickTab = $state<'dial' | 'chart' | 'shot'>('dial');
+	function openQuickOnDose(): void {
+		quickTab = 'dial';
+		params.set('doseGrindMode', 'dose');
+		quickSheetOpen = true;
+	}
+	/** What the sheet has of the recipe with one shot. */
+	const quickRecipe = $derived.by<RecipeSheet | null>(() => {
+		if (!manual || !shotCup) return null;
+		const { recipeId, shot } = shotCup;
+		const at = { recipeId, stepId: shot.stepId };
+		return {
+			shot,
+			onBack: () => void setRecipeShot({ ...at, field: CupField.Dose, value: null }),
+			onKeep: (keepYield) => void setRecipeShot({ ...at, keepYield })
+		};
+	});
+	// Opened on the shot, it goes when the shot starts or something else runs:
+	// never over a Stop. Opened later, for the milk to come, it stays.
+	let shotWasOpen = false;
+	$effect(() => {
+		const open = cupEdits.shot !== null;
+		if (shotWasOpen && !open) quickSheetOpen = false;
+		shotWasOpen = open;
+	});
+	let milkSheet = $state.raw<{ recipeId: string; stepId: string } | null>(null);
+	const milkSheetAt = () => {
+		const stepId = cupEdits.milk;
 		const recipeId = shotCup?.recipeId;
-		return stepId && recipeId ? { what, recipeId, stepId } : null;
+		return stepId && recipeId ? { recipeId, stepId } : null;
 	};
 	/** Never over a Stop, and only on the step it was opened for. */
-	const cupSheetOpen = $derived.by(() => {
-		if (!cupSheet || footStops) return false;
-		const at = cupSheetAt(cupSheet.what);
-		return at?.recipeId === cupSheet.recipeId && at.stepId === cupSheet.stepId;
+	const milkSheetOpen = $derived.by(() => {
+		if (!milkSheet || footStops) return false;
+		const at = milkSheetAt();
+		return at?.recipeId === milkSheet.recipeId && at.stepId === milkSheet.stepId;
 	});
 	$effect(() => {
 		// Closed, not hidden: it doesn't come back by itself.
-		if (cupSheet && !cupSheetOpen) cupSheet = null;
+		if (milkSheet && !milkSheetOpen) milkSheet = null;
 	});
-	async function openCupSheet(what: 'yield' | 'milk'): Promise<void> {
+	async function openMilkSheet(): Promise<void> {
 		// Water about to start by itself waits first: its Stop is under the sheet.
 		await app?.recipeEditorOpened();
-		cupSheetWhat = what;
-		cupSheet = cupSheetAt(what);
+		milkSheet = milkSheetAt();
 	}
 	const quickOpen = $derived(quickSheetOpen && quickOffered);
 	// Quick Controls edits them too.
@@ -2884,7 +2906,7 @@
 		if (document.querySelector('[aria-modal="true"]')) pressGuard.uncovered();
 	}
 	/** These close by themselves too. */
-	const covered = $derived(cupSheetOpen || quickOpen);
+	const covered = $derived(milkSheetOpen || quickOpen);
 	let wasCovered = false;
 	$effect.pre(() => {
 		if (wasCovered && !covered) pressGuard.uncovered();
@@ -3198,12 +3220,12 @@
 {#snippet planPanel()}
 	{#if recipePlan}<div class="crema-chart is-plan" role="img" aria-label="Planned curve of {recipePlan.name}"><ProfilePreview segments={recipePlan.segments} preinf={preinfusionDial(recipePlan).seconds} plan /></div>{/if}
 {/snippet}
-<!-- In the editors' place once the recipe's shot has started, when this cup changed it (#1494). -->
+<!-- Once the recipe's shot has started, when this cup changed it (#1494). -->
 {#snippet shotLocked()}
 	{#if shotCup?.shot.lockedLine}<p class="crema-dose-line" data-testid="shot-dose-locked">{shotCup.shot.lockedLine}</p>{/if}
 {/snippet}
 <!-- A recipe's ready card: the profile page's, on the profile and the numbers its own shot starts with. -->
-{#snippet recipeReadyCard(editor?: Snippet)}
+{#snippet recipeReadyCard(shotLine?: Snippet)}
 	{@const shot = recipePreview}
 	{@const dose = shot ? shot.cup.dose.value : 0}
 	{@const peak = peakPressureBar(shot?.profile.segments)}
@@ -3217,7 +3239,7 @@
 			dose={convertWeight(dose, prefs.weightUnit)}
 			yieldOut={convertWeight(shot?.cup.yieldG.value, prefs.weightUnit)}
 			ratio={formatRatio(dose, shot?.cup.yieldG.value ?? null)}
-			doseFollow={shot && (doseInfo.line || doseInfo.badge) ? { badge: editor ? null : doseInfo.badge, line: doseInfo.line } : null}
+			doseFollow={shot && (doseInfo.line || doseInfo.badge) ? { badge: shotLine ? null : doseInfo.badge, line: doseInfo.line } : null}
 			segments={shot?.profile.segments}
 			preinf={shot ? preinfusionDial(shot.profile).seconds : undefined}
 			temp={convertTemp(shot?.cup.brewTemp.value, prefs.tempUnit)}
@@ -3225,34 +3247,29 @@
 			pressure={peak != null ? convertPressure(peak, prefs.pressureUnit) : null}
 			estTime={estimatedShotSeconds(shot?.profile)}
 			amount={shot ? null : recipeAmount}
-			{editor}
+			{shotLine}
 		/>
-		{@render shotLocked()}
 	{/if}
 	{#if shot}{@render cupLines()}{/if}
 {/snippet}
-<!-- The same on a wide page: the timer and the ratio, in their own cards. -->
-{#snippet recipeReadyWide(editor?: Snippet)}
+<!-- The same on a wide page: the timer and the ratio, in their own cards. A recipe with one shot says it over its steps. -->
+{#snippet recipeReadyWide()}
 	{#if ttrView}
 		<TimeToReadyTimer view={ttrView} fromWallMs={ui.timeToReadyFromWallMs} tempUnit={prefs.tempUnit} />
 	{:else}
 		<ExtractionTimer seconds={0} step={readinessLabel(readiness)} />
 	{/if}
 	{#if recipePreview}
-		{@const { dose, yieldG } = recipePreview.cup}
-		<div class="crema-target">
-			{#if editor}
-			{@render editor()}
-			{#if doseInfo.line}<p class="crema-dose-line">{doseInfo.line}</p>{/if}
-			{:else}
-			<div class="t-eyebrow">Ratio</div>
-			<div class="crema-target-val">
-				<span>{formatRatio(dose.value, yieldG.value)}</span>
-				<span class="crema-target-unit">{targetText(dose.value, prefs.weightUnit)} → {targetText(yieldG.value, prefs.weightUnit)}</span>
+		{#if !shotCup}
+			{@const { dose, yieldG } = recipePreview.cup}
+			<div class="crema-target">
+				<div class="t-eyebrow">Ratio</div>
+				<div class="crema-target-val">
+					<span>{formatRatio(dose.value, yieldG.value)}</span>
+					<span class="crema-target-unit">{targetText(dose.value, prefs.weightUnit)} → {targetText(yieldG.value, prefs.weightUnit)}</span>
+				</div>
 			</div>
-			{@render shotLocked()}
-			{/if}
-		</div>
+		{/if}
 		{@render cupLines()}
 	{:else if recipeAmount}
 		<div class="crema-target">
@@ -3406,15 +3423,12 @@
 />
 
 <CupSheet
-	open={cupSheetOpen}
-	what={cupSheetWhat}
-	shot={shotCup?.shot ?? null}
-	{shotParams}
+	open={milkSheetOpen}
 	steam={milkCup}
 	steamParams={params}
-	resets={cupSheetWhat === 'yield' ? yieldSet : milkCup?.step.setMilkG != null || milkCup?.step.setS != null}
-	onReset={() => (cupSheetWhat === 'yield' ? setShotValue(CupField.Yield, null) : milkCup?.set(null))}
-	onClose={() => (cupSheet = null)}
+	resets={milkCup?.step.setMilkG != null || milkCup?.step.setS != null}
+	onReset={() => milkCup?.set(null)}
+	onClose={() => (milkSheet = null)}
 />
 
 {#snippet steamRestCard()}
@@ -3498,14 +3512,13 @@
 							machine={runnerMachine}
 							waterSetting={runnerWaterSetting}
 							onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
-							onShot={(set) => void setRecipeShot(set)}
 							onEditor={() => void app?.recipeEditorOpened()}
 							edits={cupEdits}
 							backTo={doneBackTo}
 							onSaveDone={(line) => void cupLineAction(line)}
 							phone
 						>
-							{#snippet ready(editor)}{@render recipeReadyCard(editor)}{/snippet}
+							{#snippet ready(shotLine)}{@render recipeReadyCard(shotLine)}{/snippet}
 							{#snippet last()}{@render recipeLastShot()}{/snippet}
 						</RecipeRunner>
 				</div>
@@ -3664,7 +3677,9 @@
 			onToggleStopOnWeight={toggleStopOnWeight}
 			onToggleAutoTare={toggleAutoTare}
 			onToggleSteamEco={toggleSteamEco}
-			{steamCup}
+			steamCup={quickRecipe ? milkCup : steamCup}
+			recipe={quickRecipe}
+			bind:tab={quickTab}
 			onSave={() => void runSave()}
 			saveEnabled={quickSave.enabled}
 				saveIncludesGrind={quickSave.includesGrind}
@@ -3764,7 +3779,6 @@
 					machine={runnerMachine}
 					waterSetting={runnerWaterSetting}
 					onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
-					onShot={(set) => void setRecipeShot(set)}
 					onEditor={() => void app?.recipeEditorOpened()}
 					edits={cupEdits}
 					backTo={doneBackTo}
@@ -3772,7 +3786,7 @@
 					channels={recipeChannels}
 					chart={shotOfRun ? chartPanel : recipePlan ? planPanel : undefined}
 				>
-					{#snippet ready(editor)}{@render recipeReadyWide(editor)}{/snippet}
+					{#snippet ready()}{@render recipeReadyWide()}{/snippet}
 					{#snippet last()}{@render recipeLastShot()}{/snippet}
 				</RecipeRunner>
 			{:else}
@@ -3956,7 +3970,8 @@
 				onSaveAsNew={quickSave.offersSaveAsNew ? () => void runSave('new') : undefined}
 				onSaveToProfile={quickSave.offersSaveToProfile ? () => void runSave('profile') : undefined}
 				onToggleSteamEco={toggleSteamEco}
-				{steamCup}
+				steamCup={quickRecipe ? milkCup : steamCup}
+				recipe={quickRecipe}
 			/>
 		</div>
 	{/if}

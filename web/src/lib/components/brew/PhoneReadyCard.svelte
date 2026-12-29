@@ -34,7 +34,7 @@
 		ttrFromWallMs = null,
 		tempUnit = 'C',
 		amount = null,
-		editor
+		shotLine
 	}: {
 		readiness: BrewReadiness;
 		/**
@@ -66,8 +66,8 @@
 		estTime: number | null;
 		/** A recipe with no shot: the water or milk it starts with, in place of the shot. "250 g", "water at 95 °C". */
 		amount?: { value: string; unit: string; of: string } | null;
-		/** A recipe's dose stepper, with what it makes, in place of the shot's numbers (#1494). */
-		editor?: Snippet;
+		/** A recipe's own line, in place of the shot's numbers (X91). */
+		shotLine?: Snippet;
 	} = $props();
 
 	const TONE: Record<BrewReadiness, string> = {
@@ -109,8 +109,8 @@
 			<span class="pready-of">{amount.of}</span>
 		</div>
 	{:else}
-	{#if editor}
-		{@render editor()}
+	{#if shotLine}
+		{@render shotLine()}
 	{:else}
 	<div class="pready-target">
 		<span class="pready-num">{dose.value}<em>{dose.unit}</em></span>

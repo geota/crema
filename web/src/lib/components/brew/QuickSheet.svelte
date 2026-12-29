@@ -32,6 +32,8 @@
 	import { getSteamMilkStore } from '#lib/steam/store.svelte.js';
 	import WaterStepper from './WaterStepper.svelte';
 	import PreinfFlushStepper from './PreinfFlushStepper.svelte';
+	import RecipeSheetLine from './RecipeSheetLine.svelte';
+	import type { RecipeSheet } from './recipe-sheet.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import { CHANNEL_GROUPS } from './channel-groups';
 	import { restoreFocus, trapTab } from '#lib/a11y/focus.js';
@@ -65,7 +67,8 @@
 		onSaveAsNew,
 		onSaveToProfile,
 		onToggleSteamEco,
-		steamCup = null
+		steamCup = null,
+		recipe = null
 	}: {
 		/** The shared Quick Sheet parameter store. */
 		params: BrewParamState;
@@ -139,7 +142,11 @@
 		onToggleSteamEco: (enabled: boolean) => void;
 		/** The recipe's Steam step the Steam card sets for this cup (#1207). */
 		steamCup?: CupSteam | null;
+		/** The recipe on Brew, when the sheet sets its one shot (X91); null for a profile. */
+		recipe?: RecipeSheet | null;
 	} = $props();
+
+	const showSteam = $derived(!recipe || steamCup !== null);
 
 	const p = $derived(params.current);
 	/** Quick Controls makes way for the calibration sheet (#848). */
@@ -242,7 +249,7 @@
 	</div>
 
 	<FavoritesStrip
-		profiles={pinnedProfiles}
+		profiles={recipe ? null : pinnedProfiles}
 		selectedProfileId={selectedProfileId}
 		onSelectProfile={onSelectFavorite}
 		{profileLock}
@@ -252,14 +259,15 @@
 		{onSelectBean}
 	/>
 
-	<div class="qsheet-g-grid is-six">
-		<DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} />
-		<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={onToggleYieldTarget} />
-		<BrewTempStepper {params} />
-		<SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} />
-		<WaterStepper {params} />
+	<div class={['qsheet-g-grid', !recipe ? 'is-six' : showSteam ? 'is-five' : 'is-four']}>
+		<DoseGrindStepper {params} grind={grindInfo} dose={doseInfo} {onDoseAction} shot={recipe?.shot} />
+		<YieldRatioStepper {params} dotOn={yieldTargetOn} onDot={recipe ? undefined : onToggleYieldTarget} />
+		<BrewTempStepper {params} of={recipe ? 'recipe' : 'profile'} />
+		{#if showSteam}<SteamStepper {params} onCalibrate={calibrateSteam} cup={steamCup} />{/if}
+		{#if !recipe}<WaterStepper {params} />{/if}
 		<PreinfFlushStepper {params} />
 	</div>
+	{#if recipe}<div class="qsheet-recipe"><RecipeSheetLine {recipe} /></div>{/if}
 
 	<div class="qsheet-foot">
 		<!-- "Chart" strip — 4 channel groups, each with its Phosphor icon,
@@ -382,6 +390,9 @@
 		border-radius: 50%;
 		background: var(--copper-500, #c7763b);
 		vertical-align: middle;
+	}
+	.qsheet-recipe {
+		margin-top: 12px;
 	}
 	/* "Chart" strip in the foot — 4 channel groups (icon + 2 checkboxes
 	   each) with vertical hairline dividers. Sits on the left of the foot
