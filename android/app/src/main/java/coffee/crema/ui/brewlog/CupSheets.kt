@@ -23,10 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coffee.crema.core.CupField
-import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.StepView
-import coffee.crema.core.YieldTarget
 import coffee.crema.ui.CupShot
 import coffee.crema.ui.CupSteam
 import coffee.crema.ui.CupSteamRow
@@ -46,31 +43,29 @@ import coffee.crema.ui.brewRun
 import coffee.crema.ui.cupShot
 import coffee.crema.ui.cupSteam
 import coffee.crema.ui.fmt
-import coffee.crema.ui.fromCup
 import coffee.crema.ui.openShot
 import coffee.crema.ui.rememberCupSteamSide
-import coffee.crema.ui.screens.YieldStepper
 import coffee.crema.ui.waterCountingDown
 
 /** What a tap on a step's row changes for this cup, and its [label] for a screen reader. */
 internal class RowEdit(val label: String, val onOpen: () -> Unit)
 
-/** The rows of one recipe's steps that open a sheet (#1494): its Shot's the yield, a Steam's the milk or the time. */
-internal class CupRows(private val shot: CupShot?, private val steam: CupSteam?, private val open: (String) -> Unit) {
+/** The rows of one recipe's steps that change this cup (#1494): its Shot's opens Quick Controls, a Steam's the sheet of its milk or time. */
+internal class CupRows(private val shot: CupShot?, private val steam: CupSteam?, private val openShot: () -> Unit, private val openSteam: () -> Unit) {
     fun edit(step: StepView): RowEdit? = when {
-        shot != null && step.id == shot.view.stepId -> RowEdit(shot.view.yieldLabel) { open(step.id) }
-        steam != null && step.id == steam.step.stepId -> RowEdit(if (steam.detail.milkG != null) "Change milk" else "Change steam time") { open(step.id) }
+        shot != null && step.id == shot.view.stepId -> RowEdit(shot.view.yieldLabel, openShot)
+        steam != null && step.id == steam.step.stepId -> RowEdit(if (steam.detail.milkG != null) "Change milk" else "Change steam time", openSteam)
         else -> null
     }
 }
 
 /**
  * The rows of recipe [recipeId]'s steps that can change now, with its one shot
- * to change or already pulled (the core's `shot`), and the sheet
- * the last tapped one opened. It closes by itself once its value can't
+ * to change or already pulled (the core's `shot`), and the sheet of its Steam
+ * step once that row is tapped. The sheet closes by itself once its value can't
  * change any more, or is another recipe's or another run's on the hub, and
- * never covers a Stop: no row opens one while something flows, and a flow or
- * a count down to one closes it for good.
+ * never covers a Stop: no row opens anything while something flows, and a flow
+ * or a count down to one closes it for good.
  */
 @Composable
 internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: String?): CupRows {
@@ -80,11 +75,11 @@ internal fun rememberCupRows(vm: MainViewModel, ui: MainUiState, recipeId: Strin
         val close = { opened = null }
         val drafts = remember(asked) { SheetDrafts { vm.ui.value.cupSteps(recipeId).stays(asked) } }
         if (!now.stays(asked)) androidx.compose.runtime.SideEffect(close)
-        else CompositionLocalProvider(LocalSheetDrafts provides drafts) {
-            if (asked.stepId == now.shot?.view?.stepId) ShotYieldSheet(vm, ui, now.shot, close) else SteamStepSheet(vm, ui, now.steam!!, close)
-        }
+        else CompositionLocalProvider(LocalSheetDrafts provides drafts) { SteamStepSheet(vm, ui, now.steam!!, close) }
     }
-    return CupRows(now.shot, now.steam) { step -> vm.openCupEditor { opened = OpenedStep(step, now.whose) } }
+    return CupRows(now.shot.takeIf { LocalOpenQuick.current != null }, now.steam, LocalOpenQuick.current ?: {}) {
+        now.steam?.let { steam -> vm.openCupEditor { opened = OpenedStep(steam.step.stepId, now.whose) } }
+    }
 }
 
 /** The step whose sheet is open, and [whose] it was as its row was tapped. */
@@ -92,8 +87,7 @@ private data class OpenedStep(val stepId: String, val whose: Any)
 
 /** What of a recipe's steps can change now; [whose]: the recipe, and on a remote the hub's run. */
 private class CupSteps(val shot: CupShot?, val steam: CupSteam?, val whose: Any, private val counting: Boolean) {
-    fun stays(asked: OpenedStep): Boolean =
-        !counting && asked.whose == whose && (asked.stepId == shot?.view?.stepId || asked.stepId == steam?.step?.stepId)
+    fun stays(asked: OpenedStep): Boolean = !counting && asked.whose == whose && asked.stepId == steam?.step?.stepId
 }
 
 private fun MainUiState.cupSteps(recipeId: String?): CupSteps {
@@ -106,26 +100,6 @@ private fun MainUiState.cupSteps(recipeId: String?): CupSteps {
         whose = recipeId to run?.runId.takeIf { mirror != null },
         counting = waterCountingDown(run),
     )
-}
-
-/** The yield of the recipe's shot for this cup: Quick Controls' own stepper. */
-@Composable
-private fun ShotYieldSheet(vm: MainViewModel, ui: MainUiState, of: CupShot, onClose: () -> Unit) {
-    val shot = of.view
-    // One that only follows the dose goes back with the dose. The same grams as a ratio are a change too.
-    val set = if (shot.yieldChanged) shot.yieldAction?.keepYield != true else ui.fromCup(CupField.Yield)
-    CupSheet(vm, "Shot yield", "shot-yield-sheet", onReset = { vm.setRecipeShot(of, RelayShotStepSet.Yield(null)) }.takeIf { set }, onClose) {
-        YieldStepper(
-            shot.doseG.toDouble(), shot.yieldG.toDouble(), ratio = (shot.yieldTarget as? YieldTarget.Ratio)?.value?.toDouble(),
-            changed = shot.yieldChanged,
-            onSet = { field, v -> vm.setRecipeShot(of, if (field == CupField.Ratio) RelayShotStepSet.Ratio(cupUnits(v, 100)) else RelayShotStepSet.Yield(cupUnits(v, 10))) },
-            onMode = { vm.setRecipeShotMode(of, it) },
-            // A remote works the other one out from numbers the hub may still change.
-            modeEnabled = !of.waiting,
-            editKey = listOf(of.runId, shot.stepId),
-        )
-        listOfNotNull(shot.water?.line, shot.water?.limit).forEach { Note(it) }
-    }
 }
 
 /** The milk, or the time, of the recipe's Steam step for this cup: as the Steam card sets it (#1207). */

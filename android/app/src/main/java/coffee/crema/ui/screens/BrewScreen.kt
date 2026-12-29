@@ -32,6 +32,7 @@ import coffee.crema.ui.brewlog.gramsText
 import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
 import coffee.crema.ui.brewlog.OnPage
+import coffee.crema.ui.brewlog.quickControlsShown
 import coffee.crema.ui.brewlog.watchPresses
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.waterRunning
@@ -272,14 +273,7 @@ fun BrewScreen(
         onEdit = { vm.openDevicesTab("scale"); onNav("scale") },
         onClose = { vesselSheet.sheet = null },
     )
-    var quickOpen by remember { mutableStateOf(false) }
-    // Closed by the water, not by hand.
-    var quickEnded by remember { mutableStateOf(false) }
-    val quickDrafts = remember { coffee.crema.ui.components.SheetDrafts { !quickEnded } }
-    coffee.crema.ui.ClosesForWater(ui) {
-        quickEnded = quickOpen
-        quickOpen = false
-    }
+    val quick = coffee.crema.ui.brewlog.rememberQuickSheet(vm, ui)
     vm.pressGuard.OnPage()
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.selectedRecipe()
@@ -310,6 +304,7 @@ fun BrewScreen(
         vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.BREW, r.id)
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.brewlog.LocalOpenQuick provides quick::open) {
     Row(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         CremaNavigationRail(
             active = "brew",
@@ -367,8 +362,8 @@ fun BrewScreen(
                 beans = ui.beans,
                 roasters = ui.roasters,
                 onSelectBean = vm::setActiveBean,
-                onOpenQuick = { vm.openCupEditor { quickEnded = false; quickOpen = true } },
-                recipeSteam = ui.cupSteam() != null,
+                onOpenQuick = quick::open,
+                recipeQuick = ui.quickControlsShown(),
                 // Footer/empty-state routes — mirror ProfilesScreen/BeansScreen wiring
                 // (start a fresh editor in the VM, then route to its screen).
                 onOpenProfiles = { onNav(coffee.crema.ui.NavRestore.PROFILES_ONLY) },
@@ -452,7 +447,7 @@ fun BrewScreen(
                         )
                         // A recipe's ready page plans a drink: what rests on the scale is no part of it.
                         val planned = readyShot?.cup
-                        // The dose's own card has the ratio, over the steps (#1494).
+                        // The shot's line has the ratio, over the steps (X91).
                         if (doseOpen != null) Unit
                         else if (planned != null) RatioCard(formatRatio(planned.dose.value, planned.yieldG.value), "${gramsText(planned.dose.value, ui.weightUnit)} → ${gramsText(planned.yieldG.value, ui.weightUnit)}")
                         else RatioCard(
@@ -492,8 +487,7 @@ fun BrewScreen(
                         // water or steam that runs without it. The foot has its Stop.
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             coffee.crema.ui.brewlog.RunningFlowCard(vm, ui)
-                            doseOpen?.let { of -> CremaCard(Modifier.fillMaxWidth()) { coffee.crema.ui.brewlog.ShotDoseCard(vm, of, Modifier.padding(horizontal = 12.dp), narrow = true) } }
-                            coffee.crema.ui.brewlog.RecipeReadySteps(vm, ui, runnerRecipe, onSettings = onSettings)
+                            coffee.crema.ui.brewlog.RecipeReadySteps(vm, ui, runnerRecipe, shot = doseOpen, onSettings = onSettings)
                             coffee.crema.ui.brewlog.RecipeStatusLines(ui)
                         }
                     } else if (mode != null && steamRun != null) {
@@ -717,25 +711,30 @@ fun BrewScreen(
                     modifier = Modifier.messageAnchor(MessageAnchorSlot.Controls),
                 )
             }
-            if (quickOpen) {
+            if (quick.shows(ui)) {
                 vm.pressGuard.Covered()
+                // A recipe's own shot, in place of the profile's values (X91).
+                val shot = coffee.crema.ui.brewlog.rememberQuickShot(vm, ui)
                 // The core's dial for the profile on screen (range, anchor,
                 // pre-infusion seed): recomputed when the profile changes.
                 val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
                 val cupSteam = ui.cupSteam()
-                androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quickDrafts) {
+                androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.components.LocalSheetDrafts provides quick.drafts) {
                 QuickControlsSheet(
-                    brewDial = brewDial,
+                    shot = shot,
+                    brewDial = if (shot != null) shot.dial else brewDial,
                     active = active,
                     cup = ui.resolvedCup,
                     fromCup = { ui.fromCup(it) },
-                    pinnedProfiles = ui.profiles.filter { it.pinned },
+                    // Another profile isn't this recipe's, and picking one would only change what comes after it.
+                    pinnedProfiles = if (shot != null) emptyList() else ui.profiles.filter { it.pinned },
                     favBeans = stripBeans(ui.beans),
                     activeProfileId = ui.activeProfileId,
                     activeBeanId = ui.activeBeanId,
                     autoTare = ui.autoTare,
                     stopOnWeight = ui.stopOnWeight,
-                    yieldTarget = ui.yieldTargetOn(),
+                    // Not for a recipe's shot: Start loads its profile, which turns the target on again.
+                    yieldTarget = ui.yieldTargetOn().takeIf { shot == null },
                     steamEco = ui.steamEco,
                     preFlush = ui.preFlush,
                     steamPurge = ui.steamPurge,
@@ -755,9 +754,9 @@ fun BrewScreen(
                     onSelectProfile = { vm.loadProfile(it) },
                     onSelectBean = vm::setActiveBean,
                     profileLock = pickLock?.note,
-                    onSetCup = vm::setCupValue,
+                    onSetCup = if (shot != null) shot::set else vm::setCupValue,
                     onResetCup = vm::resetQuickControls,
-                    onYieldMode = vm::setCupYieldMode,
+                    onYieldMode = if (shot != null) shot::mode else vm::setCupYieldMode,
                     quickSave = ui.quickSavePlan(),
                     onQuickSave = { name, asked -> vm.quickSave(name, asked) },
                     onSaveToProfile = { vm.quickSave(toProfile = true) },
@@ -770,7 +769,7 @@ fun BrewScreen(
                     probe = ui.steamProbeControls(vm),
                     steamLine = { time, changing, onChange ->
                         SteamProbeLine(ui, what = time, changing = changing, onChange = onChange)
-                        coffee.crema.ui.components.SteamCardLine(ui, time, onCalibrate = { quickOpen = false; vm.steamMilk.openCalibration() })
+                        coffee.crema.ui.components.SteamCardLine(ui, time, onCalibrate = { quick.close(); vm.steamMilk.openCalibration() })
                     },
                     cupSteam = cupSteam,
                     onCupSteam = { set -> cupSteam?.let { vm.setSteamStep(it, set) } },
@@ -791,12 +790,13 @@ fun BrewScreen(
                     grinderApplyNote = ui.grinderApplyNote(),
                     onUndoGrinderApply = vm::undoGrinderApply,
                     onToggleChannel = vm::toggleChartChannel,
-                    onDismiss = { quickOpen = false },
+                    onDismiss = quick::close,
                     gate = ui::gate,
                 )
                 }
             }
         }
+    }
     }
     // The recipe editor on this tab: Duplicate to edit, + New recipe.
     coffee.crema.ui.recipes.RecipeDocEditorSheet(vm, owner = coffee.crema.ui.recipes.RecipeDocOwner.BREW)
@@ -856,8 +856,8 @@ private fun BrewHeader(
     roasters: List<Roaster>,
     onSelectBean: (String) -> Unit,
     onOpenQuick: () -> Unit,
-    /** The picked recipe has a Steam step to come: Quick Controls sets it for this cup (#1207). */
-    recipeSteam: Boolean = false,
+    /** The picked recipe has a shot (X91) or a Steam step to come (#1207) that Quick Controls sets for this cup. */
+    recipeQuick: Boolean = false,
     onOpenProfiles: () -> Unit,
     onNewProfile: () -> Unit,
     onEditProfile: () -> Unit,
@@ -916,11 +916,11 @@ private fun BrewHeader(
             onNew = onNewBean,
             onEdit = onEditBean,
         )
-        if (docRecipe != null && recipeSteam) {
+        if ((recipe != null || docRecipe != null) && recipeQuick) {
             CremaIconButton(icon = "sliders-horizontal", onClick = onOpenQuick, tone = CremaIconTone.Tonal, contentDescription = "Quick Controls")
         }
         if (recipe != null || docRecipe != null) {
-            // Manual: Quick Controls (the DE1's) gives way to the recipe's editor (§3).
+            // The recipe's editor has Quick Controls' place (§3).
             RecipeEditPill(
                 label = if (recipeEditIsCopy) "Duplicate to edit" else "Edit recipe",
                 icon = if (recipeEditIsCopy) "copy" else "pencil-simple",

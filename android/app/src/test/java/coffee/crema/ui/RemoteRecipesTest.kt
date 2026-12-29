@@ -575,6 +575,8 @@ class RemoteRecipesTest {
         fixture.push(snapshot(shotRun(20f)))
         assertTrue(!shown().waiting)
         compose.waitForIdle()
+        compose.onNodeWithTag("shot-dose").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Keep 36 g").performClick()
         VmHarness.idleUntil("the yield kept") { shotSets().size == 2 }
         assertEquals("run:two,s_shot0001,keep", shotSets().last())
@@ -624,17 +626,17 @@ class RemoteRecipesTest {
         compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement(typed)
     }
 
-    /** The yield's sheet belongs to the run it was opened on: the hub arming the same recipe again closes it, and takes nothing half typed in it. */
+    /** Quick Controls opened for a shot belongs to the run it was opened on: the hub arming the same recipe again closes it, and takes nothing half typed in it. */
     @Test
     fun `a sheet open on a remote doesn't outlive the hub's run`() {
         val vm = armedShot(phone = false)
         row("Change shot yield, 36 grams").performClick()
         compose.waitForIdle()
-        assertTrue(there("shot-yield-sheet"))
-        typeInto("shot-yield-sheet", "36", "45")
+        assertTrue(there("quick-controls"))
+        typeInto("quick-controls", "36", "45")
         fixture.push(snapshot(shotRun(18f, 36f, runId = "run:three")))
         compose.waitForIdle()
-        assertFalse(there("shot-yield-sheet"))
+        assertFalse(there("quick-controls"))
         VmHarness.idle()
         assertEquals(emptyList(), shotSets())
         assertTrue(vm.ui.value.userMessages.isEmpty(), "${vm.ui.value.userMessages}")
@@ -647,7 +649,7 @@ class RemoteRecipesTest {
         fun of() = assertNotNull(VmHarness.ownState(vm).cupShot())
         row("Change shot yield, 36 grams").performClick()
         compose.waitForIdle()
-        val sheet = androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("shot-yield-sheet"))
+        val sheet = androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("quick-controls"))
         val ratio = hasText("1:x", ignoreCase = true) and hasClickAction() and sheet
         compose.onNode(ratio).assertExists()
         fixture.holdReplies = true
@@ -669,12 +671,19 @@ class RemoteRecipesTest {
         assertEquals(listOf("run:two,s_shot0001,dose:200", "run:two,s_shot0001,yield:450", "run:two,s_shot0001,ratio:225"), shotSets())
     }
 
-    /** Start on a remote sends the dose still being typed, and then the start. */
+    /** Start on a remote sends the dose left half typed in Quick Controls, and then the start. */
     private fun startTakesTyped(phone: Boolean) {
         armedShot(phone)
         VmHarness.advance(5_000)
-        typeInto("shot-dose", "18.0", "20")
+        compose.onNodeWithTag("shot-dose").performClick()
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Change shot dose, 18 grams")).performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextReplacement("20")
         assertEquals(emptyList(), shotSets())
+        compose.onNode(androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(SemanticsActions.Dismiss)).performSemanticsAction(SemanticsActions.Dismiss)
+        compose.waitForIdle()
+        VmHarness.advance(1_100)
         compose.onNodeWithTag("hub-run-main").performClick()
         VmHarness.idleUntil("the start at the hub") { taps().isNotEmpty() }
         assertEquals(listOf("setShotStep", "recipeStep"), fixture.handled.map { it.first }.filter { it == "setShotStep" || it == "recipeStep" })
@@ -682,11 +691,11 @@ class RemoteRecipesTest {
     }
 
     @Test
-    fun `Start on a remote takes a dose still being typed`() = startTakesTyped(phone = false)
+    fun `Start on a remote takes a dose left half typed in Quick Controls`() = startTakesTyped(phone = false)
 
     @Test
     @Config(qualifiers = "w411dp-h891dp")
-    fun `Start on a remote phone takes a dose still being typed`() = startTakesTyped(phone = true)
+    fun `Start on a remote phone takes a dose left half typed in Quick Controls`() = startTakesTyped(phone = true)
 
     /** The hub sets the step by time while milk is half typed here: the number is no seconds. */
     @Test
@@ -882,7 +891,7 @@ class RemoteRecipesTest {
         assertTrue(quickShows())
     }
 
-    /** A hand step on the hub before its shot: the phone's chip is in the dose's heading. */
+    /** A hand step on the hub before its shot: the phone's chip stays. */
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `on a remote phone the chip stays through a hand step before the shot`() {
@@ -891,7 +900,7 @@ class RemoteRecipesTest {
         fixture.push(snapshot(run))
         vm.setCupValue(coffee.crema.core.CupField.Dose, 20.0)
         show(phone = true, vm)
-        VmHarness.idleUntil("the chip") { compose.waitForIdle(); compose.onAllNodes(hasText("This cup", substring = true) and androidx.compose.ui.test.hasAnyAncestor(androidx.compose.ui.test.hasTestTag("dose-chip")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        VmHarness.idleUntil("the chip") { compose.waitForIdle(); compose.onAllNodes(hasText("This cup", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
     /** An editor on a remote stops the hub's counting water, and only when the hub has some. */

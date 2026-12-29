@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -87,6 +88,7 @@ import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.profileNeedsName
 import coffee.crema.ui.quickSavePlan
 import coffee.crema.ui.components.*
+import coffee.crema.ui.doseTyped
 import coffee.crema.ui.phone.components.CremaEdge
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
@@ -110,11 +112,16 @@ fun PhoneQuickSheet(
     vm: MainViewModel,
     onDismiss: () -> Unit,
 ) {
-    val (dose, yieldOut, profileBrewTemp) = ui.effectiveBrew()
+    // A recipe's own shot has its dose and yield in place of the profile's (X91).
+    val shot = coffee.crema.ui.brewlog.rememberQuickShot(vm, ui)
+    val (cupDose, cupYield, profileBrewTemp) = ui.effectiveBrew()
+    val dose = shot?.dose ?: cupDose
+    val yieldOut = shot?.yieldG ?: cupYield
     // The core's dial for the profile on screen: the range (every step shifts
     // with the absolute temperature), the profile's own brew temp, and its
     // pre-infusion seconds (the total of its leading pre-infusion segments).
-    val brewDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
+    val profileDial = remember(ui.activeProfileId, ui.profiles, ui.mirroredProfileJson) { vm.brewDial() }
+    val brewDial = if (shot != null) shot.dial else profileDial
     val brewTemp = ui.resolvedCup?.brewTemp?.value?.toDouble() ?: brewDial?.anchor ?: profileBrewTemp
 
     var tab by remember { mutableStateOf("dial") }
@@ -130,7 +137,7 @@ fun PhoneQuickSheet(
     val grindChips = remember(grindScale, grindView.value) { coffee.crema.beans.grindChips(grindScale, grindView.value, count = 4).map { it.value } }
     val unsaved = grindView.marker
     // g | 1:x (#662): this cup's mode, the core's, not a local view.
-    val ratioTarget = (ui.resolvedCup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
+    val ratioTarget = if (shot != null) shot.ratio else (ui.resolvedCup?.yieldTarget as? coffee.crema.core.YieldTarget.Ratio)?.value?.toDouble()
     val yieldRatioMode = if (ratioTarget != null) YieldRatioMode.Ratio else YieldRatioMode.Yield
     var brewMode by remember { mutableStateOf(BrewMode.Temp) }
     var flushMode by remember { mutableStateOf(FlushMode.Time) }
@@ -141,10 +148,13 @@ fun PhoneQuickSheet(
     // Steam / hot-water modes are local UI; the values they edit are the VM's
     // persisted QC state (vm.setQcSteam* / vm.setQcHotWater*), shared with the
     // tablet — no local stub.
-    val yieldTarget = ui.yieldTargetOn()
+    // Not for a recipe's shot: Start loads its profile, which turns the target on again.
+    val yieldTarget = ui.yieldTargetOn().takeIf { shot == null }
     var steamMode by remember { mutableStateOf(SteamMode.Time) }
     var waterMode by remember { mutableStateOf(WaterMode.Amount) }
-    val brewGate = ui.gate(Setting.BREW_PARAMS)
+    val cupGate = ui.gate(Setting.BREW_PARAMS)
+    val brewGate = shot?.brewGate ?: cupGate
+    val setCup: (coffee.crema.core.CupField, Double?) -> Unit = if (shot != null) shot::set else vm::setCupValue
     // Save writes each changed part to its owner (review 2026-11-21 F1), the
     // same as the tablet's: the grind to the bag, the recipe dials to a
     // custom profile in place or, for a built-in, to a named copy.
@@ -163,7 +173,8 @@ fun PhoneQuickSheet(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = CremaEdge)
-                .padding(bottom = 20.dp),
+                .padding(bottom = 20.dp)
+                .testTag("quick-controls"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Head.
@@ -171,7 +182,7 @@ fun PhoneQuickSheet(
                 Column(Modifier.weight(1f)) {
                     Text("Quick Controls", style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp))
                     Text(
-                        "Applies to the next shot — your saved profile is never changed.",
+                        if (shot != null) "For this cup only." else "Applies to the next shot — your saved profile is never changed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -239,14 +250,14 @@ fun PhoneQuickSheet(
                                         }
                                         // "● Bag 4.5" while the grind differs from the bag's (#488).
                                         if (unsaved != null) coffee.crema.ui.components.UnsavedGrindMarker(unsaved, ui.unsavedGrindExplanation())
-                                        if (doseGrindMode == DoseGrindMode.Dose) doseLine.badge?.let { coffee.crema.ui.components.DoseStepperBadge(it) }
+                                        if (doseGrindMode == DoseGrindMode.Dose) (if (shot != null) coffee.crema.ui.brewlog.doseBadge(shot.view.from) else doseLine.badge)?.let { coffee.crema.ui.components.DoseStepperBadge(it) }
                                     }
                                 },
                                 value = if (doseGrindMode == DoseGrindMode.Dose) dose else grind,
                                 unit = if (doseGrindMode == DoseGrindMode.Dose) "g" else grindScale.unit,
-                                step = if (doseGrindMode == DoseGrindMode.Dose) 0.1 else grindScale.step.toDouble().takeIf { it.isFinite() && it > 0 } ?: 0.1,
-                                min = if (doseGrindMode == DoseGrindMode.Dose) QcBounds.DOSE_MIN_G else minOf(grindScale.min, grindScale.max).toDouble(),
-                                max = if (doseGrindMode == DoseGrindMode.Dose) QcBounds.DOSE_MAX_G else maxOf(grindScale.min, grindScale.max).toDouble(),
+                                step = if (doseGrindMode == DoseGrindMode.Dose) shot?.view?.stepG?.toDouble() ?: 0.1 else grindScale.step.toDouble().takeIf { it.isFinite() && it > 0 } ?: 0.1,
+                                min = if (doseGrindMode == DoseGrindMode.Dose) shot?.view?.minG?.toDouble() ?: QcBounds.DOSE_MIN_G else minOf(grindScale.min, grindScale.max).toDouble(),
+                                max = if (doseGrindMode == DoseGrindMode.Dose) shot?.view?.maxG?.toDouble() ?: QcBounds.DOSE_MAX_G else maxOf(grindScale.min, grindScale.max).toDouble(),
                                 presets = if (doseGrindMode == DoseGrindMode.Dose) listOf(16.0, 18.0, 19.0, 20.0) else grindChips,
                                 presetRing = if (doseGrindMode == DoseGrindMode.Grind && savedGrind != null) { p -> kotlin.math.abs(p - savedGrind) < 1e-6 } else null,
                                 clampTyped = doseGrindMode == DoseGrindMode.Dose,
@@ -254,10 +265,13 @@ fun PhoneQuickSheet(
                                 parse = if (doseGrindMode == DoseGrindMode.Grind) ({ t: String -> coffee.crema.beans.grindNumber(t) }) else null,
                                 fullKeyboard = doseGrindMode == DoseGrindMode.Grind && coffee.crema.beans.grindFullKeyboard(grindScale),
                                 fmt = if (doseGrindMode == DoseGrindMode.Dose) ({ fmt("%.1f", it) }) else ({ v -> coffee.crema.beans.grindText(v, grindScale) }),
-                                onChange = { if (doseGrindMode == DoseGrindMode.Dose) vm.setCupValue(coffee.crema.core.CupField.Dose, it) else vm.setQcGrind(it.toFloat()) },
+                                onChange = { if (doseGrindMode == DoseGrindMode.Dose) setCup(coffee.crema.core.CupField.Dose, it) else vm.setQcGrind(it.toFloat()) },
                                 // A typed text grind is Brew's grind as typed (#28).
                                 onText = if (doseGrindMode == DoseGrindMode.Grind) vm::setQcGrindText else null,
-                                gate = if (doseGrindMode == DoseGrindMode.Dose) brewGate else ui.gate(Setting.QC_GRIND),
+                                gate = if (doseGrindMode == DoseGrindMode.Dose) cupGate else ui.gate(Setting.QC_GRIND),
+                                changed = doseGrindMode == DoseGrindMode.Dose && shot?.view?.doseTyped == true,
+                                valueLabel = shot?.view?.doseLabel.takeIf { doseGrindMode == DoseGrindMode.Dose },
+                                editKey = shot?.key,
                             )
                             if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onAction = vm::onDoseStepperAction)
                             // A bag pick's grinder apply (GW3), on either side.
@@ -279,10 +293,9 @@ fun PhoneQuickSheet(
                                             options = listOf(SplitOption("yield", "g"), SplitOption("ratio", "1:x")),
                                             value = yieldRatioMode.value,
                                             onChange = {
-                                                vm.setCupYieldMode(
-                                                    if (YieldRatioMode.of(it) == YieldRatioMode.Ratio) coffee.crema.core.YieldMode.Ratio
-                                                    else coffee.crema.core.YieldMode.Grams,
-                                                )
+                                                val mode = if (YieldRatioMode.of(it) == YieldRatioMode.Ratio) coffee.crema.core.YieldMode.Ratio
+                                                else coffee.crema.core.YieldMode.Grams
+                                                if (shot == null) vm.setCupYieldMode(mode) else if (shot.modeEnabled) shot.mode(mode)
                                             },
                                         )
                                         Spacer(Modifier.weight(1f))
@@ -302,13 +315,17 @@ fun PhoneQuickSheet(
                                 presets = if (yieldRatioMode == YieldRatioMode.Yield) listOf(32.0, 36.0, 40.0, 45.0) else listOf(1.5, 2.0, 2.5, 3.0),
                                 fmt = { if (yieldRatioMode == YieldRatioMode.Yield) fmt("%.1f", it) else fmt("1:%.1f", it) },
                                 onChange = {
-                                    if (yieldRatioMode == YieldRatioMode.Yield) vm.setCupValue(coffee.crema.core.CupField.Yield, it)
-                                    else vm.setCupValue(coffee.crema.core.CupField.Ratio, it)
+                                    if (yieldRatioMode == YieldRatioMode.Yield) setCup(coffee.crema.core.CupField.Yield, it)
+                                    else setCup(coffee.crema.core.CupField.Ratio, it)
                                 },
-                                enabled = yieldTarget != false,
-                                gate = brewGate,
+                                // A recipe's yield is more than where the shot stops: its hot water goes by it.
+                                enabled = shot != null || yieldTarget != false,
+                                gate = cupGate,
+                                changed = shot?.view?.yieldChanged == true,
+                                editKey = shot?.key,
                             )
                         }
+                        shot?.Follows(stacked = true, Modifier.padding(horizontal = 4.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // Brew temp | Pre-inf, and Flush time | temp beside it: web's phone cells.
                             val onTemp = brewMode == BrewMode.Temp
@@ -331,15 +348,16 @@ fun PhoneQuickSheet(
                                 max = if (onTemp) tempMax else preinfMax,
                                 presets = if (onTemp) listOf(90.0, 93.0, 95.0, 97.0).filter { it in tempMin..tempMax } else listOf(0.0, 4.0, 8.0, 12.0).filter { it <= preinfMax },
                                 fmt = { fmt(if (onTemp) "%.1f" else "%.0f", it) },
-                                onChange = { vm.setCupValue(if (onTemp) coffee.crema.core.CupField.BrewTemp else coffee.crema.core.CupField.Preinf, it) },
+                                onChange = { setCup(if (onTemp) coffee.crema.core.CupField.BrewTemp else coffee.crema.core.CupField.Preinf, it) },
                                 enabled = !preinfOff,
                                 gate = brewGate,
+                                editKey = shot?.key,
                                 footer = {
                                     if (preinfOff) PreinfusionNotAdjustableNote()
                                     val offset = if (onTemp && ui.fromCup(coffee.crema.core.CupField.BrewTemp)) brewDial?.offsetLabel(brewTemp) else null
                                     if (offset != null && brewDial != null) {
                                         BrewTempOffsetRow(offset, enabled = brewGate.editable) {
-                                            vm.setCupValue(coffee.crema.core.CupField.BrewTemp, null)
+                                            setCup(coffee.crema.core.CupField.BrewTemp, null)
                                         }
                                     }
                                 },
@@ -380,7 +398,8 @@ fun PhoneQuickSheet(
                         val steamSide = rememberCupSteamSide(cupSteam)
                         val steamCell = cupSteam?.takeIf { steamMode == SteamMode.Time }?.let(steamSide::cell)
                         val stopAt = probe?.takeIf { steamMode == SteamMode.Time && steamCell?.milk != true && it.stopAt(changing) }
-                        QcCell(
+                        // A recipe with no Steam step to set has none.
+                        if (shot == null || cupSteam != null) QcCell(
                             modifier = Modifier.fillMaxWidth(),
                             header = {
                                 CremaSplitLabel(
@@ -431,7 +450,9 @@ fun PhoneQuickSheet(
                                 gate = ui.gate(Setting.QC_HOT_WATER_MODE),
                             )
                         }
-                        if (waterMode == WaterMode.Temp) {
+                        // Not for a recipe's shot: its ratio goes by the profile's.
+                        if (shot != null) Unit
+                        else if (waterMode == WaterMode.Temp) {
                             QcCell(
                                 modifier = Modifier.fillMaxWidth(),
                                 header = waterHeader,
@@ -523,7 +544,7 @@ fun PhoneQuickSheet(
                     onClick = vm::resetQuickControls,
                     variant = CremaButtonVariant.Tonal,
                     icon = "arrow-counter-clockwise",
-                    enabled = ui.hasCupChanges() && brewGate.editable || ui.cupSteam()?.run { isSet && gate.editable } == true,
+                    enabled = ui.hasCupChanges() && cupGate.editable || ui.cupSteam()?.run { isSet && gate.editable } == true,
                     label = "Reset",
                 )
                 Spacer(Modifier.weight(1f))
@@ -598,6 +619,10 @@ private fun QcCell(
     onText: ((String) -> Unit)? = null,
     /** Whose value this is, with [unit] ([TapToEditValue]). */
     editKey: Any? = null,
+    /** Not the recipe's own, for this cup (#1494). */
+    changed: Boolean = false,
+    /** The value's name for a screen reader. */
+    valueLabel: String? = null,
 ) {
     val presetLabel = gate.fmt(presetFmt ?: fmt)
     val fmt = gate.fmt(fmt)
@@ -630,10 +655,12 @@ private fun QcCell(
                         onText = onText,
                         commitUnchanged = blank != null,
                         editKey = listOf(unit, editKey),
+                        modifier = if (valueLabel != null) Modifier.semantics { contentDescription = valueLabel } else Modifier,
                     ) {
                         Text(
                             blank?.text ?: fmt(value),
-                            style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 23.sp, fontFeatureSettings = "tnum"),
+                            style = TextStyle(fontFamily = JetBrainsMono, fontWeight = FontWeight.Medium, fontSize = 23.sp, fontFeatureSettings = "tnum").changedForCup(changed),
+                            color = if (changed) MaterialTheme.colorScheme.primary else Color.Unspecified,
                         )
                     }
                     if (unit.isNotEmpty() && blank == null) Text(

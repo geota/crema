@@ -662,6 +662,26 @@ internal class RecipeRunController(
         }.getOrElse { e -> log("Recipe shot unreadable: ${e.message}"); null }
     }
 
+    /**
+     * The dial of [recipeId]'s Shot step [stepId]: its profile's, with the
+     * step's own temperature and pre-infusion in it and nothing of this cup's.
+     * Null while the profile isn't known. A pure read.
+     */
+    fun shotDial(recipeId: String, stepId: String): BrewDial? {
+        fun dial(profile: String) = brewDialOf(profile, coreJson, { coffee.crema.core.brewTempRange(it) }, { coffee.crema.core.preinfusionDial(it) })
+        return runCatching {
+            val doc = recipeDocJson(recipeId) ?: return null
+            val profile = shotProfiles(doc)[stepId]?.toString() ?: return null
+            val step = coreJson.parseToJsonElement(doc).jsonObject["steps"]?.jsonArray?.map { it.jsonObject }?.find { it["id"]?.jsonPrimitive?.content == stepId } ?: return null
+            fun own(field: String) = (step[field] as? JsonPrimitive)?.content?.toDoubleOrNull()
+            val changes = buildJsonObject {
+                own("tempOffsetC")?.let { offset -> put("brewTemp", (dial(profile) ?: return null).anchor + offset) }
+                own("preinfS")?.let { put("preinf", it) }
+            }
+            dial(coffee.crema.core.effectiveCremaProfile(profile, changes.toString()))?.copy(of = "recipe")
+        }.getOrElse { e -> log("The shot's dial is unreadable: ${e.message}"); null }
+    }
+
     /** This cup's dose for the hand brew on Brew, and its shot: the run's, else the picked recipe's, with its steam. */
     fun cupValues(): RecipeCupValues {
         if (!ready()) return RecipeCupValues()

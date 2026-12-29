@@ -1412,6 +1412,9 @@ class MainViewModel @JvmOverloads constructor(
     /** What the next shot of recipe [recipeId] would start with now, its own profile and cup; null for none. */
     fun recipeShotPreview(recipeId: String): RecipeShot? = recipeRun.shotPreview(recipeId)
 
+    /** The profile the recipe's shot [of] runs, for its dial in Quick Controls; null on a remote, which has none of the hub's recipe. */
+    fun recipeShotDial(of: CupShot): BrewDial? = if (_ui.value.mirror != null) null else recipeRun.shotDial(of.recipeId, of.view.stepId)
+
     /** The scale recipe [recipeId] weighs on (#877): the brew scale unless it chose the dose scale. */
     fun recipeWeighsOn(recipeId: String): coffee.crema.core.DeviceRole =
         guided.docEdits.preview(recipeId)?.weighOn ?: coffee.crema.core.DeviceRole.CupScale
