@@ -1771,7 +1771,7 @@ impl Scale {
     }
 
     /// Whether the scale is known to ignore timer commands in the mode it is
-    /// in: a Bookoo in weight mode
+    /// in: a Bookoo in weight mode, single weight (Mini) or ESP auto (Ultra)
     /// ([`bookoo::BookooScale::ignores_timer_commands`]).
     #[must_use]
     pub fn ignores_timer(&self) -> bool {

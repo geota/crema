@@ -30,7 +30,9 @@
 //! earlier may be old. Crema therefore asks either model its mode at a shot's
 //! start ([`BookooScale::ask_timer_mode`]) and uses the answer for that shot's
 //! timer commands only. A Mini in Auto still gets them: from V1.0.2 `0x05`
-//! ends its run.
+//! ends its run. A Mini's single weight mode and an Ultra's ESP auto, which
+//! runs its own timer, are treated as weight mode (owner decision X92; what
+//! the scale does with the commands there was not tried).
 //!
 //! The doc's `0x0C` switches an Ultra's mode; Crema doesn't send it. Crema
 //! follows the automatic submode of timing or ratio mode alike
@@ -685,6 +687,8 @@ const ULTRA_V4_0_1: u16 = 401;
 /// Weight mode in the `03 0e` reply of either model (a Mini's
 /// [`BookooMode::FlowRate`]).
 const WEIGHT_MODE: u8 = 0;
+/// ESP auto in an Ultra's `03 0e` reply (seen on V4.0.5).
+const ULTRA_ESP_AUTO: u8 = 3;
 
 impl BookooFirmware {
     /// The model this version belongs to: major 1 is a Mini, majors 3–9 an
@@ -953,13 +957,22 @@ impl BookooScale {
         self.timer_mode_asked = false;
     }
 
-    /// Whether the scale is known to ignore `0x04`–`0x06`: its firmware is
-    /// known, and its last reply on this link said weight mode. Any other
-    /// index, or none, is not known to.
+    /// Whether the scale is in a mode whose timer takes no `0x04`–`0x06`, so a
+    /// shot sends none: its firmware is known, and its last reply on this link
+    /// said weight mode, a Mini's single weight or an Ultra's ESP auto (which
+    /// runs its own timer). Any other index, or none, is not one of them.
     #[must_use]
     pub fn ignores_timer_commands(&self) -> bool {
-        self.firmware.and_then(BookooFirmware::model).is_some()
-            && self.timer_mode == Some(WEIGHT_MODE)
+        const SINGLE_WEIGHT: u8 = BookooMode::SingleWeight.index();
+        match self.firmware.and_then(BookooFirmware::model) {
+            Some(BookooModel::Mini) => {
+                matches!(self.timer_mode, Some(WEIGHT_MODE | SINGLE_WEIGHT))
+            }
+            Some(BookooModel::Ultra) => {
+                matches!(self.timer_mode, Some(WEIGHT_MODE | ULTRA_ESP_AUTO))
+            }
+            None => false,
+        }
     }
 
     /// Fold an Ultra automatic-mode event into the tracked phase.
@@ -1083,8 +1096,8 @@ impl BookooScale {
     }
 
     /// Whether the scale's timer is known to follow `0x04`–`0x06`, so the
-    /// core can check that it started (#654): not one known to be in weight
-    /// mode ([`ignores_timer_commands`](Self::ignores_timer_commands)); of the
+    /// core can check that it started (#654): not one in a mode that takes
+    /// none ([`ignores_timer_commands`](Self::ignores_timer_commands)); of the
     /// rest, an Ultra, and a Mini whose reported mode is Timer (its
     /// timer ignores the commands in Flow-Rate and Auto). Not while the
     /// firmware, or a Mini's mode, is unknown.
@@ -2304,8 +2317,12 @@ mod tests {
         for fw in [310, 403] {
             assert!(bookoo_with(Some(fw), Some(0)).ignores_timer_commands());
             assert!(!bookoo_with(Some(fw), Some(0)).timer_follows_commands());
-            // Timing, ratio, an index with no known meaning, no reply.
-            for mode in [Some(1), Some(2), Some(3), None] {
+            // ESP auto too.
+            assert!(bookoo_with(Some(fw), Some(3)).ignores_timer_commands());
+            assert!(!bookoo_with(Some(fw), Some(3)).timer_follows_commands());
+            // Timing, ratio, an index with no known meaning on an Ultra (5 is
+            // a Mini's), no reply.
+            for mode in [Some(1), Some(2), Some(4), Some(5), None] {
                 let ultra = bookoo_with(Some(fw), mode);
                 assert!(!ultra.ignores_timer_commands(), "fw {fw}, {mode:?}");
                 assert!(ultra.timer_follows_commands(), "fw {fw}, {mode:?}");
@@ -2319,8 +2336,10 @@ mod tests {
 
     #[test]
     fn a_mini_in_weight_mode_ignores_timer_commands() {
-        for fw in [100, 141, 143] {
+        for fw in [100, 141, 143, 151] {
             assert!(bookoo_with(Some(fw), Some(0)).ignores_timer_commands());
+            // Single weight too.
+            assert!(bookoo_with(Some(fw), Some(5)).ignores_timer_commands());
             // Timing, automatic, an index with no known meaning, no reply.
             for mode in [Some(1), Some(2), Some(3), None] {
                 let mini = bookoo_with(Some(fw), mode);
@@ -2457,15 +2476,13 @@ mod tests {
         }
     }
 
-    /// Single weight mode (id 5) changes no tare and no timer command: a Mini
-    /// in it is treated as before Crema knew the mode, like any id it can't
-    /// name (3 here).
+    /// Single weight mode (id 5) changes no tare: a Mini in it tares as in any
+    /// id Crema can't name (3 here).
     #[test]
-    fn a_mini_in_single_weight_mode_gets_the_same_timer_and_tare_rules() {
+    fn a_mini_in_single_weight_mode_gets_the_same_tare_rules() {
         for fw in [143, 151] {
             for mode in [3, 5] {
                 let mut mini = bookoo_with(Some(fw), Some(mode));
-                assert!(!mini.ignores_timer_commands(), "fw {fw}, mode {mode}");
                 assert!(!mini.timer_follows_commands(), "fw {fw}, mode {mode}");
                 assert_eq!(mini.tare_fallback_frame(), None, "fw {fw}, mode {mode}");
                 assert_eq!(mini.tare_frames(), &[TARE], "fw {fw}, mode {mode}");

@@ -3747,11 +3747,11 @@ impl CremaCore {
     }
 
     /// A shot starts: reset the scale's timer, and ask a Bookoo its mode,
-    /// since weight mode ignores timer commands.
+    /// since in some modes it takes no timer commands ([`Scale::ignores_timer`]).
     ///
     /// The reset can't wait for the answer without coming later than it must
     /// on a scale that never answers, so it goes by the last mode read on
-    /// this link. When that is weight the reset is held until the answer
+    /// this link. When that is such a mode the reset is held until the answer
     /// ([`shot_timer_mode_reported`](Self::shot_timer_mode_reported)), or
     /// first flow without one.
     fn begin_shot_timer(&mut self, now: Duration, out: &mut CoreOutput) {
