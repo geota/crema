@@ -1,6 +1,7 @@
 package coffee.crema.diag
 
 import android.content.Context
+import android.os.Process
 import coffee.crema.persist.ResetRule
 import coffee.crema.persist.SafeFile
 import coffee.crema.persist.Store
@@ -16,6 +17,10 @@ import java.io.File
  * written before the risky init and cleared once the app runs stably lets the
  * next launch detect "the last boot didn't stabilise" and pause auto-connect
  * behind the recovery screen so the user can reset the saved device.
+ *
+ * The marker only says that the boot didn't finish; Android's exit record
+ * ([ProcessExits]) says why. One that the user, an update or the system ended is
+ * no crash. With no record, it counts as one.
  */
 object SafeMode {
     private val json = Json {
@@ -33,16 +38,38 @@ object SafeMode {
 
     /**
      * Call once, early in `onCreate`, before any auto-connect. Returns true when
-     * the *previous* boot wrote a marker it never cleared — i.e. it crashed (in
-     * any way) before stabilising. (Re)writes the marker for this boot.
+     * an earlier boot wrote a marker it never cleared and its process failed (in
+     * any way) before stabilising. Otherwise marks this boot. A failed boot's
+     * marker stays until the user has answered ([gatePassed]): this process does
+     * nothing risky before that, so its own end must not hide the failure.
      */
     fun beginBoot(ctx: Context): Boolean {
         if (bootEvaluated) return wasStalled
-        val f = marker(ctx)
-        wasStalled = f.exists()
-        runCatching { SafeFile.write(f, System.currentTimeMillis().toString(), keepBackup = false) }
+        wasStalled = marker(ctx).exists() && !endedInnocently(ctx)
+        if (!wasStalled) markBoot(ctx)
         bootEvaluated = true
         return wasStalled
+    }
+
+    /** The session may start after all: from here on a crash is this process's. */
+    fun gatePassed(ctx: Context) {
+        if (!wasStalled) return
+        wasStalled = false
+        markBoot(ctx)
+    }
+
+    /** The marker: when, and by which process (versions before 2026-12-28 wrote only the time). */
+    private fun markBoot(ctx: Context) {
+        runCatching {
+            SafeFile.write(marker(ctx), "${System.currentTimeMillis()} ${Process.myPid()}", keepBackup = false)
+        }
+    }
+
+    private fun endedInnocently(ctx: Context): Boolean {
+        val parts = runCatching { marker(ctx).readText().trim().split(' ') }.getOrNull() ?: return false
+        val at = parts[0].toLongOrNull() ?: return false
+        val pid = parts.getOrNull(1)?.let { it.toIntOrNull() ?: return false }
+        return ProcessExits.endedInnocently(ctx, sinceMs = at, pid = pid)
     }
 
     /** Test-only: forget this process's evaluation, as a new process would. */

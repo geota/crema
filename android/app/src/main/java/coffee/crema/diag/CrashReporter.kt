@@ -110,6 +110,13 @@ object CrashReporter {
                 appendLine("-- rust panic --")
                 appendLine(rust.trim())
             }
+            // How the processes before this one ended, a native crash included.
+            val exits = runCatching { ProcessExits.reportLines(ctx) }.getOrDefault(emptyList())
+            if (exits.isNotEmpty()) {
+                appendLine()
+                appendLine("-- process exits (newest first) --")
+                exits.forEach { appendLine(it) }
+            }
             // BEFORE the rolling log: for a shot-behaviour report this is the
             // section that answers the question, and it is the one part that
             // hasn't scrolled away by the time the user presses Copy.

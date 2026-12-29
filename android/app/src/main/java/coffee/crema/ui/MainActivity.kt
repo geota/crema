@@ -227,6 +227,7 @@ class MainActivity : ComponentActivity() {
     internal fun passGate() {
         if (gatePassed) return
         gatePassed = true
+        SafeMode.gatePassed(this)
         pendingCallback?.let { pending ->
             pendingCallback = null
             handleVisualizerCallback(pending)
@@ -337,8 +338,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         applyImmersiveMode()
         // Crash-recovery / safe-mode gate. Read BEFORE the ViewModel is touched:
-        // if the last launch crashed (report) or didn't stabilise (marker — which
-        // also catches a native crash the JVM handler can't), show the recovery
+        // if the last launch crashed (report) or failed before it stabilised (marker —
+        // which also catches a native crash the JVM handler can't), show the recovery
         // screen first and DON'T construct the ViewModel, so its startup
         // auto-connect can't re-crash the user into a loop. A live session
         // (a recreate, or a headless window, which checked the same gate)
@@ -351,6 +352,7 @@ class MainActivity : ComponentActivity() {
         // A cold start can itself be the OAuth redirect (process died while
         // the user was in the browser).
         if (gatePassed) {
+            SafeMode.gatePassed(this)
             handleVisualizerCallback(intent)
             handleDriveCallback(intent)
             // Not again on a recreation: the tap was handled the first time.
