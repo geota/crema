@@ -3645,10 +3645,12 @@ data class EventScaleConfigInner (
 	/// serial response, `None` for a `03 0e` settings response.
 	val anti_mistouch: Boolean? = null,
 	/// The scale's active display-mode index (`0` = Flow-Rate, `1` =
-	/// Timer, `2` = Auto) — `Some` only for a `03 0e` settings response.
+	/// Timer, `2` = Auto, `5` = single weight on a Bookoo Mini; an id of
+	/// `ScaleCapabilities::modes`) — `Some` only for a `03 0e` settings
+	/// response.
 	val active_mode: UByte? = null,
-	/// The scale's enabled-modes bitmask (bit `n` set when mode `n` is
-	/// enabled) — `Some` only for a `03 0e` settings response.
+	/// The scale's enabled-modes bitmask, as it sends it (a Bookoo Mini's
+	/// single weight, id `5`, is bit 3) — `Some` only for a `03 0e` settings response.
 	val enabled_modes: UByte? = null,
 	/// The scale's serial number — `Some` only for a `03 0c` serial
 	/// response.
@@ -12504,7 +12506,7 @@ data class ScaleCapabilities (
 	val auto_stop: Boolean,
 	/// The modes whose auto-stop condition is set separately — empty when the
 	/// scale has one auto-stop setting (or none). A Bookoo Ultra on firmware
-	/// 4+ lists Timing (`1`) and Ratio (`2`): the shell shows one selector per
+	/// 4+ lists Flow rate (`1`) and Ratio (`2`): the shell shows one selector per
 	/// entry and sets it with `set_scale_auto_stop_for(target, mode)`. The
 	/// scale doesn't echo these settings, so the shell keeps what it last set.
 	val auto_stop_targets: List<ModeInfo>,

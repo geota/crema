@@ -125,6 +125,7 @@ class ScaleSessionVmTest {
         VmHarness.idle()
         val caps = vm.ui.value.scaleCapabilities
         assertEquals(listOf(1, 2), caps?.auto_stop_targets?.map { it.id.toInt() })
+        assertEquals(listOf("Flow rate", "Ratio"), caps?.auto_stop_targets?.map { it.name })
         // V4's conditions, filter removed included, in display order.
         assertEquals(listOf(0, 2, 1), caps?.auto_stop_modes?.map { it.id.toInt() })
         assertTrue(caps?.modes.orEmpty().isEmpty(), "no Flow / Timer / Auto selector on an Ultra")

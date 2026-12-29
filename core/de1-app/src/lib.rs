@@ -4358,8 +4358,8 @@ impl CremaCore {
 
     /// Build the [`Command`]s that switch the connected scale to display
     /// mode `mode_id`. Routed through [`Scale::select_mode_command`],
-    /// which returns the three-write sequence the Bookoo requires (the
-    /// target mode is enabled first, then the other two are disabled —
+    /// which returns the write sequence the Bookoo Mini requires (the
+    /// target mode is enabled first, then the others are disabled —
     /// at least one mode is always enabled mid-sequence). The shell must
     /// perform the returned writes in order.
     pub fn set_scale_mode_for(&self, role: ScaleRole, mode_id: u8) -> CoreOutput {
@@ -11723,14 +11723,42 @@ mod tests {
                 data
             })
             .collect();
-        // First three must match bookoo::select_mode(Timer): Timer on,
-        // FlowRate off, Auto off — then the settings query.
-        let expected: Vec<Vec<u8>> = bookoo::select_mode(bookoo::BookooMode::Timer)
-            .iter()
-            .map(|c| c.to_vec())
-            .chain(std::iter::once(bookoo::QUERY_SETTINGS.to_vec()))
-            .collect();
+        // Timer on, Flow Rate off, Auto off — then the settings query.
+        let expected = vec![
+            hex("030a0e010107"),
+            hex("030a0e000007"),
+            hex("030a0e020005"),
+            bookoo::QUERY_SETTINGS.to_vec(),
+        ];
         assert_eq!(bytes, expected);
+    }
+
+    #[test]
+    fn a_mini_in_single_weight_mode_leaves_it_for_the_mode_picked() {
+        let mut core = bookoo_core_on(151);
+        // Single weight active (id 5) and the only mode on (bit 3).
+        let mut frame = bookoo_settings(0);
+        (frame[2], frame[3]) = (5, 0b1000);
+        frame[19] = frame[..19].iter().fold(0, |a, &b| a ^ b);
+        let out = core.on_notification(Source::ScaleCommand, &frame, 600);
+        assert!(out.events.iter().any(|e| matches!(
+            e,
+            Event::ScaleConfig {
+                active_mode: Some(5),
+                enabled_modes: Some(0b1000),
+                ..
+            }
+        )));
+        assert_eq!(
+            scale_writes(&core.set_scale_mode(0)),
+            vec![
+                hex("030a0e000106").as_slice(), // Flow Rate on
+                hex("030a0e010006").as_slice(), // Timer off
+                hex("030a0e020005").as_slice(), // Auto off
+                hex("030a0e050002").as_slice(), // single weight off
+                bookoo::QUERY_SETTINGS.as_slice(),
+            ]
+        );
     }
 
     #[test]

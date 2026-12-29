@@ -774,6 +774,8 @@ const WEIGHT: u8 = 0;
 const TIMING: u8 = 1;
 const RATIO: u8 = 2;
 const AUTO: u8 = 2;
+/// Single weight mode, on a Mini from V1.5.1.
+const SINGLE_WEIGHT: u8 = 5;
 
 /// A simulated Bookoo: its timer follows the commands except in weight
 /// mode, and it answers `0F` with its mode `answers_after` ms later.
@@ -1220,6 +1222,31 @@ fn a_mini_in_any_other_mode_gets_the_same_commands() {
             }
         }
     }
+}
+
+/// Single weight mode (V1.5.1) changes no timer or tare command: the frames
+/// are the ones a Mini in an unknown mode always got, stuck timer or not.
+#[test]
+fn a_mini_in_single_weight_mode_gets_the_same_commands() {
+    for last in [Some(SINGLE_WEIGHT), None] {
+        for stuck in [false, true] {
+            let case = format!("last {last:?}, stuck {stuck}");
+            let mut core = bookoo_core(151, last);
+            let mut sim = Sim::new(SINGLE_WEIGHT, Some(60));
+            sim.stuck = stuck;
+            let (sent, events) = whole_shot(&mut core, &mut sim);
+            assert_eq!(queries(&sent), vec![PREHEAT], "{case}");
+            assert_eq!(commands(&sent), plain_shot(), "{case}");
+            assert!(events.is_empty(), "{case}");
+        }
+    }
+    // A tare that doesn't land gets no fallback, as in every mode but Auto.
+    let mut core = bookoo_core(151, Some(SINGLE_WEIGHT));
+    core.on_notification(Source::ScaleWeight, &grams(250.0), 300);
+    assert_eq!(writes(&core.tare_scale()), vec![bookoo::TARE.to_vec()]);
+    let outs = feed(&mut core, 250.0, 400, 4_000);
+    assert!(sent_at(&outs, bookoo::TARE_AND_START).is_empty());
+    assert!(sent_at(&outs, bookoo::TARE).is_empty());
 }
 
 /// A Mini last read in weight mode, then switched: the held stop and reset go

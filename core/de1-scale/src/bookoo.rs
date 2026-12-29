@@ -13,14 +13,16 @@
 //! [`BookooScale`] keys every version-dependent command off it.
 //!
 //! The two models' modes differ and are modelled per model. The Mini has
-//! Flow-Rate, Timer and Auto, which the undocumented `0x0E` / `03 0e` pair
-//! sets and reports (captured on a Mini). The Ultra has weight, timing and
+//! Flow-Rate, Timer, Auto and, from V1.5.1, single weight, which the
+//! undocumented `0x0E` / `03 0e` pair sets and reports (captured on a Mini;
+//! see [`BookooMode`]). The Ultra has weight, timing and
 //! ratio modes, timing and ratio each with a manual and an automatic submode
 //! (V4). Its `03 0e` reply to `0x0F` carries the active one in its first data
 //! byte: 0 weight, 1 timing, 2 ratio (captured on an Ultra V3.1.0,
-//! 2026-12-28; undocumented). Only index 0 means the same on both models: the
-//! docs call the Mini's Flow-Rate mode weight mode, Timer timing mode and Auto
-//! automatic mode.
+//! 2026-12-28; undocumented). Index 0 is weight mode on both models: the docs
+//! call the Mini's Flow-Rate mode weight mode, Timer timing mode and Auto
+//! automatic mode. The other indices are read per model: 2 is Auto on a Mini
+//! and ratio on an Ultra, and 5 (single weight) was only seen on a Mini.
 //!
 //! Weight mode ignores `0x04`–`0x06`: both docs say so, and an Ultra V3.1.0
 //! was seen to, though it acknowledges each write (not tried on a Mini). That
@@ -169,7 +171,8 @@
 //! 0x0D set_powder_weight      powder weight (the dose) for ratio mode,
 //!                             grams × 10 as u16 big-endian in p1 p2;
 //!                             Ultra >= beta V3.2.4 / release V4.0.0
-//! 0x0E set_mode_enabled       enable/disable a display mode (Mini only)
+//! 0x0E set_mode_enabled       enable/disable a display mode (Mini only; id 5,
+//!                             single weight, from V1.5.1)
 //! 0x0F QUERY_SETTINGS         query settings (scale replies 03 0e …)
 //! 0x10 set_anti_mistouch      anti-mistouch on/off, p1 = 0|1
 //! 0x11 SHUTDOWN_V1_4_2        shutdown, Mini V1.4.2 only
@@ -184,6 +187,27 @@
 //! Mini's `0x0B` are not ("other data is not open"): they were
 //! reverse-engineered from a Bluetooth-HCI capture of the official BOOKOO app
 //! with a known action order — see each builder's doc comment.
+//!
+//! ## A Mini on V1.5.1
+//!
+//! What V1.5.1 adds, seen on one Mini with the official app (BOOKOO N 3.8.5),
+//! captured 2026-12-29. One scale: others may differ.
+//!
+//! ```text
+//! cmd  p1 p2   meaning
+//! ---- ------- ------------------------------------------------------------
+//! 0x0E 05 n    single weight mode off/on (n 0|1). Turning a mode on doesn't
+//!              switch to it
+//! 0x27 n  00   power on by 0 a long press, 1 a short one; n ff asks. Answers
+//!              03 27 n. Crema never sends it
+//! ```
+//!
+//! - `03 0e` carries single weight as active mode `05` and as bit 3 (`08`) of
+//!   the enabled set, so a bit's number isn't always the mode's id.
+//! - The scale sends `03 0e` unasked when its button changes the mode.
+//! - A tare on a moving load waits for it to settle. Meanwhile (2.9 s and
+//!   3.8 s here) the weight notifications go on and repeat the old weight;
+//!   then they say 0. V1.4.1 did the same, for 4.8 s.
 //!
 //! ## An Ultra on V4.0.5
 //!
@@ -363,7 +387,9 @@ pub const QUERY_SETTINGS: [u8; 6] = command(0x0F, 0x00, 0x00);
 
 /// A display/behaviour mode that can be toggled with [`set_mode_enabled`].
 ///
-/// The discriminant is the `p1` index the scale expects for command `0x0E`.
+/// The discriminant is the `p1` index the scale expects for command `0x0E`,
+/// and the active-mode id in its `03 0e` reply. Which ones a scale has depends
+/// on its firmware: [`BookooFirmware::modes`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BookooMode {
     /// Flow-rate display (mode index 0).
@@ -372,13 +398,36 @@ pub enum BookooMode {
     Timer = 1,
     /// Auto mode (mode index 2).
     Auto = 2,
+    /// Single weight (mode index 5; bit 3 of the enabled set). Mini ≥ V1.5.1.
+    SingleWeight = 5,
 }
 
 impl BookooMode {
+    /// A Mini's modes before V1.5.1, in display order.
+    const MINI: [BookooMode; 3] = [BookooMode::FlowRate, BookooMode::Timer, BookooMode::Auto];
+    /// A Mini's modes from V1.5.1, in display order.
+    const MINI_V1_5_1: [BookooMode; 4] = [
+        BookooMode::FlowRate,
+        BookooMode::Timer,
+        BookooMode::Auto,
+        BookooMode::SingleWeight,
+    ];
+
     /// The `p1` index byte the scale uses for this mode in command `0x0E`.
     #[must_use]
     pub const fn index(self) -> u8 {
         self as u8
+    }
+
+    /// A display name for the mode.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            BookooMode::FlowRate => "Flow Rate",
+            BookooMode::Timer => "Timer",
+            BookooMode::Auto => "Auto",
+            BookooMode::SingleWeight => "Single weight",
+        }
     }
 }
 
@@ -409,32 +458,11 @@ pub const fn set_standby_minutes(minutes: u8) -> [u8; 6] {
 /// Command: enable or disable one of the scale's display modes.
 ///
 /// `0x0E` toggles modes *individually*; the scale keeps at least one mode
-/// enabled at all times. To switch the *active* mode, use [`select_mode`].
+/// enabled at all times. To switch the *active* mode, use
+/// [`BookooFirmware::select_mode_writes`].
 #[must_use]
 pub const fn set_mode_enabled(mode: BookooMode, enabled: bool) -> [u8; 6] {
     command(0x0E, mode.index(), enabled as u8)
-}
-
-/// The ordered command sequence that switches the scale to a single active
-/// display mode.
-///
-/// Command `0x0E` only enables/disables modes *individually*, and the scale
-/// requires **at least one mode enabled at all times**. Selecting a mode is
-/// therefore three writes, and the order matters: the target is enabled
-/// *first*, then the other two are disabled — so an enabled mode always exists,
-/// even mid-sequence. Send the three commands in the returned order.
-#[must_use]
-pub const fn select_mode(target: BookooMode) -> [[u8; 6]; 3] {
-    let (a, b) = match target {
-        BookooMode::FlowRate => (BookooMode::Timer, BookooMode::Auto),
-        BookooMode::Timer => (BookooMode::FlowRate, BookooMode::Auto),
-        BookooMode::Auto => (BookooMode::FlowRate, BookooMode::Timer),
-    };
-    [
-        set_mode_enabled(target, true),
-        set_mode_enabled(a, false),
-        set_mode_enabled(b, false),
-    ]
 }
 
 /// Command `0x08` — enable or disable *flow smoothing*.
@@ -570,11 +598,13 @@ impl AutoStopTarget {
         }
     }
 
-    /// A display name for the mode.
+    /// A display name for the mode. Timing mode has the name the scale and the
+    /// official app give it on V4, the only firmware with targets; the
+    /// published protocol calls it timing mode.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            AutoStopTarget::Timing => "Timing",
+            AutoStopTarget::Timing => "Flow rate",
             AutoStopTarget::Ratio => "Ratio",
         }
     }
@@ -642,6 +672,8 @@ const MINI_V1_4_3: u16 = 143;
 /// build suffix is not in the encoding, so every reported `150` is treated
 /// as that beta.
 const MINI_BETA_V1_5_0: u16 = 150;
+/// Mini V1.5.1: the first firmware seen with single weight mode.
+const MINI_V1_5_1: u16 = 151;
 /// Ultra V3.1.2: the last release with the V3 `0x0B` format.
 const ULTRA_V3_1_2: u16 = 312;
 /// Ultra beta V3.2.4: the first firmware with `0x0D` (powder weight).
@@ -715,12 +747,36 @@ impl BookooFirmware {
         (!self.auto_stop_targets().is_empty()).then(|| set_auto_stop_v4(target, mode))
     }
 
-    /// Whether the `03 0e` settings reply's mode index means the Mini's
-    /// Flow-Rate / Timer / Auto (captured on a Mini). An Ultra's index means
-    /// weight / timing / ratio, and Crema never sets it.
+    /// The modes Crema can switch this firmware to, in display order: a
+    /// Mini's, with single weight from V1.5.1. None for an Ultra, whose ids
+    /// mean other modes and which Crema never switches.
     #[must_use]
-    pub const fn has_mini_modes(self) -> bool {
-        matches!(self.model(), Some(BookooModel::Mini))
+    pub const fn modes(self) -> &'static [BookooMode] {
+        match self.model() {
+            Some(BookooModel::Mini) if self.0 >= MINI_V1_5_1 => &BookooMode::MINI_V1_5_1,
+            Some(BookooModel::Mini) => &BookooMode::MINI,
+            _ => &[],
+        }
+    }
+
+    /// The ordered `0x0E` writes that leave the scale in the mode with id
+    /// `mode_id`; `None` when this firmware has no such mode
+    /// ([`modes`](Self::modes)).
+    ///
+    /// `0x0E` only enables and disables modes *individually*, and the scale
+    /// requires **at least one mode enabled at all times**. So the target is
+    /// enabled *first*, then every other mode this firmware has is disabled:
+    /// one left on could stay the active one. Send them in the returned order.
+    #[must_use]
+    pub fn select_mode_writes(self, mode_id: u8) -> Option<Vec<[u8; 6]>> {
+        let modes = self.modes();
+        let target = *modes.iter().find(|mode| mode.index() == mode_id)?;
+        let others = modes.iter().filter(|mode| **mode != target);
+        Some(
+            std::iter::once(set_mode_enabled(target, true))
+                .chain(others.map(|mode| set_mode_enabled(*mode, false)))
+                .collect(),
+        )
     }
 
     /// The auto-stop conditions this firmware takes: flow-stop and
@@ -926,11 +982,19 @@ impl BookooScale {
         }
     }
 
-    /// Whether the scale shows the Mini's three modes (a Mini, once its
-    /// firmware is known). See [`BookooFirmware::has_mini_modes`].
+    /// The modes Crema can switch the scale to — see
+    /// [`BookooFirmware::modes`]. Empty until the firmware is known.
     #[must_use]
-    pub fn has_mini_modes(&self) -> bool {
-        self.firmware.is_some_and(BookooFirmware::has_mini_modes)
+    pub fn modes(&self) -> &'static [BookooMode] {
+        self.firmware.map_or(&[], BookooFirmware::modes)
+    }
+
+    /// The writes that switch the scale to the mode with id `mode_id` — see
+    /// [`BookooFirmware::select_mode_writes`]. `None` until the firmware is
+    /// known.
+    #[must_use]
+    pub fn select_mode_writes(&self, mode_id: u8) -> Option<Vec<[u8; 6]>> {
+        self.firmware?.select_mode_writes(mode_id)
     }
 
     /// The modes whose auto-stop is set separately — see
@@ -1265,7 +1329,8 @@ pub fn parse_packet(data: &[u8]) -> Option<BookooPacket> {
 ///   write. Carries the firmware version, the 14-byte ASCII serial number, and
 ///   the live anti-mistouch state.
 /// - **`03 0e`** ([`CommandResponse::Settings`]) — the reply to a `0x0f`
-///   ([`QUERY_SETTINGS`]) query. Carries the active display-mode index and the
+///   ([`QUERY_SETTINGS`]) query; a Mini on V1.5.1 also sends it when its
+///   button changes the mode. Carries the active display-mode index and the
 ///   enabled-modes bitmask.
 ///
 /// Both frames are 20 bytes with `[19]` an XOR checksum of `[0..=18]`, the same
@@ -1285,14 +1350,15 @@ pub enum CommandResponse {
         /// The scale's live anti-mistouch state, byte `[18]` (`0` / `1`).
         anti_mistouch: bool,
     },
-    /// A `03 0e` settings response, returned by a [`QUERY_SETTINGS`] query.
+    /// A `03 0e` settings response, returned by a [`QUERY_SETTINGS`] query or
+    /// sent unasked.
     Settings {
         /// The active mode index, byte `[2]`. On a Mini `0` = Flow-Rate,
-        /// `1` = Timer, `2` = Auto (the [`BookooMode`] discriminants); on an
-        /// Ultra `0` = weight, `1` = timing, `2` = ratio.
+        /// `1` = Timer, `2` = Auto, `5` = single weight (the [`BookooMode`]
+        /// discriminants); on an Ultra `0` = weight, `1` = timing, `2` = ratio.
         active_mode: u8,
-        /// The enabled-modes bitmask, byte `[3]` — a 3-bit mask, bit `n` set
-        /// when the [`BookooMode`] of index `n` is enabled.
+        /// The enabled-modes bitmask, byte `[3]`. On a Mini bits 0–2 are the
+        /// modes of index 0–2, and bit 3 is single weight (index 5).
         enabled_modes: u8,
     },
 }
@@ -1643,16 +1709,80 @@ mod tests {
     }
 
     #[test]
-    fn select_mode_enables_the_target_before_disabling_the_others() {
+    fn an_older_mini_gets_three_mode_writes_and_never_id_5() {
         // Target on first, then the other two off — never zero modes enabled.
-        assert_eq!(
-            select_mode(BookooMode::Timer),
-            [
-                hex6("030a0e010107"), // Timer    -> on
-                hex6("030a0e000007"), // FlowRate -> off
-                hex6("030a0e020005"), // Auto     -> off
-            ]
-        );
+        let picks = [
+            (0, ["030a0e000106", "030a0e010006", "030a0e020005"]),
+            (1, ["030a0e010107", "030a0e000007", "030a0e020005"]),
+            (2, ["030a0e020104", "030a0e000007", "030a0e010006"]),
+        ];
+        for fw in [100, 141, 143, 150] {
+            let mini = bookoo_with(Some(fw), Some(1));
+            for (id, writes) in picks {
+                assert_eq!(
+                    mini.select_mode_writes(id),
+                    Some(writes.map(hex6).to_vec()),
+                    "fw {fw}, id {id}"
+                );
+            }
+            for id in [3, 4, 5] {
+                assert_eq!(mini.select_mode_writes(id), None, "fw {fw}, id {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mini_from_1_5_1_turns_every_other_mode_off_single_weight_included() {
+        let picks = [
+            (
+                0,
+                [
+                    "030a0e000106",
+                    "030a0e010006",
+                    "030a0e020005",
+                    "030a0e050002",
+                ],
+            ),
+            (
+                1,
+                [
+                    "030a0e010107",
+                    "030a0e000007",
+                    "030a0e020005",
+                    "030a0e050002",
+                ],
+            ),
+            (
+                2,
+                [
+                    "030a0e020104",
+                    "030a0e000007",
+                    "030a0e010006",
+                    "030a0e050002",
+                ],
+            ),
+            (
+                5,
+                [
+                    "030a0e050103",
+                    "030a0e000007",
+                    "030a0e010006",
+                    "030a0e020005",
+                ],
+            ),
+        ];
+        for fw in [151, 152, 160] {
+            let mini = bookoo_with(Some(fw), Some(5));
+            for (id, writes) in picks {
+                assert_eq!(
+                    mini.select_mode_writes(id),
+                    Some(writes.map(hex6).to_vec()),
+                    "fw {fw}, id {id}"
+                );
+            }
+            // Bit 3 of the enabled set is id 5: there is no id 3.
+            assert_eq!(mini.select_mode_writes(3), None, "fw {fw}");
+        }
     }
 
     #[test]
@@ -2311,11 +2441,37 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mini_has_the_flow_timer_auto_modes() {
-        assert!(bookoo_with(Some(141), None).has_mini_modes());
-        assert!(!bookoo_with(None, None).has_mini_modes());
-        assert!(!bookoo_with(Some(312), None).has_mini_modes());
-        assert!(!bookoo_with(Some(403), None).has_mini_modes());
+    fn only_a_mini_has_modes_to_switch() {
+        assert_eq!(bookoo_with(Some(141), None).modes(), BookooMode::MINI);
+        assert_eq!(bookoo_with(Some(150), None).modes(), BookooMode::MINI);
+        assert_eq!(
+            bookoo_with(Some(151), None).modes(),
+            BookooMode::MINI_V1_5_1
+        );
+        for fw in [None, Some(202), Some(312), Some(403), Some(405)] {
+            let scale = bookoo_with(fw, None);
+            assert!(scale.modes().is_empty(), "fw {fw:?}");
+            for id in 0..=5 {
+                assert_eq!(scale.select_mode_writes(id), None, "fw {fw:?}, id {id}");
+            }
+        }
+    }
+
+    /// Single weight mode (id 5) changes no tare and no timer command: a Mini
+    /// in it is treated as before Crema knew the mode, like any id it can't
+    /// name (3 here).
+    #[test]
+    fn a_mini_in_single_weight_mode_gets_the_same_timer_and_tare_rules() {
+        for fw in [143, 151] {
+            for mode in [3, 5] {
+                let mut mini = bookoo_with(Some(fw), Some(mode));
+                assert!(!mini.ignores_timer_commands(), "fw {fw}, mode {mode}");
+                assert!(!mini.timer_follows_commands(), "fw {fw}, mode {mode}");
+                assert_eq!(mini.tare_fallback_frame(), None, "fw {fw}, mode {mode}");
+                assert_eq!(mini.tare_frames(), &[TARE], "fw {fw}, mode {mode}");
+                assert_eq!(mini.ask_timer_mode(), Some(QUERY_SETTINGS));
+            }
+        }
     }
 
     #[test]

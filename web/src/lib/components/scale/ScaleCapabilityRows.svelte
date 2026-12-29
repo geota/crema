@@ -85,7 +85,7 @@
 	{/if}
 
 	<!-- Auto-stop per mode (a scale that sets it separately for each,
-	     e.g. a Bookoo Ultra on firmware 4+: timing and ratio). -->
+	     e.g. a Bookoo Ultra on firmware 4+: flow rate and ratio). -->
 	{#if caps && (caps.auto_stop_targets ?? []).length > 0}
 		{#each caps.auto_stop_targets as t (t.id)}
 			<div class="sc-set-row">
@@ -174,9 +174,11 @@
 		</div>
 	{/if}
 
-	<!-- Display mode (real capability — when the scale exposes modes) -->
+	<!-- Display mode (real capability — when the scale exposes modes). More
+	     than three (a Bookoo Mini from 1.5.1) don't fit beside the title on a
+	     phone, so they go under it. -->
 	{#if caps && caps.modes.length > 0}
-		<div class="sc-set-row">
+		<div class={['sc-set-row', { 'is-stacked': caps.modes.length > 3 }]}>
 			<div>
 				<div class="sc-set-title" id="sc-mode-title">Display mode</div>
 				<div class="sc-set-sub">Switches the scale's on-device display / behaviour.</div>
@@ -237,6 +239,11 @@
 		min-height: 56px;
 		padding: 10px 0;
 		border-bottom: 1px solid rgba(var(--tint-rgb), 0.06);
+	}
+	.sc-set-row.is-stacked {
+		grid-template-columns: 1fr;
+		gap: 10px;
+		justify-items: start;
 	}
 	.sc-set-title {
 		font-family: var(--font-sans);

@@ -1167,7 +1167,7 @@ export interface CremaCore {
 	setScaleAutoStop(modeId: number): Promise<CoreOutput>;
 	/**
 	 * Build a `CoreOutput` whose command sets the auto-stop mode for one of the
-	 * scale's `auto_stop_targets` (a Bookoo Ultra on firmware 4+: timing `1`,
+	 * scale's `auto_stop_targets` (a Bookoo Ultra on firmware 4+: flow rate `1`,
 	 * ratio `2`).
 	 */
 	setScaleAutoStopFor(targetId: number, modeId: number): Promise<CoreOutput>;

@@ -369,7 +369,7 @@ pub struct ScaleCapabilities {
     pub auto_stop: bool,
     /// The modes whose auto-stop condition is set separately — empty when the
     /// scale has one auto-stop setting (or none). A Bookoo Ultra on firmware
-    /// 4+ lists Timing (`1`) and Ratio (`2`): the shell shows one selector per
+    /// 4+ lists Flow rate (`1`) and Ratio (`2`): the shell shows one selector per
     /// entry and sets it with `set_scale_auto_stop_for(target, mode)`. The
     /// scale doesn't echo these settings, so the shell keeps what it last set.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -448,7 +448,8 @@ pub enum ScaleConfigUpdate {
     Settings {
         /// The mode the scale is currently displaying (per [`ScaleCapabilities::modes`]).
         active_mode: u8,
-        /// Bitmask of currently-enabled modes (bit `n` set ↔ mode `n` enabled).
+        /// Bitmask of the currently enabled modes, as the scale sends it. A bit's
+        /// number isn't always the mode's id (see [`bookoo::CommandResponse`]).
         enabled_modes: u8,
     },
 }
@@ -924,7 +925,7 @@ impl Scale {
             // weight notification, and exposes a settable beeper volume
             // (0 = silent), a configurable auto-standby timeout, flow
             // smoothing / anti-mistouch toggles, an auto-stop-mode setting
-            // (once the firmware says which format it takes), and three
+            // (once the firmware says which format it takes), and a Mini's
             // switchable display modes.
             Inner::Bookoo(state) => ScaleCapabilities {
                 reports_flow: true,
@@ -955,28 +956,17 @@ impl Scale {
                         name: mode.name().to_owned(),
                     })
                     .collect(),
-                // The Flow-Rate / Timer / Auto selector is the Mini's
-                // (captured `0x0E` / `03 0e` indices). The Ultra's modes
-                // (weight, timing, ratio; manual and automatic submodes) have
-                // no known index, so it gets no selector and no `0x0E`.
-                modes: if state.has_mini_modes() {
-                    vec![
-                        ModeInfo {
-                            id: bookoo::BookooMode::FlowRate.index(),
-                            name: "Flow Rate".to_owned(),
-                        },
-                        ModeInfo {
-                            id: bookoo::BookooMode::Timer.index(),
-                            name: "Timer".to_owned(),
-                        },
-                        ModeInfo {
-                            id: bookoo::BookooMode::Auto.index(),
-                            name: "Auto".to_owned(),
-                        },
-                    ]
-                } else {
-                    Vec::new()
-                },
+                // The Mini's modes (captured `0x0E` / `03 0e` indices), one
+                // more from V1.5.1. The Ultra's differ and Crema doesn't
+                // switch them, so it gets no selector and no `0x0E`.
+                modes: state
+                    .modes()
+                    .iter()
+                    .map(|mode| ModeInfo {
+                        id: mode.index(),
+                        name: mode.name().to_owned(),
+                    })
+                    .collect(),
                 can_lcd,
                 can_power_off,
                 can_beep,
@@ -1650,31 +1640,17 @@ impl Scale {
     /// from a [`ModeInfo::id`] entry on
     /// [`ScaleCapabilities::modes`]).
     ///
-    /// Selecting a mode on a Bookoo is three writes — the target mode
-    /// is enabled first, then the other two are disabled — so an
-    /// enabled mode always exists mid-sequence. The shell must perform
-    /// the writes in the returned order. `None` when the scale has no
-    /// switchable modes or `mode_id` matches none of them.
+    /// Selecting a mode on a Bookoo Mini is one write per mode it has: the
+    /// target mode is enabled first, then every other one is disabled, so an
+    /// enabled mode always exists mid-sequence. The shell must perform the
+    /// writes in the returned order. `None` when the scale has no switchable
+    /// modes or `mode_id` matches none of them.
     #[must_use]
     pub fn select_mode_command(&self, mode_id: u8) -> Option<Vec<Vec<u8>>> {
-        if !self.capabilities().modes.iter().any(|m| m.id == mode_id) {
-            return None;
-        }
         match &self.inner {
-            Inner::Bookoo(_) => {
-                let mode = match mode_id {
-                    x if x == bookoo::BookooMode::FlowRate.index() => bookoo::BookooMode::FlowRate,
-                    x if x == bookoo::BookooMode::Timer.index() => bookoo::BookooMode::Timer,
-                    x if x == bookoo::BookooMode::Auto.index() => bookoo::BookooMode::Auto,
-                    _ => return None,
-                };
-                Some(
-                    bookoo::select_mode(mode)
-                        .iter()
-                        .map(|cmd| cmd.to_vec())
-                        .collect(),
-                )
-            }
+            Inner::Bookoo(state) => state
+                .select_mode_writes(mode_id)
+                .map(|writes| writes.iter().map(|cmd| cmd.to_vec()).collect()),
             _ => None,
         }
     }
@@ -2445,8 +2421,8 @@ mod tests {
         for fw in [312, 403] {
             let ultra = bookoo_on(fw);
             assert!(ultra.capabilities().modes.is_empty(), "fw {fw}");
-            // No 0x0E on an Ultra: its modes have no known index.
-            for id in 0..=2 {
+            // No 0x0E on an Ultra: Crema doesn't switch its modes.
+            for id in 0..=5 {
                 assert_eq!(ultra.select_mode_command(id), None, "fw {fw} mode {id}");
             }
         }
@@ -2456,7 +2432,7 @@ mod tests {
             vec![
                 ModeInfo {
                     id: 1,
-                    name: "Timing".to_owned()
+                    name: "Flow rate".to_owned()
                 },
                 ModeInfo {
                     id: 2,
@@ -2921,6 +2897,33 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_mini_from_1_5_1_offers_single_weight_mode() {
+        let modes = |fw| {
+            bookoo_on(fw)
+                .capabilities()
+                .modes
+                .into_iter()
+                .map(|mode| (mode.id, mode.name))
+                .collect::<Vec<_>>()
+        };
+        let named = |list: &[(u8, &str)]| {
+            list.iter()
+                .map(|(id, name)| (*id, (*name).to_owned()))
+                .collect::<Vec<_>>()
+        };
+        let older = [(0, "Flow Rate"), (1, "Timer"), (2, "Auto")];
+        assert_eq!(modes(150), named(&older));
+        let newer = [older[0], older[1], older[2], (5, "Single weight")];
+        assert_eq!(modes(151), named(&newer));
+        // Each one offered can be picked.
+        for (id, _) in newer {
+            let writes = bookoo_on(151).select_mode_command(id);
+            assert_eq!(writes.map(|w| w.len()), Some(4), "id {id}");
+        }
+        assert_eq!(bookoo_on(150).select_mode_command(5), None);
     }
 
     #[test]

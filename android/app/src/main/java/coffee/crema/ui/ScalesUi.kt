@@ -72,7 +72,7 @@ data class ScalesUi(
     /**
      * The auto-stop mode id last set for each of the scale's
      * `ScaleCapabilities.auto_stop_targets` (target id → mode id): a Bookoo
-     * Ultra on firmware 4+ sets timing and ratio mode separately. The scale
+     * Ultra on firmware 4+ sets flow-rate and ratio mode separately. The scale
      * doesn't echo these, so this is what Crema set this connection.
      */
     val scaleAutoStopFor: Map<Int, Int> = emptyMap(),
@@ -90,7 +90,7 @@ data class ScalesUi(
     val scaleAntiMistouch: Boolean = false,
     /**
      * The scale's active display-mode index (`0` = Flow-Rate, `1` = Timer,
-     * `2` = Auto), or `null` until the first `ff12` settings response arrives.
+     * `2` = Auto, `5` = single weight), or `null` until the first `ff12` settings response arrives.
      *
      * Two-way like [scaleAutoStop]: the Bookoo reports its active mode on its
      * `ff12` command channel in the `03 0e` settings response

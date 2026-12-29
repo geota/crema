@@ -115,6 +115,16 @@ private fun autoStopLabel(mode: coffee.crema.core.ModeInfo): String = when (mode
 }
 
 /**
+ * A segment label for one of the core's display modes where four share a
+ * phone's width (`0` flow rate, `5` single weight); the core's name otherwise.
+ */
+private fun shortModeLabel(mode: coffee.crema.core.ModeInfo): String = when (mode.id.toInt()) {
+    0 -> "Flow"
+    5 -> "Single"
+    else -> mode.name
+}
+
+/**
  * The capability-gated scale settings rows, shared by both shells (issue 33).
  * Renders only the rows the connected scale supports, each via [CremaSettingsRow]
  * — so the phone gets dense rows under its `LocalSettingsRowDense`, the tablet the
@@ -143,7 +153,7 @@ fun ScaleCapabilityRows(
         CremaSwitch(ui.scaleAntiMistouch, vm::setScaleAntiMistouch)
     }
     // A scale that sets auto-stop per mode (a Bookoo Ultra on firmware 4+:
-    // timing and ratio) gets one row per mode; it doesn't echo them. The
+    // flow rate and ratio) gets one row per mode; it doesn't echo them. The
     // conditions offered are the core's `auto_stop_modes` (V4 adds filter
     // removed).
     val autoStopOptions = caps.auto_stop_modes.map { SegOption(it.id.toString(), autoStopLabel(it)) }
@@ -162,9 +172,18 @@ fun ScaleCapabilityRows(
             onChange = { vm.setScaleAutoStop(it.toInt()) },
         )
     }
-    if (showDisplayMode && caps.modes.isNotEmpty()) CremaSettingsRow("Display mode", "What the on-scale display reads out.", gate = ui.gate(Setting.SCALE_MODE)) {
+    // More than three modes (a Bookoo Mini from 1.5.1) don't fit beside the
+    // title: the control goes under it, at the row's full width.
+    val manyModes = caps.modes.size > 3
+    if (showDisplayMode && caps.modes.isNotEmpty()) CremaSettingsRow(
+        "Display mode",
+        if (manyModes) "What the on-scale display reads out. Single is single weight." else "What the on-scale display reads out.",
+        stacked = manyModes,
+        gate = ui.gate(Setting.SCALE_MODE),
+    ) {
         CremaSegmentedButton(
-            options = caps.modes.map { SegOption(it.id.toInt().toString(), it.name) },
+            options = caps.modes.map { SegOption(it.id.toInt().toString(), if (manyModes) shortModeLabel(it) else it.name) },
+            fillWidth = manyModes,
             value = (ui.scaleActiveMode ?: caps.modes.first().id.toInt()).toString(),
             onChange = { vm.setScaleMode(it.toInt()) },
         )
