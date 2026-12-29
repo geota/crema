@@ -776,9 +776,12 @@ const RATIO: u8 = 2;
 const AUTO: u8 = 2;
 /// Single weight mode, on a Mini from V1.5.1.
 const SINGLE_WEIGHT: u8 = 5;
+/// ESP auto, on an Ultra: the scale runs its own timer.
+const ESP_AUTO: u8 = 3;
 
 /// A simulated Bookoo: its timer follows the commands except in weight
-/// mode, and it answers `0F` with its mode `answers_after` ms later.
+/// mode (or where a test says so), and it answers `0F` with its mode
+/// `answers_after` ms later.
 struct Sim {
     mode: u8,
     ignores_timer: bool,
@@ -927,32 +930,43 @@ fn retried_shot() -> Sent {
     sent
 }
 
-/// Weight mode: the tare alone, asked once, whether the mode was known before
-/// the shot or only from the answer.
-#[test]
-fn an_ultra_in_weight_mode_gets_no_timer_commands() {
-    for fw in [310, 403] {
-        let mut core = bookoo_core(fw, Some(WEIGHT));
-        let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
-        assert_eq!(sent, vec![(PREHEAT, "query"), (TARED, "tare")], "fw {fw}");
-        assert!(events.is_empty(), "fw {fw}");
+/// Asserts that a shot against a scale in `mode` sends no timer command: the
+/// tare alone, asked once, with the mode known before the shot. With another
+/// of `lasts` known, the reset goes out with the question and nothing after
+/// the answer.
+fn assert_no_timer_commands(fw: u16, mode: u8, lasts: &[Option<u8>]) {
+    let ignoring = || Sim {
+        ignores_timer: true,
+        ..Sim::new(mode, Some(60))
+    };
+    let mut core = bookoo_core(fw, Some(mode));
+    let (sent, events) = whole_shot(&mut core, &mut ignoring());
+    let case = format!("fw {fw}, mode {mode}");
+    assert_eq!(sent, vec![(PREHEAT, "query"), (TARED, "tare")], "{case}");
+    assert!(events.is_empty(), "{case}");
+    for last in lasts {
+        let mut core = bookoo_core(fw, *last);
+        let (sent, events) = whole_shot(&mut core, &mut ignoring());
+        assert_eq!(
+            sent,
+            vec![
+                (PREHEAT, "stop"),
+                (PREHEAT, "reset"),
+                (PREHEAT, "query"),
+                (TARED, "tare"),
+            ],
+            "{case}, last {last:?}"
+        );
+        assert!(events.is_empty(), "{case}, last {last:?}");
+    }
+}
 
-        // Last known in timing mode, or not known: the reset goes out with
-        // the question, and nothing after the answer.
-        for last in [Some(TIMING), None] {
-            let mut core = bookoo_core(fw, last);
-            let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
-            assert_eq!(
-                sent,
-                vec![
-                    (PREHEAT, "stop"),
-                    (PREHEAT, "reset"),
-                    (PREHEAT, "query"),
-                    (TARED, "tare"),
-                ],
-                "fw {fw}, last {last:?}"
-            );
-            assert!(events.is_empty(), "fw {fw}, last {last:?}");
+/// Weight mode and ESP auto: the tare alone.
+#[test]
+fn an_ultra_in_weight_mode_or_esp_auto_gets_no_timer_commands() {
+    for fw in [310, 403, 405] {
+        for mode in [WEIGHT, ESP_AUTO] {
+            assert_no_timer_commands(fw, mode, &[Some(TIMING), Some(RATIO), None]);
         }
     }
 }
@@ -986,14 +1000,14 @@ fn an_ultra_in_timing_or_ratio_mode_gets_the_same_commands() {
 /// the held reset goes out with the answer, the rest as before.
 #[test]
 fn a_reset_held_on_an_old_weight_mode_goes_out_with_the_answer() {
-    for mode in [TIMING, RATIO] {
-        let mut core = bookoo_core(310, Some(WEIGHT));
+    for (last, mode) in [(WEIGHT, TIMING), (WEIGHT, RATIO), (ESP_AUTO, TIMING)] {
+        let mut core = bookoo_core(310, Some(last));
         let (sent, events) = whole_shot(&mut core, &mut Sim::new(mode, Some(60)));
         let mut expected = plain_shot();
         expected[0].0 = PREHEAT + 60;
         expected[1].0 = PREHEAT + 60;
-        assert_eq!(commands(&sent), expected, "mode {mode}");
-        assert!(events.is_empty(), "mode {mode}");
+        assert_eq!(commands(&sent), expected, "last {last}, mode {mode}");
+        assert!(events.is_empty(), "last {last}, mode {mode}");
     }
 }
 
@@ -1010,9 +1024,9 @@ fn an_ultra_whose_mode_stays_unknown_gets_the_same_commands() {
         let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, None));
         assert_eq!(commands(&sent), retried_shot(), "last {last:?}");
         assert_eq!(events, vec![ScaleTimerStage::AfterStart]);
-        // An index with no known meaning (3 is automatic ready in `0C`).
+        // An index with no known meaning on an Ultra (5 is a Mini's).
         let mut core = bookoo_core(310, last);
-        let (sent, _) = whole_shot(&mut core, &mut Sim::new(3, Some(60)));
+        let (sent, _) = whole_shot(&mut core, &mut Sim::new(5, Some(60)));
         assert_eq!(commands(&sent), plain_shot(), "last {last:?}");
         // A corrupt weight-mode reply.
         let mut core = bookoo_core(310, last);
@@ -1160,30 +1174,14 @@ fn a_dropped_de1_stops_no_timer_in_weight_mode() {
 
 /// Minis from before and after `05` ended an automatic run (V1.0.2) and `07`
 /// tared a done one (V1.4.2).
-const MINIS: [u16; 3] = [101, 141, 143];
+const MINIS: [u16; 4] = [101, 141, 143, 151];
 
-/// A Mini in weight mode: the tare alone, whatever mode was read before.
+/// A Mini in weight or single weight mode: the tare alone, as on an Ultra.
 #[test]
-fn a_mini_in_weight_mode_gets_no_timer_commands() {
+fn a_mini_in_weight_or_single_weight_mode_gets_no_timer_commands() {
     for fw in MINIS {
-        let mut core = bookoo_core(fw, Some(WEIGHT));
-        let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
-        assert_eq!(sent, vec![(PREHEAT, "query"), (TARED, "tare")], "fw {fw}");
-        assert!(events.is_empty(), "fw {fw}");
-        for last in [Some(TIMING), Some(AUTO), None] {
-            let mut core = bookoo_core(fw, last);
-            let (sent, events) = whole_shot(&mut core, &mut Sim::new(WEIGHT, Some(60)));
-            assert_eq!(
-                sent,
-                vec![
-                    (PREHEAT, "stop"),
-                    (PREHEAT, "reset"),
-                    (PREHEAT, "query"),
-                    (TARED, "tare"),
-                ],
-                "fw {fw}, last {last:?}"
-            );
-            assert!(events.is_empty(), "fw {fw}, last {last:?}");
+        for mode in [WEIGHT, SINGLE_WEIGHT] {
+            assert_no_timer_commands(fw, mode, &[Some(TIMING), Some(AUTO), None]);
         }
     }
 }
@@ -1224,23 +1222,10 @@ fn a_mini_in_any_other_mode_gets_the_same_commands() {
     }
 }
 
-/// Single weight mode (V1.5.1) changes no timer or tare command: the frames
-/// are the ones a Mini in an unknown mode always got, stuck timer or not.
+/// A tare that doesn't land in single weight mode gets no fallback, as in
+/// every mode but Auto.
 #[test]
-fn a_mini_in_single_weight_mode_gets_the_same_commands() {
-    for last in [Some(SINGLE_WEIGHT), None] {
-        for stuck in [false, true] {
-            let case = format!("last {last:?}, stuck {stuck}");
-            let mut core = bookoo_core(151, last);
-            let mut sim = Sim::new(SINGLE_WEIGHT, Some(60));
-            sim.stuck = stuck;
-            let (sent, events) = whole_shot(&mut core, &mut sim);
-            assert_eq!(queries(&sent), vec![PREHEAT], "{case}");
-            assert_eq!(commands(&sent), plain_shot(), "{case}");
-            assert!(events.is_empty(), "{case}");
-        }
-    }
-    // A tare that doesn't land gets no fallback, as in every mode but Auto.
+fn a_mini_in_single_weight_mode_gets_the_same_tare() {
     let mut core = bookoo_core(151, Some(SINGLE_WEIGHT));
     core.on_notification(Source::ScaleWeight, &grams(250.0), 300);
     assert_eq!(writes(&core.tare_scale()), vec![bookoo::TARE.to_vec()]);
@@ -1317,8 +1302,8 @@ fn a_minis_link_lost_before_the_answer_leaves_the_mode_unknown() {
 /// read before the shot, as before, whatever the shot's answer says.
 #[test]
 fn a_minis_answer_changes_no_tare_fallback() {
-    for last in [WEIGHT, TIMING, AUTO] {
-        for answer in [WEIGHT, TIMING, AUTO] {
+    for last in [WEIGHT, TIMING, AUTO, SINGLE_WEIGHT] {
+        for answer in [WEIGHT, TIMING, AUTO, SINGLE_WEIGHT] {
             let mut core = bookoo_core(143, Some(last));
             core.on_notification(Source::ScaleWeight, &grams(250.0), 700);
             preheat(&mut core);
@@ -1370,8 +1355,13 @@ fn only_a_known_bookoo_is_asked_its_mode() {
 /// The user's own timer buttons send what they always did, in weight mode too.
 #[test]
 fn the_timer_buttons_still_send_in_weight_mode() {
-    for fw in [310, 143] {
-        let mut core = bookoo_core(fw, Some(WEIGHT));
+    for (fw, mode) in [
+        (310, WEIGHT),
+        (143, WEIGHT),
+        (405, ESP_AUTO),
+        (151, SINGLE_WEIGHT),
+    ] {
+        let mut core = bookoo_core(fw, Some(mode));
         let start = bookoo::TIMER_START.to_vec();
         let stop = bookoo::TIMER_STOP.to_vec();
         let reset = bookoo::TIMER_RESET.to_vec();
@@ -1385,7 +1375,7 @@ fn the_timer_buttons_still_send_in_weight_mode() {
 /// tares with `07` then `01` at the shot's start whatever mode it answers.
 #[test]
 fn the_answer_changes_no_shot_start_tare() {
-    for answer in [WEIGHT, TIMING, RATIO] {
+    for answer in [WEIGHT, TIMING, RATIO, ESP_AUTO] {
         let mut core = bookoo_core(403, Some(TIMING));
         core.on_notification(Source::ScaleCommand, &ultra_event(0), 400);
         let (sent, _) = whole_shot(&mut core, &mut Sim::new(answer, Some(60)));
