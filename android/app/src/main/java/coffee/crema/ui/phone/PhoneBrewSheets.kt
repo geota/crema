@@ -182,7 +182,7 @@ fun PhoneQuickSheet(
                 Column(Modifier.weight(1f)) {
                     Text("Quick Controls", style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp))
                     Text(
-                        if (shot != null) "Applies to this cup — your saved recipe is never changed." else "Applies to the next shot — your saved profile is never changed.",
+                        if (shot != null) "For this cup only." else "Applies to the next shot — your saved profile is never changed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

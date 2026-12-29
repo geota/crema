@@ -272,7 +272,7 @@ fun QuickControlsSheet(
                 Column {
                     Text("Quick Controls", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        if (shot != null) "Tweaks apply to this cup — your saved recipe is never changed." else "Tweaks apply to the next shot — your saved profile is never changed.",
+                        if (shot != null) "For this cup only." else "Tweaks apply to the next shot — your saved profile is never changed.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

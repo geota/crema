@@ -920,7 +920,7 @@ class CupShotPageTest {
         assertTrue(number("15") || number("15.0"), "the recipe's dose")
         assertTrue(number("33") || number("33.0"), "the recipe's yield")
         assertTrue(number(fmt("%.1f", own)) || number(fmt("%.0f", own)), "the recipe's temperature: $own")
-        assertTrue(says("your saved recipe is never changed"))
+        assertTrue(says("For this cup only.") && !says("never changed"))
         val dial = assertNotNull(vm.recipeShotDial(assertNotNull(ui.cupShot())))
         assertEquals(own.toDouble(), dial.anchor, 0.05, "the recipe's own, its 2 °C over the profile's in it")
         assertEquals(assertNotNull(step.brewTemp) + 2f, own, 0.05f)
