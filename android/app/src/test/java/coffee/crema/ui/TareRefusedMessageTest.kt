@@ -11,12 +11,13 @@ import org.junit.After
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** A tare the core refuses tells the user why (geota/crema#50, #1120). */
+/** A tare the core refuses tells the user why (geota/crema#50, #1120); one it sends is logged. */
 class TareRefusedMessageTest {
     private val dispatcher = StandardTestDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val writes = mutableListOf<ByteArray>()
     private val notices = mutableListOf<String>()
+    private val log = mutableListOf<String>()
 
     @After fun tearDown() = scope.cancel()
 
@@ -45,7 +46,7 @@ class TareRefusedMessageTest {
             uiState = { ui },
             updateUi = { ui = it(ui) },
             updateLive = {},
-            appendLog = {},
+            appendLog = { log += it },
             notify = { notices += it },
             refusesOwnEdit = { false },
             refreshStopTargets = {},
@@ -75,9 +76,10 @@ class TareRefusedMessageTest {
     }
 
     @Test
-    fun `idle it tares and says nothing`() {
+    fun `idle it tares, and only the log says so`() {
         tareIn(2, 0)
         assertEquals(emptyList(), notices)
         assertEquals(1, writes.size)
+        assertEquals(listOf("Tare sent: by hand (no scale reading)"), log)
     }
 }

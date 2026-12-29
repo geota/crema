@@ -285,6 +285,15 @@ fn jug_for(mode: HotWaterMode, auto_tare: bool) -> CremaCore {
     core
 }
 
+/// A tare that goes out says so in the diagnostics, and nothing else.
+fn assert_only_the_trail(out: &CoreOutput) {
+    assert!(
+        matches!(out.events[..], [Event::ScaleTrail { .. }]),
+        "{:?}",
+        out.events
+    );
+}
+
 /// #1120: zeroing the scale under a pour resets the weight it is measured
 /// by. Refused from the pour's start to its end, in every mode, with auto-tare
 /// on or off.
@@ -304,7 +313,7 @@ fn a_manual_tare_is_refused_while_hot_water_pours() {
             core.on_notification(Source::De1State, &[2, 0], 5_000);
             let out = core.tare_scale();
             assert_eq!(writes(&out), vec![bookoo::TARE.to_vec()], "{case}");
-            assert!(out.events.is_empty(), "{case}");
+            assert_only_the_trail(&out);
         }
     }
     // A flush is not measured by weight: its tare goes out.
@@ -323,7 +332,7 @@ fn a_manual_tare_goes_out_while_the_de1_link_is_down() {
     let _ = core.de1_link_lost();
     let out = core.tare_scale();
     assert_eq!(writes(&out), vec![bookoo::TARE.to_vec()]);
-    assert!(out.events.is_empty());
+    assert_only_the_trail(&out);
     core.on_notification(Source::De1State, &[6, 5], 5_000);
     let out = core.tare_scale();
     assert!(writes(&out).is_empty());

@@ -1,0 +1,409 @@
+# 141 mode 1: lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+5700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+6700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+6700 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+6700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+28200 Stop
+28200 StopTriggered { reason: Weight }
+29200 Stop
+30200 Stop
+31200 Stop
+32200 Stop
+33200 Stop
+33200 ReadState
+33700 CancelStop
+33700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+53700 CancelStop
+# 141 mode 1: weight repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+6000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+9200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+10200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+11200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+11200 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+11200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+32700 Stop
+32700 StopTriggered { reason: Weight }
+33700 Stop
+34700 Stop
+35700 Stop
+36700 Stop
+37700 Stop
+37700 ReadState
+38200 CancelStop
+38200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+58200 CancelStop
+# 141 mode 1: zero repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+8500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+8500 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+8500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+35500 CancelStop
+35500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+55500 CancelStop
+# 141 mode 1: never lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+6000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+9200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+10800 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+12400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+14000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+15600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+18400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+18400 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+18400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45400 CancelStop
+45400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+65400 CancelStop
+75000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+# 143 mode 2: lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+2500 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+5700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+28200 Stop
+28200 StopTriggered { reason: Weight }
+29200 Stop
+30200 Stop
+31200 Stop
+32200 Stop
+33200 Stop
+33200 ReadState
+33700 CancelStop
+33700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+53700 CancelStop
+# 143 mode 2: weight repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+2500 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+5900 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+7500 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+10200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+32700 Stop
+32700 StopTriggered { reason: Weight }
+33700 Stop
+34700 Stop
+35700 Stop
+36700 Stop
+37700 Stop
+37700 ReadState
+38200 CancelStop
+38200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+58200 CancelStop
+# 143 mode 2: zero repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+2500 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+35500 CancelStop
+35500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+55500 CancelStop
+# 143 mode 2: never lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+2500 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+5900 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+7500 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+10600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+12100 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+13700 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+15200 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+16800 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+18300 WriteScale { data: [3, 10, 7, 0, 0, 14] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45400 CancelStop
+45400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+65400 CancelStop
+75000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+# 310 mode 1: lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+5700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+6700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+6700 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+6700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+28200 Stop
+28200 StopTriggered { reason: Weight }
+29200 Stop
+30200 Stop
+31200 Stop
+32200 Stop
+33200 Stop
+33200 ReadState
+33700 CancelStop
+33700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+53700 CancelStop
+# 310 mode 1: weight repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+6000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+9200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+10200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+11200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+11200 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+11200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+32700 Stop
+32700 StopTriggered { reason: Weight }
+33700 Stop
+34700 Stop
+35700 Stop
+36700 Stop
+37700 Stop
+37700 ReadState
+38200 CancelStop
+38200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+58200 CancelStop
+# 310 mode 1: zero repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+8500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+8500 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+8500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+35500 CancelStop
+35500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+55500 CancelStop
+# 310 mode 1: never lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+4000 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+6000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+9200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+10800 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+12400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+14000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+15600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+18400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+18400 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+18400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45400 CancelStop
+45400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+65400 CancelStop
+75000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+# 405 mode 0: lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+5700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+5700 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+5700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+6700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+6700 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+6700 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+28200 Stop
+28200 StopTriggered { reason: Weight }
+29200 Stop
+30200 Stop
+31200 Stop
+32200 Stop
+33200 Stop
+33200 ReadState
+33700 CancelStop
+33700 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+53700 CancelStop
+# 405 mode 0: weight repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+6000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+9200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+10200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+10200 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+10200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+11200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+11200 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+11200 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+32700 Stop
+32700 StopTriggered { reason: Weight }
+33700 Stop
+34700 Stop
+35700 Stop
+36700 Stop
+37700 Stop
+37700 ReadState
+38200 CancelStop
+38200 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+58200 CancelStop
+# 405 mode 0: zero repeated
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+7500 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+7500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+8500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+8500 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+8500 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+35500 CancelStop
+35500 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+55500 CancelStop
+# 405 mode 0: never lands
+100 WriteScale { data: [3, 10, 10, 0, 0, 3] }
+100 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+1000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+3000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+4000 WriteScale { data: [3, 10, 15, 0, 0, 6] }
+4400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+6000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+7600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+9000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+9200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+10800 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+12400 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+14000 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+15600 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17200 WriteScale { data: [3, 10, 1, 0, 0, 8] }
+17400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+17400 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+17400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+18400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+18400 WriteScale { data: [3, 10, 6, 0, 0, 15] }
+18400 WriteScale { data: [3, 10, 4, 0, 0, 13] }
+21000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }
+45400 CancelStop
+45400 WriteScale { data: [3, 10, 5, 0, 0, 12] }
+65400 CancelStop
+75000 WriteCharacteristic { target: De1MmrRequest, data: [0, 128, 56, 28, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], token: None }

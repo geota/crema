@@ -3605,6 +3605,13 @@ data class EventScaleTimerUnresponsiveInner (
 	val stage: ScaleTimerStage
 )
 
+/// Generated type representing the anonymous struct variant `ScaleTrail` of the `Event` Rust enum
+@Serializable
+data class EventScaleTrailInner (
+	/// The line ("Tare landed after 480 ms (scale 0.0 g)").
+	val line: String
+)
+
 /// Generated type representing the anonymous struct variant `ScaleButtonPressed` of the `Event` Rust enum
 @Serializable
 data class EventScaleButtonPressedInner (
@@ -4391,6 +4398,12 @@ sealed class Event {
 	@Serializable
 	@SerialName("ScaleTimerUnresponsive")
 	data class ScaleTimerUnresponsive(val content: EventScaleTimerUnresponsiveInner): Event()
+	/// What became of a tare on the cup scale, or that the scale's reading
+	/// stopped moving where a live one would move, or moves again.
+	/// Diagnostic only; the shells log `line` as it is.
+	@Serializable
+	@SerialName("ScaleTrail")
+	data class ScaleTrail(val content: EventScaleTrailInner): Event()
 	/// The user pressed a button on the scale itself (today only the
 	/// Skale II's button characteristic). Surfaced for the shells to log or
 	/// map to an action; de1app likewise subscribes and logs the press

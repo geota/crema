@@ -80,6 +80,7 @@ mod scale_estimate_tests;
 #[cfg(test)]
 mod scale_robustness_tests;
 mod scale_slot;
+mod scale_trail;
 #[cfg(test)]
 mod scale_trust_tests;
 mod schedule;
@@ -207,6 +208,7 @@ use de1_protocol::{
 };
 use machine_requests::Initiator;
 use packet_sync::LinkSession;
+use scale_trail::TareReason;
 
 /// Maximum gap between profile-upload acks before the orchestrator fails the
 /// upload with [`ProfileUploadFailure::AckTimeout`]. Measured from the
@@ -864,6 +866,9 @@ pub struct CremaCore {
     water_limit: water_limit::WaterLimit,
     /// The water that starts by itself after a shot (#864, `water_follow`).
     water_follow: water_follow::WaterFollow,
+    /// The diagnostics' view of the cup scale's tares and readings. Nothing
+    /// else reads it.
+    scale_trail: scale_trail::ScaleTrail,
     /// This generation's one restore after a foreign packet change is used.
     foreign_restore_used: bool,
     /// The hot-water target last sent in [`Event::HotWaterTarget`] this
@@ -1780,6 +1785,7 @@ impl CremaCore {
             settings_landed: None,
             water_limit: water_limit::WaterLimit::default(),
             water_follow: water_follow::WaterFollow::default(),
+            scale_trail: scale_trail::ScaleTrail::default(),
             timeout_in_doubt: false,
             steam_time_waits: None,
             foreign_restore_used: false,
@@ -2198,6 +2204,7 @@ impl CremaCore {
         self.timer_check = None;
         self.timer_reset_held = false;
         self.last_device_timer_ms = None;
+        self.trail_link_lost();
     }
 
     /// What the connected scale can do beyond reporting a bare weight — see
@@ -3631,7 +3638,7 @@ impl CremaCore {
             out.events.push(Event::TareRefusedHotWater);
             return out;
         }
-        self.push_tare_command(&mut out);
+        self.push_tare_command(TareReason::ByHand, &mut out);
         // Watch for the landing, so a tare that didn't zero the scale gets
         // its fallback (#654). The watch never holds the weight.
         if self.scale.codec.is_some() && !self.scale.link_down {
@@ -3655,7 +3662,7 @@ impl CremaCore {
     /// Append a tare-scale [`Command`] to `out`, if a scale is connected and
     /// supports tare. Shared by [`tare_scale`](Self::tare_scale) and the
     /// automatic tare at shot start.
-    fn push_tare_command(&mut self, out: &mut CoreOutput) -> bool {
+    fn push_tare_command(&mut self, why: TareReason, out: &mut CoreOutput) -> bool {
         // Any tare moves the zero — a captured pre-shot offset no longer applies.
         self.pre_shot_zero_offset_g = 0.0;
         // And supersedes a manual tare's watch.
@@ -3675,6 +3682,7 @@ impl CremaCore {
         if let Some(counter) = scale.decent_tare_counter() {
             self.scale.decent_tare_counter = counter;
         }
+        self.trail_tare_sent(why, &mut out.events);
         true
     }
 
@@ -3694,6 +3702,9 @@ impl CremaCore {
         }
         for data in writes {
             out.commands.push(Command::WriteScale { data });
+        }
+        if sent {
+            self.trail_tare_sent(TareReason::Fallback, &mut out.events);
         }
         sent
     }
@@ -4689,6 +4700,7 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         self.report_left_start(&mut out);
         self.poll_scale_watch(now, &mut out);
+        self.trail_tick(&mut out.events);
         // The dose scale's watch, and its capture window, connected or not
         // (#664).
         self.poll_dose_scale_watch(now, &mut out);
@@ -4987,6 +4999,8 @@ impl CremaCore {
         // Only its mark is left: a pour the DE1 goes on with is still behind it.
         let water_limit = std::mem::take(&mut self.water_limit);
         let water_follow = self.water_follow.across_reset();
+        // The scale outlives the DE1 link, and a tare on it still ends.
+        let scale_trail = std::mem::take(&mut self.scale_trail);
         // Held for the end of a shot the DE1 may still be pulling: kept
         // unapplied until the machine is seen out of Espresso.
         let held_activation = self.held_activation.take();
@@ -5065,6 +5079,7 @@ impl CremaCore {
         self.step_weight = step_weight;
         self.water_limit = water_limit;
         self.water_follow = water_follow;
+        self.scale_trail = scale_trail;
         self.held_activation = held_activation;
         self.low_water.set_warn_ml(water_warn_ml);
         self.profile_sync = profile_sync;
@@ -5756,9 +5771,13 @@ impl CremaCore {
         };
         let raw = reading.weight_g;
         self.follow_cup_reading(raw, now);
+        self.trail_reading(raw, &mut out.events);
         let first_event = out.events.len();
         self.cup_tare_landed_now = false;
         self.handle_cup_reading(&reading, now, out);
+        if self.cup_tare_landed_now {
+            self.trail_tare_landed(raw, &mut out.events);
+        }
         self.vessel_after_cup_reading(raw, first_event, now, out);
         self.steam_milk_update(out);
     }
@@ -6187,7 +6206,12 @@ impl CremaCore {
         {
             return false;
         }
-        self.fire_auto_tare(now, out);
+        let why = if self.auto_tare_pending {
+            TareReason::ShotStart
+        } else {
+            TareReason::Preheat
+        };
+        self.fire_auto_tare(why, now, out);
         true
     }
 
@@ -6204,20 +6228,20 @@ impl CremaCore {
             }
             return;
         }
-        self.fire_auto_tare(now, out);
+        self.fire_auto_tare(TareReason::FirstFlow, now, out);
     }
 
     /// Send an auto-tare and open the tare-settling gate so the pre-tare
     /// weight is suppressed until the hardware tare lands (see `tare_gate`).
     /// The tare write is a no-op without a capable scale.
-    fn fire_auto_tare(&mut self, now: Duration, out: &mut CoreOutput) {
+    fn fire_auto_tare(&mut self, why: TareReason, now: Duration, out: &mut CoreOutput) {
         self.auto_tare_pending = false;
         // The tare itself moves the reading.
         self.auto_tare_window.reset();
         self.last_auto_tare = Some(now);
         self.tare_observed = false;
         // No scale to send it to: nothing to wait for.
-        if self.push_tare_command(out) {
+        if self.push_tare_command(why, out) {
             self.open_tare_gate(now);
         }
     }
@@ -8145,6 +8169,7 @@ impl CremaCore {
                 out.events.push(Event::ShotFrameChanged { frame });
             }
             ShotEvent::Completed(record) => {
+                self.trail_session_ended("shot", &mut out.events);
                 self.shot_started = None;
                 self.shot_dose_lock = None;
                 self.flow_started = None;
@@ -8330,7 +8355,7 @@ impl CremaCore {
                     self.tare_unlanded = false;
                     if self.user_session.auto_tare
                         && self.hot_water_stop_target_g().is_some()
-                        && self.push_tare_command(out)
+                        && self.push_tare_command(TareReason::HotWater, out)
                     {
                         self.open_tare_gate(now);
                         if let Some(pour) = self.water_pour.as_mut() {
@@ -8354,6 +8379,9 @@ impl CremaCore {
             WaterEvent::Completed(record) => {
                 self.take_auto_stop(false);
                 self.water_pour = None;
+                if record.kind == de1_domain::WaterSessionKind::HotWater {
+                    self.trail_session_ended("pour", &mut out.events);
+                }
                 out.events.push(Event::WaterSessionCompleted {
                     kind: record.kind,
                     duration: duration_to_u32_ms(record.duration),

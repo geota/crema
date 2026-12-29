@@ -1498,6 +1498,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 						: 'Scale timer did not start: restarted it'
 				)
 			};
+		case 'ScaleTrail':
+			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.line) };
 		case 'ScaleButtonPressed':
 			// Logged like de1app (bluetooth.tcl:2825-2828); what the press did
 			// follows as `ScaleButtonAction` (`scale-buttons.md`).

@@ -142,6 +142,8 @@ internal class ScaleController(
                 notify("Tare ignored — hot water is pouring. Taring now would lose the weight poured so far.")
             }
         }
+        // What became of a tare, or a reading that stopped moving: the core's line.
+        lane.on<Event.ScaleTrail> { event -> appendLog(event.content.line) }
         lane.on<Event.ScaleStale> {
             updateLive { it.copy(scaleWeightG = null) }
             appendLog("Scale stale")
