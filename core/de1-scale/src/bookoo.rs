@@ -184,6 +184,69 @@
 //! Mini's `0x0B` are not ("other data is not open"): they were
 //! reverse-engineered from a Bluetooth-HCI capture of the official BOOKOO app
 //! with a known action order — see each builder's doc comment.
+//!
+//! ## An Ultra on V4.0.5
+//!
+//! What the official app (BOOKOO N 3.8.5) and one Ultra on V4.0.5 sent each
+//! other, one app control at a time (captured 2026-12-29). One scale, one
+//! firmware: other V4 releases may differ. "Guess" marks what the capture only
+//! suggests. Crema's builders don't follow this table where it differs from
+//! the catalog above.
+//!
+//! ```text
+//! cmd  p1 p2   meaning
+//! ---- ------- ------------------------------------------------------------
+//! 0x01         tare
+//! 0x02 00 n    volume 0..=5 (weight byte [16])
+//! 0x03 00 n    standby, 5..=30 minutes (weight bytes [14-15], 0.1 min)
+//! 0x08 n  00   flow smoothing 0|1 (weight byte [17])
+//! 0x09         start calibration. Replies 03 20 00, then 03 20 01 while the
+//!              screen says PULL, with no weight notifications meanwhile. The
+//!              app has no cancel; power off and on leaves it. How it ends
+//!              was not captured. Crema never sends it
+//! 0x0A         query firmware and serial; 03 0c 01 95 is V4.0.5
+//! 0x0B t  c    auto-stop. t: 01 flow-rate mode, 02 ratio mode. c: 00 the flow
+//!              reaches 0, 01 the filter is removed, 02 everything is removed.
+//!              Answers 03 10
+//! 0x0D hi lo   powder weight, 0.1 g. Answers 03 0f 2b and the weight, 24-bit,
+//!              0.01 g
+//! 0x0E m  00   the modes offered, all in one mask: 1 weight, 2 flow rate,
+//!              4 ratio, 8 ESP auto. A Mini takes them one by one
+//!              (set_mode_enabled). Turning off the active mode moves the scale
+//!              to another; turning it on again doesn't move it back
+//! 0x0F         query settings. Answers 03 0e; see below
+//! 0x10 n  00   anti-mistouch 0|1 (byte [18] of 03 0c)
+//! 0x13 n  00   color: 1 black, 2 white; it was 0 before. Guess: only a label
+//! 0x14         query. Answers 03 10; see below
+//! 0x23         "production SN" prefix, all ff here; no answer on V3.1.0
+//! 0x24         "production SN" suffix, likewise
+//! ```
+//!
+//! The replies come on [`COMMAND_UUID`], except `03 0f`, which comes on
+//! [`NOTIFY_UUID`] among the weights:
+//!
+//! ```text
+//! 03 0e [2] active mode: 00 weight, 01 flow rate, 02 ratio, 03 ESP auto
+//!       [3] modes offered, the 0x0E mask
+//!       [4] guess: the flow-rate submode
+//!       [5] guess: the ratio submode
+//!       Both were 01, or 00 once.
+//!       Also sent unasked after 0x0E.
+//! 03 10 [2] color
+//!       [3] unknown (02 here)
+//!       [4] auto-stop in flow-rate mode, as 0x0B's c
+//!       [5] auto-stop in ratio mode
+//!       [6-8] powder weight, 0.01 g. Guess: 24-bit, as in 03 0f; [6] was
+//!       always 00
+//! ```
+//!
+//! The flow-rate mode here is index 1, which the published protocol calls
+//! timing mode.
+//!
+//! A tare while the load is unsteady waits for it to settle. On V4.0.5 the
+//! weight notifications go on meanwhile and say exactly 0.0 g, as after a tare
+//! that landed. Once, after 2.1 s, the scale weighed again from a zero taken on
+//! the unsteady load, over 100 g off.
 
 // The 24-bit raw weight fields are decoded into `f32` grams; representing a
 // wire reading as the codec's `f32` weight is inherent to the format, not a
