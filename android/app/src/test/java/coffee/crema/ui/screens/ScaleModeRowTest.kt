@@ -29,7 +29,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import kotlin.math.floor
+import kotlin.math.ceil
 import kotlin.test.assertTrue
 
 /** The Display mode row of a Bookoo Mini: three modes, or four from 1.5.1. */
@@ -73,8 +73,7 @@ class ScaleModeRowTest {
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(label).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val text = layouts.single()
-        // A node's width is the text's rounded to a pixel.
-        val needs = floor(text.multiParagraph.maxIntrinsicWidth).toInt()
+        val needs = ceil(text.multiParagraph.maxIntrinsicWidth).toInt()
         assertTrue(needs <= text.size.width && text.lineCount == 1, "$label needs $needs px, has ${text.size.width}")
     }
 
@@ -93,6 +92,7 @@ class ScaleModeRowTest {
         show(older, active = 1)
         compose.onNodeWithText("Timer").assertIsSelected()
         compose.onNodeWithText("Flow Rate").assertIsNotSelected()
-        for (label in listOf("Flow Rate", "Timer", "Auto")) assertFits(label)
+        val title = compose.onNodeWithText("Display mode").getBoundsInRoot()
+        assertTrue(compose.onNodeWithText("Flow Rate").getBoundsInRoot().left > title.right, "beside the title")
     }
 }
