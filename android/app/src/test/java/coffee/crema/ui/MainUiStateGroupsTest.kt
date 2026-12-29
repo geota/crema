@@ -107,6 +107,7 @@ class MainUiStateGroupsTest {
             "cupScale" to CupScaleUi(), "doseScale" to DoseScaleUi(),
             "scaleFlowSmoothing" to false, "scaleAutoStop" to null,
             "scaleAutoStopFor" to emptyMap<Int, Int>(), "scaleAntiMistouch" to false, "scaleActiveMode" to null,
+            "scalePowerOn" to null, "scaleOfferedModes" to null,
         )
         val values = mapOf(
             "rememberedScaleAddress" to "AA:BB:CC:DD:EE:01", "rememberedScaleName" to "Example scale",
@@ -117,6 +118,7 @@ class MainUiStateGroupsTest {
             "cupScale" to CupScaleUi(name = "Example cup"), "doseScale" to DoseScaleUi(rememberedName = "Example dose"),
             "scaleFlowSmoothing" to true, "scaleAutoStop" to 1,
             "scaleAutoStopFor" to mapOf(2 to 1), "scaleAntiMistouch" to true, "scaleActiveMode" to 2,
+            "scalePowerOn" to 1, "scaleOfferedModes" to setOf(0, 3),
         )
         checkGroup(ScalesUi::class, defaults, values) { ui, g -> ui.copy(scales = g) }
     }

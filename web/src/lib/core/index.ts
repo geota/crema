@@ -1171,6 +1171,13 @@ export interface CremaCore {
 	 * ratio `2`).
 	 */
 	setScaleAutoStopFor(targetId: number, modeId: number): Promise<CoreOutput>;
+	/** Build a `CoreOutput` whose command sets how the scale powers on (an id of its `power_on` options). */
+	setScalePowerOn(id: number): Promise<CoreOutput>;
+	/**
+	 * Build a `CoreOutput` whose command has the scale offer one of its
+	 * `offered_modes` or not. Empty when it would be left with none.
+	 */
+	setScaleModeOffered(id: number, offered: boolean): Promise<CoreOutput>;
 	/**
 	 * Build a `CoreOutput` whose command writes the DE1's water-tank refill
 	 * threshold (`cuuid_11`). `thresholdMm` is the level at or below which the
@@ -2175,6 +2182,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setScaleAutoStopFor(targetId, modeId) {
 			return parseOutput(bridge.set_scale_auto_stop_for(targetId, modeId));
+		},
+		async setScalePowerOn(id) {
+			return parseOutput(bridge.set_scale_power_on(id));
+		},
+		async setScaleModeOffered(id, offered) {
+			return parseOutput(bridge.set_scale_mode_offered(id, offered));
 		},
 		async setRefillThreshold(thresholdMm) {
 			return parseOutput(bridge.set_refill_threshold(thresholdMm));

@@ -75,7 +75,7 @@ enum class Setting(
     val uiField: String? = storeField,
     val snapshotExtras: List<String> = emptyList(),
 ) {
-    // ── A: machine (25) ──────────────────────────────────────────────────────
+    // ── A: machine (29) ──────────────────────────────────────────────────────
     QC_STEAM_TEMP(A, RO, AP, "qcSteamTempC", SNAP, "qcSteamTempC", true, listOf("$VM.setQcSteamTemp(Float)")),
     QC_STEAM_TIME(A, RO, AP, "qcSteamTimeS", SNAP, "qcSteamTimeS", true, listOf("$VM.setQcSteamTime(Float)")),
     QC_STEAM_FLOW(A, RO, AP, "qcSteamFlowMlS", SNAP, "qcSteamFlowMlS", true, listOf("$VM.setQcSteamFlow(Float)")),
@@ -113,6 +113,8 @@ enum class Setting(
     SCALE_ANTI_MISTOUCH(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleAntiMistouch(Boolean)"), uiField = "scaleAntiMistouch"),
     SCALE_MODE(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleMode(Int)"), uiField = "scaleActiveMode"),
     SCALE_AUTO_STOP(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleAutoStop(Int)", "$VM.setScaleAutoStopFor(Int, Int)"), uiField = "scaleAutoStop"),
+    SCALE_POWER_ON(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScalePowerOn(Int)"), uiField = "scalePowerOn"),
+    SCALE_MODES_OFFERED(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleModeOffered(Int, Boolean)"), uiField = "scaleOfferedModes"),
 
     // ── B: session (20) ──────────────────────────────────────────────────────
     STOP_ON_WEIGHT(B, REL, AP, "stopOnWeight", SNAP, "stopOnWeight", true, listOf("$VM.setStopOnWeight(Boolean)")),

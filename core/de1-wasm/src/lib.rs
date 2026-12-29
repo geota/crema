@@ -7369,6 +7369,21 @@ impl CremaBridge {
         )
     }
 
+    /// Build a [`CoreOutput`] (JSON) whose command sets how the scale powers
+    /// on: an id of `ScaleCapabilities::power_on`. Empty when the scale has no
+    /// such setting or the id is unknown.
+    pub fn set_scale_power_on(&self, id: u8) -> String {
+        json(self.state().core.set_scale_power_on(id))
+    }
+
+    /// Build a [`CoreOutput`] (JSON) whose command has the scale offer one of
+    /// its `ScaleCapabilities::offered_modes` or not. It selects no mode.
+    /// Empty when the scale has no such setting, hasn't said which modes it
+    /// offers, or would be left with none.
+    pub fn set_scale_mode_offered(&self, id: u8, offered: bool) -> String {
+        json(self.state().core.set_scale_mode_offered(id, offered))
+    }
+
     /// Set the steam / hot-water targets and the hot-water dose from a
     /// camelCase `SteamHotWaterTargets` JSON. The core keeps the packet in
     /// step with them and its other inputs (see

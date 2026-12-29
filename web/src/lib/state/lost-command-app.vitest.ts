@@ -102,6 +102,8 @@ describe('a command lost with its connection', () => {
 		['The scale’s mode', (app) => app.setScaleMode(1)],
 		['The scale’s auto-stop setting', (app) => app.setScaleAutoStop(1)],
 		['The scale’s auto-stop setting', (app) => app.setScaleAutoStopFor(1, 1)],
+		['The scale’s power-on setting', (app) => app.setScalePowerOn(1)],
+		['The scale’s modes', (app) => app.setScaleModeOffered(3, true)],
 		['The heater voltage', (app) => app.setHeaterVoltage(230)],
 		['The cup warmer’s temperature', (app) => app.setCupWarmerTemp(50)],
 		['The reset', (app) => app.resetMachineDefaults()],
@@ -115,7 +117,7 @@ describe('a command lost with its connection', () => {
 			tareDoseScale: output([{ type: 'WriteDoseScale', content: { data: [1] } } as Command]),
 			stopTimer: scale(1), resetTimer: scale(1), setScaleVolume: scale(1), setScaleStandby: scale(1),
 			setScaleFlowSmoothing: scale(1), setScaleAntiMistouch: scale(1), setScaleMode: scale(1, 2, 3),
-			setScaleAutoStop: scale(1), setScaleAutoStopFor: scale(1), setHeaterVoltage: mmr, setCupWarmerTemp: mmr,
+			setScaleAutoStop: scale(1), setScaleAutoStopFor: scale(1), setScalePowerOn: scale(1), setScaleModeOffered: scale(1, 2), setHeaterVoltage: mmr, setCupWarmerTemp: mmr,
 			resetMachineDefaults: mmr, writeCalibration: mmr, resetCalibrationToFactory: mmr, requestMachineState: state(what === 'Sleep' ? 0 : 10)
 		});
 		radio.de1 = radio.scale = lost(true);

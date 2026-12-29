@@ -18,6 +18,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coffee.crema.ble.De1BleManager
@@ -134,7 +136,8 @@ private fun shortModeLabel(mode: coffee.crema.core.ModeInfo): String = when (mod
  *  "On the scale" heading is never drawn. */
 fun hasScaleCapabilityRows(caps: coffee.crema.core.ScaleCapabilities, showDisplayMode: Boolean = true): Boolean =
     caps.flow_smoothing || caps.anti_mistouch || caps.auto_stop_targets.isNotEmpty() || caps.auto_stop ||
-        (showDisplayMode && caps.modes.isNotEmpty()) || caps.standby != null || caps.volume != null
+        (showDisplayMode && caps.modes.isNotEmpty()) || caps.standby != null || caps.volume != null ||
+        caps.power_on != null || caps.offered_modes != null || caps.update_hint != null
 
 @Composable
 fun ScaleCapabilityRows(
@@ -153,7 +156,8 @@ fun ScaleCapabilityRows(
         CremaSwitch(ui.scaleAntiMistouch, vm::setScaleAntiMistouch)
     }
     // A scale that sets auto-stop per mode (a Bookoo Ultra on firmware 4+:
-    // flow rate and ratio) gets one row per mode; it doesn't echo them. The
+    // flow rate and ratio) gets one row per mode; before 4.0.5 it doesn't say
+    // what they are, so they start with none picked. The
     // conditions offered are the core's `auto_stop_modes` (V4 adds filter
     // removed).
     val autoStopOptions = caps.auto_stop_modes.map { SegOption(it.id.toString(), autoStopLabel(it)) }
@@ -188,6 +192,27 @@ fun ScaleCapabilityRows(
             onChange = { vm.setScaleMode(it.toInt()) },
         )
     }
+    caps.offered_modes?.let { offered ->
+        // Nothing to flip until the scale has said which are on.
+        val on = ui.scaleOfferedModes
+        val gate = ui.gate(Setting.SCALE_MODES_OFFERED)
+        CremaSettingsRow(offered.title, offered.sub, stacked = true, gate = gate.copy(unknown = gate.unknown || on == null)) {
+            Column {
+                for (mode in offered.options) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    val id = mode.id.toInt()
+                    val checked = on != null && id in on
+                    Text(mode.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                    CremaSwitch(
+                        checked = checked,
+                        onCheckedChange = { vm.setScaleModeOffered(id, it) },
+                        modifier = Modifier.semantics { contentDescription = "${offered.title}: ${mode.name}" },
+                        // The last one stays on.
+                        enabled = !(checked && on?.size == 1),
+                    )
+                }
+            }
+        }
+    }
     caps.standby?.let { standby ->
         CremaSettingsRow("Auto-sleep", "Minutes of inactivity before the scale sleeps.", gate = ui.gate(Setting.SCALE_STANDBY)) {
             CremaStepper(
@@ -210,4 +235,16 @@ fun ScaleCapabilityRows(
             )
         }
     }
+    caps.power_on?.let { powerOn ->
+        CremaSettingsRow(powerOn.title, powerOn.sub, stacked = true, gate = ui.gate(Setting.SCALE_POWER_ON)) {
+            CremaSegmentedButton(
+                options = powerOn.options.map { SegOption(it.id.toString(), it.name) },
+                fillWidth = true,
+                value = ui.scalePowerOn?.toString() ?: "",
+                onChange = { vm.setScalePowerOn(it.toInt()) },
+            )
+        }
+    }
+    // What a newer firmware adds, in the core's words.
+    caps.update_hint?.let { CremaSettingsRow("", it) }
 }

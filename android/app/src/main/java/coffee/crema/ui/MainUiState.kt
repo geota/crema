@@ -404,6 +404,8 @@ data class MainUiState(
     val scaleAutoStopFor get() = scales.scaleAutoStopFor
     val scaleAntiMistouch get() = scales.scaleAntiMistouch
     val scaleActiveMode get() = scales.scaleActiveMode
+    val scalePowerOn get() = scales.scalePowerOn
+    val scaleOfferedModes get() = scales.scaleOfferedModes
 
     // ── The cup scale's fields, read as before (#880) ──
     val scaleState get() = cupScale.state

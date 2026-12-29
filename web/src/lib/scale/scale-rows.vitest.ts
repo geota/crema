@@ -124,5 +124,9 @@ describe('"On the scale"', () => {
 		expect(hasCapabilityRows(none)).toBe(false);
 		expect(hasCapabilityRows({ ...none, flow_smoothing: true })).toBe(true);
 		expect(hasCapabilityRows({ ...none, standby: { min: 0, max: 30 } })).toBe(true);
+		for (const only of ['power_on', 'offered_modes', 'update_hint']) {
+			expect(hasCapabilityRows({ ...none, [only]: null }), only).toBe(false);
+			expect(hasCapabilityRows({ ...none, [only]: 'set' }), only).toBe(true);
+		}
 	});
 });

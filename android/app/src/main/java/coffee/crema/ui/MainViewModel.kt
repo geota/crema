@@ -6990,6 +6990,12 @@ class MainViewModel @JvmOverloads constructor(
     fun setScaleAutoStop(modeId: Int) = scaleController.setScaleAutoStop(modeId)
     fun setScaleAutoStopFor(targetId: Int, modeId: Int) = scaleController.setScaleAutoStopFor(targetId, modeId)
 
+    /** Set how the connected scale powers on (an id of its `power_on` options). */
+    fun setScalePowerOn(id: Int) = scaleController.setScalePowerOn(id)
+
+    /** Have the connected scale offer one of its `offered_modes` or not. */
+    fun setScaleModeOffered(id: Int, offered: Boolean) = scaleController.setScaleModeOffered(id, offered)
+
     /**
      * Tare the connected scale. Asks the core for the tare bytes, then routes
      * the resulting `Command.WriteScale` through the shared command path so the

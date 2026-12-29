@@ -140,6 +140,83 @@ class ScaleSessionVmTest {
         assertEquals(mapOf(2 to 1), vm.ui.value.scaleAutoStopFor)
     }
 
+    /** A 20-byte Bookoo command reply starting with [head]. */
+    private fun reply(vararg head: Int): ByteArray {
+        val frame = ByteArray(20)
+        head.forEachIndexed { i, b -> frame[i] = b.toByte() }
+        frame[19] = frame.take(19).fold(0) { a, b -> a xor b.toInt() }.toByte()
+        return frame
+    }
+
+    /** A VM with a Bookoo on firmware [fw] connected. */
+    private fun bookoo(fw: Int): MainViewModel {
+        val vm = build()
+        VmHarness.bridge(vm).connectScale("BOOKOO_SC", emptyList())
+        VmHarness.scaleController(vm).refreshScaleCapabilities("BOOKOO_SC")
+        answer(vm, bookooSerial(fw))
+        return vm
+    }
+
+    private fun answer(vm: MainViewModel, frame: ByteArray) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(coffee.crema.core.NotificationSource.SCALE_COMMAND, frame, 2_000uL))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    @Test
+    fun `an Ultra on 4-0-5 shows its own auto-stop and the modes it offers`() {
+        val vm = bookoo(405)
+        assertEquals(listOf(0, 1, 2, 3), vm.ui.value.scaleCapabilities?.offered_modes?.options?.map { it.id.toInt() })
+        assertNull(vm.ui.value.scaleCapabilities?.update_hint)
+        assertNull(vm.ui.value.scaleOfferedModes, "nothing until the scale says")
+        assertEquals(emptyMap(), vm.ui.value.scaleAutoStopFor)
+        // Flow rate ends with everything removed, ratio with the filter.
+        answer(vm, reply(0x03, 0x10, 0, 2, 2, 1))
+        assertEquals(mapOf(1 to 1, 2 to 2), vm.ui.value.scaleAutoStopFor)
+        assertTrue(Setting.SCALE_AUTO_STOP in vm.ui.value.scaleEchoed)
+        answer(vm, reply(0x03, 0x0e, 0, 0b0101))
+        assertEquals(setOf(0, 2), vm.ui.value.scaleOfferedModes)
+        assertEquals(0, vm.ui.value.scaleActiveMode)
+        // The rows follow the scale's answer, not the tap.
+        vm.setScaleModeOffered(3, true)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(setOf(0, 2), vm.ui.value.scaleOfferedModes)
+        answer(vm, reply(0x03, 0x0e, 0, 0b1101))
+        assertEquals(setOf(0, 2, 3), vm.ui.value.scaleOfferedModes)
+        vm.disconnectScale()
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertNull(vm.ui.value.scaleOfferedModes)
+        assertEquals(emptyMap(), vm.ui.value.scaleAutoStopFor)
+    }
+
+    @Test
+    fun `a Mini on 1-5-1 shows how it powers on`() {
+        val vm = bookoo(151)
+        assertEquals(listOf("Long press", "Short press"), vm.ui.value.scaleCapabilities?.power_on?.options?.map { it.name })
+        assertNull(vm.ui.value.scalePowerOn, "nothing until the scale says")
+        answer(vm, reply(0x03, 0x27, 0))
+        assertEquals(0, vm.ui.value.scalePowerOn)
+        vm.setScalePowerOn(1)
+        answer(vm, reply(0x03, 0x27, 1))
+        assertEquals(1, vm.ui.value.scalePowerOn)
+        vm.disconnectScale()
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertNull(vm.ui.value.scalePowerOn)
+    }
+
+    @Test
+    fun `older firmware gets the update line and none of the new rows`() {
+        for (fw in listOf(143, 404)) {
+            val caps = bookoo(fw).ui.value.scaleCapabilities
+            assertNull(caps?.power_on, "$fw")
+            assertNull(caps?.offered_modes, "$fw")
+            assertTrue(caps?.update_hint.orEmpty().endsWith("in the BOOKOO N app."), "$fw")
+        }
+    }
+
     @Test
     fun `a stale scale drops the weight, and a disconnect clears the session`() {
         val vm = build()

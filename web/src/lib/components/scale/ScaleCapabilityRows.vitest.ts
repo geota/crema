@@ -1,6 +1,7 @@
 /**
  * The scale's own settings rows: a Bookoo Mini's Display mode, with single
- * weight (id 5) from firmware 1.5.1, and an Ultra's auto-stop per mode.
+ * weight (id 5) from firmware 1.5.1, and its power-on press, an Ultra's
+ * auto-stop per mode and the modes it offers, and the line on newer firmware.
  */
 import '#lib/testing/dom-stubs.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -32,11 +33,13 @@ function render(caps: Partial<ScaleCapabilities>, snap: Partial<UiSnapshot> = {}
 		...snap
 	} as UiSnapshot;
 	const setScaleMode = vi.fn();
-	const app = { state: { current }, setScaleMode } as unknown as CremaApp;
+	const setScaleModeOffered = vi.fn();
+	const setScalePowerOn = vi.fn();
+	const app = { state: { current }, setScaleMode, setScaleModeOffered, setScalePowerOn } as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
 	cmp = mount(ScaleCapabilityRows, { target, props: { app } });
 	flushSync();
-	return { target, setScaleMode };
+	return { target, setScaleMode, setScaleModeOffered, setScalePowerOn };
 }
 
 describe('ScaleCapabilityRows', () => {
@@ -70,5 +73,49 @@ describe('ScaleCapabilityRows', () => {
 		});
 		const titles = [...target.querySelectorAll('.sc-set-title')].map((t) => t.textContent);
 		expect(titles).toEqual(['Auto-stop · Flow rate mode', 'Auto-stop · Ratio mode']);
+	});
+
+	const offered_modes = {
+		title: 'Modes on the scale',
+		sub: 'Which modes the scale offers.',
+		options: [
+			{ id: 0, name: 'Weight' },
+			{ id: 1, name: 'Flow rate' },
+			{ id: 3, name: 'ESP auto' }
+		]
+	};
+	const switches = (target: HTMLElement) => [...target.querySelectorAll<HTMLButtonElement>('[role="switch"]')];
+
+	it('switches each mode an Ultra offers on or off', () => {
+		const { target, setScaleModeOffered } = render({ offered_modes }, { scaleOfferedModes: [0, 3] });
+		const all = switches(target);
+		expect(all.map((s) => s.getAttribute('aria-checked'))).toEqual(['true', 'false', 'true']);
+		expect(all.every((s) => !s.disabled)).toBe(true);
+		all[1].click();
+		all[2].click();
+		expect(setScaleModeOffered.mock.calls).toEqual([[1, true], [3, false]]);
+	});
+
+	it('keeps the last mode on, and waits for the scale to say which are', () => {
+		const last = render({ offered_modes }, { scaleOfferedModes: [1] });
+		expect(switches(last.target).map((s) => s.disabled)).toEqual([false, true, false]);
+		if (cmp) unmount(cmp);
+		const unknown = render({ offered_modes });
+		expect(switches(unknown.target).map((s) => s.disabled)).toEqual([true, true, true]);
+	});
+
+	it("shows a Mini's power-on press once it says, and sets the other", () => {
+		const power_on = { title: 'Power on', sub: 'Which press.', options: [{ id: 0, name: 'Long press' }, { id: 1, name: 'Short press' }] };
+		const { target, setScalePowerOn } = render({ power_on }, { scalePowerOn: 0 });
+		const buttons = [...target.querySelectorAll('button')];
+		expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
+		buttons[1].click();
+		expect(setScalePowerOn).toHaveBeenCalledExactlyOnceWith(1);
+	});
+
+	it('shows the line on newer firmware as plain text', () => {
+		const { target } = render({ update_hint: 'Update the scale in the BOOKOO N app.' });
+		expect(target.textContent?.trim()).toBe('Update the scale in the BOOKOO N app.');
+		expect(target.querySelectorAll('button')).toHaveLength(0);
 	});
 });

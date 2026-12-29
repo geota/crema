@@ -72,8 +72,9 @@ data class ScalesUi(
     /**
      * The auto-stop mode id last set for each of the scale's
      * `ScaleCapabilities.auto_stop_targets` (target id → mode id): a Bookoo
-     * Ultra on firmware 4+ sets flow-rate and ratio mode separately. The scale
-     * doesn't echo these, so this is what Crema set this connection.
+     * Ultra on firmware 4+ sets flow-rate and ratio mode separately. From
+     * 4.0.5 the scale says what they are (`Event.ScaleConfig.auto_stop_for`);
+     * before that, this is what Crema set this connection.
      */
     val scaleAutoStopFor: Map<Int, Int> = emptyMap(),
     /**
@@ -99,4 +100,10 @@ data class ScalesUi(
      * a mode, after which the response confirms it.
      */
     val scaleActiveMode: Int? = null,
+    /** How the scale powers on, an id of `ScaleCapabilities.power_on`, or
+     *  null until the scale says (`Event.ScaleConfig.power_on`). */
+    val scalePowerOn: Int? = null,
+    /** The ids of the `ScaleCapabilities.offered_modes` that are on, or null
+     *  until the scale says (`Event.ScaleConfig.offered_modes`). */
+    val scaleOfferedModes: Set<Int>? = null,
 )
