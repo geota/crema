@@ -80,6 +80,6 @@ class TareRefusedMessageTest {
         tareIn(2, 0)
         assertEquals(emptyList(), notices)
         assertEquals(1, writes.size)
-        assertEquals(listOf("Tare sent: by hand (no scale reading)"), log)
+        assertEquals(listOf("Tare sent: by hand (no scale reading, Bookoo)"), log)
     }
 }

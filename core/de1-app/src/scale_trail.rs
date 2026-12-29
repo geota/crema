@@ -18,6 +18,7 @@
 //! puts a tare off. A cup lifted off looks the same, so the line says only
 //! what the scale did.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use de1_domain::scale_trust::STALE_AFTER;
@@ -42,6 +43,10 @@ const CUP_OFF_G: f32 = -1.0;
 const LEFT_ZERO_WITHIN: Duration = Duration::from_secs(10);
 /// And how far from zero it must go at once, g: more than coffee does.
 const LEFT_ZERO_G: f32 = 5.0;
+
+/// How many of the last readings say how steady the scale was at a tare: as
+/// many as the shot-start tare waits for.
+const STEADY_READINGS: usize = 4;
 
 /// Why a tare went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,10 +142,18 @@ pub(crate) struct ScaleTrail {
     zero: Option<ExactZero>,
     still: Option<Still>,
     pour: Option<Pour>,
+    /// The last raw readings, with no gap between them.
+    recent: VecDeque<(Duration, f32)>,
 }
 
 impl ScaleTrail {
-    fn sent(&mut self, why: TareReason, last_g: Option<f32>, at: Duration) -> String {
+    fn sent(
+        &mut self,
+        why: TareReason,
+        last_g: Option<f32>,
+        scale: Option<String>,
+        at: Duration,
+    ) -> String {
         self.zero = None;
         let replaced = self.tare.replace(OpenTare {
             sent: at,
@@ -149,12 +162,45 @@ impl ScaleTrail {
             heard: false,
             link_lost: false,
         });
-        let mut line = format!("Tare sent: {} ({})", why.text(), shown(last_g));
+        let state: Vec<String> = [Some(shown(last_g)), self.steadiness(at), scale]
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut line = format!("Tare sent: {} ({})", why.text(), state.join(", "));
         if let Some(old) = replaced {
             let ms = at.saturating_sub(old.sent).as_millis();
             line += &format!(", replaces the one sent {ms} ms before, not seen landing");
         }
         line
+    }
+
+    /// How far the last readings before a tare at `at` lie apart. `None` with
+    /// under two of them, or none lately.
+    fn steadiness(&self, at: Duration) -> Option<String> {
+        let (first, _) = *self.recent.front()?;
+        let (last, _) = *self.recent.back()?;
+        let count = self.recent.len();
+        if count < 2 || at.saturating_sub(last) > STALE_AFTER {
+            return None;
+        }
+        let of = |pick: fn(f32, f32) -> f32| self.recent.iter().map(|r| r.1).reduce(pick);
+        let spread = of(f32::max)? - of(f32::min)?;
+        let secs = last.saturating_sub(first).as_secs_f32();
+        Some(format!(
+            "moved {} over the last {count} readings, {secs:.1} s",
+            grams(spread)
+        ))
+    }
+
+    fn note_recent(&mut self, g: f32, at: Duration) {
+        let last = self.recent.back().map(|r| r.0);
+        if last.is_some_and(|last| at.saturating_sub(last) > STALE_AFTER) {
+            self.recent.clear();
+        }
+        if self.recent.len() == STEADY_READINGS {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((at, g));
     }
 
     fn landed(&mut self, g: f32, at: Duration) -> Option<String> {
@@ -191,6 +237,7 @@ impl ScaleTrail {
         }
         self.zero = None;
         self.still = None;
+        self.recent.clear();
         self.count_anew();
     }
 
@@ -203,6 +250,7 @@ impl ScaleTrail {
 
     /// A raw reading, before the core acts on it.
     fn reading(&mut self, g: f32, now: Now, lines: &mut Vec<String>) {
+        self.note_recent(g, now.at);
         let left_zero = self.left_zero(g, now.at);
         // A frozen reading's own line says it already.
         lines.extend(self.moved(g, now.at).or(left_zero));
@@ -350,9 +398,9 @@ impl CremaCore {
     /// A tare went out to the cup scale. A mirror's go nowhere.
     pub(crate) fn trail_tare_sent(&mut self, why: TareReason, events: &mut Vec<Event>) {
         if !self.read_only {
-            let line = self
-                .scale_trail
-                .sent(why, self.scale.last_reading_g, self.clock);
+            let scale = self.scale.codec.as_ref().map(de1_scale::Scale::log_label);
+            let last_g = self.scale.last_reading_g;
+            let line = self.scale_trail.sent(why, last_g, scale, self.clock);
             push([line], events);
         }
     }

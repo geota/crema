@@ -151,7 +151,7 @@ fn a_shot_start_tare_lands() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: shot start (scale 312.4 g)",
+            "Tare sent: shot start (scale 312.4 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Ultra 3.1.0)",
             "Tare landed after 500 ms (scale 0.0 g)"
         ]
     );
@@ -168,11 +168,11 @@ fn a_put_off_tare_with_the_weight_repeated() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: shot start (scale 187.6 g)",
-            "Tare sent: again in preheat (scale 187.6 g), replaces the one sent 1600 ms before, not seen landing",
+            "Tare sent: shot start (scale 187.6 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Mini 1.4.1)",
+            "Tare sent: again in preheat (scale 187.6 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Mini 1.4.1), replaces the one sent 1600 ms before, not seen landing",
             "Scale reading frozen at 187.6 g while a tare waits",
-            "Tare sent: again in preheat (scale 187.6 g), replaces the one sent 1600 ms before, not seen landing",
-            "Tare sent: again in preheat (scale 187.6 g), replaces the one sent 1600 ms before, not seen landing",
+            "Tare sent: again in preheat (scale 187.6 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Mini 1.4.1), replaces the one sent 1600 ms before, not seen landing",
+            "Tare sent: again in preheat (scale 187.6 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Mini 1.4.1), replaces the one sent 1600 ms before, not seen landing",
             "Scale reading moved after 4.9 s at 187.6 g: now 0.0 g",
             "Tare landed after 100 ms (scale 0.0 g)",
         ]
@@ -197,12 +197,51 @@ fn a_put_off_tare_with_zero_repeated() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: shot start, at first flow (scale 327.0 g)",
+            "Tare sent: shot start, at first flow (scale 327.0 g, moved 9.0 g over the last 4 readings, 0.3 s, Bookoo Ultra 3.1.0)",
             "Tare landed after 100 ms (scale 0.0 g)",
             "Scale reading not moving from 0.0 g yet: nothing may have reached the cup",
             "Scale reading moved after 2.1 s at 0.0 g: now -121.5 g",
         ]
     );
+}
+
+/// How steady the scale was: the last readings since a gap or a new link, and
+/// nothing of it with under two, or once they are old.
+#[test]
+fn a_tare_says_how_steady_the_scale_was() {
+    let quiet = [None; 12];
+    for (readings, state) in [
+        (
+            vec![Some(150.2), Some(150.8), Some(150.35), Some(150.4)],
+            "150.4 g, moved 0.6 g over the last 4 readings, 0.3 s",
+        ),
+        (
+            [&quiet[..], &[Some(150.2), Some(150.45)]].concat(),
+            "150.45 g, moved 0.25 g over the last 2 readings, 0.1 s",
+        ),
+        ([&quiet[..], &[Some(150.2)]].concat(), "150.2 g"),
+        (quiet.to_vec(), "90.0 g"),
+    ] {
+        let mut b = Bench::plain();
+        b.hold(90.0, 500);
+        for reading in readings {
+            b.step(reading);
+        }
+        b.tare();
+        assert_eq!(
+            b.said(),
+            [format!(
+                "Tare sent: by hand (scale {state}, Bookoo Ultra 3.1.0)"
+            )]
+        );
+    }
+    let mut b = Bench::plain();
+    b.hold(90.0, 500);
+    b.core.disconnect_scale();
+    b.core.connect_scale("BOOKOO_SC", &[]);
+    b.step(Some(150.0));
+    b.tare();
+    assert_eq!(b.said(), ["Tare sent: by hand (scale 150.0 g, Bookoo)"]);
 }
 
 /// A shot-start tare that landed on exactly 0, `ms` of exact zeros ago.
@@ -214,7 +253,7 @@ fn landed_on_zero(ms: u64) -> Bench {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: shot start (scale 187.6 g)",
+            "Tare sent: shot start (scale 187.6 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Ultra 3.1.0)",
             "Tare landed after 100 ms (scale 0.0 g)"
         ]
     );
@@ -280,7 +319,7 @@ fn a_tare_by_hand_that_never_lands_is_told_of_once() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: by hand (scale 200.0 g)",
+            "Tare sent: by hand (scale 200.0 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Ultra 3.1.0)",
             "Scale reading frozen at 200.0 g while a tare waits",
             "Tare not seen landing within 10 s (scale 200.0 g)",
         ]
@@ -300,8 +339,8 @@ fn a_fallback_tare_is_named() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: by hand (scale 150.0 g)",
-            "Tare sent: fallback command (scale 150.0 g), replaces the one sent 1500 ms before, not seen landing",
+            "Tare sent: by hand (scale 150.0 g, moved 0.0 g over the last 3 readings, 0.2 s, Bookoo Mini 1.4.3)",
+            "Tare sent: fallback command (scale 150.0 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo Mini 1.4.3), replaces the one sent 1500 ms before, not seen landing",
             "Tare landed after 100 ms (scale 0.0 g)",
         ]
     );
@@ -320,7 +359,7 @@ fn a_tare_ends_with_its_link() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: by hand (scale 150.0 g)",
+            "Tare sent: by hand (scale 150.0 g, moved 0.0 g over the last 3 readings, 0.2 s, Bookoo Ultra 3.1.0)",
             "Tare not seen landing before the scale's connection was lost (scale 150.0 g)",
         ]
     );
@@ -352,7 +391,7 @@ fn a_tare_on_a_silent_scale_ends_on_the_clock() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: by hand (no scale reading)",
+            "Tare sent: by hand (no scale reading, Bookoo Ultra 3.1.0)",
             "Tare not seen landing within 10 s (no scale reading)",
         ]
     );
@@ -363,7 +402,7 @@ fn a_hot_water_pour_that_freezes() {
     let mut core = hot_water_core();
     core.set_auto_tare(true);
     let mut b = Bench::with(core);
-    b.hold(250.0, 300);
+    b.hold(250.0, 400);
     b.state(HOT_WATER);
     b.flow = Some(2.5);
     b.hold(250.0, 200);
@@ -375,7 +414,7 @@ fn a_hot_water_pour_that_freezes() {
     assert_eq!(
         b.said(),
         [
-            "Tare sent: hot water (scale 250.0 g)",
+            "Tare sent: hot water (scale 250.0 g, moved 0.0 g over the last 4 readings, 0.3 s, Bookoo)",
             "Tare landed after 300 ms (scale 0.0 g)",
             "Scale reading frozen at 40.0 g with water flowing",
             "Scale reading moved after 6.1 s at 40.0 g: now 55.25 g",
