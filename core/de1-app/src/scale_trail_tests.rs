@@ -205,6 +205,72 @@ fn a_put_off_tare_with_zero_repeated() {
     );
 }
 
+/// A shot-start tare that landed on exactly 0, `ms` of exact zeros ago.
+fn landed_on_zero(ms: u64) -> Bench {
+    let mut b = Bench::plain();
+    b.state(HEATING);
+    b.hold(187.6, 400);
+    b.hold(0.0, 100 + ms);
+    assert_eq!(
+        b.said(),
+        [
+            "Tare sent: shot start (scale 187.6 g)",
+            "Tare landed after 100 ms (scale 0.0 g)"
+        ]
+    );
+    b
+}
+
+/// The same in preheat, where a still zero is no news: the jump off it is. A
+/// cup lifted off reads the same.
+#[test]
+fn a_jump_off_the_zero_of_a_landing() {
+    for g in [-121.5, 121.5, -5.0] {
+        let mut b = landed_on_zero(2_000);
+        b.step(Some(g));
+        assert_eq!(
+            b.said(),
+            [format!(
+                "Scale left exactly 0.0 g 2.1 s after the tare landed: now {g:.1} g"
+            )]
+        );
+        // Once a tare.
+        b.step(Some(0.0));
+        b.step(Some(-121.5));
+        assert!(b.said().is_empty());
+    }
+}
+
+#[test]
+fn a_zero_left_otherwise_is_not_told_of() {
+    // Coffee, or a scale's drift, comes in small steps.
+    let mut b = landed_on_zero(1_000);
+    b.state(POURING);
+    b.flow = Some(2.5);
+    b.rise(0.0, 30.0, 15_000);
+    assert!(b.said().is_empty(), "a pour");
+    // Long after the landing.
+    let mut b = landed_on_zero(10_000);
+    b.step(Some(-121.5));
+    assert!(b.said().is_empty(), "late");
+    // Across a gap, whichever reading ends it.
+    for back in [0.0, -121.5] {
+        let mut b = landed_on_zero(500);
+        for _ in 0..12 {
+            b.step(None);
+        }
+        b.step(Some(back));
+        b.step(Some(-121.5));
+        assert!(b.said().is_empty(), "a gap, then {back}");
+    }
+    // On another link.
+    let mut b = landed_on_zero(500);
+    b.core.disconnect_scale();
+    b.core.connect_scale("BOOKOO_SC", &[]);
+    b.step(Some(-121.5));
+    assert!(b.said().is_empty(), "a new link");
+}
+
 #[test]
 fn a_tare_by_hand_that_never_lands_is_told_of_once() {
     let mut b = Bench::plain();

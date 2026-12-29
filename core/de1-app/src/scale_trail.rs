@@ -12,6 +12,11 @@
 //! A frozen reading is told of only where a live scale would move: with water
 //! flowing in a shot or a hot-water pour, or while a tare waits on a reading
 //! that isn't zero. It gets one line, and one when it moves again.
+//!
+//! A tare that landed on exactly 0 gets one more line if the reading then
+//! stays there and leaves in one jump: a Bookoo Ultra on V4 says 0 while it
+//! puts a tare off. A cup lifted off looks the same, so the line says only
+//! what the scale did.
 
 use std::time::Duration;
 
@@ -32,6 +37,11 @@ const FROZEN_ML: f32 = 2.0;
 const COFFEE_ARRIVED_G: f32 = 5.0;
 /// Under this, g, the cup may be off the scale.
 const CUP_OFF_G: f32 = -1.0;
+
+/// How long after a landing a jump off zero is told of.
+const LEFT_ZERO_WITHIN: Duration = Duration::from_secs(10);
+/// And how far from zero it must go at once, g: more than coffee does.
+const LEFT_ZERO_G: f32 = 5.0;
 
 /// Why a tare went out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +103,13 @@ struct Still {
     frozen: Option<Duration>,
 }
 
+/// A tare landed on exactly 0, and every reading since was exactly 0.
+#[derive(Debug, Clone, Copy)]
+struct ExactZero {
+    landed: Duration,
+    last_at: Duration,
+}
+
 /// What the cup did since water began to flow.
 #[derive(Debug, Clone, Copy)]
 struct Pour {
@@ -117,12 +134,14 @@ struct Now {
 #[derive(Debug, Default)]
 pub(crate) struct ScaleTrail {
     tare: Option<OpenTare>,
+    zero: Option<ExactZero>,
     still: Option<Still>,
     pour: Option<Pour>,
 }
 
 impl ScaleTrail {
     fn sent(&mut self, why: TareReason, last_g: Option<f32>, at: Duration) -> String {
+        self.zero = None;
         let replaced = self.tare.replace(OpenTare {
             sent: at,
             waiting_since: self.tare.map_or(at, |t| t.waiting_since),
@@ -140,6 +159,10 @@ impl ScaleTrail {
 
     fn landed(&mut self, g: f32, at: Duration) -> Option<String> {
         let tare = self.tare.take_if(|t| t.heard)?;
+        self.zero = (g == 0.0).then_some(ExactZero {
+            landed: at,
+            last_at: at,
+        });
         let ms = at.saturating_sub(tare.sent).as_millis();
         Some(format!("Tare landed after {ms} ms ({})", shown(Some(g))))
     }
@@ -166,6 +189,7 @@ impl ScaleTrail {
         if let Some(tare) = self.tare.as_mut() {
             tare.link_lost = true;
         }
+        self.zero = None;
         self.still = None;
         self.count_anew();
     }
@@ -179,7 +203,9 @@ impl ScaleTrail {
 
     /// A raw reading, before the core acts on it.
     fn reading(&mut self, g: f32, now: Now, lines: &mut Vec<String>) {
-        lines.extend(self.moved(g, now.at));
+        let left_zero = self.left_zero(g, now.at);
+        // A frozen reading's own line says it already.
+        lines.extend(self.moved(g, now.at).or(left_zero));
         self.follow_pour(g, now);
         // A tare from before the connection went can't land on the next.
         if self.tare.is_some_and(|t| t.link_lost) {
@@ -194,6 +220,24 @@ impl ScaleTrail {
         }
         lines.extend(self.give_up(now.at));
         lines.extend(self.froze(now));
+    }
+
+    /// The line of a reading that leaves the exact zero of a landing at once.
+    fn left_zero(&mut self, g: f32, at: Duration) -> Option<String> {
+        let zero = self.zero.as_mut()?;
+        let gap = at.saturating_sub(zero.last_at) > STALE_AFTER;
+        if g == 0.0 && !gap {
+            zero.last_at = at;
+            return None;
+        }
+        let after = at.saturating_sub(self.zero.take()?.landed);
+        (!gap && after <= LEFT_ZERO_WITHIN && g.abs() >= LEFT_ZERO_G).then(|| {
+            format!(
+                "Scale left exactly 0.0 g {:.1} s after the tare landed: now {}",
+                after.as_secs_f32(),
+                grams(g)
+            )
+        })
     }
 
     /// Follow the still reading; the line of a frozen one that moved.
