@@ -37,11 +37,11 @@ import coffee.crema.core.CupField
 import coffee.crema.core.RelayShotStepSet
 import coffee.crema.core.YieldMode
 import coffee.crema.core.YieldTarget
+import coffee.crema.ui.BrewDial
 import coffee.crema.ui.ClosesForWater
 import coffee.crema.ui.CupShot
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
-import coffee.crema.ui.ShotDial
 import coffee.crema.ui.brewFlows
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
@@ -125,21 +125,17 @@ internal fun rememberQuickSheet(vm: MainViewModel, ui: MainUiState): QuickSheet 
 }
 
 /** The recipe's shot [of] in the open sheet: its values in place of the profile's, and where a change goes. */
-class QuickShot internal constructor(private val vm: MainViewModel, private val of: CupShot, private val profile: ShotDial?, /** Brew temperature's and pre-infusion's: a remote can't send those for a recipe. */ val brewGate: RowGate?) {
+class QuickShot internal constructor(private val vm: MainViewModel, private val of: CupShot, val dial: BrewDial?, /** Brew temperature's and pre-infusion's: a remote can't send those for a recipe. */ val brewGate: RowGate?) {
     val view get() = of.view
     val dose: Double get() = view.doseG.toDouble()
     val yieldG: Double get() = view.yieldG.toDouble()
     val ratio: Double? get() = (view.yieldTarget as? YieldTarget.Ratio)?.value?.toDouble()
-    val dial get() = profile?.dial
 
     /** Whose numbers they are: a half-typed one goes with them. */
     val key: Any get() = of.which
 
     /** A remote works the other unit out from numbers the hub may still change. */
     val modeEnabled: Boolean get() = !of.waiting
-
-    /** Whether the weight target's dot, which is the DE1's profile's, is this shot's: only with the same profile on Brew. */
-    fun sharesTarget(activeProfileId: String?): Boolean = profile != null && profile.profileId == activeProfileId
 
     fun set(field: CupField, v: Double?) = when (field) {
         CupField.Dose -> vm.setRecipeShot(of, RelayShotStepSet.Dose(v?.let { cupUnits(it, 10) }))
@@ -150,31 +146,43 @@ class QuickShot internal constructor(private val vm: MainViewModel, private val 
 
     fun mode(mode: YieldMode) = vm.setRecipeShotMode(of, mode)
 
-    /** What the yield and the hot water do with the dose, and the ways round it. */
+    /**
+     * What the yield and the hot water do with the dose, and the ways round it.
+     * It is as high with nothing changed, so the steppers stay under the
+     * finger. [stacked]: the buttons under the line, on a phone.
+     */
     @OptIn(ExperimentalLayoutApi::class)
     @Composable
-    fun Follows(modifier: Modifier = Modifier) {
-        val lines = listOfNotNull(view.line, view.water?.line, view.water?.limit)
-        if (lines.isEmpty() && view.yieldAction == null && view.backLabel == null) return
-        Column(modifier.watchPresses(vm.pressGuard).testTag("shot-follows"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            lines.forEach { Note(it) }
-            // The buttons' words line up with the lines': their own padding hangs out.
-            FlowRow(Modifier.offset(x = (-12).dp)) {
-                view.yieldAction?.let { yields ->
-                    // Keep's place has Scale next: a double tap is one.
-                    val control = PressGuard.Control(yields, hand = true)
-                    CremaButton(
-                        onClick = { if (vm.pressGuard.takes(SHOT_YIELD, control)) vm.setRecipeShot(of, RelayShotStepSet.KeepYield(yields.keepYield)) },
-                        variant = CremaButtonVariant.Text, label = yields.label, modifier = Modifier.pressOf(vm.pressGuard, SHOT_YIELD, control).testTag(SHOT_YIELD),
-                    )
-                }
-                view.backLabel?.let { CremaButton(onClick = { set(CupField.Dose, null) }, variant = CremaButtonVariant.Text, label = it) }
+    fun Follows(stacked: Boolean, modifier: Modifier = Modifier) {
+        // Its own: for Brew's, a tap just after a sheet closed is none of its buttons'.
+        val guard = remember { PressGuard() }
+        val buttons: @Composable () -> Unit = {
+            view.yieldAction?.let { yields ->
+                // Keep's place has Scale next: a double tap is one.
+                val control = PressGuard.Control(yields, hand = true)
+                CremaButton(
+                    onClick = { if (guard.takes(SHOT_YIELD, control)) vm.setRecipeShot(of, RelayShotStepSet.KeepYield(yields.keepYield)) },
+                    variant = CremaButtonVariant.Text, label = yields.label, modifier = Modifier.pressOf(guard, SHOT_YIELD, control).testTag(SHOT_YIELD),
+                )
             }
+            view.backLabel?.let { CremaButton(onClick = { set(CupField.Dose, null) }, variant = CremaButtonVariant.Text, label = it) }
+        }
+        Column(modifier.fillMaxWidth().watchPresses(guard).testTag("shot-follows")) {
+            val line = view.line ?: "As in the recipe"
+            if (stacked) Column(Modifier.heightIn(min = 68.dp), verticalArrangement = Arrangement.Center) {
+                Note(line)
+                // The buttons' words line up with the line: their own padding hangs out.
+                if (view.yieldAction != null || view.backLabel != null) FlowRow(Modifier.offset(x = (-12).dp)) { buttons() }
+            } else FlowRow(Modifier.heightIn(min = 48.dp), verticalArrangement = Arrangement.Center, itemVerticalAlignment = Alignment.CenterVertically) {
+                Note(line)
+                buttons()
+            }
+            listOfNotNull(view.water?.line, view.water?.limit).forEach { Note(it) }
         }
     }
 }
 
-/** Where the yield's Keep or Scale button is, for the page's [PressGuard]. */
+/** Where the yield's Keep or Scale button is, for its [PressGuard]. */
 private const val SHOT_YIELD = "shot-yield"
 
 /** The recipe's shot for the open sheet; null on a profile, and once the shot can't change. */

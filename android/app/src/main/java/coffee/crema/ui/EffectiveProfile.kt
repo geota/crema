@@ -23,19 +23,18 @@ data class BrewDial(
     /** False for a profile with no pre-infusion segment: nothing to rescale,
      *  so the sheets disable the dial and say why. */
     val preinfAdjustable: Boolean = true,
+    /** Whose values these are: the "profile"'s, or the "recipe"'s for its shot (X91). */
+    val of: String = "profile",
 ) {
     /** How far [brewTemp] sits from the profile's own, °C: the
-     *  "+x.x °C from profile" hint; `null` at the anchor. */
+     *  "+x.x °C from profile" (or recipe) hint; `null` at the anchor. */
     fun offsetLabel(brewTemp: Double): String? {
         val delta = brewTemp - anchor
         if (kotlin.math.abs(delta) < 0.05) return null
         val sign = if (delta > 0) "+" else "−"
-        return "$sign${"%.1f".format(java.util.Locale.ROOT, kotlin.math.abs(delta))} °C from profile"
+        return "$sign${"%.1f".format(java.util.Locale.ROOT, kotlin.math.abs(delta))} °C from $of"
     }
 }
-
-/** The profile a recipe's shot runs, as Quick Controls needs it (X91): its library id and its [dial], measured from the profile's own. */
-data class ShotDial(val profileId: String?, val dial: BrewDial?)
 
 /** [BrewDial] for a `CremaProfile` JSON; `null` when there is none or the core
  *  can't read it. [range] / [preinfusion] are the core's `brewTempRange` /

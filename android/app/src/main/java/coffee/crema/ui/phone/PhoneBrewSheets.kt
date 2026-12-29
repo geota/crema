@@ -148,7 +148,8 @@ fun PhoneQuickSheet(
     // Steam / hot-water modes are local UI; the values they edit are the VM's
     // persisted QC state (vm.setQcSteam* / vm.setQcHotWater*), shared with the
     // tablet — no local stub.
-    val yieldTarget = ui.yieldTargetOn().takeIf { shot == null || shot.sharesTarget(ui.activeProfileId) }
+    // Not for a recipe's shot: Start loads its profile, which turns the target on again.
+    val yieldTarget = ui.yieldTargetOn().takeIf { shot == null }
     var steamMode by remember { mutableStateOf(SteamMode.Time) }
     var waterMode by remember { mutableStateOf(WaterMode.Amount) }
     val cupGate = ui.gate(Setting.BREW_PARAMS)
@@ -324,8 +325,7 @@ fun PhoneQuickSheet(
                                 editKey = shot?.key,
                             )
                         }
-                        // Under both, over the width: Keep and Back stay on one line.
-                        shot?.Follows(Modifier.padding(horizontal = 4.dp))
+                        shot?.Follows(stacked = true, Modifier.padding(horizontal = 4.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             // Brew temp | Pre-inf, and Flush time | temp beside it: web's phone cells.
                             val onTemp = brewMode == BrewMode.Temp
@@ -398,7 +398,8 @@ fun PhoneQuickSheet(
                         val steamSide = rememberCupSteamSide(cupSteam)
                         val steamCell = cupSteam?.takeIf { steamMode == SteamMode.Time }?.let(steamSide::cell)
                         val stopAt = probe?.takeIf { steamMode == SteamMode.Time && steamCell?.milk != true && it.stopAt(changing) }
-                        QcCell(
+                        // A recipe with no Steam step to set has none.
+                        if (shot == null || cupSteam != null) QcCell(
                             modifier = Modifier.fillMaxWidth(),
                             header = {
                                 CremaSplitLabel(
@@ -449,7 +450,9 @@ fun PhoneQuickSheet(
                                 gate = ui.gate(Setting.QC_HOT_WATER_MODE),
                             )
                         }
-                        if (waterMode == WaterMode.Temp) {
+                        // Not for a recipe's shot: its ratio goes by the profile's.
+                        if (shot != null) Unit
+                        else if (waterMode == WaterMode.Temp) {
                             QcCell(
                                 modifier = Modifier.fillMaxWidth(),
                                 header = waterHeader,

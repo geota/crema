@@ -395,7 +395,6 @@ fun QuickControlsSheet(
                         },
                     )
                     if (doseGrindMode == DoseGrindMode.Dose) coffee.crema.ui.components.DoseStepperFooter(doseLine, onDoseAction)
-                    shot?.Follows()
                     coffee.crema.ui.components.GrinderApplyFooter(grinderApplyNote, onUndoGrinderApply)
                   }
                 },
@@ -562,12 +561,15 @@ fun QuickControlsSheet(
                         },
                     )
                 },
-            )
+            ).filterIndexed { i, _ ->
+                // For a recipe's shot, Steam only with a Steam step to set, and no Hot water: its ratio goes by the profile's shot.
+                shot == null || i != 4 && (i != 3 || cupSteam != null)
+            }
             BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 4.dp)) {
                 val perRow = when {
-                    maxWidth >= 1140.dp -> 6   // 10" tablet: original single row
-                    maxWidth >= 600.dp -> 3    // 7" landscape: two rows of three
-                    else -> 2                  // 7" portrait / phone: three rows of two
+                    maxWidth >= 190.dp * steppers.size -> steppers.size   // 10" tablet: a single row
+                    maxWidth >= 600.dp && steppers.size != 4 -> 3         // 7" landscape: two rows of three
+                    else -> 2                                             // 7" portrait / phone: rows of two
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     steppers.chunked(perRow).forEach { rowItems ->
@@ -575,7 +577,8 @@ fun QuickControlsSheet(
                             rowItems.forEach { it(Modifier.weight(1f)) }
                         }
                     }
-                    GateNotes(listOfNotNull("Dose and grind" to doseGrindGate, ("Yield" to cupGate).takeIf { shot?.brewGate != null }, "Brew" to brewGate, "Steam" to steamGate, "Hot water" to waterGate, "Flush" to flushGate))
+                    shot?.Follows(stacked = false)
+                    GateNotes(listOfNotNull("Dose and grind" to doseGrindGate, ("Yield" to cupGate).takeIf { shot?.brewGate != null }, "Brew" to brewGate, ("Steam" to steamGate).takeIf { shot == null || cupSteam != null }, ("Hot water" to waterGate).takeIf { shot == null }, "Flush" to flushGate))
                 }
             }
 

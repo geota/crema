@@ -733,7 +733,8 @@ fun BrewScreen(
                     activeBeanId = ui.activeBeanId,
                     autoTare = ui.autoTare,
                     stopOnWeight = ui.stopOnWeight,
-                    yieldTarget = ui.yieldTargetOn().takeIf { shot == null || shot.sharesTarget(ui.activeProfileId) },
+                    // Not for a recipe's shot: Start loads its profile, which turns the target on again.
+                    yieldTarget = ui.yieldTargetOn().takeIf { shot == null },
                     steamEco = ui.steamEco,
                     preFlush = ui.preFlush,
                     steamPurge = ui.steamPurge,

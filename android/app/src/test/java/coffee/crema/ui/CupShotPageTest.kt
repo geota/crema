@@ -6,6 +6,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -42,6 +44,7 @@ import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
 import coffee.crema.ui.screens.BrewScreen
 import coffee.crema.ui.brewlog.LocalPressGuard
+import coffee.crema.ui.components.yieldTargetLabel
 import coffee.crema.ui.theme.CremaTheme
 import org.junit.After
 import org.junit.Before
@@ -50,6 +53,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -918,8 +922,13 @@ class CupShotPageTest {
         assertTrue(number(fmt("%.1f", own)) || number(fmt("%.0f", own)), "the recipe's temperature: $own")
         assertTrue(says("your saved recipe is never changed"))
         val dial = assertNotNull(vm.recipeShotDial(assertNotNull(ui.cupShot())))
-        assertEquals(step.id, dial.profileId)
-        assertEquals(own - 2.0, assertNotNull(dial.dial).anchor, 0.05)
+        assertEquals(own.toDouble(), dial.anchor, 0.05, "the recipe's own, its 2 °C over the profile's in it")
+        assertEquals(assertNotNull(step.brewTemp) + 2f, own, 0.05f)
+        // What would say or set the profile's: gone.
+        fun shows(what: androidx.compose.ui.test.SemanticsMatcher) = compose.onAllNodes(what and quick, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        assertTrue(shows(hasText("Flush", ignoreCase = true)))
+        assertTrue(!shows(hasText("Hot water", ignoreCase = true)) && !shows(hasText("Steam", ignoreCase = true)), "no Steam step to set")
+        assertTrue(!shows(hasContentDescription(yieldTargetLabel(true))) && !shows(hasContentDescription(yieldTargetLabel(false))), "nor the weight target's dot")
 
         // An edit there is the recipe's cup.
         type("16", stay = true)
@@ -927,7 +936,7 @@ class CupShotPageTest {
         shown()
         assertEquals(16f, shot.doseG)
         assertEquals(own + 1f, assertNotNull(ui.resolvedCup).brewTemp.value)
-        assertTrue(says("+3.0 °C from profile"), "from the recipe's profile")
+        assertTrue(says("+1.0 °C from recipe"))
         assertTrue(vm.cupIsRecipes())
         assertEquals("Save to Example drink", ui.quickSavePlan().label)
         assertEquals(active, ui.profiles.first { it.id == active.id }, "the profile is as it was")
@@ -973,4 +982,40 @@ class CupShotPageTest {
     @Test
     @Config(qualifiers = "w411dp-h891dp")
     fun `on the phone Quick Controls closes as the shot starts`() = closesAtStart(phone = true)
+
+    /** The line under the dose is always there, so − and + stay under the finger. Its buttons have a guard of their own. */
+    private fun followsStays(phone: Boolean) {
+        brew(phone)
+        openQuick()
+        dismiss()
+        // Within the second after a sheet closed, when Brew's own buttons take nothing.
+        openQuick()
+        fun at(tag: String) = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+        assertTrue(says("As in the recipe"))
+        val was = at("shot-follows")
+        type("20", stay = true)
+        assertTrue(!says("As in the recipe"))
+        assertEquals(was, at("shot-follows"))
+        // A finger's double tap: Keep, and not the Scale that takes its place.
+        val button = compose.onNodeWithTag("shot-yield").performScrollTo()
+        button.performTouchInput { click() }
+        shown()
+        assertEquals(20f to 36f, shot.doseG to shot.yieldG)
+        button.performTouchInput { click() }
+        shown()
+        assertEquals(20f to 36f, shot.doseG to shot.yieldG)
+        VmHarness.advance(1_000)
+        button.performTouchInput { click() }
+        shown()
+        assertEquals(20f to 40f, shot.doseG to shot.yieldG)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // real text sizes
+    fun `on the tablet the line under the dose stays and its buttons work`() = followsStays(phone = false)
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // real text sizes
+    @Config(qualifiers = "w411dp-h891dp")
+    fun `on the phone the line under the dose stays and its buttons work`() = followsStays(phone = true)
 }
