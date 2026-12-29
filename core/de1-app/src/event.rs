@@ -10,6 +10,8 @@ use de1_protocol::{CalCommand, CalTarget, MachineState, MmrRegister, SubState};
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use de1_scale::AutoStopSetting;
+
 use de1_grinder::{
     GrindSession, GrinderInfo, GrinderLinkDeadReason, GrinderPreset, GrinderReading, GrinderWrite,
     GrinderWriteError,
@@ -874,6 +876,20 @@ pub enum Event {
         /// `"1.4.1"`) — `Some` only for a `03 0c` serial response. The scale's
         /// codec formats it, so no scale-specific encoding reaches the shells.
         firmware: Option<String>,
+        /// How the scale powers on, an id of `ScaleCapabilities::power_on` —
+        /// `Some` only for a reply that says it (a Bookoo Mini's `03 27`).
+        #[serde(default)]
+        power_on: Option<u8>,
+        /// The ids of the `ScaleCapabilities::offered_modes` that are on —
+        /// `Some` only for a `03 0e` settings response of a scale with that
+        /// setting (a Bookoo Ultra from 4.0.5).
+        #[serde(default)]
+        offered_modes: Option<Vec<u8>>,
+        /// The auto-stop condition of each of `ScaleCapabilities::auto_stop_targets`
+        /// — `Some` only for a reply that says them (a Bookoo Ultra's
+        /// `03 10`, from 4.0.5).
+        #[serde(default)]
+        auto_stop_for: Option<Vec<AutoStopSetting>>,
     },
     /// The DE1 reported its firmware version (the `Version` characteristic).
     /// Carries the **BLE-block** identity — the primary firmware identity per

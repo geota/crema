@@ -298,14 +298,18 @@ export interface UiSnapshot {
 	readonly scaleAutoStop: number | null;
 	/**
 	 * The auto-stop mode id last set for each of the scale's
-	 * `auto_stop_targets` (target id → mode id). The scale doesn't echo these,
-	 * so this is what Crema set this connection.
+	 * `auto_stop_targets` (target id → mode id). A scale on newer firmware
+	 * says what they are; before that, this is what Crema set this connection.
 	 */
 	readonly scaleAutoStopFor: Readonly<Record<number, number>>;
 	/** Whether the scale's anti-mistouch toggle is shown as on (two-way). */
 	readonly scaleAntiMistouch: boolean;
 	/** The scale's active display mode, an id of its `modes`, or null (two-way). */
 	readonly scaleActiveMode: number | null;
+	/** How the scale powers on, an id of its `power_on` options, or null until it says. */
+	readonly scalePowerOn: number | null;
+	/** The ids of its `offered_modes` that are on, or null until the scale says. */
+	readonly scaleOfferedModes: readonly number[] | null;
 	/** A rolling event log, newest first. See {@link LogLine}. */
 	readonly eventLog: readonly LogLine[];
 
@@ -882,6 +886,8 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	scaleAutoStopFor: {},
 	scaleAntiMistouch: false,
 	scaleActiveMode: null,
+	scalePowerOn: null,
+	scaleOfferedModes: null,
 	eventLog: [],
 	waterLevel: null,
 	waterRefillThreshold: null,
@@ -1530,13 +1536,20 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			const c = event.content;
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`
 			// serial response carries anti_mistouch (plus serial / firmware), a
-			// `03 0e` settings response carries active_mode. Any one frame fills
+			// `03 0e` settings response carries active_mode (and an Ultra's
+			// offered modes); newer firmware also says how it powers on or its
+			// auto-stop per mode. Any one frame fills
 			// only one set — fold in whatever is present, keep the last value
 			// for the rest, exactly the Android two-way pattern.
 			const next: UiSnapshot = {
 				...snapshot,
 				scaleAntiMistouch: c.anti_mistouch ?? snapshot.scaleAntiMistouch,
 				scaleActiveMode: c.active_mode ?? snapshot.scaleActiveMode,
+				scalePowerOn: c.power_on ?? snapshot.scalePowerOn,
+				scaleOfferedModes: c.offered_modes ?? snapshot.scaleOfferedModes,
+				scaleAutoStopFor: c.auto_stop_for
+					? { ...snapshot.scaleAutoStopFor, ...Object.fromEntries(c.auto_stop_for.map((a) => [a.target, a.mode])) }
+					: snapshot.scaleAutoStopFor,
 				scaleFirmware: c.firmware ?? snapshot.scaleFirmware,
 				scaleSerial: c.serial ?? snapshot.scaleSerial
 			};
@@ -1563,6 +1576,13 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 							`enabled modes=${c.enabled_modes}`
 					)
 				};
+			}
+			if (c.power_on != null) {
+				return { ...next, eventLog: appendLog(snapshot.eventLog, `Scale config: power on=${c.power_on}`) };
+			}
+			if (c.auto_stop_for != null) {
+				const set = c.auto_stop_for.map((a) => `${a.target}:${a.mode}`).join(', ');
+				return { ...next, eventLog: appendLog(snapshot.eventLog, `Scale config: auto-stop=${set}`) };
 			}
 			return next;
 		}

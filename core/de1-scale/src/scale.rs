@@ -285,6 +285,32 @@ pub struct ModeInfo {
     pub name: String,
 }
 
+/// A setting of the scale's own that only some firmware has: the words for
+/// its row, and its options. The shell draws it as one row.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScaleSettingInfo {
+    /// The row's title.
+    pub title: String,
+    /// The line under it.
+    pub sub: String,
+    /// The options, in display order.
+    pub options: Vec<ModeInfo>,
+}
+
+/// The auto-stop condition a scale reports for one of its
+/// [`ScaleCapabilities::auto_stop_targets`].
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct AutoStopSetting {
+    /// The target's id.
+    pub target: u8,
+    /// The condition's id, one of [`ScaleCapabilities::auto_stop_modes`].
+    pub mode: u8,
+}
+
 /// One press of a button on the scale itself, decoded by
 /// [`Scale::parse_button`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -371,7 +397,8 @@ pub struct ScaleCapabilities {
     /// scale has one auto-stop setting (or none). A Bookoo Ultra on firmware
     /// 4+ lists Flow rate (`1`) and Ratio (`2`): the shell shows one selector per
     /// entry and sets it with `set_scale_auto_stop_for(target, mode)`. The
-    /// scale doesn't echo these settings, so the shell keeps what it last set.
+    /// scale doesn't echo these settings on every firmware, so the shell keeps
+    /// what it last set until a `ScaleConfig` event's `auto_stop_for` says.
     #[cfg_attr(feature = "serde", serde(default))]
     pub auto_stop_targets: Vec<ModeInfo>,
     /// The auto-stop conditions the scale takes, in display order — the ids
@@ -386,6 +413,24 @@ pub struct ScaleCapabilities {
     /// the scale has no switchable modes. Each entry carries the mode's wire
     /// `id` and a display `name`.
     pub modes: Vec<ModeInfo>,
+    /// How the scale powers on — one option at a time, set with
+    /// `set_scale_power_on(id)`; the `ScaleConfig` event's `power_on` says
+    /// which. `None` when the scale has no such setting (a Bookoo Mini has it
+    /// from firmware 1.5.1).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub power_on: Option<ScaleSettingInfo>,
+    /// The modes the scale offers — each option on or off, set with
+    /// `set_scale_mode_offered(id, on)`; the `ScaleConfig` event's
+    /// `offered_modes` says which are on. At least one stays on: the shell
+    /// doesn't let the last one be turned off, and the core refuses it. This
+    /// doesn't select a mode. `None` when the scale has no such setting (a
+    /// Bookoo Ultra has it from firmware 4.0.5).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub offered_modes: Option<ScaleSettingInfo>,
+    /// One plain line on what a newer firmware adds to these settings and
+    /// where to update, for a scale that hasn't got it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub update_hint: Option<String>,
     /// True when the scale's on-scale LCD is settable — drives the
     /// shell's "Enable on-scale LCD" toggle UI. Mirrors
     /// [`Scale::lcd_enable_command`] returning `Some`.
@@ -451,31 +496,86 @@ pub enum ScaleConfigUpdate {
         /// Bitmask of the currently enabled modes, as the scale sends it. A bit's
         /// number isn't always the mode's id (see [`bookoo::CommandResponse`]).
         enabled_modes: u8,
+        /// The ids of the [`ScaleCapabilities::offered_modes`] that are on;
+        /// `None` when the scale has no such setting.
+        offered_modes: Option<Vec<u8>>,
+    },
+    /// How the scale powers on: an id of [`ScaleCapabilities::power_on`].
+    PowerOn {
+        /// The option's id.
+        mode: u8,
+    },
+    /// The auto-stop condition of each target the scale reports one for.
+    AutoStop {
+        /// The conditions, in the targets' order.
+        settings: Vec<AutoStopSetting>,
     },
 }
 
-impl From<bookoo::CommandResponse> for ScaleConfigUpdate {
-    fn from(response: bookoo::CommandResponse) -> Self {
-        match response {
-            bookoo::CommandResponse::Serial {
-                firmware_version,
-                serial,
-                anti_mistouch,
-            } => ScaleConfigUpdate::SerialInfo {
-                // Format the Bookoo `u16` encoding to a display string HERE, in
-                // the codec that owns the encoding — the app + shells only ever
-                // see the formatted string.
-                firmware: bookoo::format_firmware_version(firmware_version),
-                serial,
-                anti_mistouch,
-            },
-            bookoo::CommandResponse::Settings {
-                active_mode,
-                enabled_modes,
-            } => ScaleConfigUpdate::Settings {
-                active_mode,
-                enabled_modes,
-            },
+/// A [`ScaleSettingInfo`], or `None` with no options.
+fn setting_info<'a>(
+    title: &str,
+    sub: &str,
+    options: impl Iterator<Item = (u8, &'a str)>,
+) -> Option<ScaleSettingInfo> {
+    let options: Vec<_> = options
+        .map(|(id, name)| ModeInfo {
+            id,
+            name: name.to_owned(),
+        })
+        .collect();
+    (!options.is_empty()).then(|| ScaleSettingInfo {
+        title: title.to_owned(),
+        sub: sub.to_owned(),
+        options,
+    })
+}
+
+/// Decode a Bookoo's command response. The replies only newer firmware has
+/// count only from a scale known to run it.
+fn bookoo_config_update(state: &bookoo::BookooScale, data: &[u8]) -> Option<ScaleConfigUpdate> {
+    match bookoo::parse_command_response(data)? {
+        bookoo::CommandResponse::Serial {
+            firmware_version,
+            serial,
+            anti_mistouch,
+        } => Some(ScaleConfigUpdate::SerialInfo {
+            // Format the Bookoo `u16` encoding to a display string HERE, in
+            // the codec that owns the encoding — the app + shells only ever
+            // see the formatted string.
+            firmware: bookoo::format_firmware_version(firmware_version),
+            serial,
+            anti_mistouch,
+        }),
+        bookoo::CommandResponse::Settings {
+            active_mode,
+            enabled_modes,
+        } => Some(ScaleConfigUpdate::Settings {
+            active_mode,
+            enabled_modes,
+            offered_modes: state.offered_mode_ids(enabled_modes),
+        }),
+        bookoo::CommandResponse::PowerOn(press) => state
+            .power_on_choices()
+            .contains(&press)
+            .then(|| ScaleConfigUpdate::PowerOn { mode: press.id() }),
+        bookoo::CommandResponse::AutoStop { flow_rate, ratio } => {
+            state
+                .answers_auto_stop()
+                .then(|| ScaleConfigUpdate::AutoStop {
+                    settings: [
+                        (bookoo::AutoStopTarget::Timing, flow_rate),
+                        (bookoo::AutoStopTarget::Ratio, ratio),
+                    ]
+                    .into_iter()
+                    .filter_map(|(target, mode)| {
+                        Some(AutoStopSetting {
+                            target: target.id(),
+                            mode: mode?.id(),
+                        })
+                    })
+                    .collect(),
+                })
         }
     }
 }
@@ -967,6 +1067,21 @@ impl Scale {
                         name: mode.name().to_owned(),
                     })
                     .collect(),
+                power_on: setting_info(
+                    "Power on",
+                    "Which press of the scale's button turns it on.",
+                    state.power_on_choices().iter().map(|p| (p.id(), p.name())),
+                ),
+                offered_modes: setting_info(
+                    "Modes on the scale",
+                    "Which modes the scale offers; at least one stays on. This doesn't pick a \
+                     mode, but turning off the one in use moves the scale to another.",
+                    state
+                        .offered_mode_choices()
+                        .iter()
+                        .map(|m| (m.id(), m.name())),
+                ),
+                update_hint: state.update_hint().map(str::to_owned),
                 can_lcd,
                 can_power_off,
                 can_beep,
@@ -1457,7 +1572,7 @@ impl Scale {
     /// orchestrator doesn't import the per-device type.
     pub fn parse_command_response(&self, data: &[u8]) -> Option<ScaleConfigUpdate> {
         match &self.inner {
-            Inner::Bookoo(_) => bookoo::parse_command_response(data).map(ScaleConfigUpdate::from),
+            Inner::Bookoo(state) => bookoo_config_update(state, data),
             // No other supported scale models a command-channel response.
             Inner::Decent(_)
             | Inner::Skale
@@ -1563,6 +1678,47 @@ impl Scale {
     pub fn query_settings_command(&self) -> Option<Vec<u8>> {
         match &self.inner {
             Inner::Bookoo(_) => Some(bookoo::QUERY_SETTINGS.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// Build the command bytes that query the settings only some firmware of
+    /// the connected scale has: a Bookoo Mini's power-on press, a Bookoo
+    /// Ultra's auto-stop. `None` for every other scale, and until a reply to
+    /// [`query_serial_command`](Self::query_serial_command) has said the
+    /// firmware has them.
+    #[must_use]
+    pub fn query_extra_settings_command(&self) -> Option<Vec<u8>> {
+        match &self.inner {
+            Inner::Bookoo(state) => state.extra_settings_query().map(|cmd| cmd.to_vec()),
+            _ => None,
+        }
+    }
+
+    /// Build the write that sets how the scale powers on (an id of
+    /// [`ScaleCapabilities::power_on`]). `None` when the scale has no such
+    /// setting or the id is unknown.
+    #[must_use]
+    pub fn set_power_on_command(&self, id: u8) -> Option<Vec<u8>> {
+        match &self.inner {
+            Inner::Bookoo(state) => {
+                let press = bookoo::PowerOn::from_id(id)?;
+                state.power_on_write(press).map(|cmd| cmd.to_vec())
+            }
+            _ => None,
+        }
+    }
+
+    /// Build the write that has the scale offer one of its
+    /// [`ScaleCapabilities::offered_modes`] or not, recorded as sent
+    /// ([`bookoo::BookooScale::offered_mode_write`]). `None` when the scale
+    /// has no such setting, hasn't said which modes it offers, or would be
+    /// left with none.
+    pub fn set_mode_offered_command(&mut self, id: u8, offered: bool) -> Option<Vec<u8>> {
+        match &mut self.inner {
+            Inner::Bookoo(state) => state
+                .offered_mode_write(id, offered)
+                .map(|cmd| cmd.to_vec()),
             _ => None,
         }
     }

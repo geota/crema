@@ -175,13 +175,20 @@
 //!                             Ultra >= beta V3.2.4 / release V4.0.0
 //! 0x0E set_mode_enabled       enable/disable a display mode (Mini only; id 5,
 //!                             single weight, from V1.5.1)
+//! 0x0E set_offered_modes      the modes offered, all in one mask (Ultra >=
+//!                             V4.0.5)
 //! 0x0F QUERY_SETTINGS         query settings (scale replies 03 0e …)
 //! 0x10 set_anti_mistouch      anti-mistouch on/off, p1 = 0|1
 //! 0x11 SHUTDOWN_V1_4_2        shutdown, Mini V1.4.2 only
 //! 0x12 KEEP_AWAKE_V1_4_2      reset the auto-off countdown, Mini V1.4.2 only
+//! 0x14 QUERY_AUTO_STOP        query the auto-stop settings (scale replies
+//!                             03 10 …), Ultra >= V4.0.5
 //! 0x15 SHUTDOWN               shutdown, Mini >= V1.4.3, Ultra >= V4.0.0
 //! 0x25 KEEP_AWAKE             reset the auto-off countdown, Mini >= V1.4.3,
 //!                             Ultra >= V4.0.1
+//! 0x27 set_power_on           power on by a long or short press, Mini >=
+//!                             V1.5.1; QUERY_POWER_ON asks (scale replies
+//!                             03 27 …)
 //! ```
 //!
 //! `0x01`–`0x08`, `0x11`/`0x12`, `0x15` and `0x25` are in the published
@@ -201,7 +208,7 @@
 //! 0x0E 05 n    single weight mode off/on (n 0|1). Turning a mode on doesn't
 //!              switch to it
 //! 0x27 n  00   power on by 0 a long press, 1 a short one; n ff asks. Answers
-//!              03 27 n. Crema never sends it
+//!              03 27 n
 //! ```
 //!
 //! - `03 0e` carries single weight as active mode `05` and as bit 3 (`08`) of
@@ -216,8 +223,8 @@
 //! What the official app (BOOKOO N 3.8.5) and one Ultra on V4.0.5 sent each
 //! other, one app control at a time (captured 2026-12-29). One scale, one
 //! firmware: other V4 releases may differ. "Guess" marks what the capture only
-//! suggests. Crema's builders don't follow this table where it differs from
-//! the catalog above.
+//! suggests. Crema sends 0x14 and this 0x0E from V4.0.5 on only, the first
+//! firmware they were seen on.
 //!
 //! ```text
 //! cmd  p1 p2   meaning
@@ -387,6 +394,13 @@ pub const QUERY_SERIAL: [u8; 6] = command(0x0A, 0x00, 0x00);
 /// changing any setting.
 pub const QUERY_SETTINGS: [u8; 6] = command(0x0F, 0x00, 0x00);
 
+/// Command: ask an Ultra (≥ V4.0.5) its auto-stop settings. It answers with
+/// `03 10 …`, as it does to every [`set_auto_stop_v4`] write.
+pub const QUERY_AUTO_STOP: [u8; 6] = command(0x14, 0x00, 0x00);
+/// Command: ask a Mini (≥ V1.5.1) how it powers on. It answers with
+/// `03 27 …`, as it does to a [`set_power_on`] write.
+pub const QUERY_POWER_ON: [u8; 6] = command(0x27, 0xFF, 0x00);
+
 /// A display/behaviour mode that can be toggled with [`set_mode_enabled`].
 ///
 /// The discriminant is the `p1` index the scale expects for command `0x0E`,
@@ -467,6 +481,103 @@ pub const fn set_mode_enabled(mode: BookooMode, enabled: bool) -> [u8; 6] {
     command(0x0E, mode.index(), enabled as u8)
 }
 
+/// The press that turns a Mini on (≥ V1.5.1). The discriminant is `0x27`'s
+/// `p1` and the value in the `03 27` reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerOn {
+    /// A long press (`00`).
+    LongPress = 0,
+    /// A short press (`01`).
+    ShortPress = 1,
+}
+
+impl PowerOn {
+    /// Both, in display order.
+    pub const ALL: [PowerOn; 2] = [PowerOn::LongPress, PowerOn::ShortPress];
+
+    /// The wire value, which is also Crema's id.
+    #[must_use]
+    pub const fn id(self) -> u8 {
+        self as u8
+    }
+
+    /// The press for its id, or `None` for any other id.
+    #[must_use]
+    pub fn from_id(id: u8) -> Option<PowerOn> {
+        Self::ALL.into_iter().find(|press| press.id() == id)
+    }
+
+    /// A display name for the press.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            PowerOn::LongPress => "Long press",
+            PowerOn::ShortPress => "Short press",
+        }
+    }
+}
+
+/// Command `0x27`: which press turns a Mini (≥ V1.5.1) on. Send it only
+/// through [`BookooScale::power_on_write`], which checks the firmware.
+#[must_use]
+pub const fn set_power_on(press: PowerOn) -> [u8; 6] {
+    command(0x27, press.id(), 0x00)
+}
+
+/// An Ultra's mode as its `03 0e` reply numbers it (seen on V4.0.5). Mode
+/// `n` is bit `n` of the offered set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UltraMode {
+    /// Weight (`00`).
+    Weight = 0,
+    /// Flow rate (`01`), the published protocol's timing mode.
+    FlowRate = 1,
+    /// Ratio (`02`).
+    Ratio = 2,
+    /// ESP auto (`03`): the scale runs its own timer.
+    EspAuto = 3,
+}
+
+impl UltraMode {
+    /// All four, in display order.
+    pub const ALL: [UltraMode; 4] = [
+        UltraMode::Weight,
+        UltraMode::FlowRate,
+        UltraMode::Ratio,
+        UltraMode::EspAuto,
+    ];
+
+    /// The wire id, which is also Crema's.
+    #[must_use]
+    pub const fn id(self) -> u8 {
+        self as u8
+    }
+
+    /// The mode's bit in the offered set.
+    const fn bit(self) -> u8 {
+        1 << self.id()
+    }
+
+    /// A display name for the mode.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            UltraMode::Weight => "Weight",
+            UltraMode::FlowRate => "Flow rate",
+            UltraMode::Ratio => "Ratio",
+            UltraMode::EspAuto => "ESP auto",
+        }
+    }
+}
+
+/// Command `0x0E` in the Ultra's format: the whole set of modes the scale
+/// offers, one bit each. Send it only through
+/// [`BookooScale::offered_mode_write`], which builds the set.
+#[must_use]
+pub const fn set_offered_modes(set: u8) -> [u8; 6] {
+    command(0x0E, set, 0x00)
+}
+
 /// Command `0x08` — enable or disable *flow smoothing*.
 ///
 /// The feature mapping (`0x08` = flow smoothing) was confirmed against a
@@ -530,6 +641,15 @@ impl AutoStopMode {
             AutoStopMode::FilterRemoval => 0x01,
             AutoStopMode::CupRemoval => 0x02,
         }
+    }
+
+    /// The condition for an Ultra-V4 stop-condition byte, or `None` for any
+    /// other value.
+    #[must_use]
+    pub fn from_v4_condition(byte: u8) -> Option<AutoStopMode> {
+        Self::V4
+            .into_iter()
+            .find(|mode| mode.v4_condition() == byte)
     }
 
     /// The mode for Crema's id (`0` / `1` / `2`), or `None` for any other id.
@@ -687,8 +807,9 @@ const ULTRA_V4_0_1: u16 = 401;
 /// Weight mode in the `03 0e` reply of either model (a Mini's
 /// [`BookooMode::FlowRate`]).
 const WEIGHT_MODE: u8 = 0;
-/// ESP auto in an Ultra's `03 0e` reply (seen on V4.0.5).
-const ULTRA_ESP_AUTO: u8 = 3;
+/// Ultra V4.0.5: the first firmware seen with `0x14` / `03 10` and the modes
+/// offered as one `0x0E` set.
+const ULTRA_V4_0_5: u16 = 405;
 
 impl BookooFirmware {
     /// The model this version belongs to: major 1 is a Mini, majors 3–9 an
@@ -781,6 +902,63 @@ impl BookooFirmware {
                 .chain(others.map(|mode| set_mode_enabled(*mode, false)))
                 .collect(),
         )
+    }
+
+    /// The presses this firmware can be set to power on by: a Mini from
+    /// V1.5.1, none elsewhere.
+    #[must_use]
+    pub const fn power_on_choices(self) -> &'static [PowerOn] {
+        match self.model() {
+            Some(BookooModel::Mini) if self.0 >= MINI_V1_5_1 => &PowerOn::ALL,
+            _ => &[],
+        }
+    }
+
+    /// The modes Crema can have this firmware offer or not: an Ultra from
+    /// V4.0.5, none elsewhere (a Mini's are [`modes`](Self::modes)).
+    #[must_use]
+    pub const fn offered_mode_choices(self) -> &'static [UltraMode] {
+        match self.model() {
+            Some(BookooModel::Ultra) if self.0 >= ULTRA_V4_0_5 => &UltraMode::ALL,
+            _ => &[],
+        }
+    }
+
+    /// Whether this firmware says what its auto-stop settings are (`03 10`):
+    /// an Ultra from V4.0.5.
+    #[must_use]
+    pub const fn answers_auto_stop(self) -> bool {
+        matches!(self.model(), Some(BookooModel::Ultra)) && self.0 >= ULTRA_V4_0_5
+    }
+
+    /// The query for the settings this firmware has beyond the ones every
+    /// Bookoo reports, if any.
+    #[must_use]
+    pub const fn extra_settings_query(self) -> Option<&'static [u8; 6]> {
+        if self.answers_auto_stop() {
+            Some(&QUERY_AUTO_STOP)
+        } else if !self.power_on_choices().is_empty() {
+            Some(&QUERY_POWER_ON)
+        } else {
+            None
+        }
+    }
+
+    /// One line on what a newer firmware adds to the scale's settings, for a
+    /// scale that hasn't got it; `None` when it is up to date or unknown.
+    #[must_use]
+    pub const fn update_hint(self) -> Option<&'static str> {
+        match self.model() {
+            Some(BookooModel::Mini) if self.0 < MINI_V1_5_1 => Some(
+                "Firmware 1.5.1 adds single weight mode and powering on with a short press. \
+                 Update the scale in the BOOKOO N app.",
+            ),
+            Some(BookooModel::Ultra) if self.0 < ULTRA_V4_0_5 => Some(
+                "With firmware 4.0.5 you can choose the scale's modes here and see its auto-stop \
+                 settings. Update the scale in the BOOKOO N app.",
+            ),
+            _ => None,
+        }
     }
 
     /// The auto-stop conditions this firmware takes: flow-stop and
@@ -903,6 +1081,10 @@ pub struct BookooScale {
     /// The next settings reply answers
     /// [`ask_timer_mode`](Self::ask_timer_mode).
     timer_mode_asked: bool,
+    /// The set of modes the scale offers, byte `[3]` of the last settings
+    /// reply on this link, with the changes sent since
+    /// ([`offered_mode_write`](Self::offered_mode_write)).
+    offered_modes: Option<u8>,
     /// The `0x0D` powder weight (tenths of a gram) sent on this link.
     powder_weight_sent: Option<u16>,
 }
@@ -920,7 +1102,11 @@ impl BookooScale {
             CommandResponse::Serial {
                 firmware_version, ..
             } => self.firmware = Some(BookooFirmware(*firmware_version)),
-            CommandResponse::Settings { active_mode, .. } => {
+            CommandResponse::Settings {
+                active_mode,
+                enabled_modes,
+            } => {
+                self.offered_modes = Some(*enabled_modes);
                 self.timer_mode = Some(*active_mode);
                 if std::mem::take(&mut self.timer_mode_asked) {
                     return;
@@ -930,6 +1116,7 @@ impl BookooScale {
                 }
                 self.active_mode = Some(*active_mode);
             }
+            CommandResponse::PowerOn(_) | CommandResponse::AutoStop { .. } => {}
         }
     }
 
@@ -940,6 +1127,7 @@ impl BookooScale {
         self.auto_phase = None;
         self.timer_mode = None;
         self.timer_mode_asked = false;
+        self.offered_modes = None;
     }
 
     /// The query that reads the mode for a shot's timer commands, recorded as
@@ -964,12 +1152,13 @@ impl BookooScale {
     #[must_use]
     pub fn ignores_timer_commands(&self) -> bool {
         const SINGLE_WEIGHT: u8 = BookooMode::SingleWeight.index();
+        const ESP_AUTO: u8 = UltraMode::EspAuto.id();
         match self.firmware.and_then(BookooFirmware::model) {
             Some(BookooModel::Mini) => {
                 matches!(self.timer_mode, Some(WEIGHT_MODE | SINGLE_WEIGHT))
             }
             Some(BookooModel::Ultra) => {
-                matches!(self.timer_mode, Some(WEIGHT_MODE | ULTRA_ESP_AUTO))
+                matches!(self.timer_mode, Some(WEIGHT_MODE | ESP_AUTO))
             }
             None => false,
         }
@@ -1008,6 +1197,83 @@ impl BookooScale {
     #[must_use]
     pub fn select_mode_writes(&self, mode_id: u8) -> Option<Vec<[u8; 6]>> {
         self.firmware?.select_mode_writes(mode_id)
+    }
+
+    /// The presses the scale can power on by — see
+    /// [`BookooFirmware::power_on_choices`]. Empty until the firmware is
+    /// known.
+    #[must_use]
+    pub fn power_on_choices(&self) -> &'static [PowerOn] {
+        self.firmware.map_or(&[], BookooFirmware::power_on_choices)
+    }
+
+    /// The `0x27` write that has `press` turn the scale on; `None` unless the
+    /// firmware takes it.
+    #[must_use]
+    pub fn power_on_write(&self, press: PowerOn) -> Option<[u8; 6]> {
+        self.power_on_choices()
+            .contains(&press)
+            .then(|| set_power_on(press))
+    }
+
+    /// The modes the scale can offer or not — see
+    /// [`BookooFirmware::offered_mode_choices`]. Empty until the firmware is
+    /// known.
+    #[must_use]
+    pub fn offered_mode_choices(&self) -> &'static [UltraMode] {
+        self.firmware
+            .map_or(&[], BookooFirmware::offered_mode_choices)
+    }
+
+    /// The ids in `set` (byte `[3]` of a settings reply) of the modes the
+    /// scale offers; `None` for firmware whose set Crema doesn't handle this
+    /// way.
+    #[must_use]
+    pub fn offered_mode_ids(&self, set: u8) -> Option<Vec<u8>> {
+        let choices = self.offered_mode_choices();
+        let on = choices.iter().filter(|mode| set & mode.bit() != 0);
+        (!choices.is_empty()).then(|| on.map(|mode| mode.id()).collect())
+    }
+
+    /// The `0x0E` write that has the scale offer the mode with id `mode_id`
+    /// or not, recorded as sent. The write carries the whole set, so it is
+    /// built on the set the scale last reported on this link, plus what was
+    /// sent since (a second change can come before the first one's reply).
+    ///
+    /// `None` when the firmware doesn't take it, the scale hasn't reported
+    /// its set, nothing would change, or no mode would be left on.
+    pub fn offered_mode_write(&mut self, mode_id: u8, offered: bool) -> Option<[u8; 6]> {
+        let choices = self.offered_mode_choices();
+        let bit = choices.iter().find(|mode| mode.id() == mode_id)?.bit();
+        let known = self.offered_modes?;
+        let set = if offered { known | bit } else { known & !bit };
+        if set == known || !choices.iter().any(|mode| set & mode.bit() != 0) {
+            return None;
+        }
+        self.offered_modes = Some(set);
+        Some(set_offered_modes(set))
+    }
+
+    /// Whether the scale says what its auto-stop settings are — see
+    /// [`BookooFirmware::answers_auto_stop`].
+    #[must_use]
+    pub fn answers_auto_stop(&self) -> bool {
+        self.firmware.is_some_and(BookooFirmware::answers_auto_stop)
+    }
+
+    /// The query for the settings only newer firmware has — see
+    /// [`BookooFirmware::extra_settings_query`]. `None` until the firmware is
+    /// known.
+    #[must_use]
+    pub fn extra_settings_query(&self) -> Option<&'static [u8; 6]> {
+        self.firmware.and_then(BookooFirmware::extra_settings_query)
+    }
+
+    /// What a newer firmware adds — see [`BookooFirmware::update_hint`].
+    /// `None` until the firmware is known.
+    #[must_use]
+    pub fn update_hint(&self) -> Option<&'static str> {
+        self.firmware.and_then(BookooFirmware::update_hint)
     }
 
     /// The modes whose auto-stop is set separately — see
@@ -1334,8 +1600,8 @@ pub fn parse_packet(data: &[u8]) -> Option<BookooPacket> {
 /// A decoded response from the Bookoo `ff12` command characteristic.
 ///
 /// The `ff12` channel — which the app otherwise only *writes* commands to —
-/// also has the NOTIFY property, and the scale pushes two 20-byte response
-/// frames back on it, distinguished by their `[0-1]` header:
+/// also has the NOTIFY property, and the scale pushes 20-byte response frames
+/// back on it, distinguished by their `[0-1]` header:
 ///
 /// - **`03 0c`** ([`CommandResponse::Serial`]) — the reply to a `0x0a`
 ///   ([`QUERY_SERIAL`]) query, and to every `0x10` ([`set_anti_mistouch`])
@@ -1345,8 +1611,12 @@ pub fn parse_packet(data: &[u8]) -> Option<BookooPacket> {
 ///   ([`QUERY_SETTINGS`]) query; a Mini on V1.5.1 also sends it when its
 ///   button changes the mode. Carries the active display-mode index and the
 ///   enabled-modes bitmask.
+/// - **`03 27`** ([`CommandResponse::PowerOn`]) — a Mini's (≥ V1.5.1) reply to
+///   [`QUERY_POWER_ON`] and [`set_power_on`].
+/// - **`03 10`** ([`CommandResponse::AutoStop`]) — an Ultra's (V4.0.5) reply to
+///   [`QUERY_AUTO_STOP`] and [`set_auto_stop_v4`].
 ///
-/// Both frames are 20 bytes with `[19]` an XOR checksum of `[0..=18]`, the same
+/// The frames are 20 bytes with `[19]` an XOR checksum of `[0..=18]`, the same
 /// scheme as the weight notification — see [`parse_command_response`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandResponse {
@@ -1371,8 +1641,20 @@ pub enum CommandResponse {
         /// discriminants); on an Ultra `0` = weight, `1` = timing, `2` = ratio.
         active_mode: u8,
         /// The enabled-modes bitmask, byte `[3]`. On a Mini bits 0–2 are the
-        /// modes of index 0–2, and bit 3 is single weight (index 5).
+        /// modes of index 0–2, and bit 3 is single weight (index 5). On an
+        /// Ultra bit `n` is the [`UltraMode`] with id `n`.
         enabled_modes: u8,
+    },
+    /// A `03 27` response: the press that turns the scale on, byte `[2]`.
+    PowerOn(PowerOn),
+    /// A `03 10` response. A condition is `None` when its byte isn't one
+    /// Crema knows. The color and the powder weight, also in it, aren't read.
+    AutoStop {
+        /// What ends the flow-rate (timing) mode's automatic submode, byte
+        /// `[4]`.
+        flow_rate: Option<AutoStopMode>,
+        /// What ends the ratio mode's, byte `[5]`.
+        ratio: Option<AutoStopMode>,
     },
 }
 
@@ -1395,12 +1677,16 @@ pub fn format_firmware_version(encoded: u16) -> String {
 const RESPONSE_HEADER_SERIAL: [u8; 2] = [0x03, 0x0C];
 /// `[0-1]` header of a `03 0e` settings command response.
 const RESPONSE_HEADER_SETTINGS: [u8; 2] = [0x03, 0x0E];
+/// `[0-1]` header of a `03 27` power-on command response.
+const RESPONSE_HEADER_POWER_ON: [u8; 2] = [0x03, 0x27];
+/// `[0-1]` header of a `03 10` auto-stop command response.
+const RESPONSE_HEADER_AUTO_STOP: [u8; 2] = [0x03, 0x10];
 
 /// Decode a 20-byte Bookoo `ff12` command-characteristic notification into a
 /// [`CommandResponse`].
 ///
 /// Returns `None` for anything that is not exactly [`FULL_PACKET_LEN`] bytes,
-/// for a frame whose `[0-1]` header is neither of the two known responses, or
+/// for a frame whose `[0-1]` header is no known response, or
 /// for a frame whose `[19]` XOR checksum (over `[0..=18]`) does not match — the
 /// same checksum scheme [`parse_packet`] uses, here applied strictly because a
 /// command response carries no field a corrupt frame could still surface.
@@ -1437,6 +1723,11 @@ pub fn parse_command_response(data: &[u8]) -> Option<CommandResponse> {
         RESPONSE_HEADER_SETTINGS => Some(CommandResponse::Settings {
             active_mode: data[2],
             enabled_modes: data[3],
+        }),
+        RESPONSE_HEADER_POWER_ON => PowerOn::from_id(data[2]).map(CommandResponse::PowerOn),
+        RESPONSE_HEADER_AUTO_STOP => Some(CommandResponse::AutoStop {
+            flow_rate: AutoStopMode::from_v4_condition(data[4]),
+            ratio: AutoStopMode::from_v4_condition(data[5]),
         }),
         _ => None,
     }
@@ -2560,6 +2851,40 @@ mod tests {
     fn query_constants_match_the_captured_bytes() {
         assert_eq!(QUERY_SERIAL, hex6("030a0a000003"));
         assert_eq!(QUERY_SETTINGS, hex6("030a0f000006"));
+        assert_eq!(QUERY_POWER_ON, hex6("030a27ff00d1"));
+        assert_eq!(QUERY_AUTO_STOP, hex6("030a1400001d"));
+    }
+
+    #[test]
+    fn parse_command_response_decodes_a_power_on_response() {
+        // A real reply from a Mini on V1.5.1: a long press.
+        let long = hex20("0327000000000000000000000000000000000024");
+        assert_eq!(
+            parse_command_response(&long),
+            Some(CommandResponse::PowerOn(PowerOn::LongPress))
+        );
+        let short = hex20("0327010000000000000000000000000000000025");
+        assert_eq!(
+            parse_command_response(&short),
+            Some(CommandResponse::PowerOn(PowerOn::ShortPress))
+        );
+        // A value nobody has seen says nothing.
+        let other = hex20("0327020000000000000000000000000000000026");
+        assert_eq!(parse_command_response(&other), None);
+    }
+
+    #[test]
+    fn parse_command_response_decodes_an_auto_stop_response() {
+        // A real reply from an Ultra on V4.0.5: flow rate ends when the flow
+        // stops, ratio when the filter is removed.
+        let frame = hex20("0310000200010005dc00000000000000000000c9");
+        assert_eq!(
+            parse_command_response(&frame),
+            Some(CommandResponse::AutoStop {
+                flow_rate: Some(AutoStopMode::FlowStop),
+                ratio: AutoStopMode::from_id(2),
+            })
+        );
     }
 
     #[test]

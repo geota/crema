@@ -6,10 +6,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
@@ -17,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.ModeInfo
 import coffee.crema.core.ScaleCapabilities
+import coffee.crema.core.ScaleSettingInfo
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.VmHarness
@@ -32,7 +39,8 @@ import org.robolectric.annotation.GraphicsMode
 import kotlin.math.ceil
 import kotlin.test.assertTrue
 
-/** The Display mode row of a Bookoo Mini: three modes, or four from 1.5.1. */
+/** A Bookoo's own rows: a Mini's display mode (three, or four from 1.5.1) and
+ *  power-on press, an Ultra's offered modes, and the line on newer firmware. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [35], qualifiers = "w360dp-h800dp")
 // Real text metrics, so a label too wide for its segment shows.
@@ -48,12 +56,14 @@ class ScaleModeRowTest {
 
     private val older = listOf(ModeInfo(0u, "Flow Rate"), ModeInfo(1u, "Timer"), ModeInfo(2u, "Auto"))
 
-    private fun show(modes: List<ModeInfo>, active: Int?) {
+    private fun show(modes: List<ModeInfo>, active: Int?) = show(ScalesUi(scaleActiveMode = active), modes)
+
+    private fun show(scales: ScalesUi, modes: List<ModeInfo> = emptyList(), powerOn: ScaleSettingInfo? = null, offered: ScaleSettingInfo? = null, hint: String? = null) {
         val caps = ScaleCapabilities(
             reports_flow = true, reports_timer = true, flow_smoothing = false, anti_mistouch = false,
             auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(), modes = modes,
             can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
-            buttons = null,
+            buttons = null, power_on = powerOn, offered_modes = offered, update_hint = hint,
         )
         val vm = VmHarness.build(store)
         VmHarness.idle()
@@ -62,7 +72,7 @@ class ScaleModeRowTest {
                 CompositionLocalProvider(LocalSettingsRowDense provides true) {
                     // The settings sheet's width on a 360 dp phone.
                     Column(Modifier.width(328.dp)) {
-                        ScaleCapabilityRows(vm, MainUiState(scales = ScalesUi(scaleActiveMode = active)), caps)
+                        ScaleCapabilityRows(vm, MainUiState(scales = scales), caps)
                     }
                 }
             }
@@ -85,6 +95,51 @@ class ScaleModeRowTest {
         for (label in listOf("Display mode", "Flow", "Timer", "Auto", "Single")) assertFits(label)
         val title = compose.onNodeWithText("Display mode").getBoundsInRoot()
         assertTrue(compose.onNodeWithText("Flow").getBoundsInRoot().top > title.bottom, "under the title")
+    }
+
+    private val offered = ScaleSettingInfo(
+        "Modes on the scale", "Which modes the scale offers.",
+        listOf(ModeInfo(0u, "Weight"), ModeInfo(1u, "Flow rate"), ModeInfo(2u, "Ratio"), ModeInfo(3u, "ESP auto")),
+    )
+
+    private fun mode(name: String) = compose.onNodeWithContentDescription("Modes on the scale: $name")
+
+    @Test
+    fun `an Ultra's modes each have a switch`() {
+        show(ScalesUi(scaleOfferedModes = setOf(0, 3)), offered = offered)
+        for (name in listOf("Weight", "ESP auto")) mode(name).assertIsOn().assertIsEnabled()
+        for (name in listOf("Flow rate", "Ratio")) mode(name).assertIsOff().assertIsEnabled()
+    }
+
+    @Test
+    fun `the last mode can't be turned off`() {
+        show(ScalesUi(scaleOfferedModes = setOf(2)), offered = offered)
+        mode("Ratio").assertIsOn().assertIsNotEnabled()
+        mode("Weight").assertIsOff().assertIsEnabled()
+    }
+
+    @Test
+    fun `nothing to flip before the scale says which are on`() {
+        show(ScalesUi(), offered = offered)
+        compose.onNodeWithText("Modes on the scale").assertIsDisplayed()
+        compose.onNodeWithText("—").assertIsDisplayed()
+        mode("Ratio").assertDoesNotExist()
+    }
+
+    @Test
+    fun `power on shows the scale's own press, with room for both names`() {
+        val info = ScaleSettingInfo("Power on", "Which press turns it on.", listOf(ModeInfo(0u, "Long press"), ModeInfo(1u, "Short press")))
+        show(ScalesUi(scalePowerOn = 1), powerOn = info)
+        compose.onNodeWithText("Short press").assertIsSelected()
+        compose.onNodeWithText("Long press").assertIsNotSelected()
+        for (label in listOf("Long press", "Short press")) assertFits(label)
+    }
+
+    @Test
+    fun `the line on newer firmware is its only row`() {
+        show(ScalesUi(), hint = "Update the scale in the BOOKOO N app.")
+        compose.onNodeWithText("Update the scale in the BOOKOO N app.").assertIsDisplayed()
+        compose.onNodeWithText("Power on").assertDoesNotExist()
     }
 
     @Test

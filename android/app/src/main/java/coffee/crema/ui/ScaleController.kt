@@ -200,7 +200,8 @@ internal class ScaleController(
             // The Bookoo's `ff12` command channel reports its dynamic
             // config: a `03 0c` serial response carries anti_mistouch (plus
             // serial / firmware), a `03 0e` settings response carries
-            // active_mode. Any one notification fills only one set, so the
+            // active_mode (and an Ultra's offered modes); newer firmware also
+            // says how it powers on or its auto-stop per mode. Any one notification fills only one set, so the
             // other fields are null — fold in whatever is present and keep
             // the last value for the rest, the same two-way pattern the
             // weight-stream settings use.
@@ -208,6 +209,13 @@ internal class ScaleController(
                 scales = it.scales.copy(
                     scaleAntiMistouch = c.anti_mistouch ?: it.scaleAntiMistouch,
                     scaleActiveMode = c.active_mode?.toInt() ?: it.scaleActiveMode,
+                    scalePowerOn = c.power_on?.toInt() ?: it.scalePowerOn,
+                    scaleOfferedModes = c.offered_modes?.map { id -> id.toInt() }?.toSet() ?: it.scaleOfferedModes,
+                    scaleAutoStopFor = it.scaleAutoStopFor +
+                        c.auto_stop_for.orEmpty().associate { a -> a.target.toInt() to a.mode.toInt() },
+                    scaleEchoed = it.scaleEchoed.withEchoes(
+                        volume = false, standby = false, smoothing = false, autoStop = c.auto_stop_for != null,
+                    ),
                     // The `03 0c` serial response carries firmware + serial;
                     // the `03 0e` settings response leaves both null — fold in
                     // whatever is present and keep the last value otherwise.
@@ -232,6 +240,9 @@ internal class ScaleController(
                         "Scale config: active mode=${c.active_mode}, " +
                             "enabled modes=${c.enabled_modes}",
                     )
+                c.power_on != null -> appendLog("Scale config: power on=${c.power_on}")
+                c.auto_stop_for != null ->
+                    appendLog("Scale config: auto-stop=${c.auto_stop_for.joinToString { a -> "${a.target}:${a.mode}" }}")
             }
         }
     }
@@ -315,6 +326,8 @@ internal class ScaleController(
                 scaleAutoStopFor = emptyMap(),
                 scaleAntiMistouch = false,
                 scaleActiveMode = null,
+                scalePowerOn = null,
+                scaleOfferedModes = null,
                 scaleEchoed = emptySet(),
                 // Drop the capabilities so the config UI hides until the next
                 // scale, and the scale's identity so the card clears for it.
@@ -542,8 +555,8 @@ internal class ScaleController(
 
     /**
      * Set the auto-stop mode for one of the scale's `auto_stop_targets`
-     * ([targetId]). Shown once the core emits a write, since the scale
-     * doesn't echo it.
+     * ([targetId]). Shown once the core emits a write, since not every
+     * firmware says what it is.
      */
     fun setScaleAutoStopFor(targetId: Int, modeId: Int) {
         editOwn(Setting.SCALE_AUTO_STOP) {
@@ -556,6 +569,35 @@ internal class ScaleController(
             if (!raw.contains("WriteScale")) return
             updateUi { it.copy(scales = it.scales.copy(scaleAutoStopFor = it.scaleAutoStopFor + (targetId to modeId))) }
             lane.deliver(raw, asked = Asked("the scale\u2019s auto-stop setting", onlyHere = true))
+        }
+    }
+
+    /** Set how the scale powers on ([id]: one of its `power_on` options). The
+     *  scale's answer is what the row shows. */
+    fun setScalePowerOn(id: Int) {
+        editOwn(Setting.SCALE_POWER_ON) {
+            val raw = runCatching {
+                bridge.setScalePowerOn(id.toUByte())
+            }.getOrElse {
+                appendLog("Set power on failed: ${it.message}")
+                return
+            }
+            lane.deliver(raw, asked = Asked("the scale\u2019s power-on setting", onlyHere = true))
+        }
+    }
+
+    /** Have the scale offer one of its `offered_modes` ([id]) or not. The core
+     *  writes the whole set and asks for it back; the answer is what the rows
+     *  show. */
+    fun setScaleModeOffered(id: Int, offered: Boolean) {
+        editOwn(Setting.SCALE_MODES_OFFERED) {
+            val raw = runCatching {
+                bridge.setScaleModeOffered(id.toUByte(), offered)
+            }.getOrElse {
+                appendLog("Set offered modes failed: ${it.message}")
+                return
+            }
+            lane.deliver(raw, asked = Asked("the scale\u2019s modes", onlyHere = true))
         }
     }
 

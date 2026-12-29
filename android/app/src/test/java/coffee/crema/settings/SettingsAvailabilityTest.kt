@@ -172,7 +172,7 @@ class SettingsAvailabilityTest {
         val all = remote()
         for (s in echoed) assertEquals(READ_ONLY, all.availability(s), "$s after its echo")
         for (ui in listOf(none, all, all.copy(multiDevice = all.multiDevice.copy(mirrorViewOnly = true)))) {
-            for (s in listOf(Setting.SCALE_ANTI_MISTOUCH, Setting.SCALE_MODE)) {
+            for (s in listOf(Setting.SCALE_ANTI_MISTOUCH, Setting.SCALE_MODE, Setting.SCALE_POWER_ON, Setting.SCALE_MODES_OFFERED)) {
                 assertEquals(UNKNOWN, ui.availability(s), "$s")
                 assertEquals("Change on Kitchen tablet", ui.availabilityNote(s))
             }

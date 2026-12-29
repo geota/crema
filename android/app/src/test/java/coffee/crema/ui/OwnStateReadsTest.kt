@@ -167,7 +167,7 @@ class OwnStateReadsTest {
         "ScaleController.kt" to mapOf(
             // The scale echo fills this device's scale fields (the scale's own
             // values: no snapshot carries them).
-            "init" to setOf("scaleVolume", "scaleStandbyMinutes", "scaleFlowSmoothing", "scaleAutoStop", "scaleAntiMistouch", "scaleActiveMode"),
+            "init" to setOf("scaleVolume", "scaleStandbyMinutes", "scaleFlowSmoothing", "scaleAutoStop", "scaleAntiMistouch", "scaleActiveMode", "scaleAutoStopFor", "scalePowerOn", "scaleOfferedModes"),
         ),
         "SharingController.kt" to mapOf(
             // The connected machine's identity (serial) for uploads, not a setting.

@@ -13,6 +13,8 @@
 #[cfg(test)]
 mod auto_stop_tests;
 #[cfg(test)]
+mod bookoo_settings_tests;
+#[cfg(test)]
 mod bookoo_tare_tests;
 pub mod calibration_guard;
 mod capture;
@@ -4208,8 +4210,21 @@ impl CremaCore {
     /// toggle and mode selector show live state immediately. Capability-gated
     /// by the methods themselves; guarded by `scale_config_queried` so the
     /// branch fires exactly once per connection.
+    ///
+    /// The settings only newer firmware has are asked for once more, on the
+    /// first weight after the serial reply has told the firmware. Those wait
+    /// while a shot or a water pour is on: nothing there needs them.
     fn push_connect_queries_once(&mut self, out: &mut CoreOutput) {
         if self.scale.config_queried {
+            if !self.scale.extras_queried
+                && !self.scale.link_down
+                && !self.scale_busy_brewing()
+                && let Some(scale) = &self.scale.codec
+                && let Some(bytes) = scale.query_extra_settings_command()
+            {
+                Self::push_scale_write(out, bytes);
+                self.scale.extras_queried = true;
+            }
             return;
         }
         if let Some(scale) = &self.scale.codec {
@@ -4223,6 +4238,14 @@ impl CremaCore {
         // Mark the one-shot done even for a weight-only scale, so the
         // capability check is not repeated on every weight notification.
         self.scale.config_queried = true;
+    }
+
+    /// A shot or a hot-water pour or flush is on, or a shot is about to start.
+    fn scale_busy_brewing(&self) -> bool {
+        self.session.is_some()
+            || self.shot_started.is_some()
+            || self.shot_starting()
+            || self.water.is_session_in_progress()
     }
 
     /// The post-subscribe connect handshake the shells run once, right after
@@ -4260,6 +4283,14 @@ impl CremaCore {
                 }
             }
             if let Some(bytes) = scale.query_settings_command() {
+                Self::push_scale_write(&mut out, bytes);
+            }
+            // Asked again (after a rejected write): the settings read once on
+            // this link too. Before that, `push_connect_queries_once` asks.
+            if self.scale.extras_queried
+                && !self.scale_busy_brewing()
+                && let Some(bytes) = scale.query_extra_settings_command()
+            {
                 Self::push_scale_write(&mut out, bytes);
             }
         }
@@ -4410,6 +4441,34 @@ impl CremaCore {
         let mut out = CoreOutput::default();
         if let Some(scale) = &self.scale.codec
             && let Some(bytes) = scale.set_auto_stop_for_command(target_id, mode_id)
+        {
+            Self::push_scale_write(&mut out, bytes);
+            Self::push_query_settings_command(scale, &mut out);
+        }
+        out
+    }
+
+    /// Build the [`Command`] that sets how the connected scale powers on (an
+    /// id of [`ScaleCapabilities::power_on`]). The scale answers with its
+    /// setting. Empty when it has none or the id is unknown.
+    pub fn set_scale_power_on(&self, id: u8) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if let Some(scale) = &self.scale.codec
+            && let Some(bytes) = scale.set_power_on_command(id)
+        {
+            Self::push_scale_write(&mut out, bytes);
+        }
+        out
+    }
+
+    /// Build the [`Command`] that has the connected scale offer one of its
+    /// [`ScaleCapabilities::offered_modes`] or not, then the settings query.
+    /// It selects no mode. Empty when the scale has no such setting, hasn't
+    /// said which modes it offers, or would be left with none.
+    pub fn set_scale_mode_offered(&mut self, id: u8, offered: bool) -> CoreOutput {
+        let mut out = CoreOutput::default();
+        if let Some(scale) = &mut self.scale.codec
+            && let Some(bytes) = scale.set_mode_offered_command(id, offered)
         {
             Self::push_scale_write(&mut out, bytes);
             Self::push_query_settings_command(scale, &mut out);
@@ -6496,30 +6555,7 @@ impl CremaCore {
         if matches!(response, ScaleConfigUpdate::Settings { .. }) {
             self.shot_timer_mode_reported(now, out);
         }
-        let event = match response {
-            ScaleConfigUpdate::SerialInfo {
-                firmware,
-                serial,
-                anti_mistouch,
-            } => Event::ScaleConfig {
-                anti_mistouch: Some(anti_mistouch),
-                active_mode: None,
-                enabled_modes: None,
-                serial: Some(serial),
-                firmware: Some(firmware),
-            },
-            ScaleConfigUpdate::Settings {
-                active_mode,
-                enabled_modes,
-            } => Event::ScaleConfig {
-                anti_mistouch: None,
-                active_mode: Some(active_mode),
-                enabled_modes: Some(enabled_modes),
-                serial: None,
-                firmware: None,
-            },
-        };
-        out.events.push(event);
+        out.events.push(scale_config_event(response));
     }
 
     /// Decode and process a `WaterLevels` notification: the raw level is
@@ -8657,6 +8693,40 @@ fn mmr_write_command(register: MmrRegister, value: u32, byte_len: u8) -> CoreOut
     out
 }
 
+/// The shells' event for a scale's config reply: only what the reply says is
+/// `Some`.
+fn scale_config_event(response: ScaleConfigUpdate) -> Event {
+    let (mut serial, mut firmware, mut anti_mistouch) = (None, None, None);
+    let (mut active_mode, mut enabled_modes, mut offered_modes) = (None, None, None);
+    let (mut power_on, mut auto_stop_for) = (None, None);
+    match response {
+        ScaleConfigUpdate::SerialInfo {
+            firmware: f,
+            serial: s,
+            anti_mistouch: a,
+        } => (firmware, serial, anti_mistouch) = (Some(f), Some(s), Some(a)),
+        ScaleConfigUpdate::Settings {
+            active_mode: active,
+            enabled_modes: enabled,
+            offered_modes: offered,
+        } => {
+            (active_mode, enabled_modes, offered_modes) = (Some(active), Some(enabled), offered);
+        }
+        ScaleConfigUpdate::PowerOn { mode } => power_on = Some(mode),
+        ScaleConfigUpdate::AutoStop { settings } => auto_stop_for = Some(settings),
+    }
+    Event::ScaleConfig {
+        anti_mistouch,
+        active_mode,
+        enabled_modes,
+        serial,
+        firmware,
+        power_on,
+        offered_modes,
+        auto_stop_for,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9488,6 +9558,9 @@ mod tests {
             enabled_modes: None,
             serial: Some("SN2400d66a89e7".to_owned()),
             firmware: Some("1.4.1".to_owned()),
+            power_on: None,
+            offered_modes: None,
+            auto_stop_for: None,
         }));
     }
 
@@ -9504,6 +9577,9 @@ mod tests {
             enabled_modes: Some(0b100),
             serial: None,
             firmware: None,
+            power_on: None,
+            offered_modes: None,
+            auto_stop_for: None,
         }));
     }
 

@@ -2,7 +2,8 @@
 	/**
 	 * The brew scale's own settings ("On the scale"), each shown only when the
 	 * scale reports the capability: flow smoothing, anti-mistouch, auto-stop,
-	 * auto-sleep, beeper volume, display mode and display unit. Moved from
+	 * auto-sleep, beeper volume, display mode, the modes offered, power on and
+	 * display unit, and a line on what newer firmware adds. Moved from
 	 * Devices › Scale's Quick settings card (#988); the setters are the same
 	 * two-way `CremaApp` calls. Renders nothing for a weight-only scale.
 	 */
@@ -92,8 +93,7 @@
 				<div>
 					<div class="sc-set-title" id="sc-autostop-{t.id}">Auto-stop · {t.name} mode</div>
 					<div class="sc-set-sub">
-						What ends the scale's automatic {t.name.toLowerCase()} mode. The scale doesn't
-						report it back, so this shows what Crema last set.
+						What ends the scale's automatic {t.name.toLowerCase()} mode.
 					</div>
 				</div>
 				<div class="st-segment" role="group" aria-labelledby="sc-autostop-{t.id}">
@@ -196,6 +196,56 @@
 		</div>
 	{/if}
 
+	<!-- The modes the scale offers, each on or off (a Bookoo Ultra from 4.0.5).
+	     Nothing to flip until the scale has said which are on. -->
+	{#if caps?.offered_modes}
+		{@const on = snap?.scaleOfferedModes ?? null}
+		<div role="group" aria-labelledby="sc-offered-title">
+			<div class="sc-set-row is-head">
+				<div>
+					<div class="sc-set-title" id="sc-offered-title">{caps.offered_modes.title}</div>
+					<div class="sc-set-sub">{caps.offered_modes.sub}</div>
+				</div>
+			</div>
+			{#each caps.offered_modes.options as m, i (m.id)}
+				{@const isOn = on?.includes(m.id) ?? false}
+				<div class={['sc-set-row is-option', { 'is-head': i < caps.offered_modes.options.length - 1 }]}>
+					<div class="sc-set-option" id="sc-offered-{m.id}">{m.name}</div>
+					<!-- The last one stays on. -->
+					<button
+						type="button"
+						class={['qmini-tog', { on: isOn }]}
+						role="switch"
+						aria-checked={isOn}
+						aria-labelledby="sc-offered-{m.id}"
+						disabled={on === null || (isOn && on.length === 1)}
+						onclick={() => app?.setScaleModeOffered(m.id, !isOn)}
+					></button>
+				</div>
+			{/each}
+		</div>
+	{/if}
+
+	<!-- Which press turns the scale on (a Bookoo Mini from 1.5.1). -->
+	{#if caps?.power_on}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title" id="sc-power-on-title">{caps.power_on.title}</div>
+				<div class="sc-set-sub">{caps.power_on.sub}</div>
+			</div>
+			<div class="st-segment" role="group" aria-labelledby="sc-power-on-title">
+				{#each caps.power_on.options as o (o.id)}
+					<button
+						type="button"
+						class:is-active={snap?.scalePowerOn === o.id}
+						aria-pressed={snap?.scalePowerOn === o.id}
+						onclick={() => app?.setScalePowerOn(o.id)}>{o.name}</button
+					>
+				{/each}
+			</div>
+		</div>
+	{/if}
+
 	<!-- On-scale display unit — the scale's own LCD/readout shows the
 	     user's preferred weight unit. Bound to the global
 	     `Settings.weightUnit` so toggling here mirrors the Display
@@ -230,6 +280,11 @@
 		</div>
 	{/if}
 
+	<!-- What a newer firmware adds, in the core's words. -->
+	{#if caps?.update_hint}
+		<p class="sc-set-sub sc-set-hint">{caps.update_hint}</p>
+	{/if}
+
 <style>
 	.sc-set-row {
 		display: grid;
@@ -244,6 +299,22 @@
 		grid-template-columns: 1fr;
 		gap: 10px;
 		justify-items: start;
+	}
+	/* Its controls are the rows under it. */
+	.sc-set-row.is-head {
+		border-bottom: none;
+	}
+	.sc-set-row.is-option {
+		min-height: 44px;
+		padding: 0;
+	}
+	.sc-set-option {
+		font-family: var(--font-sans);
+		font-size: 14px;
+		color: var(--fg-1);
+	}
+	.sc-set-hint {
+		padding: 10px 0;
 	}
 	.sc-set-title {
 		font-family: var(--font-sans);
@@ -261,6 +332,10 @@
 	.sc-set-row :global(.qmini-tog) {
 		position: relative;
 		flex: none;
+	}
+	.sc-set-row :global(.qmini-tog:disabled) {
+		opacity: 0.4;
+		cursor: default;
 	}
 	/* A 44 px target around the switch. */
 	.sc-set-row :global(.qmini-tog)::before {

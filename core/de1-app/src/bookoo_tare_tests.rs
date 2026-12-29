@@ -855,8 +855,9 @@ fn whole_shot_with(
     sim: &mut Sim,
     mut at: impl FnMut(&mut CremaCore, &mut Sim, u64),
 ) -> (Sent, Vec<ScaleTimerStage>) {
-    // The connect queries ride on the first reading.
+    // The connect queries ride on the first two readings.
     core.on_notification(Source::ScaleWeight, &grams(200.0), 700);
+    core.on_notification(Source::ScaleWeight, &grams(200.0), 800);
     core.on_notification(Source::De1State, &[2, 0], 900);
     let mut sent = Sent::new();
     let mut all = Vec::new();

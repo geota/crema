@@ -620,6 +620,17 @@ export interface AutoSaveInput {
 	shotGrinderSettings?: GrinderSyncSettings;
 }
 
+/**
+ * The auto-stop condition a scale reports for one of its
+ * [`ScaleCapabilities::auto_stop_targets`].
+ */
+export interface AutoStopSetting {
+	/** The target's id. */
+	target: number;
+	/** The condition's id, one of [`ScaleCapabilities::auto_stop_modes`]. */
+	mode: number;
+}
+
 /** How many shots a backup holds, and how many of those have curves. */
 export interface BackupCounts {
 	shots: number;
@@ -4088,6 +4099,23 @@ export type Event =
 	 * codec formats it, so no scale-specific encoding reaches the shells.
 	 */
 	firmware?: string;
+	/**
+	 * How the scale powers on, an id of `ScaleCapabilities::power_on` —
+	 * `Some` only for a reply that says it (a Bookoo Mini's `03 27`).
+	 */
+	power_on?: number;
+	/**
+	 * The ids of the `ScaleCapabilities::offered_modes` that are on —
+	 * `Some` only for a `03 0e` settings response of a scale with that
+	 * setting (a Bookoo Ultra from 4.0.5).
+	 */
+	offered_modes?: number[];
+	/**
+	 * The auto-stop condition of each of `ScaleCapabilities::auto_stop_targets`
+	 * — `Some` only for a reply that says them (a Bookoo Ultra's
+	 * `03 10`, from 4.0.5).
+	 */
+	auto_stop_for?: AutoStopSetting[];
 }}
 	/**
 	 * The DE1 reported its firmware version (the `Version` characteristic).
@@ -12035,6 +12063,19 @@ export interface SaverWeatherLine {
 }
 
 /**
+ * A setting of the scale's own that only some firmware has: the words for
+ * its row, and its options. The shell draws it as one row.
+ */
+export interface ScaleSettingInfo {
+	/** The row's title. */
+	title: string;
+	/** The line under it. */
+	sub: string;
+	/** The options, in display order. */
+	options: ModeInfo[];
+}
+
+/**
  * What a connected scale can do, beyond reporting a bare weight.
  * 
  * Crema is **capability-driven, never device-driven**: the app reads this
@@ -12090,7 +12131,8 @@ export interface ScaleCapabilities {
 	 * scale has one auto-stop setting (or none). A Bookoo Ultra on firmware
 	 * 4+ lists Flow rate (`1`) and Ratio (`2`): the shell shows one selector per
 	 * entry and sets it with `set_scale_auto_stop_for(target, mode)`. The
-	 * scale doesn't echo these settings, so the shell keeps what it last set.
+	 * scale doesn't echo these settings on every firmware, so the shell keeps
+	 * what it last set until a `ScaleConfig` event's `auto_stop_for` says.
 	 */
 	auto_stop_targets: ModeInfo[];
 	/**
@@ -12108,6 +12150,27 @@ export interface ScaleCapabilities {
 	 * `id` and a display `name`.
 	 */
 	modes: ModeInfo[];
+	/**
+	 * How the scale powers on — one option at a time, set with
+	 * `set_scale_power_on(id)`; the `ScaleConfig` event's `power_on` says
+	 * which. `None` when the scale has no such setting (a Bookoo Mini has it
+	 * from firmware 1.5.1).
+	 */
+	power_on?: ScaleSettingInfo;
+	/**
+	 * The modes the scale offers — each option on or off, set with
+	 * `set_scale_mode_offered(id, on)`; the `ScaleConfig` event's
+	 * `offered_modes` says which are on. At least one stays on: the shell
+	 * doesn't let the last one be turned off, and the core refuses it. This
+	 * doesn't select a mode. `None` when the scale has no such setting (a
+	 * Bookoo Ultra has it from firmware 4.0.5).
+	 */
+	offered_modes?: ScaleSettingInfo;
+	/**
+	 * One plain line on what a newer firmware adds to these settings and
+	 * where to update, for a scale that hasn't got it.
+	 */
+	update_hint?: string;
 	/**
 	 * True when the scale's on-scale LCD is settable — drives the
 	 * shell's "Enable on-scale LCD" toggle UI. Mirrors

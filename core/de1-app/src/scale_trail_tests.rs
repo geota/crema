@@ -572,7 +572,14 @@ fn the_trail_changes_no_command_and_no_stop() {
             b.end();
             b.hold(30.0, 12_000);
             let _ = writeln!(log, "# {fw} mode {mode}: {case}");
-            log += &b.log;
+            // The one command added since: an Ultra on V4.0.5 is asked its
+            // auto-stop settings, on the reading after the connect queries.
+            let asked = format!(
+                "200 WriteScale {{ data: {:?} }}\n",
+                de1_scale::bookoo::QUERY_AUTO_STOP
+            );
+            assert_eq!(b.log.matches(&asked).count(), usize::from(fw == 405));
+            log += &b.log.replacen(&asked, "", 1);
             // Each tare sent has one end.
             let count = |part: &str| b.lines.iter().filter(|l| l.contains(part)).count();
             assert_eq!(

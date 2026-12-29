@@ -34,6 +34,21 @@ describe('scale config log (round-3 clean check C1 P3-2)', () => {
 		expect(s.scaleAntiMistouch).toBe(true);
 	});
 
+	it('takes the settings newer firmware reports, and keeps them for other frames', () => {
+		let s = applyEvent(INITIAL_SNAPSHOT, scaleConfig({ active_mode: 0, enabled_modes: 5, offered_modes: [0, 2] }));
+		expect(s.scaleOfferedModes).toEqual([0, 2]);
+		s = applyEvent(s, scaleConfig({ auto_stop_for: [{ target: 1, mode: 1 }, { target: 2, mode: 2 }] }));
+		expect(s.eventLog[0]?.text).toBe('Scale config: auto-stop=1:1, 2:2');
+		// A frame with one of them leaves the other.
+		s = applyEvent(s, scaleConfig({ auto_stop_for: [{ target: 2, mode: 0 }] }));
+		expect(s.scaleAutoStopFor).toEqual({ 1: 1, 2: 0 });
+		s = applyEvent(s, scaleConfig({ power_on: 0 }));
+		expect(s.eventLog[0]?.text).toBe('Scale config: power on=0');
+		expect(s.scalePowerOn).toBe(0);
+		expect(s.scaleOfferedModes).toEqual([0, 2]);
+		expect(s.scaleActiveMode).toBe(0);
+	});
+
 	it('logs nothing and keeps earlier values for an all-null frame', () => {
 		const before = applyEvent(INITIAL_SNAPSHOT, scaleConfig({ active_mode: 1, enabled_modes: 3 }));
 		const after = applyEvent(before, scaleConfig({}));

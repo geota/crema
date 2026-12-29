@@ -521,6 +521,24 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .web(Real),
     row(
+        "SCALE_POWER_ON",
+        Machine,
+        ReadOnly,
+        SettingStore::Scale,
+        NoneAvailable,
+        None,
+        &[],
+    ),
+    row(
+        "SCALE_MODES_OFFERED",
+        Machine,
+        ReadOnly,
+        SettingStore::Scale,
+        NoneAvailable,
+        None,
+        &[],
+    ),
+    row(
         "STOP_ON_WEIGHT",
         Session,
         Relayed,

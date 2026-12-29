@@ -46,6 +46,12 @@ pub(crate) struct ScaleSlot {
     /// emission. Cleared by [`connect`](Self::connect) and
     /// [`disconnect`](Self::disconnect); kept across a DE1 reset.
     pub(crate) config_queried: bool,
+    /// Whether the settings only newer firmware has were asked for on this
+    /// link ([`Scale::query_extra_settings_command`]). They follow
+    /// [`config_queried`](Self::config_queried)'s queries, whose reply tells
+    /// the firmware. Cleared like it, and when the link drops with the codec
+    /// kept, since a setting may change on the scale meanwhile.
+    pub(crate) extras_queried: bool,
     /// The scale's latest raw reading, grams, for the auto-tare-off check
     /// when a session opens.
     pub(crate) last_reading_g: Option<f32>,
@@ -74,6 +80,7 @@ impl Default for ScaleSlot {
             watch: ScaleWatch::new(),
             decent_tare_counter: DECENT_TARE_COUNTER_SEED,
             config_queried: false,
+            extras_queried: false,
             last_reading_g: None,
             last_unit_recovery_write: None,
             battery_percent: None,
@@ -89,6 +96,7 @@ impl ScaleSlot {
         if let Some(scale) = &mut self.codec {
             scale.link_lost();
             self.link_down = true;
+            self.extras_queried = false;
         }
     }
 
@@ -113,6 +121,7 @@ impl ScaleSlot {
         // A newly connected scale has not yet been asked for its serial /
         // settings; re-arm the one-shot connect-time queries.
         self.config_queried = false;
+        self.extras_queried = false;
         self.battery_percent = None;
         // The dead timeout starts at connect, so a scale that never reports
         // is caught too (#316).
@@ -135,6 +144,7 @@ impl ScaleSlot {
         self.link_down = false;
         self.watch.disconnect();
         self.config_queried = false;
+        self.extras_queried = false;
     }
 
     /// What a DE1 reset keeps of this slot: the codec, the HDS negotiation,
@@ -149,6 +159,7 @@ impl ScaleSlot {
             hds: self.hds.take(),
             watch,
             config_queried: self.config_queried,
+            extras_queried: self.extras_queried,
             link: self.link,
             link_down: self.link_down,
             ..ScaleSlot::default()

@@ -3689,6 +3689,8 @@ export class CremaApp {
 			scaleAutoStopFor: {},
 			scaleAntiMistouch: false,
 			scaleActiveMode: null,
+			scalePowerOn: null,
+			scaleOfferedModes: null,
 			scaleBattery: null,
 			scaleName: null,
 			scaleModel: null,
@@ -4718,8 +4720,8 @@ export class CremaApp {
 	}
 
 	/**
-	 * Set the auto-stop mode for one of the scale's `auto_stop_targets`. The
-	 * scale doesn't echo it, so the shown value is the one set here.
+	 * Set the auto-stop mode for one of the scale's `auto_stop_targets`. Not
+	 * every firmware says what it is, so the one set here is shown.
 	 */
 	async setScaleAutoStopFor(targetId: number, modeId: number): Promise<void> {
 		const out = await this.core.setScaleAutoStopFor(targetId, modeId);
@@ -4728,6 +4730,19 @@ export class CremaApp {
 			scaleAutoStopFor: { ...this.state.current.scaleAutoStopFor, [targetId]: modeId }
 		});
 		this.#applyAsked(out, 'the scale’s auto-stop setting');
+	}
+
+	/** Set how the scale powers on. The scale's answer is what the row shows. */
+	async setScalePowerOn(id: number): Promise<void> {
+		this.#applyAsked(await this.core.setScalePowerOn(id), 'the scale’s power-on setting');
+	}
+
+	/**
+	 * Have the scale offer one of its `offered_modes` or not. The core writes
+	 * the whole set and asks for it back; the answer is what the rows show.
+	 */
+	async setScaleModeOffered(id: number, offered: boolean): Promise<void> {
+		this.#applyAsked(await this.core.setScaleModeOffered(id, offered), 'the scale’s modes');
 	}
 
 	/**
