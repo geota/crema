@@ -727,6 +727,26 @@ impl Scale {
         }
     }
 
+    /// [`label`](Self::label) for a log, with a Bookoo's model and firmware
+    /// once it reported them ("Bookoo Ultra 4.0.5"). Never a serial number.
+    #[must_use]
+    pub fn log_label(&self) -> String {
+        let firmware = match &self.inner {
+            Inner::Bookoo(state) => state.firmware(),
+            _ => None,
+        };
+        let Some(firmware) = firmware else {
+            return self.label().to_owned();
+        };
+        let model = match firmware.model() {
+            Some(bookoo::BookooModel::Mini) => " Mini",
+            Some(bookoo::BookooModel::Ultra) => " Ultra",
+            None => "",
+        };
+        let version = bookoo::format_firmware_version(firmware.0);
+        format!("{}{model} {version}", self.label())
+    }
+
     /// The BLE service and characteristic UUIDs for this scale.
     pub fn uuids(&self) -> ScaleUuids {
         // Only the Bookoo's command characteristic (`ff12`) ALSO notifies — it
@@ -2363,6 +2383,15 @@ mod tests {
         assert_eq!(ultra.dose_write(18.0), None, "already sent");
         let mut acaia = Scale::from_label("Acaia Pyxis").unwrap();
         assert_eq!(acaia.dose_write(18.0), None);
+    }
+
+    #[test]
+    fn the_log_label_names_a_bookoos_model_and_firmware() {
+        assert_eq!(Scale::from_label("Bookoo").unwrap().log_label(), "Bookoo");
+        assert_eq!(bookoo_on(141).log_label(), "Bookoo Mini 1.4.1");
+        assert_eq!(bookoo_on(405).log_label(), "Bookoo Ultra 4.0.5");
+        let felicita = Scale::from_label("Felicita Arc").unwrap();
+        assert_eq!(felicita.log_label(), "Felicita Arc");
     }
 
     #[test]

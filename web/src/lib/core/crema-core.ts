@@ -4004,6 +4004,15 @@ export type Event =
 	stage: ScaleTimerStage;
 }}
 	/**
+	 * What became of a tare on the cup scale, or that the scale's reading
+	 * stopped moving where a live one would move, or moves again.
+	 * Diagnostic only; the shells log `line` as it is.
+	 */
+	| { type: "ScaleTrail", content: {
+	/** The line ("Tare landed after 480 ms (scale 0.0 g)"). */
+	line: string;
+}}
+	/**
 	 * The user pressed a button on the scale itself (today only the
 	 * Skale II's button characteristic). Surfaced for the shells to log or
 	 * map to an action; de1app likewise subscribes and logs the press

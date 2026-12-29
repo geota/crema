@@ -43,3 +43,12 @@ describe('a refused tare', () => {
 		expect(log).toBe('Tare refused — a shot is pouring');
 	});
 });
+
+describe('a tare sent', () => {
+	it('is logged with the line the core gives, and shows no toast', async () => {
+		const line = 'Tare sent: by hand (scale 200.0 g)';
+		const { toasts, log } = await tareAnswered({ type: 'ScaleTrail', content: { line } });
+		expect(toasts).toEqual([]);
+		expect(log).toBe(line);
+	});
+});
