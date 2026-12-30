@@ -316,7 +316,7 @@ fn an_accepted_start_locks_the_shot_until_it_ends() {
     let _ = set(&mut core, CupField::Dose, 20.0);
     let t = crate::duration_to_ms(core.clock);
     let out = core.on_tick(t + 1_000);
-    let _ = ack(&mut core, &out, t + 1_100);
+    assert_eq!(uploads(&out), 0, "the DE1 holds the same frames");
     start(&mut core);
     assert!(core.shot_starting());
 
@@ -371,7 +371,7 @@ fn a_group_head_shot_locks_when_seen_and_done_ends_the_cup() {
     let _ = set(&mut core, CupField::Dose, 20.0);
     let t = crate::duration_to_ms(core.clock);
     let out = core.on_tick(t + 1_000);
-    let _ = ack(&mut core, &out, t + 1_100);
+    assert_eq!(uploads(&out), 0, "the DE1 holds the same frames");
     let _ = core.on_notification(Source::De1State, &[4, 5], t + 1_200);
     let _ = core.on_notification(Source::De1ShotSample, &SAMPLE, t + 1_450);
     assert!(core.cup_change_refusal().is_some());
@@ -617,7 +617,7 @@ fn what_follows_a_weigh_is_never_saved() {
         assert!(!plan(&core, &doc).changed, "before the shot");
         let t = crate::duration_to_ms(core.clock);
         let out = core.on_tick(t + 1_000);
-        let _ = ack(&mut core, &out, t + 1_100);
+        assert_eq!(uploads(&out), 0, "the DE1 holds the same frames");
         pull(&mut core);
         assert!(!plan(&core, &doc).changed, "after it, done: {done}");
         assert_eq!(cup_view(&core, 0).lines, Vec::new());
