@@ -2,7 +2,7 @@
 	/**
 	 * One scale's settings, behind its cog on Devices › Scale (#988): a bottom
 	 * sheet on the phone, the right-hand column on wide screens. In order: the
-	 * dose scale's Fill Brew's dose; "On the scale" (the brew scale's
+	 * dose scale's Fill Brew's dose and Tare a dosing cup; "On the scale" (the brew scale's
 	 * capability rows); Buttons; Connection; then Beep, Reset peak (brew),
 	 * Power off and Disconnect or Reconnect; Choose another and Forget last,
 	 * offered only while nothing is brewing. A weight-only scale shows
@@ -84,6 +84,20 @@
 				aria-checked={dose.fillBrew}
 				aria-labelledby="sset-fill"
 				onclick={() => void app?.setDoseFillBrew(!dose.fillBrew)}
+			></button>
+		</div>
+		<div class="sset-row">
+			<div>
+				<div class="sset-title" id="sset-cup-tare">Tare a dosing cup</div>
+				<div class="sset-sub">When Crema recognizes an empty dosing cup on the dose scale, it zeroes the scale. Wait for 0 before adding beans.</div>
+			</div>
+			<button
+				type="button"
+				class={['qmini-tog', { on: dose.tareCup }]}
+				role="switch"
+				aria-checked={dose.tareCup}
+				aria-labelledby="sset-cup-tare"
+				onclick={() => void app?.setDoseCupTare(!dose.tareCup)}
 			></button>
 		</div>
 	{/if}

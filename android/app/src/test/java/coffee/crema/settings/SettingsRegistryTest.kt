@@ -72,10 +72,11 @@ class SettingsRegistryTest {
         // 126: hot water after the shot (B, #864).
         // 128: a Bookoo's power-on press and the modes it offers (A).
         // 129: the mode a shot switches a scale to for its timer (B, #1513).
-        assertEquals(129, Setting.entries.size)
+        // 130: "Tare a dosing cup" (C, #1526).
+        assertEquals(130, Setting.entries.size)
         assertEquals(29, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
         assertEquals(22, Setting.entries.count { it.group == SettingGroup.B_SESSION })
-        assertEquals(78, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
+        assertEquals(79, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {
             if (s.group == SettingGroup.C_PERSONAL) {
                 assertEquals(OnRemote.LOCAL, s.onRemote, "$s")

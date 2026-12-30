@@ -186,6 +186,7 @@ class StandaloneSettingsTest {
             AppPrefs(
                 themeMode = "light", de1Address = "AA:BB:CC:DD:EE:01", scaleAddress = "AA:BB:CC:DD:EE:02", scaleName = "Bookoo",
                 doseScaleAddress = "AA:BB:CC:DD:EE:03", doseScaleName = "Lunar", doseScaleFillBrew = !AppPrefs().doseScaleFillBrew,
+                doseScaleTareCup = !AppPrefs().doseScaleTareCup,
             ),
         )
         val vm = VmHarness.build(store)
@@ -198,8 +199,8 @@ class StandaloneSettingsTest {
         release.complete(Unit)
         VmHarness.idle()
         VmHarness.awaitStartupLoaded(vm)
-        fun devices(p: AppPrefs) = listOf(p.de1Address, p.scaleAddress, p.scaleName, p.doseScaleAddress, p.doseScaleName, p.doseScaleFillBrew)
-        val want = listOf("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02", "Bookoo", "AA:BB:CC:DD:EE:03", "Lunar", !AppPrefs().doseScaleFillBrew)
+        fun devices(p: AppPrefs) = listOf(p.de1Address, p.scaleAddress, p.scaleName, p.doseScaleAddress, p.doseScaleName, p.doseScaleFillBrew, p.doseScaleTareCup)
+        val want = listOf("AA:BB:CC:DD:EE:01", "AA:BB:CC:DD:EE:02", "Bookoo", "AA:BB:CC:DD:EE:03", "Lunar", !AppPrefs().doseScaleFillBrew, !AppPrefs().doseScaleTareCup)
         assertEquals("dark", assertNotNull(snapshot).themeMode)
         assertEquals(want, devices(snapshot!!), "what the save in between wrote")
         VmHarness.idleUntil("the save") { savedPrefs().themeMode == "dark" }

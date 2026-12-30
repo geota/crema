@@ -679,6 +679,9 @@ internal fun ScaleSettingsBody(
                 CremaSettingsRow("Fill Brew's dose", "A steady weight becomes the next shot's dose. Off: it only shows a weight.") {
                     CremaSwitch(ui.doseScale.fillBrew, vm::setDoseScaleFillBrew)
                 }
+                CremaSettingsRow("Tare a dosing cup", "When Crema recognizes an empty dosing cup on the dose scale, it zeroes the scale. Wait for 0 before adding beans.") {
+                    CremaSwitch(ui.doseScale.tareCup, vm::setDoseScaleTareCup)
+                }
             }
             if (caps != null && hasScaleCapabilityRows(caps)) {
                 SettingsGroup("On the scale", pad)

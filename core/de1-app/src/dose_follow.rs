@@ -223,6 +223,8 @@ pub(crate) struct DoseFollow {
     /// "Fill Brew's dose" (default on): off, the weight shows and nothing
     /// is captured.
     pub(crate) fill: bool,
+    /// "Tare a dosing cup" (default off): a recognised one is tared.
+    pub(crate) tare_cup: bool,
     /// The last capture that became the cup's reading.
     capture: Option<Capture>,
     /// The core time of the weigh the cup holds for the next shot
@@ -276,6 +278,7 @@ impl Default for DoseFollow {
             flow: FlowEstimator::new(FlowAlgorithm::default()),
             paused: false,
             fill: true,
+            tare_cup: false,
             capture: None,
             held: None,
             claimed_seq: None,
@@ -614,6 +617,12 @@ impl CremaCore {
         out
     }
 
+    /// "Tare a dosing cup" (default off): on, a dosing cup recognised on the
+    /// dose scale is tared once, so the scale's own screen shows the beans.
+    pub fn set_dose_cup_tare_enabled(&mut self, enabled: bool) {
+        self.dose_follow.tare_cup = enabled;
+    }
+
     /// Tell the core the shell's wall clock (`wall_ms`, Unix ms) at core
     /// time `now_ms`, for the times a capture shows and persists. Shells
     /// call it with each tick; the cup's own calls carry it too.
@@ -889,7 +898,7 @@ impl CremaCore {
     }
 
     /// Whether a recipe run under way weighs on the dose scale (#877).
-    fn run_on_dose_scale(&self) -> bool {
+    pub(crate) fn run_on_dose_scale(&self) -> bool {
         self.user_session.recipe_run.as_ref().is_some_and(|run| {
             matches!(run.phase(), RunPhase::Running | RunPhase::Paused)
                 && recipe_weighs_on(run.doc()) == DeviceRole::DoseScale

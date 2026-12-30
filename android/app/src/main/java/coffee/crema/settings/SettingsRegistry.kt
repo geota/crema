@@ -164,7 +164,7 @@ enum class Setting(
         uiField = "brewParams",
     ),
 
-    // ── C: personal (59) ─────────────────────────────────────────────────────
+    // ── C: personal (60) ─────────────────────────────────────────────────────
     /** The pre-#488 Settings grinder: read once, by the grinder library's
      *  migration. No shot, upload or export falls back to it, and a remote
      *  neither shows nor adopts the hub's (REVIEW-FINAL S3, N8). */
@@ -226,6 +226,8 @@ enum class Setting(
     DOSE_SCALE_ADDRESS(C, LOC, AP, "doseScaleAddress", NONE, null, false, listOf("$VM.connectDoseScale()", "$VM.disconnectDoseScale()", "$VM.forgetDoseScale()"), uiField = "doseScale"),
     DOSE_SCALE_NAME(C, LOC, AP, "doseScaleName", NONE, null, false, emptyList(), uiField = "doseScale"),
     DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
+    /** "Tare a dosing cup" (#1526). */
+    DOSE_SCALE_TARE_CUP(C, LOC, AP, "doseScaleTareCup", NONE, null, false, listOf("$VM.setDoseScaleTareCup(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
     GRINDER_NAME(C, LOC, AP, "grinderName", NONE, null, false, emptyList(), uiField = "rememberedGrinderName"),
     /** The remembered milk thermometer (#853). */

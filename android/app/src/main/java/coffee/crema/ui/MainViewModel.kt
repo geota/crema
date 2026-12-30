@@ -6279,9 +6279,10 @@ class MainViewModel @JvmOverloads constructor(
         coffee.crema.MachineNotices.revokeIfMachineChanged(getApplication(), noticeMachine())
         window.check()
         widgetWriter.start()
-        // The dose scale (#665): "Fill Brew's dose" to the core, then its link.
-        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew))) }
+        // The dose scale (#665): its settings to the core, then its link.
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew, tareCup = p.doseScaleTareCup))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
+        bridge.setDoseCupTareEnabled(p.doseScaleTareCup)
         doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
         settings.devicesRestored()
         grinderController.hydrate()
@@ -6790,6 +6791,7 @@ class MainViewModel @JvmOverloads constructor(
         presence.cancelNearbySetup()
         settings.eraseDeviceValues()
         lane.route("Dose fill") { bridge.setDoseFillEnabled(_ui.value.doseScale.fillBrew) }
+        bridge.setDoseCupTareEnabled(_ui.value.doseScale.tareCup)
         scalePairing.cancel()
         connection.forgetScale()
         doseConnection.disconnect(forget = true)
@@ -7109,6 +7111,13 @@ class MainViewModel @JvmOverloads constructor(
     fun setDoseScaleFillBrew(on: Boolean) {
         _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = on))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(on) }
+        persistPrefs()
+    }
+
+    /** "Tare a dosing cup" (#1526): the core tares one it recognises on the dose scale. */
+    fun setDoseScaleTareCup(on: Boolean) {
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(tareCup = on))) }
+        bridge.setDoseCupTareEnabled(on)
         persistPrefs()
     }
 

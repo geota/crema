@@ -329,6 +329,20 @@ describe('Independent scale assignments', () => {
 		expect(fills).toEqual([true, false, false]);
 	});
 
+	it('Tare a dosing cup is off, device-local, and reaches the core at launch', async () => {
+		const sent: boolean[] = [];
+		const setDoseCupTareEnabled = async (on: boolean) => {
+			sent.push(on);
+		};
+		const first = await makeApp({ setDoseCupTareEnabled });
+		expect(first.app.state.current.doseScale.tareCup).toBe(false);
+		await first.app.setDoseCupTare(true);
+		vi.restoreAllMocks();
+		const next = await makeApp({ setDoseCupTareEnabled });
+		expect(next.app.state.current.doseScale.tareCup).toBe(true);
+		expect(sent).toEqual([false, true, true]);
+	});
+
 	it('remembered reconnect uses exactly that browser device, not the chooser', async () => {
 		rememberDevice('scale', { id: 'cup-id', name: 'BOOKOO' });
 		const known = { id: 'cup-id', name: 'BOOKOO' } as BluetoothDevice;

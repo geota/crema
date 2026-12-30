@@ -221,6 +221,13 @@ impl Container {
     pub fn is_live(&self) -> bool {
         self.deleted_at.is_none()
     }
+
+    /// Beans are weighed in it: a dosing cup, or one that usually holds the
+    /// dose.
+    #[must_use]
+    pub fn is_for_dosing(&self) -> bool {
+        self.shape == ContainerShape::DoseCup || self.usual_contents == Some(Contents::Dose)
+    }
 }
 
 /// What the user typed in the add or edit sheet.
