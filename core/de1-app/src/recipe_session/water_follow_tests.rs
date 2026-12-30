@@ -716,6 +716,10 @@ fn only_a_stop_the_de1_acknowledged_leads_on() {
         (Some(186), 1, Some(14)),
         (Some(200), 1, Some(0)),
         (Some(300), 1, Some(-100)),
+        // A slow link: someone may have stopped it at the machine meanwhile.
+        (Some(500), 1, Some(-300)),
+        (Some(501), 0, Some(-301)),
+        (Some(1_800), 0, Some(-1_600)),
         (None, 0, None),
     ] {
         let mut rig = Rig::new();
@@ -723,8 +727,13 @@ fn only_a_stop_the_de1_acknowledged_leads_on() {
         rig.shot();
         assert_eq!(rig.waters(), waters, "{acks:?}");
         assert_eq!(rig.ahead, ahead.into_iter().collect::<Vec<_>>(), "{acks:?}");
-        if waters == 0 {
-            assert_eq!(title(&rig).as_deref(), Some("The water didn’t start."));
+        let words = match acks {
+            _ if waters == 1 => None,
+            Some(_) => Some("The shot didn’t stop at its target, so the water is waiting."),
+            None => Some("The water didn’t start."),
+        };
+        if words.is_some() {
+            assert_eq!(title(&rig).as_deref(), words, "{acks:?}");
         }
     }
     // Heard after the end, inside the window and after it.
@@ -743,6 +752,15 @@ fn only_a_stop_the_de1_acknowledged_leads_on() {
         }
         assert_eq!(rig.waters(), waters, "heard {heard} ms after the end");
         assert_eq!(rig.ahead, [50], "the first counts");
+    }
+    // The DE1 took the Stop at once, or late, but the shot ran on.
+    for (acked, after, waters) in [(40, 300, 1), (40, 400, 0), (590, 400, 0), (1_830, 1_700, 0)] {
+        let mut rig = Rig::new();
+        rig.shell.acks = Some(acked);
+        assert_eq!(rig.pull(), [StopReason::Weight]);
+        rig.run(after);
+        rig.idle();
+        assert_eq!(rig.waters(), waters, "ended {} ms later", after + 200);
     }
     // The end was reported no later than the decision: not its answer.
     let mut rig = Rig::new();

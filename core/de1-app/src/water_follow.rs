@@ -30,11 +30,11 @@
 //!   or until the DE1 leaves Idle, the link is lost or a start of the user's
 //!   own goes out; a refused one changes nothing. Until then both scale
 //!   buttons mean Stop. Later water is an ordinary group-head start.
-//! - **Crema stopped the shot** if it decided to before the DE1 first reported
-//!   the end, and the DE1 acknowledged that Stop. The order of those two
-//!   answers proves nothing: a real DE1 gives them 14 to 32 ms apart. So a
-//!   Stop pressed at the machine in that same moment counts as Crema's (X95);
-//!   a cup taken then still ends it.
+//! - **Crema stopped the shot** if the DE1 first reported the end after
+//!   Crema decided to stop it, and acknowledged that Stop, both within
+//!   [`STOP_ANSWER_MAX`]. The order of those two answers proves nothing: a real
+//!   DE1 gives them 14 to 32 ms apart. So a Stop pressed at the machine in that
+//!   same moment counts as Crema's (X95); a cup taken then still ends it.
 //! - **A cup is there** only if the shot put coffee on the scale, over a zero
 //!   that stood all through it.
 //!
@@ -53,8 +53,8 @@ use de1_domain::scale_trust::WeightAuthority;
 use de1_domain::session::is_wind_down;
 use de1_domain::water_follow::{
     CUP_PROOF_G, CupWatch, FOLLOW_DELAY, FOLLOW_ENTRY, FOLLOW_LATE, FOLLOW_WINDOW, FollowClass,
-    FollowWait, MachineFacts, TRIAL_DELAYS_S, WaterFollowSetting, follow_class, follow_offered,
-    follow_setting,
+    FollowWait, MachineFacts, STOP_ANSWER_MAX, TRIAL_DELAYS_S, WaterFollowSetting, follow_class,
+    follow_offered, follow_setting,
 };
 use de1_domain::{
     FlowClaim, MachineSession, RecipeDoc, RecipeRunView, RunAction, RunActionKind, RunPhase,
@@ -112,11 +112,13 @@ struct StopProof {
 
 impl StopProof {
     /// `None` until the DE1 has reported the end and acknowledged the Stop.
-    fn came_first(self) -> Option<bool> {
-        if self.ended? <= self.decided {
+    fn ended_the_shot(self) -> Option<bool> {
+        let until = self.decided + STOP_ANSWER_MAX;
+        let ended = self.ended?;
+        if ended <= self.decided || ended > until {
             return Some(false);
         }
-        self.written.map(|_| true)
+        Some(self.written? <= until)
     }
 
     /// Both are known: by how much the stop was ahead of the end.
@@ -528,8 +530,8 @@ impl CremaCore {
         }
     }
 
-    fn follow_stop_came_first(&self) -> Option<bool> {
-        self.water_follow.stop?.came_first()
+    fn follow_stop_was_ours(&self) -> Option<bool> {
+        self.water_follow.stop?.ended_the_shot()
     }
 
     /// The cup scale read `g`, before any filter.
@@ -679,7 +681,7 @@ impl CremaCore {
                 let dropped = *prepared && !queued;
                 if dropped
                     || self.clock > until
-                    || self.follow_stop_came_first() == Some(false)
+                    || self.follow_stop_was_ours() == Some(false)
                     || !self.follow_allowed()
                     || !self.follow_cup_is_still()
                     || !self.follow_run_leads_on()
@@ -705,7 +707,7 @@ impl CremaCore {
         };
         if !self.power_auth.transport_admission {
             Some(FollowWait::LinkLost)
-        } else if self.follow_stop_came_first() == Some(false) {
+        } else if self.follow_stop_was_ours() == Some(false) {
             Some(FollowWait::ShotEnded)
         } else if !self.scale_operational() || (shot.cup.started() && shot.cup.silent(self.clock)) {
             Some(FollowWait::ScaleLost)
@@ -748,7 +750,7 @@ impl CremaCore {
             .as_ref()
             .is_some_and(|id| !self.recipe_shot_waits(id));
         self.clock >= *opens
-            && self.follow_stop_came_first() == Some(true)
+            && self.follow_stop_was_ours() == Some(true)
             && self.follow_allowed()
             && self.link.state_seen
             && self.follow_run_leads_on()
