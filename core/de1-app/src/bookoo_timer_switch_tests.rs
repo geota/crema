@@ -50,6 +50,8 @@ struct Sim {
     mute_modes: bool,
     /// It takes no mode write at all.
     stuck_modes: bool,
+    /// Mode writes (their two parameters) that don't reach it, each once.
+    lost: Vec<[u8; 2]>,
     /// How long a Mini takes to move, and an answer to the question to come.
     move_lag: u64,
     query_lag: u64,
@@ -72,6 +74,7 @@ impl Sim {
             mute_query: false,
             mute_modes: false,
             stuck_modes: false,
+            lost: Vec::new(),
             move_lag: 40,
             query_lag: 60,
             moves: Vec::new(),
@@ -122,6 +125,12 @@ impl Sim {
     }
 
     fn take(&mut self, f: &[u8], t: u64) {
+        if f[2] == 0x0E
+            && let Some(at) = self.lost.iter().position(|p| p[..] == f[3..5])
+        {
+            self.lost.remove(at);
+            return;
+        }
         match f[2] {
             0x01 if self.tares => self.zero = 200.0,
             0x07 => self.zero = 200.0,
@@ -474,9 +483,9 @@ fn an_ultra_is_switched_and_shows_the_shot_time() {
             let expected = seq(&[
                 (PREHEAT, "query"),
                 (ANSWER, alone),
-                (ANSWER, full),
-                (ANSWER + 20, "stop"),
-                (ANSWER + 20, "reset"),
+                (ANSWER + 20, full),
+                (ANSWER + 40, "stop"),
+                (ANSWER + 40, "reset"),
                 (TARED, "tare"),
                 (FLOW, "start"),
                 (END, "stop"),
@@ -665,8 +674,9 @@ fn a_switch_that_is_not_confirmed_sends_no_timer_command() {
                         } else {
                             "0E 02 00"
                         };
-                        expected.extend(at(ANSWER, &[alone, "0E 0F 00"]));
+                        expected.push((ANSWER, alone));
                         expected.push((TARED, "tare"));
+                        expected.push((end, "0E 0F 00"));
                     }
                     assert_eq!(shot.sent, seq(&expected), "{case}");
                     assert_eq!(shot.timer_warnings, 0, "{case}");
@@ -695,7 +705,67 @@ fn only_the_target_with_the_whole_set_lets_the_timer_go() {
         let mut core = core_with(405, None, setting(405, ULTRA_FLOW));
         let shot = run(&mut core, &mut sim, shape);
         assert!(!shot.has_timer_commands(), "{:?}", shot.sent);
-        assert_eq!(shot.sent.len(), 4, "one try: {:?}", shot.sent);
+        let switching = shot.sent.iter().filter(|(_, f)| f == "0E 02 00");
+        assert_eq!(switching.count(), 1, "one try: {:?}", shot.sent);
+    }
+}
+
+/// An Ultra's first write lands only on a retry, seconds later: the second
+/// waits for it, so the full set is what the scale is left with.
+#[test]
+fn a_first_write_that_lands_late_is_still_followed_by_the_full_set() {
+    let landed = 3_000;
+    let mut sim = Sim::new(405, WEIGHT, ALL);
+    sim.lost = vec![[0b0010, 0]];
+    let shape = Run {
+        at: Box::new(move |_, sim, t| {
+            if t == landed {
+                sim.take(&[0x03, 0x0A, 0x0E, 0b0010, 0, 0x05], t);
+            }
+        }),
+        ..Run::default()
+    };
+    let shot = run(
+        &mut core_with(405, None, setting(405, ULTRA_FLOW)),
+        &mut sim,
+        shape,
+    );
+    let expected = seq(&[
+        (PREHEAT, "query"),
+        (ANSWER, "0E 02 00"),
+        (TARED, "tare"),
+        (landed + 20, "0E 0F 00"),
+        (landed + 40, "stop"),
+        (landed + 40, "reset"),
+        (FLOW, "start"),
+        (END, "stop"),
+    ]);
+    assert_eq!(shot.sent, expected);
+    assert_eq!((sim.mode, sim.set), (ULTRA_FLOW, ALL));
+}
+
+/// A write that turns modes back on doesn't reach the scale: no timer command
+/// in the shot, and its end sends them once more.
+#[test]
+fn a_lost_restore_is_put_right_at_the_end() {
+    for (fw, target, lost) in [(151, TIMER, [2, 1]), (405, RATIO, [ALL, 0])] {
+        let mut sim = Sim::new(fw, 0, ALL);
+        sim.lost = vec![lost];
+        let shot = plain(&mut core_with(fw, None, setting(fw, target)), &mut sim);
+        let mut expected = at(PREHEAT, &["query"]);
+        if fw == 151 {
+            expected.extend(at(ANSWER, &MINI_OFF));
+            expected.extend(at(ANSWER + 40, &MINI_ON));
+            expected.push((TARED, "tare"));
+            expected.extend(at(END, &MINI_ON));
+        } else {
+            expected.push((ANSWER, "0E 04 00"));
+            expected.push((ANSWER + 20, "0E 0F 00"));
+            expected.push((TARED, "tare"));
+            expected.push((END, "0E 0F 00"));
+        }
+        assert_eq!(shot.sent, seq(&expected), "{fw}");
+        assert_eq!((sim.mode, sim.set), (target, ALL), "{fw}");
     }
 }
 

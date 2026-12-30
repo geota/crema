@@ -4,17 +4,21 @@
 //! `0x0E` is the only mode command seen on these firmwares. A scale moves
 //! when its active mode is turned off, not when another is turned on (seen on
 //! a Mini V1.5.1 and an Ultra V4.0.5, 2026-12-29). So the target is left the
-//! only mode on, and then the others go on again:
+//! only mode on, and once the scale says it is active the others go on again:
 //!
 //! - **Ultra:** `0E <target> 00`, then `0E <the set it had, and the target> 00`.
 //! - **Mini:** the target on and the others off, the active one last, so the
-//!   scale makes one move and only the target is left to move to. Its moves
-//!   lag the writes, and with another mode back on it can move past the
-//!   target, so the others go on again only once it says the target is active.
+//!   scale makes one move and only the target is left to move to; then each
+//!   of the others on. Its moves lag the writes, and with another mode back on
+//!   it can move past the target.
+//!
+//! The two steps are never on their way together, so a first write that is
+//! retried can't land after the second and leave the others off.
 //!
 //! Each `0x0E` is answered by one or two `03 0e` with the mode and the set
 //! as they are then, so nothing more is asked: the switch is done when one
-//! says the target and the full set.
+//! says the target and the full set. While none has said the full set, the
+//! others go on once more at the shot's end.
 
 use super::{
     BookooFirmware, BookooMode, BookooModel, UltraMode, WEIGHT_MODE, set_mode_enabled,
@@ -26,7 +30,7 @@ use super::{
 enum Step {
     /// The shot's mode question is out.
     Asked,
-    /// A Mini's other modes are off until it says the target is active.
+    /// The other modes are off until the scale says the target is active.
     Moving,
     /// Every write is out; the scale hasn't said the target and the full set.
     Restoring,
@@ -81,8 +85,14 @@ impl TimerSwitch {
                 self.step = Step::Restoring;
                 self.others_on()
             }
-            Step::Restoring if mode == self.target && set == self.full_set => {
-                self.step = if self.late { Step::Failed } else { Step::Done };
+            // All its modes are back on. In another one than the target it was
+            // moved since, and the timer is left alone.
+            Step::Restoring if set == self.full_set => {
+                self.step = if mode == self.target && !self.late {
+                    Step::Done
+                } else {
+                    Step::Failed
+                };
                 Vec::new()
             }
             _ => Vec::new(),
@@ -102,8 +112,8 @@ impl TimerSwitch {
         }
         self.full_set = set | target;
         if self.firmware.model() == Some(BookooModel::Ultra) {
-            self.step = Step::Restoring;
-            return vec![set_offered_modes(target), set_offered_modes(self.full_set)];
+            self.step = Step::Moving;
+            return vec![set_offered_modes(target)];
         }
         let Some(mut writes) = self.firmware.select_mode_writes(self.target) else {
             return Vec::new();
@@ -132,19 +142,22 @@ impl TimerSwitch {
         };
     }
 
-    /// The shot is over. Returns the writes still owed: a Mini that never
-    /// said the target was active gets its other modes back all the same.
+    /// The shot is over. Returns the writes still owed: a scale that hasn't
+    /// said the full set is on gets its other modes back, once.
     #[must_use]
     pub fn end(self) -> Vec<[u8; 6]> {
-        if self.step == Step::Moving {
+        if matches!(self.step, Step::Moving | Step::Restoring) {
             self.others_on()
         } else {
             Vec::new()
         }
     }
 
-    /// A Mini's writes that turn its other modes on again, those that were.
+    /// The writes that turn the other modes on again, those that were.
     fn others_on(&self) -> Vec<[u8; 6]> {
+        if self.firmware.model() == Some(BookooModel::Ultra) {
+            return vec![set_offered_modes(self.full_set)];
+        }
         self.firmware
             .modes()
             .iter()
@@ -228,13 +241,14 @@ mod tests {
         ] {
             let mut switch = TimerSwitch::new(ULTRA, target);
             assert!(!switch.blocks_timer());
-            assert_eq!(switch.reported(0, set), [w(alone, 0), w(full, 0)]);
+            assert_eq!(switch.reported(0, set), [w(alone, 0)]);
             assert!(switch.blocks_timer());
+            assert_eq!(switch.end(), [w(full, 0)], "owed at the shot's end");
             // The first write's reply, which the scale repeats.
-            for _ in 0..2 {
-                assert!(switch.reported(target, alone).is_empty());
-                assert!(switch.blocks_timer(), "the set isn't full");
-            }
+            assert_eq!(switch.reported(target, alone), [w(full, 0)]);
+            assert!(switch.reported(target, alone).is_empty(), "once");
+            assert!(switch.blocks_timer(), "the set isn't full");
+            assert_eq!(switch.end(), [w(full, 0)], "not said to have taken");
             assert!(switch.reported(target, full).is_empty());
             assert!(!switch.blocks_timer());
             assert!(switch.end().is_empty());
@@ -262,6 +276,7 @@ mod tests {
             assert_eq!(switch.reported(1, 0b0010), expected);
             assert!(switch.reported(1, 0b0010).is_empty(), "once");
             assert!(switch.blocks_timer());
+            assert_eq!(switch.end(), expected, "not said to have taken");
             assert!(switch.reported(1, full).is_empty());
             assert!(!switch.blocks_timer());
             assert!(switch.end().is_empty());
@@ -307,12 +322,28 @@ mod tests {
         assert_eq!(switch.reported(1, 0b0010).len(), 3);
         switch.reported(1, 0b1111);
         assert!(switch.blocks_timer());
+        assert!(switch.end().is_empty());
         // Done before it: nothing changes.
         let mut switch = TimerSwitch::new(ULTRA, 1);
         switch.reported(0, 0b1111);
+        switch.reported(1, 0b0010);
         switch.reported(1, 0b1111);
         switch.first_flow();
         assert!(!switch.blocks_timer());
+    }
+
+    /// Someone moved the scale on after its modes were back: they are all on,
+    /// so nothing is owed, and the timer is left alone.
+    #[test]
+    fn the_full_set_in_another_mode_owes_nothing() {
+        for fw in [MINI, ULTRA] {
+            let mut switch = TimerSwitch::new(fw, 1);
+            switch.reported(0, 0b1111);
+            switch.reported(1, 0b0010);
+            assert!(switch.reported(2, 0b1111).is_empty());
+            assert!(switch.blocks_timer());
+            assert!(switch.end().is_empty());
+        }
     }
 
     #[test]
