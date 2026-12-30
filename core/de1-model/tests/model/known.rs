@@ -205,11 +205,13 @@ pub(crate) const KNOWN_FAILURES: &[Known] = &[
     // first, so the shapes below count only the rest. 38 since a stall that
     // outlasts a tare's wait is blind too (#802): one more sample case ends
     // on the backstop.
+    // 39 since a dose change uploads nothing (#1530): in one sample case that
+    // upload failed on a hung write and the shot was refused; now it runs.
     Known {
         invariant: Invariant::StopsNearTargetWhenScaleRecovers,
         shape: "* @ any",
         cause: Cause::NoWaterLeg,
-        ceiling: 38,
+        ceiling: 39,
     },
     // Late. The disturbance takes the weight stop for the rest of the shot,
     // though the scale reads the truth again, and the shot runs on to the
