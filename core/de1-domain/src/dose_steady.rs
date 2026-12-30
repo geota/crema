@@ -23,31 +23,47 @@ pub const DOSE_STEADY_MIN_READINGS: usize = 5;
 /// The readings must cover this much of the steady second, ms: a fast scale
 /// can't call five readings in a tenth of a second steady.
 const DOSE_STEADY_SPAN_MS: u64 = DOSE_STEADY_MS * 9 / 10;
+/// A weight that was steady still stands within this of it, grams: a scale's
+/// last digit flickers with nothing added.
+const DOSE_STANDS_BAND_G: f32 = 0.2;
 
-/// The steadiness detector: the readings of the last second.
+/// The steadiness detector: the readings of the last second, and the one
+/// before them, so that uneven arrival leaves no part of it uncovered.
 #[derive(Debug, Default, Clone)]
 pub struct SteadyDetector {
     readings: VecDeque<(u64, f32)>,
+    /// The last steady value, until a reading leaves it.
+    stands_at: Option<f32>,
 }
 
 impl SteadyDetector {
     /// Add a reading at `at_ms`; the steady value (the readings' mean) when
     /// the last second holds still.
     pub fn push(&mut self, at_ms: u64, g: f32) -> Option<f32> {
-        if !g.is_finite() {
-            self.readings.clear();
-            return None;
-        }
         // A clock that steps back starts over.
-        if self.readings.back().is_some_and(|(t, _)| *t > at_ms) {
-            self.readings.clear();
+        if !g.is_finite() || self.readings.back().is_some_and(|(t, _)| *t > at_ms) {
+            self.clear();
+        }
+        if !g.is_finite() {
+            return None;
         }
         self.readings.push_back((at_ms, g));
         let from = at_ms.saturating_sub(DOSE_STEADY_MS);
-        while self.readings.front().is_some_and(|(t, _)| *t < from) {
+        while self.readings.get(1).is_some_and(|(t, _)| *t <= from) {
             self.readings.pop_front();
         }
-        self.steady()
+        let steady = self.steady();
+        self.stands_at = steady.or(self
+            .stands_at
+            .filter(|at| (g - at).abs() <= DOSE_STANDS_BAND_G));
+        steady
+    }
+
+    /// The weight was steady and hasn't left that value since, though its
+    /// last digit may flicker: what a screen calls steady.
+    #[must_use]
+    pub fn stands(&self) -> bool {
+        self.stands_at.is_some()
     }
 
     fn steady(&self) -> Option<f32> {
@@ -67,6 +83,7 @@ impl SteadyDetector {
     /// Forget every reading.
     pub fn clear(&mut self) {
         self.readings.clear();
+        self.stands_at = None;
     }
 }
 

@@ -115,6 +115,42 @@ fn steady_needs_five_readings_in_one_second() {
     assert!((0..5).all(|i| d.push(i * 20, 18.0).is_none()));
 }
 
+/// A Bookoo's readings come 90 to 150 ms apart, unevenly: a weight that
+/// doesn't change stays steady through them, and through a flicker of its
+/// last digit.
+#[test]
+fn a_weight_that_does_not_change_stays_captured() {
+    let mut core = with_dose_scale(&grams("a", 36.0));
+    let (mut t, mut captures) = (1_000, 0);
+    for i in 0..400 {
+        t += [90, 91, 121, 90, 122, 152, 60][i % 7];
+        let g = if i % 9 == 0 { 18.1 } else { 18.0 };
+        // The first part doesn't flicker.
+        let g = if i < 200 { 18.0 } else { g };
+        let out = core.on_notification(Source::DoseScaleWeight, &bookoo(g), t);
+        captures += follow_doses(&out).len();
+        if i >= 15 {
+            assert_eq!(core.dose_follow().status, DoseFollowStatus::Captured, "{i}");
+        }
+        if (15..200).contains(&i) {
+            assert!(
+                !out.events
+                    .iter()
+                    .any(|e| matches!(e, Event::DoseScaleReading { steady: false, .. })),
+                "{i}"
+            );
+        }
+    }
+    assert_eq!(core.dose_follow().dose_g, Some(18.0));
+    assert_eq!(captures, 1);
+    // Beans added are weighed at once, and slow ones are still captured.
+    core.on_notification(Source::DoseScaleWeight, &bookoo(18.3), t + 100);
+    assert_eq!(core.dose_follow().status, DoseFollowStatus::Weighing);
+    weigh(&mut core, 18.3, t + 200);
+    weigh(&mut core, 18.4, t + 2_000);
+    assert_eq!(core.dose_follow().dose_g, Some(18.4));
+}
+
 #[test]
 fn steady_band_is_five_hundredths() {
     // Ten readings at 18.0 g and one `x` above: the outlier sits 10x/11 from
