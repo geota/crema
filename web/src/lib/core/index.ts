@@ -607,6 +607,8 @@ export interface CremaCore {
 	onDoseScaleWriteResult(ok: boolean): Promise<CoreOutput>;
 	/** "Fill Brew's dose" on or off (device-local, re-applied at launch). */
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
+	/** "Tare a dosing cup" on or off (device-local, re-applied at launch). */
+	setDoseCupTareEnabled(enabled: boolean): Promise<void>;
 	/**
 	 * The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose
 	 * scale takes (#1216), and its one shot takes this cup's changes (#1494). `shotProfilesJson` is what an arm
@@ -1806,6 +1808,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setDoseFillEnabled(enabled) {
 			return parseOutput(bridge.set_dose_fill_enabled(enabled));
+		},
+		async setDoseCupTareEnabled(enabled) {
+			bridge.set_dose_cup_tare_enabled(enabled);
 		},
 		async setPickedRecipe(docJson, shotProfilesJson) {
 			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, shotProfilesJson ?? undefined, performance.now()));

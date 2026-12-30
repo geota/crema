@@ -476,6 +476,15 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
+		name: 'crema.ble.doseCupTare.v1',
+		what: '"Tare a dosing cup" (#1526)',
+		backup: { not: DEVICE_LOCAL },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'localStorage',
 		name: 'crema.grinder.links.v1',
 		what: 'which grinder record a connected grinder is',
 		backup: { not: "keyed by the browser's Bluetooth id" },

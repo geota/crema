@@ -290,6 +290,9 @@ export class ProfileSyncFailedError extends Error {
  */
 export const DOSE_FILL_KEY = 'crema.ble.doseScaleFill.v1';
 
+/** localStorage key for "Tare a dosing cup" (#1526): device-local, as {@link DOSE_FILL_KEY}. */
+export const DOSE_CUP_TARE_KEY = 'crema.ble.doseCupTare.v1';
+
 /** Whether a link state means the device is wanted: up, or on its way (back) up. */
 function linkWanted(state: string): boolean {
 	return (
@@ -1107,9 +1110,13 @@ export class CremaApp {
 		const fillBrew = readJson<boolean>(DOSE_FILL_KEY, true, {
 			valid: (v): v is boolean => typeof v === 'boolean'
 		});
-		this.state.patch({
-			doseScale: { ...NO_DOSE_SCALE, remembered: hasRememberedDevice('dose-scale'), fillBrew }
+		const tareCup = readJson<boolean>(DOSE_CUP_TARE_KEY, false, {
+			valid: (v): v is boolean => typeof v === 'boolean'
 		});
+		this.state.patch({
+			doseScale: { ...NO_DOSE_SCALE, remembered: hasRememberedDevice('dose-scale'), fillBrew, tareCup }
+		});
+		void this.core.setDoseCupTareEnabled(tareCup).catch(() => undefined);
 		void this.core
 			.setDoseFillEnabled(fillBrew)
 			.then((out) => this.applyCoreOutput(out))
@@ -3632,6 +3639,16 @@ export class CremaApp {
 		writeJson(DOSE_FILL_KEY, on);
 		this.#patchDoseScale({ fillBrew: on });
 		this.applyCoreOutput(output);
+	}
+
+	/**
+	 * "Tare a dosing cup" (#1526): the core tares one it recognizes on the dose
+	 * scale. Device-local (not a setting), re-applied at launch.
+	 */
+	async setDoseCupTare(on: boolean): Promise<void> {
+		await this.core.setDoseCupTareEnabled(on);
+		writeJson(DOSE_CUP_TARE_KEY, on);
+		this.#patchDoseScale({ tareCup: on });
 	}
 
 	/** Resume only the exact remembered role, rechecking after flash teardown. */

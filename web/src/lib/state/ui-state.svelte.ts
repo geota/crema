@@ -622,6 +622,8 @@ export interface DoseScaleView {
 	 * shows a weight.
 	 */
 	readonly fillBrew: boolean;
+	/** "Tare a dosing cup" (device-local, default off): the core tares one it recognizes. */
+	readonly tareCup: boolean;
 }
 
 /** No dose scale. */
@@ -636,7 +638,8 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	net: null,
 	follow: null,
 	capabilities: null,
-	fillBrew: true
+	fillBrew: true,
+	tareCup: false
 };
 
 /**

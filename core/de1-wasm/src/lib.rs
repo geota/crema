@@ -6126,6 +6126,11 @@ impl CremaBridge {
         json(self.state().core.set_dose_fill_enabled(enabled))
     }
 
+    /// "Tare a dosing cup" on or off.
+    pub fn set_dose_cup_tare_enabled(&self, enabled: bool) {
+        self.state().core.set_dose_cup_tare_enabled(enabled);
+    }
+
     /// The dose follow now, a `DoseFollowView` JSON.
     pub fn dose_follow(&self) -> String {
         serde_json::to_string(&self.state().core.dose_follow()).unwrap_or_default()

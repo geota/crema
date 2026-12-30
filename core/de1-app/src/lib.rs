@@ -27,6 +27,8 @@ mod cup_trust;
 pub mod de1_uuids;
 #[cfg(test)]
 mod desired_targets_tests;
+#[cfg(test)]
+mod dose_cup_tare_tests;
 pub mod dose_follow;
 #[cfg(test)]
 mod dose_follow_tests;

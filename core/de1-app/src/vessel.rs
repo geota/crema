@@ -4,7 +4,9 @@
 //!
 //! Display, dose follow and history read it. The shot path never does,
 //! except one number: with auto-tare off, the zero an espresso takes at its
-//! open ([`VesselSlot::zero_at_open`]). Containers never send a tare.
+//! open ([`VesselSlot::zero_at_open`]). Containers never send a tare, but for
+//! one the user can turn on: "Tare a dosing cup" (#1526) sends the dose
+//! scale's own when it recognises an empty dosing cup.
 //!
 //! - **Net** is the reading plus what the scale's zero stands at, less the
 //!   vessel's empty weight. The zero is the scale's (`zero_g`), not the
@@ -1468,8 +1470,32 @@ impl crate::CremaCore {
         );
         let after = self.vessel_dose.active_id().map(str::to_owned);
         self.note_used(before, after.as_deref(), now);
+        let tare = raw.abs() > AT_ZERO_G && self.dose_cup_to_tare(&events);
         out.events.extend(events);
+        if tare {
+            let o = self.tare_dose_scale();
+            out.events.extend(o.events);
+            out.commands.extend(o.commands);
+        }
         self.vessel_dose.dose_input(raw)
+    }
+
+    /// "Tare a dosing cup" (#1526): `events` recognise one on the dose scale,
+    /// and nothing else fits. A recipe run weighing there keeps its zero. Not
+    /// asked with the scale at 0 already: a tare still on its way when the
+    /// beans go in would take them.
+    fn dose_cup_to_tare(&self, events: &[crate::Event]) -> bool {
+        self.dose_follow.tare_cup
+            && !self.run_on_dose_scale()
+            && events.iter().any(|e| {
+                matches!(e, crate::Event::VesselChanged {
+                    container_id: Some(id),
+                    source: VesselSource::Recognised,
+                    others,
+                    ..
+                } if others.is_empty()
+                    && self.containers.iter().any(|c| c.id == *id && c.is_for_dosing()))
+            })
     }
 
     /// The dose scale's net for its reading event, while a vessel is on.

@@ -87,6 +87,7 @@ function render(snap: Snap = {}) {
 		resetTimer: vi.fn(async () => {}),
 		resetScalePeaks: vi.fn(async () => {}),
 		setDoseFillBrew: vi.fn(async () => {}),
+		setDoseCupTare: vi.fn(async () => {}),
 		pickContainer: vi.fn(async () => {}),
 		sayTareRefused: vi.fn(),
 		steadyWeightG: () => null
@@ -204,6 +205,22 @@ describe('Devices › Scale (direction C)', () => {
 		expect(dose.querySelector('.sir-num')!.classList.contains('is-stale')).toBe(true);
 		expect(p.text(dose)).toContain('Reconnecting… · last weigh holds');
 		expect(p.text(), 'only the brew scale changes a shot').not.toContain('Shots stop by volume');
+	});
+
+	it('Tare a dosing cup is a dose scale setting, never the brew scale\'s', () => {
+		const p = render({ scaleState: 'ready', scaleWeight: 0, doseScale: DOSE });
+		p.button(p.rows()[0], 'Dose scale settings')!.click();
+		flushSync();
+		const toggle = p.target.querySelector<HTMLButtonElement>('[aria-labelledby="sset-cup-tare"]')!;
+		expect(toggle.getAttribute('aria-checked')).toBe('false');
+		toggle.click();
+		expect(p.calls.setDoseCupTare).toHaveBeenCalledWith(true);
+		p.button(p.target, 'Back to scales')!.click();
+		flushSync();
+		p.button(p.rows()[1], 'Brew scale settings')!.click();
+		flushSync();
+		expect(p.target.querySelector('.sc-panel')).not.toBeNull();
+		expect(p.text()).not.toContain('Tare a dosing cup');
 	});
 
 	it('wide: the cog opens that scale\'s settings beside the table, and Back closes them', () => {

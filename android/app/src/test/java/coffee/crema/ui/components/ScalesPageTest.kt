@@ -1,6 +1,10 @@
 package coffee.crema.ui.components
 
 import android.app.Application
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -18,6 +22,7 @@ import coffee.crema.ui.CupScaleUi
 import coffee.crema.ui.DoseScaleUi
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.ScalePairing
+import coffee.crema.ui.ScaleRowRole
 import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.VmHarness
 import coffee.crema.ui.theme.CremaTheme
@@ -28,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -143,6 +149,36 @@ class ScalesPageTest {
         val brew = compose.onNodeWithText("Brew scale").getBoundsInRoot()
         assertEquals(dose.top, brew.top)
         assertTrue(dose.left < brew.left)
+    }
+
+    /** #1526: beside "Fill Brew's dose", so not on the brew scale or a remote. */
+    @Test
+    fun `Tare a dosing cup is the dose scale's, off by default`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        var role by mutableStateOf(ScaleRowRole.DOSE)
+        var proxyRole by mutableStateOf("off")
+        compose.setContent {
+            val ui by vm.ui.collectAsState()
+            CremaTheme {
+                ScaleSettingsBody(
+                    vm, ui.copy(multiDevice = ui.multiDevice.copy(proxyRole = proxyRole)), role,
+                    phone = true, onConnect = {},
+                )
+            }
+        }
+        fun rows() = compose.onAllNodesWithText("Tare a dosing cup").fetchSemanticsNodes().size
+        assertEquals(1, rows())
+        assertFalse(vm.ui.value.doseScale.tareCup)
+        vm.setDoseScaleTareCup(true)
+        assertTrue(vm.ui.value.doseScale.tareCup)
+        role = ScaleRowRole.BREW
+        compose.waitForIdle()
+        assertEquals(0, rows())
+        role = ScaleRowRole.DOSE
+        proxyRole = "secondary"
+        compose.waitForIdle()
+        assertEquals(0, rows())
     }
 
     @Test
