@@ -1470,7 +1470,7 @@ impl crate::CremaCore {
         );
         let after = self.vessel_dose.active_id().map(str::to_owned);
         self.note_used(before, after.as_deref(), now);
-        let tare = self.dose_cup_to_tare(&events);
+        let tare = raw.abs() > AT_ZERO_G && self.dose_cup_to_tare(&events);
         out.events.extend(events);
         if tare {
             let o = self.tare_dose_scale();
@@ -1481,7 +1481,9 @@ impl crate::CremaCore {
     }
 
     /// "Tare a dosing cup" (#1526): `events` recognise one on the dose scale,
-    /// and nothing else fits. A recipe run weighing there keeps its zero.
+    /// and nothing else fits. A recipe run weighing there keeps its zero. Not
+    /// asked with the scale at 0 already: a tare still on its way when the
+    /// beans go in would take them.
     fn dose_cup_to_tare(&self, events: &[crate::Event]) -> bool {
         self.dose_follow.tare_cup
             && !self.run_on_dose_scale()

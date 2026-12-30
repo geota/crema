@@ -236,7 +236,7 @@ fn the_captured_dose_is_the_same_with_the_setting_on_and_off() {
             assert_eq!(off.doses(), twice, "{how:?}");
             assert_eq!(on.doses(), off.doses(), "{how:?}");
             assert_eq!(off.writes, 0, "off writes nothing");
-            assert!(on.tares > 0, "{how:?}");
+            assert_eq!(on.tares, 1, "{how:?}: back empty, it reads 0 already");
             near(Some(on.shows), beans + 1.2, "the scale's own screen");
         }
     }
@@ -263,6 +263,40 @@ fn the_net_reads_zero_then_the_beans_and_a_return_sends_no_second_tare() {
         );
         assert_eq!(b.tares, 1, "{how:?}");
     }
+}
+
+/// The cup tared, its beans out, and back on empty: the scale shows 0 at
+/// once, so the next beans may follow at any moment. No tare may take them.
+#[test]
+fn the_next_beans_right_after_the_empty_cup_is_back_are_all_captured() {
+    for how in ALL {
+        for wait in (100..=2_000).step_by(100) {
+            let mut b = Bench::new(how, true, vec![dose_cup()]);
+            b.put(CUP_G, 1_500);
+            b.wait_for_zero();
+            b.put(CUP_G, 500);
+            b.pour(CUP_G + 18.1, 2_000);
+            b.put(0.0, 3_000);
+            b.put(CUP_G, wait);
+            b.pour(CUP_G + 19.3, 2_000);
+            assert_eq!(b.doses(), [18.1, 19.3], "{how:?} after {wait} ms");
+            assert_eq!(b.tares, 1, "{how:?} after {wait} ms");
+        }
+    }
+}
+
+/// Another cup on the zero the first one left: the scale isn't at 0.
+#[test]
+fn a_cup_of_another_weight_is_tared_after_the_first() {
+    let other = container("other", 90.0, ContainerShape::DoseCup, None);
+    let mut b = Bench::new(Zeroes::AtOnce, true, vec![dose_cup(), other]);
+    b.put(CUP_G, 3_000);
+    b.put(0.0, 2_000);
+    b.put(90.0, 3_000);
+    assert_eq!(b.tares, 2);
+    b.pour(90.0 + 18.1, 2_000);
+    assert_eq!(b.doses(), [18.1]);
+    near(Some(b.shows), 18.1, "the screen");
 }
 
 /// The tares sent for `gross` grams put on an empty scale.
@@ -383,7 +417,8 @@ fn the_brew_scale_and_the_stop_by_weight_are_untouched() {
         core.connect_dose_scale("BOOKOO_SC", &[]);
         core.set_auto_tare(auto_tare);
         core.set_test_profile_yield(Some(36.0));
-        core.set_containers(vec![dose_cup()]);
+        let other = container("other", 90.0, ContainerShape::DoseCup, None);
+        core.set_containers(vec![dose_cup(), other]);
         core.set_dose_cup_tare_enabled(on);
         let mut writes = Vec::new();
         let mut dose_writes = 0;
@@ -422,8 +457,9 @@ fn the_brew_scale_and_the_stop_by_weight_are_untouched() {
                 brew_zero = load;
             }
             took(out, t);
-            // On the dose scale: the cup, beans in, both off again.
-            let dose = [0.0, CUP_G, CUP_G + 18.1, 0.0][(t / 2_000 % 4) as usize];
+            // On the dose scale: a cup, beans in, both off, then the other cup.
+            let on_it = if (t / 8_000) % 2 == 0 { CUP_G } else { 90.0 };
+            let dose = [0.0, on_it, on_it + 18.1, 0.0][(t / 2_000 % 4) as usize];
             let out =
                 core.on_notification(Source::DoseScaleWeight, &bookoo(dose - dose_zero), t + 2);
             if !out.commands.is_empty() {
