@@ -24,8 +24,9 @@ pub const DOSE_STEADY_MIN_READINGS: usize = 5;
 /// can't call five readings in a tenth of a second steady.
 const DOSE_STEADY_SPAN_MS: u64 = DOSE_STEADY_MS * 9 / 10;
 /// A weight that was steady still stands within this of it, grams: a scale's
-/// last digit flickers with nothing added.
-const DOSE_STANDS_BAND_G: f32 = 0.2;
+/// last digit flickers with nothing added. A tenth, the smallest change that
+/// is a new dose, and half a hundredth for rounding.
+const DOSE_STANDS_BAND_G: f32 = 0.105;
 
 /// The steadiness detector: the readings of the last second, and the one
 /// before them, so that uneven arrival leaves no part of it uncovered.

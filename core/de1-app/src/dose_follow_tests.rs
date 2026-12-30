@@ -143,12 +143,13 @@ fn a_weight_that_does_not_change_stays_captured() {
     }
     assert_eq!(core.dose_follow().dose_g, Some(18.0));
     assert_eq!(captures, 1);
-    // Beans added are weighed at once, and slow ones are still captured.
-    core.on_notification(Source::DoseScaleWeight, &bookoo(18.3), t + 100);
+    // One bean is weighed at once, and a tenth is still captured.
+    core.on_notification(Source::DoseScaleWeight, &bookoo(18.13), t + 100);
     assert_eq!(core.dose_follow().status, DoseFollowStatus::Weighing);
-    weigh(&mut core, 18.3, t + 200);
-    weigh(&mut core, 18.4, t + 2_000);
-    assert_eq!(core.dose_follow().dose_g, Some(18.4));
+    weigh(&mut core, 18.13, t + 200);
+    assert_eq!(core.dose_follow().dose_g, Some(18.1));
+    weigh(&mut core, 18.23, t + 2_000);
+    assert_eq!(core.dose_follow().dose_g, Some(18.2));
 }
 
 #[test]
