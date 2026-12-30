@@ -684,8 +684,8 @@ impl CremaCore {
         let live = f.live.filter(|_| connected);
         // In range and moving: a steady in-range weight is captured (or
         // within a tenth of the capture) as soon as it settles.
-        let weighing = live.is_some_and(|(g, steady)| match self.dose_weigh_now(g) {
-            DoseWeigh::Cup | DoseWeigh::Brew => !steady,
+        let weighing = live.is_some_and(|(g, _)| match self.dose_weigh_now(g) {
+            DoseWeigh::Cup | DoseWeigh::Brew => !f.detector.stands(),
             // Still pouring, for a bigger brew.
             DoseWeigh::Short => true,
             DoseWeigh::Under | DoseWeigh::Over => false,
