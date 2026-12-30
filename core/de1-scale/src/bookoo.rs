@@ -34,6 +34,9 @@
 //! runs its own timer, are treated as weight mode (owner decision X92; what
 //! the scale does with the commands there was not tried).
 //!
+//! With the user's setting, a shot that starts in a mode without a timer
+//! switches the scale to one that has it ([`TimerSwitch`], #1513).
+//!
 //! The doc's `0x0C` switches an Ultra's mode; Crema doesn't send it. Crema
 //! follows the automatic submode of timing or ratio mode alike
 //! through the documented `03 0D` events, and sets an Ultra-V4 auto-stop for
@@ -286,6 +289,10 @@
 // defect, so the precision-loss lint is allowed module-wide here.
 #![allow(clippy::cast_precision_loss)]
 
+mod timer_switch;
+
+pub use timer_switch::TimerSwitch;
+
 /// GATT service UUID.
 pub const SERVICE_UUID: &str = "00000ffe-0000-1000-8000-00805f9b34fb";
 /// Characteristic the scale notifies weight on.
@@ -433,6 +440,14 @@ impl BookooMode {
     #[must_use]
     pub const fn index(self) -> u8 {
         self as u8
+    }
+
+    /// The mode's bit in the enabled set.
+    const fn bit(self) -> u8 {
+        match self {
+            BookooMode::SingleWeight => 1 << 3,
+            _ => 1 << self.index(),
+        }
     }
 
     /// A display name for the mode.
@@ -874,7 +889,8 @@ impl BookooFirmware {
 
     /// The modes Crema can switch this firmware to, in display order: a
     /// Mini's, with single weight from V1.5.1. None for an Ultra, whose ids
-    /// mean other modes and which Crema never switches.
+    /// mean other modes and which only a shot switches
+    /// ([`shot_timer_modes`](Self::shot_timer_modes)).
     #[must_use]
     pub const fn modes(self) -> &'static [BookooMode] {
         match self.model() {
@@ -1081,6 +1097,9 @@ pub struct BookooScale {
     /// The next settings reply answers
     /// [`ask_timer_mode`](Self::ask_timer_mode).
     timer_mode_asked: bool,
+    /// A shot's [`TimerSwitch`] is changing the mode: until the shot ends,
+    /// settings replies say the timer's mode only.
+    timer_switching: bool,
     /// The set of modes the scale offers, byte `[3]` of the last settings
     /// reply on this link, with the changes sent since
     /// ([`offered_mode_write`](Self::offered_mode_write)).
@@ -1096,7 +1115,8 @@ impl BookooScale {
     /// mode changed. On an Ultra that makes the tracked automatic-submode
     /// phase stale, so it is cleared. The answer to
     /// [`ask_timer_mode`](Self::ask_timer_mode) is kept out of that: it says
-    /// whether the timer takes commands, and changes no tare.
+    /// whether the timer takes commands, and changes no tare. So are the
+    /// replies to a shot's [`TimerSwitch`].
     pub fn absorb(&mut self, response: &CommandResponse) {
         match response {
             CommandResponse::Serial {
@@ -1108,7 +1128,7 @@ impl BookooScale {
             } => {
                 self.offered_modes = Some(*enabled_modes);
                 self.timer_mode = Some(*active_mode);
-                if std::mem::take(&mut self.timer_mode_asked) {
+                if std::mem::take(&mut self.timer_mode_asked) || self.timer_switching {
                     return;
                 }
                 if self.active_mode.is_some_and(|last| last != *active_mode) {
@@ -1127,6 +1147,7 @@ impl BookooScale {
         self.auto_phase = None;
         self.timer_mode = None;
         self.timer_mode_asked = false;
+        self.timer_switching = false;
         self.offered_modes = None;
     }
 
@@ -1143,6 +1164,27 @@ impl BookooScale {
     /// The shot is over: a reply from here on answers another query.
     pub fn stop_waiting_for_timer_mode(&mut self) {
         self.timer_mode_asked = false;
+        self.timer_switching = false;
+    }
+
+    /// A shot's try to switch the scale to the mode with id `target` for its
+    /// timer; `None` unless the firmware offers that
+    /// ([`BookooFirmware::shot_timer_modes`]).
+    #[must_use]
+    pub fn timer_switch(&self, target: u8) -> Option<TimerSwitch> {
+        let firmware = self.firmware?;
+        firmware
+            .shot_timer_modes()
+            .iter()
+            .any(|(id, _)| *id == target)
+            .then(|| TimerSwitch::new(firmware, target))
+    }
+
+    /// A [`TimerSwitch`]'s writes go out: the replies until the shot's end
+    /// ([`stop_waiting_for_timer_mode`](Self::stop_waiting_for_timer_mode))
+    /// change no tare.
+    pub fn timer_switch_sent(&mut self) {
+        self.timer_switching = true;
     }
 
     /// Whether the scale is in a mode whose timer takes no `0x04`–`0x06`, so a
@@ -1197,6 +1239,12 @@ impl BookooScale {
     #[must_use]
     pub fn select_mode_writes(&self, mode_id: u8) -> Option<Vec<[u8; 6]>> {
         self.firmware?.select_mode_writes(mode_id)
+    }
+
+    /// The model, once the firmware is known.
+    #[must_use]
+    pub fn model(&self) -> Option<BookooModel> {
+        self.firmware.and_then(BookooFirmware::model)
     }
 
     /// The presses the scale can power on by — see

@@ -609,6 +609,19 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .common("flowEstimateStop")
     .web(Real),
+    // Kept per kind of scale (#1513). The hub's shot switches the scale, and
+    // the snapshot doesn't carry it, so a remote can't show it.
+    row(
+        "SCALE_TIMER_MODES",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("scaleTimerModes")
+    .web(Real),
     row(
         "WATER_AFTER_SHOT",
         Session,

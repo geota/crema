@@ -116,7 +116,7 @@ enum class Setting(
     SCALE_POWER_ON(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScalePowerOn(Int)"), uiField = "scalePowerOn"),
     SCALE_MODES_OFFERED(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleModeOffered(Int, Boolean)"), uiField = "scaleOfferedModes"),
 
-    // ── B: session (20) ──────────────────────────────────────────────────────
+    // ── B: session (22) ──────────────────────────────────────────────────────
     STOP_ON_WEIGHT(B, REL, AP, "stopOnWeight", SNAP, "stopOnWeight", true, listOf("$VM.setStopOnWeight(Boolean)")),
     AUTO_TARE(B, REL, AP, "autoTare", SNAP, "autoTare", true, listOf("$VM.setAutoTare(Boolean)")),
     MAX_SHOT_DURATION(B, RO, AP, "maxShotDurationS", SNAP, "maxShotDurationS", true, listOf("$VM.setMaxShotDuration(Float?)")),
@@ -125,6 +125,9 @@ enum class Setting(
     /** The hub stops the shot, so its value is the one that counts; the
      *  snapshot doesn't carry it, so a remote can't show it. */
     FLOW_ESTIMATE_STOP(B, RO, AP, "flowEstimateStop", UNKNOWN, null, false, listOf("$VM.setFlowEstimateStop(Boolean)")),
+    /** The hub's shot switches the scale (#1513), and the snapshot doesn't
+     *  carry the choice, so a remote can't show it. */
+    SCALE_TIMER_MODES(B, RO, AP, "scaleTimerModes", UNKNOWN, null, false, listOf("$VM.setScaleTimerMode(String, Int)")),
     /** Hot water after the shot (#864): the device holding the DE1 sets it. */
     WATER_AFTER_SHOT(B, RO, AP, "waterAfterShot", UNKNOWN, null, false, listOf("$VM.setWaterAfterShot(Boolean)")),
     PRE_FLUSH(B, RO, AP, "preFlush", SNAP, "preFlush", true, listOf("$VM.setPreFlush(Boolean)")),

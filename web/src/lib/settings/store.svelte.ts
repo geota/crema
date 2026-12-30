@@ -38,6 +38,7 @@ import { readSyncConfig } from '#lib/visualizer/sync-config.js';
 import { webhookUrlVerdict } from '#lib/services/webhook-url.js';
 import type {
 	ButtonMapEntry,
+	ScaleTimerMode,
 	CommonSettings,
 	HotWaterDose,
 	HotWaterMode,
@@ -442,6 +443,13 @@ export interface Settings {
 	 */
 	scaleButtons: ButtonMapEntry[];
 	/**
+	 * Devices → Scale → "Shot timer on the scale" (#1513): the mode a shot
+	 * switches each kind of scale to. Empty = none is switched. Shared with
+	 * Android (`CommonSettings.scaleTimerModes`, unset when empty) and handed
+	 * to the core via `setScaleTimerModes`.
+	 */
+	scaleTimerModes: ScaleTimerMode[];
+	/**
 	 * "Show what a press did": the pill a scale-button press drops from the
 	 * top. On by default (`CommonSettings.showButtonFeedback`, unset when
 	 * on). The activity log and the chart mark stay either way.
@@ -509,6 +517,7 @@ const COMMON_KEYS = [
 	'grinderInDevices',
 	'grinderApplySettings',
 	'scaleButtons',
+	'scaleTimerModes',
 	'showButtonFeedback',
 	'smoothPressure',
 	'brewCueHaptics',
@@ -638,6 +647,8 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		// Unset when on, like a setting never chosen.
 		grinderApplySettings: s.grinderApplySettings === false ? false : undefined,
 		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
+		// Unset when empty, like a setting never chosen.
+		scaleTimerModes: s.scaleTimerModes?.length ? s.scaleTimerModes : undefined,
 		// Unset when on, like a setting never chosen.
 		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
 		smoothPressure: s.smoothPressure === false ? false : undefined,
@@ -783,6 +794,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		grinderInDevices: c.grinderInDevices === true,
 		grinderApplySettings: c.grinderApplySettings !== false,
 		scaleButtons: c.scaleButtons ?? [],
+		scaleTimerModes: c.scaleTimerModes ?? [],
 		showButtonFeedback: c.showButtonFeedback !== false,
 		smoothPressure: c.smoothPressure !== false,
 		brewCueHaptics: c.brewCueHaptics ?? null,

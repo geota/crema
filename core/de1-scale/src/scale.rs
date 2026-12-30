@@ -299,6 +299,20 @@ pub struct ScaleSettingInfo {
     pub options: Vec<ModeInfo>,
 }
 
+/// The user's choice of a mode with a timer that a shot switches the scale to
+/// (#1513). Crema keeps it (`CommonSettings::scale_timer_modes`), one per kind
+/// of scale: the shell stores `setting`'s picked option id under `scale`, and
+/// shows the first option when nothing is stored.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ShotTimerInfo {
+    /// The kind of scale the choice is kept for.
+    pub scale: String,
+    /// The row's words and options.
+    pub setting: ScaleSettingInfo,
+}
+
 /// The auto-stop condition a scale reports for one of its
 /// [`ScaleCapabilities::auto_stop_targets`].
 #[typeshare]
@@ -427,6 +441,11 @@ pub struct ScaleCapabilities {
     /// Bookoo Ultra has it from firmware 4.0.5).
     #[cfg_attr(feature = "serde", serde(default))]
     pub offered_modes: Option<ScaleSettingInfo>,
+    /// The mode a shot switches the scale to so its own screen shows the shot
+    /// time, or none. `None` when Crema can't switch it (a Bookoo Mini has it
+    /// on any firmware, an Ultra from 4.0.5).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub shot_timer: Option<ShotTimerInfo>,
     /// One plain line on what a newer firmware adds to these settings and
     /// where to update, for a scale that hasn't got it.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -528,6 +547,35 @@ fn setting_info<'a>(
         title: title.to_owned(),
         sub: sub.to_owned(),
         options,
+    })
+}
+
+/// The option of [`ShotTimerInfo`] that switches nothing. No mode with a timer
+/// has this id: `0` is weight mode, or a Mini's flow rate.
+const LEAVE_THE_MODE: (u8, &str) = (0, "Leave the mode alone");
+
+/// A Bookoo's [`ScaleCapabilities::shot_timer`].
+fn bookoo_shot_timer(state: &bookoo::BookooScale) -> Option<ShotTimerInfo> {
+    let modes = state.firmware()?.shot_timer_modes();
+    if modes.is_empty() {
+        return None;
+    }
+    Some(ShotTimerInfo {
+        scale: bookoo_kind(state)?.to_owned(),
+        setting: setting_info(
+            "Shot timer on the scale",
+            "When a shot starts in a mode without a timer, Crema switches the scale to this one. \
+             It stays there.",
+            std::iter::once(LEAVE_THE_MODE).chain(modes),
+        )?,
+    })
+}
+
+/// The kind of scale a Bookoo's shot-timer choice is kept for.
+fn bookoo_kind(state: &bookoo::BookooScale) -> Option<&'static str> {
+    Some(match state.model()? {
+        bookoo::BookooModel::Mini => "Bookoo Mini",
+        bookoo::BookooModel::Ultra => "Bookoo Ultra",
     })
 }
 
@@ -1081,6 +1129,7 @@ impl Scale {
                         .iter()
                         .map(|m| (m.id(), m.name())),
                 ),
+                shot_timer: bookoo_shot_timer(state),
                 update_hint: state.update_hint().map(str::to_owned),
                 can_lcd,
                 can_power_off,
@@ -1915,6 +1964,36 @@ impl Scale {
         match &mut self.inner {
             Inner::Bookoo(state) => state.ask_timer_mode().map(|cmd| cmd.to_vec()),
             _ => None,
+        }
+    }
+
+    /// The kind of scale a [`ShotTimerInfo`] choice is kept for; `None` until
+    /// it is known, and for a scale without one.
+    #[must_use]
+    pub fn shot_timer_kind(&self) -> Option<&'static str> {
+        match &self.inner {
+            Inner::Bookoo(state) => bookoo_kind(state),
+            _ => None,
+        }
+    }
+
+    /// A shot's try to switch the scale to the mode with id `target` for its
+    /// timer ([`bookoo::BookooScale::timer_switch`]). `None` unless `target`
+    /// is a mode of the scale's [`ScaleCapabilities::shot_timer`].
+    #[must_use]
+    pub fn timer_switch(&self, target: u8) -> Option<bookoo::TimerSwitch> {
+        match &self.inner {
+            Inner::Bookoo(state) => state.timer_switch(target),
+            _ => None,
+        }
+    }
+
+    /// The writes of a [`timer_switch`](Self::timer_switch) go out: the
+    /// scale's replies to them change no tare
+    /// ([`bookoo::BookooScale::timer_switch_sent`]).
+    pub fn timer_switch_sent(&mut self) {
+        if let Inner::Bookoo(state) = &mut self.inner {
+            state.timer_switch_sent();
         }
     }
 

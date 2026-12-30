@@ -137,7 +137,7 @@ private fun shortModeLabel(mode: coffee.crema.core.ModeInfo): String = when (mod
 fun hasScaleCapabilityRows(caps: coffee.crema.core.ScaleCapabilities, showDisplayMode: Boolean = true): Boolean =
     caps.flow_smoothing || caps.anti_mistouch || caps.auto_stop_targets.isNotEmpty() || caps.auto_stop ||
         (showDisplayMode && caps.modes.isNotEmpty()) || caps.standby != null || caps.volume != null ||
-        caps.power_on != null || caps.offered_modes != null || caps.update_hint != null
+        caps.power_on != null || caps.shot_timer != null || caps.offered_modes != null || caps.update_hint != null
 
 @Composable
 fun ScaleCapabilityRows(
@@ -245,6 +245,29 @@ fun ScaleCapabilityRows(
             )
         }
     }
+    caps.shot_timer?.let { ShotTimerRow(it, ui) { id -> vm.setScaleTimerMode(it.scale, id) } }
     // What a newer firmware adds, in the core's words.
     caps.update_hint?.let { CremaSettingsRow("", it) }
+}
+
+/** The mode a shot switches the scale to for its timer (#1513). The first
+ *  option's name is too long for a phone's segments, so it is a menu. */
+@Composable
+private fun ShotTimerRow(info: coffee.crema.core.ShotTimerInfo, ui: MainUiState, onPick: (Int) -> Unit) {
+    val options = info.setting.options
+    val picked = ui.scaleTimerModes.firstOrNull { it.scale == info.scale }?.mode
+    val shown = options.firstOrNull { it.id == picked } ?: options.first()
+    CremaSettingsRow(info.setting.title, info.setting.sub, stacked = true, gate = ui.gate(Setting.SCALE_TIMER_MODES)) {
+        var open by remember { mutableStateOf(false) }
+        Box {
+            CremaSettingsSelect(shown.name) { open = true }
+            DropdownMenu(open, onDismissRequest = { open = false }) {
+                for (option in options) DropdownMenuItem(
+                    text = { Text(option.name) },
+                    trailingIcon = if (option == shown) ({ PhIcon("check", sizeDp = 16, contentDescription = "Selected") }) else null,
+                    onClick = { open = false; onPick(option.id.toInt()) },
+                )
+            }
+        }
+    }
 }

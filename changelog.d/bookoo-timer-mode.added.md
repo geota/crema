@@ -1,0 +1,1 @@
+- **A Bookoo can show the shot time in any starting mode**: with the new "Shot timer on the scale" setting, a shot that starts in a mode without a timer switches the scale to one that has it: Timer on a Mini, Flow rate or Ratio on an Ultra from 4.0.5. The scale stays in that mode. Off by default. Android and web. (#1513)

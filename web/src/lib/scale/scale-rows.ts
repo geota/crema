@@ -156,6 +156,7 @@ interface SettingCaps {
 	standby?: unknown;
 	volume?: unknown;
 	power_on?: unknown;
+	shot_timer?: unknown;
 	offered_modes?: unknown;
 	update_hint?: unknown;
 	modes: readonly unknown[];
@@ -175,6 +176,7 @@ export function hasCapabilityRows(caps: SettingCaps | null): boolean {
 			!!caps.standby ||
 			!!caps.volume ||
 			!!caps.power_on ||
+			!!caps.shot_timer ||
 			!!caps.offered_modes ||
 			!!caps.update_hint ||
 			caps.modes.length > 0 ||

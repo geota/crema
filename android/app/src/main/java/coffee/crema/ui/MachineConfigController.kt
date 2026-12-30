@@ -239,6 +239,14 @@ internal class MachineConfigController(
             .onFailure { appendLog("Set scale buttons failed: ${it.message}") }
     }
 
+    /** "Shot timer on the scale" (#1513) to the core, on an edit;
+     *  [pushCoreInputs] carries it with the shared settings. */
+    fun pushScaleTimerModes(state: MainUiState) {
+        val modes = kotlinx.serialization.builtins.ListSerializer(coffee.crema.core.ScaleTimerMode.serializer())
+        runCatching { bridge.setScaleTimerModes(json.encodeToString(modes, state.scaleTimerModes)) }
+            .onFailure { appendLog("Set the scale's shot timer failed: ${it.message}") }
+    }
+
     /** "Steam from milk weight" and "Learn from my stops" (#848) to the core. A
      *  remote's own core sets no steam time and learns nothing: the hub does.
      *  Runs with [pushCoreInputs] and on every edit. */

@@ -392,6 +392,7 @@ data class MainUiState(
     val rememberedScaleAddress get() = scales.rememberedScaleAddress
     val rememberedScaleName get() = scales.rememberedScaleName
     val scaleButtons get() = scales.scaleButtons
+    val scaleTimerModes get() = scales.scaleTimerModes
     val showButtonFeedback get() = scales.showButtonFeedback
     val scaleButtonsNudged get() = scales.scaleButtonsNudged
     val scaleEchoed get() = scales.scaleEchoed

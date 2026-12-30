@@ -136,6 +136,15 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun `the scales' shot-timer modes ride the shared settings, unset while none is picked`() {
+        val modes = listOf(coffee.crema.core.ScaleTimerMode("Bookoo Mini", 1u), coffee.crema.core.ScaleTimerMode("Bookoo Ultra", 2u))
+        val common = AppPrefs(scaleTimerModes = modes).toCommonSettings()
+        assertEquals(modes, AppPrefs().withCommonSettings(common).scaleTimerModes)
+        assertEquals(null, AppPrefs().toCommonSettings().scaleTimerModes)
+        assertEquals(emptyList(), AppPrefs(scaleTimerModes = modes).withCommonSettings(AppPrefs().toCommonSettings()).scaleTimerModes)
+    }
+
+    @Test
     fun `skips a malformed JSONL line without dropping the rest`() {
         val bundle = listOf(
             line("crema-backup/v1"),

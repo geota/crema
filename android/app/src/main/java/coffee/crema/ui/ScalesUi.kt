@@ -15,6 +15,9 @@ data class ScalesUi(
     /** What the scale's own buttons do (persisted, shared): see
      *  [coffee.crema.settings.AppPrefs.scaleButtons]. Empty = the defaults. */
     val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
+    /** The mode a shot switches each kind of scale to (persisted, shared):
+     *  see [coffee.crema.settings.AppPrefs.scaleTimerModes]. */
+    val scaleTimerModes: List<coffee.crema.core.ScaleTimerMode> = emptyList(),
     /** "Show what a press did" (persisted, shared); null = never set, read as on. */
     val showButtonFeedback: Boolean? = null,
     /** Scale models whose first unmapped press already offered "Set up"

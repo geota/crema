@@ -7696,6 +7696,15 @@ impl CremaBridge {
         self.state().core.set_scale_buttons_json(entries_json)
     }
 
+    /// The mode with a timer a shot switches each kind of scale to: a JSON
+    /// array of `ScaleTimerMode` (`CommonSettings.scaleTimerModes`). Call on
+    /// every edit; `apply_common_settings` sets it too. A malformed array is
+    /// an error and leaves it as it was. See
+    /// `CremaCore::set_scale_timer_modes`.
+    pub fn set_scale_timer_modes(&self, modes_json: &str) -> Result<(), String> {
+        self.state().core.set_scale_timer_modes_json(modes_json)
+    }
+
     /// Tell the core which profile the DE1 should hold: the library
     /// `CremaProfile` in `profile_json` (`undefined` = no active profile)
     /// with the Quick Controls overrides in `qc_json` (`{dose, yield,
