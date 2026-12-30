@@ -234,6 +234,15 @@ pub enum Event {
         /// The sentence to show.
         message: String,
     },
+    /// Whether a Wake someone tapped is under way changed: from the tap,
+    /// also while it waits for the link or a profile upload, until the DE1
+    /// is awake, it runs out ([`WakeExpired`](Self::WakeExpired)) or
+    /// something replaces it. The Wake button says "Waking…" meanwhile, and
+    /// still takes a tap.
+    WakePending {
+        /// One is.
+        pending: bool,
+    },
     /// The idle-sleep timer ("Sleep after") sent Sleep — see
     /// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
     /// retried. The shells log it; the Sleep report that follows raises the

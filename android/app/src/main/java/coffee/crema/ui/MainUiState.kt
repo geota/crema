@@ -189,6 +189,8 @@ data class MainUiState(
      * Espresso. The Coffee button offers Stop meanwhile, which cancels it.
      */
     val shotStarting: Boolean = false,
+    /** A tapped Wake is under way (the core's `WakePending`): Wake reads "Waking…". */
+    val wakePending: Boolean = false,
     /** A steam, hot water or flush was asked for and hasn't begun yet (the core's flow-entry watch, #653). */
     val flowStarting: Boolean = false,
     /**
@@ -873,6 +875,9 @@ data class DoseScaleUi(
     /** There is a dose scale: one remembered, or one connected. */
     val setUp: Boolean get() = rememberedAddress != null || connected
 }
+
+/** The Wake button's words. It still takes a tap while the DE1 wakes. */
+fun MainUiState.wakeLabel(): String = if (wakePending) "Waking…" else "Wake"
 
 /** What Brew's Coffee button shows (#1299): Stop while a shot runs or is
  *  starting (it also cancels a pending start), Wake while the DE1 sleeps. */

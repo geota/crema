@@ -442,6 +442,8 @@ export interface UiSnapshot {
 	 * Set by `CremaApp.startShot`'s start sequence.
 	 */
 	readonly shotStarting: boolean;
+	/** A tapped Wake is under way (the core's `WakePending`): Wake reads "Waking…". */
+	readonly wakePending: boolean;
 	/**
 	 * Whether this DE1 starts flows only from its group head (#653), as the
 	 * core reports it (`StartPolicyChanged`, on each GhcInfo read and on a
@@ -910,6 +912,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	loadedProfileShape: null,
 	profileUploadProgress: null,
 	shotStarting: false,
+	wakePending: false,
 	startPolicy: StartPolicy.Unknown,
 	de1MachineInfo: {},
 	de1Calibration: EMPTY_DE1_CALIBRATION,
@@ -2036,6 +2039,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// #864: the app reads the run's view and the setting's row again.
 		case 'WaterFollowChanged':
 			return snapshot;
+		case 'WakePending':
+			return { ...snapshot, wakePending: event.content.pending };
 		case 'WakeExpired':
 			return { ...snapshot, eventLog: appendLog(snapshot.eventLog, event.content.message) };
 		case 'MachineRequestDropped':

@@ -50,6 +50,7 @@ import coffee.crema.ui.followSuggestion
 import coffee.crema.ui.grindHeaderText
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.unsavedGrindExplanation
+import coffee.crema.ui.wakeLabel
 import coffee.crema.beans.savedGrind
 import coffee.crema.ui.fmt
 import androidx.compose.foundation.BorderStroke
@@ -692,6 +693,7 @@ fun BrewScreen(
                     connected = connected,
                     scaleConnected = scaleConnected,
                     coffeeShows = ui.coffeeButton(),
+                    wakeLabel = ui.wakeLabel(),
                     onPower = { if (ui.machineStateName == MachineState.Sleep) vm.wake() else vm.sleep() },
                     // X60: each acts on what it showed when touched (Stop or its start).
                     onSteam = { stop -> vm.modeTap(MachineState.Steam, stop) },
@@ -2609,6 +2611,7 @@ private fun BrewFoot(
     scaleConnected: Boolean,
     /** The Coffee button reads Stop: a shot runs or a start is pending. */
     coffeeShows: CoffeeButton,
+    wakeLabel: String,
     /** The Steam button's line while a milk probe is in charge (#857). */
     steamProbeSub: String? = null,
     onPower: () -> Unit,
@@ -2694,7 +2697,7 @@ private fun BrewFoot(
                 ModeChip("Hot water", waterSub, "drop", CremaTheme.telemetry.modeWater, active = dispensing, enabled = connected, atTemperature = groupHot, tag = "brew-water", guard = pressGuard, onTap = onHotWater)
                 if (manualControls == null) {
                     ModeChip("Flush", flushSub, "sparkle", CremaTheme.telemetry.modeFlush, active = flushing, enabled = connected, atTemperature = groupHot, tag = "brew-flush", guard = pressGuard, onTap = onFlush)
-                    if (coffeePlace != null) coffeePlace() else CoffeeCta(shows = coffeeShows, uploading = profileUploading, enabled = connected, onTap = onCoffee, guard = pressGuard)
+                    if (coffeePlace != null) coffeePlace() else CoffeeCta(shows = coffeeShows, wakeLabel = wakeLabel, uploading = profileUploading, enabled = connected, onTap = onCoffee, guard = pressGuard)
                 } else {
                     manualControls()
                 }
@@ -2843,7 +2846,7 @@ private fun ModeChip(
 }
 
 @Composable
-private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit, guard: PressGuard) {
+private fun CoffeeCta(shows: CoffeeButton, wakeLabel: String, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit, guard: PressGuard) {
     val running = shows == CoffeeButton.Stop
     val shown = rememberPressShown(shows)
     // In a recipe's button's place, a start takes a new press (a remote whose hub's run just ended).
@@ -2854,7 +2857,7 @@ private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean,
     // Tappable to start (Coffee) or stop (Stop); inert while a profile uploads
     // outside a start. Stop always stays tappable.
     val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
-    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
+    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> wakeLabel; uploading -> "Uploading…"; else -> "Coffee" }
     val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Row(
         modifier = Modifier

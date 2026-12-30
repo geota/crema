@@ -73,6 +73,7 @@ import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.stepMilkG
 import coffee.crema.ui.tileVessel
+import coffee.crema.ui.wakeLabel
 import coffee.crema.ui.convertWeight
 import coffee.crema.ui.fmt
 import coffee.crema.ui.screens.ChannelCard
@@ -526,7 +527,7 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
     Row(modifier, horizontalArrangement = Arrangement.Center) {
         key(foot, run.press) {
             val pressed = Modifier.pressOf(vm.pressGuard, BIG_BUTTON, control)
-            if (foot == RunFoot.Wake) WakeButton(vm, pressed, tag = "hub-run-wake")
+            if (foot == RunFoot.Wake) WakeButton(vm, ui, pressed, tag = "hub-run-wake")
             else if (asks != null) StartBrewButton(
                 icon = if (foot.recovers != null) null else when (foot) { RunFoot.StartSteam -> "cloud"; RunFoot.Next -> "arrow-right"; else -> "play" },
                 enabled = !waiting,
@@ -1185,8 +1186,8 @@ internal fun MainUiState.brewStopEnabled(): Boolean =
 
 /** Coffee's Wake (#1299) in a recipe's foot: the same tap, which does nothing once the DE1 is awake. */
 @Composable
-private fun WakeButton(vm: MainViewModel, modifier: Modifier, tag: String) =
-    StartBrewButton(icon = "sun", enabled = true, modifier = modifier, label = "Wake", tag = tag, onClick = { vm.coffeeTap(CoffeeButton.Wake) })
+private fun WakeButton(vm: MainViewModel, ui: MainUiState, modifier: Modifier, tag: String) =
+    StartBrewButton(icon = "sun", enabled = true, modifier = modifier, label = ui.wakeLabel(), tag = tag, onClick = { vm.coffeeTap(CoffeeButton.Wake) })
 
 /** The foot's controls in place of Coffee, never taller than it (56dp). */
 @Composable
@@ -1233,7 +1234,7 @@ internal fun RecipeRunnerControls(vm: MainViewModel, ui: MainUiState, recipe: co
                 }
             }
             // Only wakes the DE1: the recipe waits, whatever the runner is busy with.
-            RunFoot.Wake -> key(foot) { WakeButton(vm, wide, tag = "recipe-wake") }
+            RunFoot.Wake -> key(foot) { WakeButton(vm, ui, wide, tag = "recipe-wake") }
             RunFoot.None -> Unit
             // Its run and step too: the next cup's Start, or the next step's, is another button.
             RunFoot.Arm, RunFoot.Start, RunFoot.StartMachine, RunFoot.StartSteam, RunFoot.Next, RunFoot.Resume, RunFoot.MarkDone, RunFoot.Redo, RunFoot.Skip -> key(foot, press, recipe.id) { StartBrewButton(
