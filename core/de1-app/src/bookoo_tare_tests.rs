@@ -15,7 +15,7 @@ use crate::{Command, CoreOutput, CremaCore, Event, ScaleTimerStage, Source, Stea
 
 /// A Bookoo weight frame for `g` grams with the timer at `timer_ms`.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn frame(g: f32, timer_ms: u32) -> [u8; 20] {
+pub(crate) fn frame(g: f32, timer_ms: u32) -> [u8; 20] {
     let c = (g.abs() * 100.0).round() as u32;
     let mut p = [0u8; 20];
     p[..10].copy_from_slice(&[
@@ -66,7 +66,7 @@ pub(crate) fn settings(mode: u8) -> Vec<u8> {
 }
 
 /// An Ultra `03 0D` automatic-mode event.
-fn ultra_event(event: u8) -> Vec<u8> {
+pub(crate) fn ultra_event(event: u8) -> Vec<u8> {
     let mut f = vec![0u8; 20];
     f[..3].copy_from_slice(&[0x03, 0x0D, event]);
     f[19] = f[..19].iter().fold(0, |a, &b| a ^ b);
@@ -90,7 +90,7 @@ fn mini_auto() -> CremaCore {
     bookoo_core(143, Some(2))
 }
 
-fn writes(out: &CoreOutput) -> Vec<Vec<u8>> {
+pub(crate) fn writes(out: &CoreOutput) -> Vec<Vec<u8>> {
     out.commands
         .iter()
         .filter_map(|c| match c {

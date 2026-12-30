@@ -38,5 +38,5 @@ pub mod varia_aku;
 pub use scale::{
     AutoStopSetting, ButtonKind, ButtonLayout, ButtonPress, DecentScaleFirmwareVersion, ModeInfo,
     RangeCapability, Scale, ScaleCapabilities, ScaleConfigUpdate, ScaleReading, ScaleSettingInfo,
-    ScaleUuids, TimerCommand, UnitRecovery,
+    ScaleUuids, ShotTimerInfo, TimerCommand, UnitRecovery,
 };

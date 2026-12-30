@@ -2579,6 +2579,16 @@ enum class HotWaterMode(val string: String) {
 	Ratio("ratio"),
 }
 
+/// The mode with a timer a shot switches one kind of scale to (#1513), as the
+/// user picked it from `ScaleCapabilities::shot_timer`.
+@Serializable
+data class ScaleTimerMode (
+	/// The kind of scale: `ShotTimerInfo::scale`.
+	val scale: String,
+	/// The picked option's id. One the scale doesn't have switches nothing.
+	val mode: UByte
+)
+
 /// Which events send a webhook. Web's defaults: a completed shot and a
 /// machine error on, the rest off.
 @Serializable
@@ -2786,6 +2796,10 @@ data class CommonSettings (
 	/// Android decode. A blob from before the field parses through the
 	/// struct's `serde(default)`.
 	val scaleButtons: List<ButtonMapEntry>,
+	/// "Shot timer on the scale" (#1513): the mode a shot switches the scale to
+	/// when it is in one without a timer, one entry per kind of scale. A kind
+	/// with no entry is left in its mode. `None` = never set.
+	val scaleTimerModes: List<ScaleTimerMode>? = null,
 	/// "Show what a press did": the pill a scale-button press drops from
 	/// the top. `None` = never set, read as on. The activity log and the
 	/// chart mark stay either way.
@@ -12497,6 +12511,18 @@ data class ScaleSettingInfo (
 	val options: List<ModeInfo>
 )
 
+/// The user's choice of a mode with a timer that a shot switches the scale to
+/// (#1513). Crema keeps it (`CommonSettings::scale_timer_modes`), one per kind
+/// of scale: the shell stores `setting`'s picked option id under `scale`, and
+/// shows the first option when nothing is stored.
+@Serializable
+data class ShotTimerInfo (
+	/// The kind of scale the choice is kept for.
+	val scale: String,
+	/// The row's words and options.
+	val setting: ScaleSettingInfo
+)
+
 /// What a connected scale can do, beyond reporting a bare weight.
 /// 
 /// Crema is **capability-driven, never device-driven**: the app reads this
@@ -12567,6 +12593,10 @@ data class ScaleCapabilities (
 	/// doesn't select a mode. `None` when the scale has no such setting (a
 	/// Bookoo Ultra has it from firmware 4.0.5).
 	val offered_modes: ScaleSettingInfo? = null,
+	/// The mode a shot switches the scale to so its own screen shows the shot
+	/// time, or none. `None` when Crema can't switch it (a Bookoo Mini has it
+	/// on any firmware, an Ultra from 4.0.5).
+	val shot_timer: ShotTimerInfo? = null,
 	/// One plain line on what a newer firmware adds to these settings and
 	/// where to update, for a scale that hasn't got it.
 	val update_hint: String? = null,

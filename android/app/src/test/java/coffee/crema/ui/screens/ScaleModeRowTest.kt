@@ -17,6 +17,7 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,8 @@ import androidx.lifecycle.ViewModelStore
 import coffee.crema.core.ModeInfo
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.core.ScaleSettingInfo
+import coffee.crema.core.ScaleTimerMode
+import coffee.crema.core.ShotTimerInfo
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.ScalesUi
 import coffee.crema.ui.VmHarness
@@ -37,6 +40,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.math.ceil
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 /** A Bookoo's own rows: a Mini's display mode (three, or four from 1.5.1) and
@@ -58,12 +62,12 @@ class ScaleModeRowTest {
 
     private fun show(modes: List<ModeInfo>, active: Int?) = show(ScalesUi(scaleActiveMode = active), modes)
 
-    private fun show(scales: ScalesUi, modes: List<ModeInfo> = emptyList(), powerOn: ScaleSettingInfo? = null, offered: ScaleSettingInfo? = null, hint: String? = null) {
+    private fun show(scales: ScalesUi, modes: List<ModeInfo> = emptyList(), powerOn: ScaleSettingInfo? = null, offered: ScaleSettingInfo? = null, hint: String? = null, shotTimer: ShotTimerInfo? = null) {
         val caps = ScaleCapabilities(
             reports_flow = true, reports_timer = true, flow_smoothing = false, anti_mistouch = false,
             auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(), modes = modes,
             can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
-            buttons = null, power_on = powerOn, offered_modes = offered, update_hint = hint,
+            buttons = null, power_on = powerOn, offered_modes = offered, shot_timer = shotTimer, update_hint = hint,
         )
         val vm = VmHarness.build(store)
         VmHarness.idle()
@@ -133,6 +137,35 @@ class ScaleModeRowTest {
         compose.onNodeWithText("Short press").assertIsSelected()
         compose.onNodeWithText("Long press").assertIsNotSelected()
         for (label in listOf("Long press", "Short press")) assertFits(label)
+    }
+
+    private val shotTimer = ShotTimerInfo(
+        "Bookoo Ultra",
+        ScaleSettingInfo(
+            "Shot timer on the scale", "The mode a shot switches to.",
+            listOf(ModeInfo(0u, "Leave the mode alone"), ModeInfo(1u, "Flow rate"), ModeInfo(2u, "Ratio")),
+        ),
+    )
+
+    @Test
+    fun `the shot timer starts on leaving the mode alone, and offers the scale's modes`() {
+        // Another kind of scale's choice isn't this one's.
+        show(ScalesUi(scaleTimerModes = listOf(ScaleTimerMode("Bookoo Mini", 1u))), shotTimer = shotTimer)
+        compose.onNodeWithText("Shot timer on the scale").assertIsDisplayed()
+        compose.onNodeWithText("Flow rate").assertDoesNotExist()
+        compose.onNodeWithText("Leave the mode alone").performClick()
+        for (label in listOf("Flow rate", "Ratio")) compose.onNodeWithText(label).assertIsDisplayed()
+        compose.onNodeWithText("Ratio").performClick()
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        assertEquals(listOf(ScaleTimerMode("Bookoo Ultra", 2u)), vm.ui.value.scaleTimerModes)
+    }
+
+    @Test
+    fun `the shot timer shows this scale's choice`() {
+        show(ScalesUi(scaleTimerModes = listOf(ScaleTimerMode("Bookoo Ultra", 2u))), shotTimer = shotTimer)
+        compose.onNodeWithText("Ratio").assertIsDisplayed()
+        compose.onNodeWithText("Leave the mode alone").assertDoesNotExist()
     }
 
     @Test

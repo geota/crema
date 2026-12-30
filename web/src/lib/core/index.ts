@@ -53,7 +53,7 @@ import type {
 	StartShotResult
 } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
-import type { ButtonMapEntry, ShotCaptureContext, ShotSelections } from './crema-core';
+import type { ButtonMapEntry, ScaleTimerMode, ShotCaptureContext, ShotSelections } from './crema-core';
 import { guardStoppedBridge } from './stopped-guard';
 
 /** Parse a bridge `FlashStep` JSON; `status: null` reads as "no flash". */
@@ -425,6 +425,13 @@ export interface CremaCore {
 	 * stays as it was).
 	 */
 	setScaleButtons(entries: readonly ButtonMapEntry[]): void;
+	/**
+	 * The mode a shot switches each kind of scale to for its timer
+	 * (`CommonSettings.scaleTimerModes`, #1513). Call on an edit;
+	 * `applyCommonSettings` carries it otherwise. Throws when the bridge can't
+	 * parse the entries (they stay as they were).
+	 */
+	setScaleTimerModes(modes: readonly ScaleTimerMode[]): void;
 	/**
 	 * Register `listener` to run once when the bridge stops: a call panicked
 	 * after the bridge's last allowed reset (`MAX_PANIC_RECOVERIES` in
@@ -1651,6 +1658,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		setScaleButtons(entries) {
 			bridge.set_scale_buttons(JSON.stringify(entries));
+		},
+		setScaleTimerModes(modes) {
+			bridge.set_scale_timer_modes(JSON.stringify(modes));
 		},
 		panicRecoveries() {
 			return bridge.panic_recoveries();

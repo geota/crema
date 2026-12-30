@@ -40,6 +40,7 @@ class CommonSettingsMappingTest {
                 context = coffee.crema.core.ButtonContext.Any, action = coffee.crema.core.ButtonAction.StartStopShot,
             ),
         ),
+        scaleTimerModes = listOf(coffee.crema.core.ScaleTimerMode(scale = "Bookoo Ultra", mode = 2u.toUByte())),
         showButtonFeedback = false,
         smoothPressure = false,
         webhookEnabled = true,
@@ -85,7 +86,7 @@ class CommonSettingsMappingTest {
             WebhookSettingsUi(nonDefault.webhookEnabled!!, nonDefault.webhookUrl!!, nonDefault.webhookEvents!!)
         // The scale-button settings ride in the scales group (#880).
         val scales = ctor.parameters.first { it.name == "scales" } to
-            ScalesUi(scaleButtons = nonDefault.scaleButtons, showButtonFeedback = nonDefault.showButtonFeedback)
+            ScalesUi(scaleButtons = nonDefault.scaleButtons, scaleTimerModes = nonDefault.scaleTimerModes!!, showButtonFeedback = nonDefault.showButtonFeedback)
         // The grinder's two settings ride in the connected grinder's group (#880).
         val grinderDevice = ctor.parameters.first { it.name == "grinderDevice" } to GrinderDeviceUi(
             grinderInDevices = nonDefault.grinderInDevices!!, grinderApplySettings = nonDefault.grinderApplySettings!!,

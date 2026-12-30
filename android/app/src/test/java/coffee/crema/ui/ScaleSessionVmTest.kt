@@ -207,6 +207,27 @@ class ScaleSessionVmTest {
         assertNull(vm.ui.value.scalePowerOn)
     }
 
+    /** #1513: the row's choice is kept per kind of scale and reaches the core
+     *  that runs the shot. */
+    @Test
+    fun `a shot switches the scale to the mode picked for its kind`() {
+        val vm = bookoo(405)
+        val row = vm.ui.value.scaleCapabilities!!.shot_timer!!
+        assertEquals("Bookoo Ultra", row.scale)
+        vm.setScaleTimerMode("Bookoo Mini", 1)
+        vm.setScaleTimerMode(row.scale, 1)
+        vm.setScaleTimerMode(row.scale, 2)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(listOf("Bookoo Mini" to 1, "Bookoo Ultra" to 2), vm.ui.value.scaleTimerModes.map { it.scale to it.mode.toInt() })
+        val bridge = VmHarness.bridge(vm)
+        val state = coffee.crema.core.NotificationSource.DE1_STATE
+        bridge.onNotification(state, byteArrayOf(2, 0), 2_000uL)
+        bridge.onNotification(state, byteArrayOf(4, 1), 3_000uL)
+        val out = bridge.onNotification(coffee.crema.core.NotificationSource.SCALE_COMMAND, reply(0x03, 0x0e, 0, 0b1111), 3_060uL)
+        assertTrue("[3,10,14,4,0,3]" in out.replace(" ", ""), out)
+    }
+
     @Test
     fun `older firmware gets the update line and none of the new rows`() {
         for (fw in listOf(143, 404)) {

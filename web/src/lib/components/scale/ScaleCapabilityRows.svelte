@@ -2,11 +2,12 @@
 	/**
 	 * The brew scale's own settings ("On the scale"), each shown only when the
 	 * scale reports the capability: flow smoothing, anti-mistouch, auto-stop,
-	 * auto-sleep, beeper volume, display mode, the modes offered, power on and
-	 * display unit, and a line on what newer firmware adds. Moved from
-	 * Devices › Scale's Quick settings card (#988); the setters are the same
-	 * two-way `CremaApp` calls. Renders nothing for a weight-only scale.
+	 * auto-sleep, beeper volume, display mode, the shot timer, the modes
+	 * offered, power on and display unit, and a line on what newer firmware adds.
+	 * Moved from Devices › Scale's Quick settings card (#988); the setters are the
+	 * same two-way `CremaApp` calls. Renders nothing for a weight-only scale.
 	 */
+	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
 	import type { CremaApp } from '#lib/state/index.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 
@@ -38,6 +39,20 @@
 	}
 	function setVolume(level: number): void {
 		if (caps?.volume) app?.setScaleVolume(level);
+	}
+	/** The mode a shot switches this kind of scale to (#1513); the first option
+	 *  while none is picked. Crema keeps it, not the scale. */
+	const shotTimer = $derived(caps?.shot_timer ?? null);
+	const shotTimerMode = $derived.by(() => {
+		const picked = prefs.scaleTimerModes.find((m) => m.scale === shotTimer?.scale)?.mode;
+		const options = shotTimer?.setting.options ?? [];
+		return (options.find((o) => o.id === picked) ?? options[0])?.id;
+	});
+	function setShotTimer(mode: number): void {
+		if (!shotTimer) return;
+		const { scale } = shotTimer;
+		settings.set('scaleTimerModes', [...prefs.scaleTimerModes.filter((m) => m.scale !== scale), { scale, mode }]);
+		app?.applyScaleTimerModes(settings.current.scaleTimerModes);
 	}
 	function setMode(id: number): void {
 		app?.setScaleMode(id);
@@ -192,6 +207,30 @@
 						onclick={() => setMode(m.id)}>{m.name}</button
 					>
 				{/each}
+			</div>
+		</div>
+	{/if}
+
+	<!-- The mode a shot switches the scale to, so it shows the shot time (a
+	     Bookoo Mini, and an Ultra from 4.0.5). -->
+	{#if shotTimer}
+		<div class="sc-set-row">
+			<div>
+				<div class="sc-set-title" id="sc-shot-timer-title">{shotTimer.setting.title}</div>
+				<div class="sc-set-sub">{shotTimer.setting.sub}</div>
+			</div>
+			<div class="st-select-wrap">
+				<select
+					class="st-select"
+					aria-labelledby="sc-shot-timer-title"
+					value={shotTimerMode}
+					onchange={(e) => setShotTimer(Number(e.currentTarget.value))}
+				>
+					{#each shotTimer.setting.options as o (o.id)}
+						<option value={o.id}>{o.name}</option>
+					{/each}
+				</select>
+				<CaretDownIcon aria-hidden="true" />
 			</div>
 		</div>
 	{/if}

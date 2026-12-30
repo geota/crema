@@ -111,6 +111,7 @@ internal class SettingsController(
             ),
             scales = it.scales.copy(
                 scaleButtons = p.scaleButtons,
+                scaleTimerModes = p.scaleTimerModes,
                 showButtonFeedback = p.showButtonFeedback,
                 scaleButtonsNudged = p.scaleButtonsNudged,
             ),
@@ -201,6 +202,7 @@ internal class SettingsController(
             ),
             scales = it.scales.copy(
                 scaleButtons = p.scaleButtons,
+                scaleTimerModes = p.scaleTimerModes,
                 showButtonFeedback = p.showButtonFeedback,
             ),
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
@@ -374,6 +376,7 @@ internal class SettingsController(
         grinderInDevices = uiState().grinderInDevices,
         grinderApplySettings = uiState().grinderApplySettings,
         scaleButtons = uiState().scaleButtons,
+        scaleTimerModes = uiState().scaleTimerModes,
         showButtonFeedback = uiState().showButtonFeedback,
         smoothPressure = uiState().smoothPressure,
         webhookEnabled = uiState().webhooks.enabled,
@@ -528,6 +531,14 @@ internal class SettingsController(
     /** Scale buttons "Reset to defaults": every entry for [model] in [role] cleared. */
     fun resetScaleButtons(model: String, role: coffee.crema.core.ScaleRole = coffee.crema.core.ScaleRole.Cup) =
         setScaleButtons(uiState().scaleButtons.resetModel(model, role))
+
+    /** Devices → Scale "Shot timer on the scale": one entry per kind of
+     *  scale (shared, backed up). The caller pushes them to the core. */
+    fun setScaleTimerMode(scale: String, modeId: Int) {
+        val entry = coffee.crema.core.ScaleTimerMode(scale, modeId.toUByte())
+        updateUi { ui -> ui.copy(scales = ui.scales.copy(scaleTimerModes = ui.scaleTimerModes.filterNot { it.scale == scale } + entry)) }
+        persistPrefs()
+    }
 
     /** "Show what a press did" (the scale-button pill). Shared, backed up. */
     fun setShowButtonFeedback(on: Boolean) {

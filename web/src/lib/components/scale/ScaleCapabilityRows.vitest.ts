@@ -9,6 +9,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import type { ModeInfo, ScaleCapabilities } from '#lib/core/crema-core.js';
 import { INITIAL_SNAPSHOT, type UiSnapshot } from '#lib/state/ui-state.svelte.js';
 import type { CremaApp } from '#lib/state/index.js';
+import { getSettingsStore } from '#lib/settings/index.js';
 import ScaleCapabilityRows from './ScaleCapabilityRows.svelte';
 
 let cmp: ReturnType<typeof mount> | null = null;
@@ -17,6 +18,7 @@ afterEach(() => {
 	if (cmp) unmount(cmp);
 	cmp = null;
 	document.body.innerHTML = '';
+	getSettingsStore().reset();
 });
 
 const OLDER: ModeInfo[] = [
@@ -35,11 +37,12 @@ function render(caps: Partial<ScaleCapabilities>, snap: Partial<UiSnapshot> = {}
 	const setScaleMode = vi.fn();
 	const setScaleModeOffered = vi.fn();
 	const setScalePowerOn = vi.fn();
-	const app = { state: { current }, setScaleMode, setScaleModeOffered, setScalePowerOn } as unknown as CremaApp;
+	const applyScaleTimerModes = vi.fn();
+	const app = { state: { current }, setScaleMode, setScaleModeOffered, setScalePowerOn, applyScaleTimerModes } as unknown as CremaApp;
 	const target = document.body.appendChild(document.createElement('div'));
 	cmp = mount(ScaleCapabilityRows, { target, props: { app } });
 	flushSync();
-	return { target, setScaleMode, setScaleModeOffered, setScalePowerOn };
+	return { target, setScaleMode, setScaleModeOffered, setScalePowerOn, applyScaleTimerModes };
 }
 
 describe('ScaleCapabilityRows', () => {
@@ -113,6 +116,32 @@ describe('ScaleCapabilityRows', () => {
 		expect(setScalePowerOn).toHaveBeenCalledExactlyOnceWith(1);
 	});
 
+	it('keeps the mode a shot switches each kind of scale to, and tells the core', () => {
+		const other = { scale: 'Bookoo Mini', mode: 1 };
+		getSettingsStore().set('scaleTimerModes', [other]);
+		const setting = {
+			title: 'Shot timer on the scale',
+			sub: 'The mode a shot switches to.',
+			options: [
+				{ id: 0, name: 'Leave the mode alone' },
+				{ id: 1, name: 'Flow rate' },
+				{ id: 2, name: 'Ratio' }
+			]
+		};
+		const { target, applyScaleTimerModes } = render({ shot_timer: { scale: 'Bookoo Ultra', setting } });
+		const select = target.querySelector('select')!;
+		expect([...select.options].map((o) => o.textContent)).toEqual(['Leave the mode alone', 'Flow rate', 'Ratio']);
+		expect(select.selectedOptions[0].textContent).toBe('Leave the mode alone');
+		for (const mode of [1, 2]) {
+			select.value = String(mode);
+			select.dispatchEvent(new Event('change', { bubbles: true }));
+			flushSync();
+			const kept = [other, { scale: 'Bookoo Ultra', mode }];
+			expect(getSettingsStore().current.scaleTimerModes).toEqual(kept);
+			expect(applyScaleTimerModes).toHaveBeenLastCalledWith(kept);
+			expect(select.value).toBe(String(mode));
+		}
+	});
 	it('shows the line on newer firmware as plain text', () => {
 		const { target } = render({ update_hint: 'Update the scale in the BOOKOO N app.' });
 		expect(target.textContent?.trim()).toBe('Update the scale in the BOOKOO N app.');

@@ -204,6 +204,11 @@ data class AppPrefs(
      *  so a backup restores it on either shell; pushed to the core with
      *  `setScaleButtons`. */
     val scaleButtons: List<coffee.crema.core.ButtonMapEntry> = emptyList(),
+    /** "Shot timer on the scale" (#1513): the mode a shot switches each kind
+     *  of scale to; empty = none is switched. Shared
+     *  ([CommonSettings.scaleTimerModes], unset when empty); pushed to the
+     *  core with `setScaleTimerModes`. */
+    val scaleTimerModes: List<coffee.crema.core.ScaleTimerMode> = emptyList(),
     /** "Show what a press did" (the pill). Null = never set, read as on.
      *  Shared ([CommonSettings.showButtonFeedback]). */
     val showButtonFeedback: Boolean? = null,
@@ -484,6 +489,7 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     // Unset when on (the default), like a setting never chosen.
     grinderApplySettings = grinderApplySettings.takeIf { !it },
     scaleButtons = scaleButtons,
+    scaleTimerModes = scaleTimerModes.takeIf { it.isNotEmpty() },
     showButtonFeedback = showButtonFeedback,
     // Unset when on, like a setting never chosen.
     smoothPressure = smoothPressure?.takeIf { !it },
@@ -548,6 +554,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     grinderInDevices = c.grinderInDevices == true,
     grinderApplySettings = c.grinderApplySettings != false,
     scaleButtons = c.scaleButtons,
+    scaleTimerModes = c.scaleTimerModes.orEmpty(),
     showButtonFeedback = c.showButtonFeedback,
     smoothPressure = c.smoothPressure,
     showDebugPanel = c.showDebugPanel,

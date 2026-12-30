@@ -6993,6 +6993,15 @@ class MainViewModel @JvmOverloads constructor(
     /** Set how the connected scale powers on (an id of its `power_on` options). */
     fun setScalePowerOn(id: Int) = scaleController.setScalePowerOn(id)
 
+    /** "Shot timer on the scale" (#1513): the mode a shot switches a [scale]
+     *  (`ShotTimerInfo.scale`) to, an id of its options. */
+    fun setScaleTimerMode(scale: String, modeId: Int) {
+        editOwnSetting(Setting.SCALE_TIMER_MODES) {
+            settings.setScaleTimerMode(scale, modeId)
+            machineConfig.pushScaleTimerModes(_ui.value)
+        }
+    }
+
     /** Have the connected scale offer one of its `offered_modes` or not. */
     fun setScaleModeOffered(id: Int, offered: Boolean) = scaleController.setScaleModeOffered(id, offered)
 
@@ -7314,6 +7323,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     grinderInDevices = grinderInDevices,
     grinderApplySettings = grinderApplySettings,
     scaleButtons = scaleButtons,
+    scaleTimerModes = scaleTimerModes,
     showButtonFeedback = showButtonFeedback,
     smoothPressure = smoothPressure,
     idleSleepMin = idleSleepMin,

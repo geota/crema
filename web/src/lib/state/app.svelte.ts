@@ -51,6 +51,7 @@ import type {
 	BrewDefaults,
 	BrewRecipe,
 	ButtonMapEntry,
+	ScaleTimerMode,
 	CupChanges,
 	CupUndoRefusal,
 	CupField,
@@ -4176,6 +4177,15 @@ export class CremaApp {
 	/** "Steam from milk weight" (#848). Off puts the user's own steam time back on the DE1. */
 	async applySteamFromMilk(enabled: boolean): Promise<void> {
 		this.applyCoreOutput(await this.core.setSteamFromMilk(enabled));
+	}
+
+	/** Hand the core an edit of "Shot timer on the scale" (#1513). */
+	applyScaleTimerModes(modes: readonly ScaleTimerMode[]): void {
+		try {
+			this.core.setScaleTimerModes(modes);
+		} catch (e) {
+			this.state.log(`Shot timer on the scale: the core refused it: ${describeError(e)}`);
+		}
 	}
 
 	/** Opt into stopping on the flow-estimated weight with no scale. Core-side only. */

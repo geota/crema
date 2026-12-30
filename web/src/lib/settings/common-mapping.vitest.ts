@@ -200,6 +200,15 @@ describe('common-settings mapping', () => {
 			expect(brewCueHapticsOn(back)).toBe(false);
 		});
 
+		it('the mode a shot switches each scale to is shared, unset while none is picked', () => {
+			expect(DEFAULT_SETTINGS.scaleTimerModes).toEqual([]);
+			expect(settingsToCommon(DEFAULT_SETTINGS).scaleTimerModes).toBeUndefined();
+			const scaleTimerModes = [{ scale: 'Bookoo Ultra', mode: 2 }];
+			const picked: Settings = { ...DEFAULT_SETTINGS, scaleTimerModes };
+			expect(applyCommonToSettings(settingsToCommon(picked), DEFAULT_SETTINGS).scaleTimerModes).toEqual(scaleTimerModes);
+			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), picked).scaleTimerModes).toEqual([]);
+		});
+
 		it('the flow-estimate stop is shared: unset when off, and off restores off', () => {
 			expect(DEFAULT_SETTINGS.flowEstimateStop).toBe(false);
 			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('flowEstimateStop');

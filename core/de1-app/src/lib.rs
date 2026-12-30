@@ -16,6 +16,8 @@ mod auto_stop_tests;
 mod bookoo_settings_tests;
 #[cfg(test)]
 mod bookoo_tare_tests;
+#[cfg(test)]
+mod bookoo_timer_switch_tests;
 pub mod calibration_guard;
 mod capture;
 mod cup;
@@ -184,6 +186,7 @@ use capture::{CaptureRecorder, slice_to_jsonl};
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
+use de1_domain::app_settings::ScaleTimerMode;
 use de1_domain::connect_sweep::MAX_TANK_TEMP_C;
 use de1_domain::flow_weight::{FlowWeightEstimator, counts_toward_cup, estimates_cup_weight};
 use de1_domain::saw_learning::{SawLearningModel, SawModelLoad};
@@ -234,9 +237,9 @@ const MACHINE_MODEL_REREAD_AFTER: Duration = Duration::from_secs(3);
 /// steam immediately", so it sends the U8P0 maximum).
 const STEAM_TIMEOUT_MAX_S: f32 = 255.0;
 use de1_scale::decent_hds::HdsNegotiation;
-use de1_scale::{Scale, ScaleCapabilities, ScaleConfigUpdate, ScaleUuids, TimerCommand};
 #[cfg(test)]
-use de1_scale::{bookoo, decent_scale};
+use de1_scale::decent_scale;
+use de1_scale::{Scale, ScaleCapabilities, ScaleConfigUpdate, ScaleUuids, TimerCommand, bookoo};
 
 /// Re-export of `de1_scale::Scale` so the wasm + future Android bridges can
 /// reach the stateless name / weight-packet identification helpers
@@ -739,6 +742,10 @@ struct UserSession {
     /// Default `false` (Decenza's "Enable virtual scale" is off by default
     /// too). Set via [`set_flow_estimate_stop`](CremaCore::set_flow_estimate_stop).
     flow_estimate_stop: bool,
+    /// The mode with a timer a shot switches each kind of scale to (#1513).
+    /// Empty = none is switched. Set via
+    /// [`set_scale_timer_modes`](CremaCore::set_scale_timer_modes).
+    scale_timer_modes: Vec<ScaleTimerMode>,
     /// The global maximum shot duration, seconds. `None` = no max. Set
     /// via [`set_max_shot_duration`](CremaCore::set_max_shot_duration); the
     /// shell binds this to a user-tunable Settings field (legacy default
@@ -795,6 +802,7 @@ impl Default for UserSession {
             weight_target_disabled: false,
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
+            scale_timer_modes: Vec::new(),
             max_shot_duration: None,
             saw_model: SawLearningModel::default(),
             cup: de1_domain::CupState::default(),
@@ -1004,6 +1012,9 @@ pub struct CremaCore {
     /// This shot's timer reset waits for the scale's mode: the last one read
     /// on this link was one that ignores timer commands, and it may be old.
     timer_reset_held: bool,
+    /// This shot's try to switch the scale to a mode with a timer (#1513),
+    /// from its mode question to its end. `None` with the setting off.
+    timer_switch: Option<bookoo::TimerSwitch>,
     /// This shot sent the scale's timer a start, so it sends the stop too.
     timer_start_sent: bool,
     /// The scale timer the last reading showed, ms — the start check's
@@ -1829,6 +1840,7 @@ impl CremaCore {
             tare_watch: None,
             timer_check: None,
             timer_reset_held: false,
+            timer_switch: None,
             timer_start_sent: false,
             last_device_timer_ms: None,
             tare_unlanded: false,
@@ -2205,6 +2217,9 @@ impl CremaCore {
         self.tare_watch = None;
         self.timer_check = None;
         self.timer_reset_held = false;
+        if let Some(switch) = &mut self.timer_switch {
+            switch.link_lost();
+        }
         self.last_device_timer_ms = None;
         self.trail_link_lost();
     }
@@ -2274,6 +2289,26 @@ impl CremaCore {
     pub fn set_flow_estimate_stop(&mut self, enabled: bool) {
         self.user_session.flow_estimate_stop = enabled;
         self.refresh_auto_stop_targets();
+    }
+
+    /// The mode with a timer a shot switches each kind of scale to when it
+    /// starts in one without (`CommonSettings::scale_timer_modes`, #1513).
+    /// Default none. The next shot's start reads it.
+    pub fn set_scale_timer_modes(&mut self, modes: Vec<ScaleTimerMode>) {
+        self.user_session.scale_timer_modes = modes;
+    }
+
+    /// [`set_scale_timer_modes`](Self::set_scale_timer_modes) from a JSON
+    /// array of `ScaleTimerMode`, for the bridges.
+    ///
+    /// # Errors
+    ///
+    /// A message when the JSON doesn't parse; the modes are left as they were.
+    pub fn set_scale_timer_modes_json(&mut self, json: &str) -> Result<(), String> {
+        let modes =
+            serde_json::from_str(json).map_err(|e| format!("scale timer modes JSON: {e}"))?;
+        self.set_scale_timer_modes(modes);
+        Ok(())
     }
 
     /// The running shot's flow-estimated cup weight, grams, as the stop leg
@@ -3597,6 +3632,7 @@ impl CremaCore {
         self.set_stop_on_weight(settings.stop_on_weight);
         self.set_volume_stop_with_scale(settings.volume_stop_with_scale.unwrap_or(false));
         self.set_flow_estimate_stop(settings.flow_estimate_stop.unwrap_or(false));
+        self.set_scale_timer_modes(settings.scale_timer_modes.clone().unwrap_or_default());
         self.set_water_follow(settings.water_after_shot.unwrap_or(false));
         self.set_max_shot_duration(Some(settings.max_shot_duration_s));
         self.set_weight_unit_pref(if settings.weight_unit == "oz" {
@@ -3755,9 +3791,12 @@ impl CremaCore {
     /// on a scale that never answers, so it goes by the last mode read on
     /// this link. When that is such a mode the reset is held until the answer
     /// ([`shot_timer_mode_reported`](Self::shot_timer_mode_reported)), or
-    /// first flow without one.
+    /// first flow without one. With the user's setting to switch the scale to
+    /// a mode with a timer, the answer decides that too, so the reset always
+    /// waits for it.
     fn begin_shot_timer(&mut self, now: Duration, out: &mut CoreOutput) {
-        self.timer_reset_held = self.scale_ignores_timer();
+        self.timer_switch = self.new_timer_switch();
+        self.timer_reset_held = self.timer_switch.is_some() || self.scale_ignores_timer();
         if !self.timer_reset_held {
             self.reset_shot_timer(now, out);
         }
@@ -3765,6 +3804,38 @@ impl CremaCore {
             && let Some(query) = self.scale.codec.as_mut().and_then(Scale::ask_timer_mode)
         {
             Self::push_scale_write(out, query);
+        }
+    }
+
+    /// The shot's try to switch the scale to the mode the user picked for its
+    /// kind (#1513); `None` with nothing picked, or no scale to ask.
+    fn new_timer_switch(&self) -> Option<bookoo::TimerSwitch> {
+        let scale = self
+            .scale
+            .codec
+            .as_ref()
+            .filter(|_| !self.scale.link_down)?;
+        let kind = scale.shot_timer_kind()?;
+        let modes = &self.user_session.scale_timer_modes;
+        let picked = modes.iter().find(|entry| entry.scale == kind)?;
+        scale.timer_switch(picked.mode)
+    }
+
+    /// Whether this shot leaves the scale's timer alone because its switch to
+    /// a mode with a timer isn't done.
+    fn timer_switch_blocks(&self) -> bool {
+        self.timer_switch
+            .is_some_and(|switch| switch.blocks_timer())
+    }
+
+    /// The shot, or the DE1's link, is over: send what its switch still owes
+    /// the scale, whose replies count as ever from here on.
+    fn end_timer_switch(&mut self, out: &mut CoreOutput) {
+        for write in self.timer_switch.take().into_iter().flat_map(|s| s.end()) {
+            Self::push_scale_write(out, write.to_vec());
+        }
+        if let Some(scale) = &mut self.scale.codec {
+            scale.stop_waiting_for_timer_mode();
         }
     }
 
@@ -3776,10 +3847,21 @@ impl CremaCore {
         }
     }
 
-    /// The scale reported its mode. One that ignores timer commands ends the
-    /// shot's timer check; any other lets a held reset go.
-    fn shot_timer_mode_reported(&mut self, now: Duration, out: &mut CoreOutput) {
-        if self.scale_ignores_timer() {
+    /// The scale reported its active mode and the set that is on. The shot's
+    /// switch to a mode with a timer takes its next step on it. Then a mode
+    /// that ignores timer commands, or a switch not done, ends the shot's
+    /// timer check; any other mode lets a held reset go.
+    fn shot_timer_mode_reported(&mut self, mode: u8, set: u8, now: Duration, out: &mut CoreOutput) {
+        if let Some(switch) = &mut self.timer_switch {
+            let writes = switch.reported(mode, set);
+            if let Some(scale) = self.scale.codec.as_mut().filter(|_| !writes.is_empty()) {
+                scale.timer_switch_sent();
+            }
+            for write in writes {
+                Self::push_scale_write(out, write.to_vec());
+            }
+        }
+        if self.scale_ignores_timer() || self.timer_switch_blocks() {
             self.timer_check = None;
         } else if std::mem::take(&mut self.timer_reset_held) {
             self.reset_shot_timer(now, out);
@@ -3790,8 +3872,11 @@ impl CremaCore {
     /// and check that it runs (#654), which replaces the reset's check. A
     /// reset still held got no answer to go by: it goes out first.
     fn start_shot_timer(&mut self, now: Duration, out: &mut CoreOutput) {
+        if let Some(switch) = &mut self.timer_switch {
+            switch.first_flow();
+        }
         let held = std::mem::take(&mut self.timer_reset_held);
-        if self.scale_ignores_timer() {
+        if self.scale_ignores_timer() || self.timer_switch_blocks() {
             return;
         }
         if held {
@@ -3812,7 +3897,7 @@ impl CremaCore {
     /// before the answer came or the mode changed.
     fn stop_shot_timer(&mut self, out: &mut CoreOutput) {
         let held = std::mem::take(&mut self.timer_reset_held);
-        if self.scale_ignores_timer() && !self.timer_start_sent {
+        if (self.scale_ignores_timer() && !self.timer_start_sent) || self.timer_switch_blocks() {
             return;
         }
         if held {
@@ -4978,6 +5063,9 @@ impl CremaCore {
         // No session survives a reset, so no stop is owed.
         out.commands.push(Command::CancelStop);
         self.stop_scale_timer_for_link_loss(&mut out);
+        if self.timer_switch.is_some() {
+            self.end_timer_switch(&mut out);
+        }
         self.abandon_maintenance(&mut out);
         // A pending shot start is over; its settings are user config.
         self.abandon_shot_start(&mut out);
@@ -6552,8 +6640,13 @@ impl CremaCore {
         let Some(response) = response else {
             return;
         };
-        if matches!(response, ScaleConfigUpdate::Settings { .. }) {
-            self.shot_timer_mode_reported(now, out);
+        if let ScaleConfigUpdate::Settings {
+            active_mode,
+            enabled_modes,
+            ..
+        } = response
+        {
+            self.shot_timer_mode_reported(active_mode, enabled_modes, now, out);
         }
         out.events.push(scale_config_event(response));
     }
@@ -8171,6 +8264,7 @@ impl CremaCore {
                 // follows on the readings.
                 self.timer_check = None;
                 self.timer_reset_held = false;
+                self.timer_switch = None;
                 self.timer_start_sent = false;
                 if !self.shot_began_unseen {
                     self.begin_shot_timer(now, out);
@@ -8253,9 +8347,7 @@ impl CremaCore {
                 if !self.shot_began_unseen {
                     self.stop_shot_timer(out);
                 }
-                if let Some(scale) = &mut self.scale.codec {
-                    scale.stop_waiting_for_timer_mode();
-                }
+                self.end_timer_switch(out);
                 // `record.duration` is the domain `Duration`; narrow to the
                 // u32 ms the FFI `ShotCompleted` event carries.
                 let duration = u32::try_from(record.duration.as_millis()).unwrap_or(u32::MAX);

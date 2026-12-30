@@ -142,6 +142,9 @@ class OwnStateReadsTest {
             "installQuitSleep" to setOf("sleepLatchesInRefill()"),
         ),
         "SettingsController.kt" to mapOf(
+            // One kind of scale's entry in this device's own list (#1513): the
+            // edit is refused on a remote.
+            "setScaleTimerMode" to setOf("scaleTimerModes"),
             // Persistence.
             "currentPrefs" to ANY,
             // Own-state writers (§7.4).

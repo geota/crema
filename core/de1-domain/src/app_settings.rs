@@ -33,6 +33,18 @@ pub const DEFAULT_BREW_CUE_SOUND: bool = false;
 /// Guided-brew cue haptics when the user never chose (issue #10): on.
 pub const DEFAULT_BREW_CUE_HAPTICS: bool = true;
 
+/// The mode with a timer a shot switches one kind of scale to (#1513), as the
+/// user picked it from `ScaleCapabilities::shot_timer`.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScaleTimerMode {
+    /// The kind of scale: `ShotTimerInfo::scale`.
+    pub scale: String,
+    /// The picked option's id. One the scale doesn't have switches nothing.
+    pub mode: u8,
+}
+
 /// The portable, cross-shell app-preferences subset. `#[serde(default)]` on the
 /// whole struct (via [`Default`]) so a partial blob — an older backup, or one
 /// shell omitting a field it shares — fills gaps from the canonical defaults
@@ -245,6 +257,11 @@ pub struct CommonSettings {
     /// Android decode. A blob from before the field parses through the
     /// struct's `serde(default)`.
     pub scale_buttons: Vec<crate::scale_buttons::ButtonMapEntry>,
+    /// "Shot timer on the scale" (#1513): the mode a shot switches the scale to
+    /// when it is in one without a timer, one entry per kind of scale. A kind
+    /// with no entry is left in its mode. `None` = never set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_timer_modes: Option<Vec<ScaleTimerMode>>,
     /// "Show what a press did": the pill a scale-button press drops from
     /// the top. `None` = never set, read as on. The activity log and the
     /// chart mark stay either way.
@@ -329,6 +346,7 @@ impl Default for CommonSettings {
             qc_flush_time_s: 4.0,
             qc_flush_temp_c: 95.0,
             scale_buttons: Vec::new(),
+            scale_timer_modes: None,
             show_button_feedback: None,
             smooth_pressure: None,
             webhook_enabled: None,
@@ -807,6 +825,32 @@ mod tests {
                 serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
             assert_eq!(back.flow_estimate_stop, Some(on));
         }
+    }
+
+    #[test]
+    fn the_scale_timer_modes_are_unset_until_chosen_and_travel_both_ways() {
+        let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
+        assert_eq!(c.scale_timer_modes, None);
+        let json = serde_json::to_string(&c.sanitized()).unwrap();
+        assert!(!json.contains("scaleTimerModes"));
+        let modes = vec![
+            ScaleTimerMode {
+                scale: "Bookoo Mini".to_owned(),
+                mode: 1,
+            },
+            ScaleTimerMode {
+                scale: "Bookoo Ultra".to_owned(),
+                mode: 2,
+            },
+        ];
+        let c = CommonSettings {
+            scale_timer_modes: Some(modes.clone()),
+            ..CommonSettings::default()
+        };
+        let json = serde_json::to_string(&c.sanitized()).unwrap();
+        assert!(json.contains(r#"{"scale":"Bookoo Mini","mode":1}"#));
+        let back: CommonSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.scale_timer_modes, Some(modes));
     }
 
     #[test]
