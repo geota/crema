@@ -8794,7 +8794,7 @@ fn profile_writes(
         tank_temp_c,
         title: profile.title.clone(),
         beverage_type: profile.beverage_type,
-        step_weights: StepWeightExit::for_profile(profile).weights().to_vec(),
+        step_weight: StepWeightExit::for_profile(profile),
     }
 }
 
@@ -16864,6 +16864,70 @@ mod tests {
                 // A temperature is the DE1's.
                 let warmer = desire(&mut core, &p, &qc(94.0), 6_000);
                 assert_eq!(uploads(&warmer), 1);
+            }
+
+            /// A start tapped while the connect's upload runs, with another
+            /// dose, goes on when that lands. One waiting for anything else
+            /// (here a wake on its way) uploads as ever: a late tick must
+            /// not start a shot whose wait is over.
+            #[test]
+            fn a_waiting_start_goes_on_only_when_an_upload_lands() {
+                let p = library("Daily");
+                let dose = |g| CupChanges {
+                    dose: Some(g),
+                    ..CupChanges::default()
+                };
+                let mut core = connected();
+                let _ = desire(&mut core, &p, &CupChanges::default(), 10);
+                let first = sweep(&mut core, 20);
+                let start = core.start_shot(&p, &dose(19.5), Duration::from_millis(30));
+                assert!(start.accepted);
+                let done = ack_every_frame(&mut core, &first.commands, 40);
+                assert!(done.contains(&Event::ProfileSyncHolds {
+                    fingerprint: fingerprint(&p, &dose(19.5))
+                }));
+                assert!(!core.start_awaits_sync(), "past its wait");
+
+                let mut core = connected();
+                let _ = desire(&mut core, &p, &CupChanges::default(), 10);
+                let first = sweep(&mut core, 20);
+                let _ = ack_every_frame(&mut core, &first.commands, 1);
+                let _ = core.on_notification(Source::De1State, &[0, 0], 3_000);
+                let _ = core.idle_sleep(
+                    de1_domain::idle_sleep::IdleSleepInput::Link { ready: true },
+                    3_000,
+                );
+                let woken = core.request_wake().out;
+                assert_eq!(woken.state_requests(), [2]);
+                let start = core.start_shot(&p, &dose(19.5), Duration::from_millis(3_100));
+                assert!(start.accepted && core.start_awaits_sync());
+                let late = core.on_tick(60_000);
+                assert!(!core.shot_starting(), "its wait is over");
+                assert!(late.state_requests().is_empty(), "{late:?}");
+            }
+
+            /// A settings sweep that writes another tank threshold: the
+            /// profile's goes back with the next change.
+            #[test]
+            fn another_tank_threshold_uploads_again() {
+                let p = library("Daily");
+                let dose = CupChanges {
+                    dose: Some(19.5),
+                    ..CupChanges::default()
+                };
+                let mut core = connected();
+                let _ = desire(&mut core, &p, &CupChanges::default(), 10);
+                let first = sweep(&mut core, 20);
+                let _ = ack_every_frame(&mut core, &first.commands, 1);
+                let again = core.connect_sweep(
+                    &ConnectSweepSettings {
+                        tank_temp_c: 33.0,
+                        ..ConnectSweepSettings::default()
+                    },
+                    1_000,
+                );
+                assert_eq!(uploads(&again), 0);
+                assert_eq!(uploads(&desire(&mut core, &p, &dose, 2_000)), 1);
             }
 
             /// Only what is known to be on the DE1 counts: after a failed

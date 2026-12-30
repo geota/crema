@@ -905,6 +905,14 @@ impl CremaCore {
         }
     }
 
+    /// A start waits for its profile to reach the DE1. Not one being made:
+    /// it has no fingerprint yet, and sees for itself what the DE1 holds.
+    pub(crate) fn start_awaits_sync(&self) -> bool {
+        self.starter.start.as_ref().is_some_and(
+            |s| matches!(&s.phase, Phase::Syncing { fingerprint, .. } if !fingerprint.is_empty()),
+        )
+    }
+
     /// The sync upload of `fingerprint` failed or was refused: a start waiting
     /// for that profile is over. An older upload's failure is not its own.
     pub(crate) fn start_on_sync_failed(&mut self, fingerprint: &str, out: &mut CoreOutput) {

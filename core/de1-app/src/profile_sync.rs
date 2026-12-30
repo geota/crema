@@ -24,6 +24,8 @@
 //!   byte the DE1 gets. When the upload due would write what this connection's
 //!   last one wrote ([`ProfileWrites`]), nothing is sent: the DE1 already
 //!   holds the desired profile, and [`Event::ProfileSyncHolds`] says so.
+//!   Except for a start already waiting for its profile: it goes on when an
+//!   upload lands, never from a tick or a state report in between.
 //! - **Coalescing.** A change while an upload runs waits for it; the latest
 //!   desired profile goes out when it finishes.
 //! - **Settle.** A changed desired profile waits [`DESIRED_SETTLE`] (500 ms,
@@ -60,7 +62,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{BeverageType, CremaProfile, CupChanges};
+use de1_domain::{BeverageType, CremaProfile, CupChanges, StepWeightExit};
 use de1_protocol::{MachineState, StateInfo};
 use typeshare::typeshare;
 
@@ -156,8 +158,9 @@ pub(crate) struct ProfileWrites {
     pub(crate) tank_temp_c: u8,
     pub(crate) title: String,
     pub(crate) beverage_type: BeverageType,
-    /// The per-step weight exits, which the app sends.
-    pub(crate) step_weights: Vec<Option<f32>>,
+    /// The per-step weight exits, which the app sends, with the thresholds
+    /// of the firmware's own exits beside them, unrounded.
+    pub(crate) step_weight: StepWeightExit,
 }
 
 /// What this connection last pushed successfully.
@@ -795,7 +798,7 @@ impl CremaCore {
             out.events.push(Event::ProfileSyncHolds { fingerprint });
         }
         // A change that arrived meanwhile goes out now.
-        self.drive_profile_sync(out);
+        self.drive_profile_sync_when(true, out);
     }
 
     /// The group target the steam / hot-water packet carries: the effective
@@ -836,6 +839,36 @@ impl CremaCore {
     /// after everything that can make one due: a desired change, the connect
     /// sweep, a state change, a finished upload, and every tick (retries).
     pub(crate) fn drive_profile_sync(&mut self, out: &mut CoreOutput) {
+        self.drive_profile_sync_when(false, out);
+    }
+
+    /// The upload of `desired` would change nothing on the DE1: it holds that
+    /// profile now, with nothing sent. The tank threshold can also be written
+    /// by a settings sweep, so its last value counts too.
+    fn profile_sync_already_holds(&mut self, desired: &Desired, out: &mut CoreOutput) -> bool {
+        let Some(writes) = self.crema_profile_writes(&desired.profile, &desired.qc) else {
+            return false;
+        };
+        if self.tank_temp_threshold_c != Some(writes.tank_temp_c)
+            || !self
+                .profile_sync
+                .already_holds(&desired.fingerprint, &writes)
+        {
+            return false;
+        }
+        if std::mem::take(&mut self.profile_sync.warned) {
+            out.events.push(Event::ProfileSyncWarning { active: false });
+        }
+        self.start_on_sync_holds(&desired.fingerprint, out);
+        out.events.push(Event::ProfileSyncHolds {
+            fingerprint: desired.fingerprint.clone(),
+        });
+        true
+    }
+
+    /// [`drive_profile_sync`](Self::drive_profile_sync); `landed`: an upload
+    /// has just completed.
+    fn drive_profile_sync_when(&mut self, landed: bool, out: &mut CoreOutput) {
         let ready = !self.read_only
             && !self.firmware_locks_writes()
             && self.profile_upload.is_none()
@@ -854,14 +887,7 @@ impl CremaCore {
         let Some(desired) = self.profile_sync.due(self.clock, ready, self.link) else {
             return;
         };
-        if self
-            .crema_profile_writes(&desired.profile, &desired.qc)
-            .is_some_and(|w| self.profile_sync.already_holds(&desired.fingerprint, &w))
-        {
-            self.start_on_sync_holds(&desired.fingerprint, out);
-            out.events.push(Event::ProfileSyncHolds {
-                fingerprint: desired.fingerprint,
-            });
+        if (landed || !self.start_awaits_sync()) && self.profile_sync_already_holds(&desired, out) {
             return;
         }
         match self.upload_crema_profile(&desired.profile, &desired.qc, self.clock) {
@@ -929,7 +955,7 @@ impl CremaCore {
                 tank_temp_c: 0,
                 title: d.profile.name.clone(),
                 beverage_type: BeverageType::default(),
-                step_weights: Vec::new(),
+                step_weight: StepWeightExit::default(),
             },
         });
     }
@@ -969,7 +995,7 @@ mod tests {
             tank_temp_c: 0,
             title: "Daily".to_owned(),
             beverage_type: BeverageType::default(),
-            step_weights: Vec::new(),
+            step_weight: StepWeightExit::default(),
         }
     }
 
