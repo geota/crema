@@ -1717,6 +1717,8 @@ struct ProfileUpload {
     /// — anchors the [`PROFILE_UPLOAD_ACK_TIMEOUT`] watchdog in
     /// [`CremaCore::on_tick`].
     last_progress: Duration,
+    /// All it writes: what the DE1 holds once it completes.
+    writes: profile_sync::ProfileWrites,
     /// The sync upload this is, or `None` for another upload (the
     /// cold-maintenance profile) — see [`profile_sync`].
     sync: Option<profile_sync::SyncTag>,
@@ -7154,6 +7156,21 @@ impl CremaCore {
         Ok((out, fingerprint))
     }
 
+    /// What [`upload_crema_profile`](Self::upload_crema_profile) would write
+    /// now; `None` until the machine model is known, or for a profile it
+    /// would refuse.
+    pub(crate) fn crema_profile_writes(
+        &self,
+        profile: &CremaProfile,
+        qc: &CupChanges,
+    ) -> Option<profile_sync::ProfileWrites> {
+        let encoding = frame_encoding_for(self.de1_machine_model?);
+        let wire = de1_domain::to_wire(&de1_domain::effective_crema_profile(profile, qc));
+        let mut assembled = assemble(&wire, encoding, true).ok()?;
+        disarm_volume_stop(&mut assembled);
+        Some(profile_writes(&wire, &assembled, tank_temp_c(&wire)))
+    }
+
     /// [`upload_profile`](Self::upload_profile), with `default_flow_limit`
     /// false only for the code-built cold-maintenance profile (see
     /// [`Profile::assemble_without_default_flow_limit`]).
@@ -7233,16 +7250,9 @@ impl CremaCore {
         now: Duration,
         tank_override: Option<u8>,
     ) -> CoreOutput {
-        // NEVER arm the firmware-side dispensed-volume stop: the tail's
-        // max_total_volume_ml drives the DE1's own (flow-integrated) volume
-        // estimate, which mis-fires — reaprime: "not compatible with active
-        // scale and breaks with high PI flows". All three reference apps
-        // upload 0 = no limit (de1app binary.tcl:1001, reaprime
-        // unified_de1.profile.dart:90, Decenza profile.cpp:1189) and stop by
-        // volume app-side instead — our SAV, which is accurate, attributable
-        // (`Event::StopTriggered`), and interceptable. The profile keeps its
-        // authored value for SAV + export; only the wire tail is zeroed.
-        assembled.tail.max_total_volume_ml = 0;
+        disarm_volume_stop(&mut assembled);
+        let tank_temp_c = tank_override.unwrap_or_else(|| tank_temp_c(profile));
+        let writes = profile_writes(profile, &assembled, tank_temp_c);
         let mut out = CoreOutput::default();
 
         // Build the expected-ack sequence: the header ack first (tracked by
@@ -7264,13 +7274,13 @@ impl CremaCore {
         let header = assembled.header_packet();
         out.commands.push(Command::WriteCharacteristic {
             target: WriteTarget::De1ProfileHeader,
-            data: header.to_vec(),
+            data: writes.header.clone(),
             token: None,
         });
-        for packet in assembled.frame_packets() {
+        for packet in &writes.frames {
             out.commands.push(Command::WriteCharacteristic {
                 target: WriteTarget::De1ProfileFrame,
-                data: packet.to_vec(),
+                data: packet.clone(),
                 token: None,
             });
         }
@@ -7292,11 +7302,7 @@ impl CremaCore {
             title: profile.title.clone(),
             beverage_type: profile.beverage_type,
             step_weight: StepWeightExit::for_profile(profile),
-            tank_temp_c: tank_override.unwrap_or_else(|| {
-                profile
-                    .tank_temperature_opt()
-                    .map_or(0, |t| sweep::whole_degrees(t, MAX_TANK_TEMP_C))
-            }),
+            tank_temp_c,
             remember_tank: tank_override.is_none(),
             encoding,
             header,
@@ -7304,6 +7310,7 @@ impl CremaCore {
             expected_acks,
             next_idx: 0,
             last_progress: now,
+            writes,
             sync: None,
         });
         out
@@ -7645,6 +7652,8 @@ impl CremaCore {
             let remember_tank = upload.remember_tank;
             let encoding = upload.encoding;
             let sync = upload.sync.take();
+            let mut writes = upload.writes.clone();
+            writes.tank_temp_c = tank_temp_c;
             self.profile_upload = None;
             out.commands.extend(
                 mmr_write_command(MmrRegister::TankTempThreshold, u32::from(tank_temp_c), 4)
@@ -7672,7 +7681,7 @@ impl CremaCore {
             // A held cold-maintenance request goes out once its profile is in
             // (and the guard is clear).
             self.cold_maintenance_profile_loaded(now, out);
-            self.profile_sync_upload_completed(sync, out);
+            self.profile_sync_upload_completed(sync, writes, out);
         }
     }
 
@@ -8746,6 +8755,46 @@ fn assemble(
         profile.assemble_for(encoding)
     } else {
         profile.assemble_without_default_flow_limit(encoding)
+    }
+}
+
+/// NEVER arm the firmware-side dispensed-volume stop: the tail's
+/// max_total_volume_ml drives the DE1's own (flow-integrated) volume
+/// estimate, which mis-fires — reaprime: "not compatible with active
+/// scale and breaks with high PI flows". All three reference apps
+/// upload 0 = no limit (de1app binary.tcl:1001, reaprime
+/// unified_de1.profile.dart:90, Decenza profile.cpp:1189) and stop by
+/// volume app-side instead — our SAV, which is accurate, attributable
+/// (`Event::StopTriggered`), and interceptable. The profile keeps its
+/// authored value for SAV + export; only the wire tail is zeroed.
+fn disarm_volume_stop(assembled: &mut de1_domain::AssembledProfile) {
+    assembled.tail.max_total_volume_ml = 0;
+}
+
+/// The tank threshold `profile`'s upload writes, °C: its own, or 0.
+fn tank_temp_c(profile: &Profile) -> u8 {
+    profile
+        .tank_temperature_opt()
+        .map_or(0, |t| sweep::whole_degrees(t, MAX_TANK_TEMP_C))
+}
+
+/// All that the upload of `profile`, `assembled`, writes.
+fn profile_writes(
+    profile: &Profile,
+    assembled: &de1_domain::AssembledProfile,
+    tank_temp_c: u8,
+) -> profile_sync::ProfileWrites {
+    profile_sync::ProfileWrites {
+        header: assembled.header_packet().to_vec(),
+        frames: assembled
+            .frame_packets()
+            .into_iter()
+            .map(|p| p.to_vec())
+            .collect(),
+        tank_temp_c,
+        title: profile.title.clone(),
+        beverage_type: profile.beverage_type,
+        step_weights: StepWeightExit::for_profile(profile).weights().to_vec(),
     }
 }
 
@@ -16777,6 +16826,71 @@ mod tests {
                     Some(fingerprint(&p, &qc(94.0))),
                     "the last step"
                 );
+            }
+
+            /// The dose and the yield are the app's: a change of either, alone
+            /// or while the upload runs, writes nothing the DE1 doesn't hold.
+            #[test]
+            fn a_dose_or_yield_change_uploads_nothing() {
+                let p = library("Daily");
+                let cup = |dose, yield_g| CupChanges {
+                    dose: Some(dose),
+                    yield_g: Some(yield_g),
+                    ..CupChanges::default()
+                };
+                let mut core = connected();
+                let _ = desire(&mut core, &p, &CupChanges::default(), 10);
+                let first = sweep(&mut core, 20);
+                assert_eq!(uploads(&first), 1);
+                // The saved dose arrives while the connect's upload runs.
+                let during = desire(&mut core, &p, &cup(19.5, 55.0), 30);
+                assert_eq!(uploads(&during), 0);
+                let done = ack_every_frame(&mut core, &first.commands, 1);
+                assert!(
+                    !done
+                        .iter()
+                        .any(|e| matches!(e, Event::ProfileUploadStarted { .. })),
+                    "no second upload"
+                );
+                assert!(done.contains(&Event::ProfileSyncHolds {
+                    fingerprint: fingerprint(&p, &cup(19.5, 55.0))
+                }));
+                assert!(core.profile_sync_status().holds_desired());
+
+                let later = desire(&mut core, &p, &cup(20.0, 50.0), 5_000);
+                assert_eq!(uploads(&later), 0);
+                assert!(core.profile_sync_status().holds_desired());
+
+                // A temperature is the DE1's.
+                let warmer = desire(&mut core, &p, &qc(94.0), 6_000);
+                assert_eq!(uploads(&warmer), 1);
+            }
+
+            /// Only what is known to be on the DE1 counts: after a failed
+            /// upload or on a new connection a changed dose uploads.
+            #[test]
+            fn a_dose_change_uploads_when_the_de1_may_hold_something_else() {
+                let p = library("Daily");
+                let dose = |g| CupChanges {
+                    dose: Some(g),
+                    ..CupChanges::default()
+                };
+                let mut core = connected();
+                let _ = desire(&mut core, &p, &dose(18.0), 10);
+                let first = sweep(&mut core, 20);
+                let _ = ack_every_frame(&mut core, &first.commands, 1);
+
+                let other = desire(&mut core, &p, &qc(94.0), 1_000);
+                assert_eq!(uploads(&other), 1);
+                let _ = core.cancel_profile_upload();
+                let back = desire(&mut core, &p, &dose(19.0), 1_100);
+                assert_eq!(uploads(&back), 1, "the failed one may have left frames");
+                let _ = ack_every_frame(&mut core, &back.commands, 1);
+
+                let _ = core.de1_link_lost();
+                let _ = idle(&mut core, 2_000);
+                let _ = desire(&mut core, &p, &dose(20.0), 2_010);
+                assert_eq!(uploads(&sweep(&mut core, 2_020)), 1, "a new connection");
             }
 
             /// Pushing the same profile again doesn't restart the settle.

@@ -19,6 +19,11 @@
 //!   connection sent — the DE1 may have been power-cycled or changed by
 //!   another app. Within one connection an unchanged profile is never sent
 //!   twice.
+//! - **Nothing new for the DE1.** The dose and the yield are Crema's own (it
+//!   stops the shot), so a change of either moves the fingerprint and not a
+//!   byte the DE1 gets. When the upload due would write what this connection's
+//!   last one wrote ([`ProfileWrites`]), nothing is sent: the DE1 already
+//!   holds the desired profile, and [`Event::ProfileSyncHolds`] says so.
 //! - **Coalescing.** A change while an upload runs waits for it; the latest
 //!   desired profile goes out when it finishes.
 //! - **Settle.** A changed desired profile waits [`DESIRED_SETTLE`] (500 ms,
@@ -55,7 +60,7 @@
 
 use std::time::Duration;
 
-use de1_domain::{CremaProfile, CupChanges};
+use de1_domain::{BeverageType, CremaProfile, CupChanges};
 use de1_protocol::{MachineState, StateInfo};
 use typeshare::typeshare;
 
@@ -140,12 +145,34 @@ pub(crate) struct SyncTag {
     fingerprint: String,
 }
 
+/// All an upload puts on the DE1, and what the core takes from it when it
+/// lands: two uploads with equal ones are the same upload.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProfileWrites {
+    pub(crate) header: Vec<u8>,
+    /// Frames, extension frames and tail, as written.
+    pub(crate) frames: Vec<Vec<u8>>,
+    /// The tank threshold written after them, °C.
+    pub(crate) tank_temp_c: u8,
+    pub(crate) title: String,
+    pub(crate) beverage_type: BeverageType,
+    /// The per-step weight exits, which the app sends.
+    pub(crate) step_weights: Vec<Option<f32>>,
+}
+
+/// What this connection last pushed successfully.
+#[derive(Debug, Clone, PartialEq)]
+struct Pushed {
+    fingerprint: String,
+    writes: ProfileWrites,
+}
+
 /// The sans-IO decisions; [`CremaCore`] supplies the clock, the machine's
 /// readiness and the upload itself.
 #[derive(Debug, Default)]
 pub(crate) struct ProfileSync {
     desired: Option<Desired>,
-    last_pushed: Option<String>,
+    last_pushed: Option<Pushed>,
     /// The sync upload running, if any.
     in_flight: Option<SyncTag>,
     /// Failures since the last success.
@@ -170,10 +197,15 @@ pub(crate) struct ProfileSync {
 pub const DESIRED_SETTLE: Duration = Duration::from_millis(500);
 
 impl ProfileSync {
+    /// The fingerprint of what this connection last pushed.
+    fn pushed(&self) -> Option<&String> {
+        self.last_pushed.as_ref().map(|p| &p.fingerprint)
+    }
+
     fn status(&self) -> ProfileSyncStatus {
         ProfileSyncStatus {
             desired: self.desired.as_ref().map(|d| d.fingerprint.clone()),
-            last_pushed: self.last_pushed.clone(),
+            last_pushed: self.pushed().cloned(),
             uploading: self.in_flight.is_some(),
             retrying: self.retry_at.is_some(),
         }
@@ -183,8 +215,7 @@ impl ProfileSync {
     /// pushed it and the DE1 still holds it — what a shot starting now runs.
     pub(crate) fn held_profile(&self) -> Option<(&CremaProfile, &CupChanges)> {
         let desired = self.desired.as_ref()?;
-        (self.last_pushed.as_deref() == Some(desired.fingerprint.as_str()))
-            .then_some((&desired.profile, &desired.qc))
+        (self.pushed() == Some(&desired.fingerprint)).then_some((&desired.profile, &desired.qc))
     }
 
     /// The desired library profile and its overrides, if any: what the stop
@@ -259,7 +290,7 @@ impl ProfileSync {
     /// answered at once, on every tick, for as long as it couldn't go.
     pub(crate) fn upload_deadline(&self, now: Duration) -> Option<Duration> {
         let desired = self.desired.as_ref()?;
-        let pending = self.last_pushed.as_ref() != Some(&desired.fingerprint)
+        let pending = self.pushed() != Some(&desired.fingerprint)
             && self.rejected.as_ref() != Some(&desired.fingerprint);
         [self.settle_at, self.retry_at]
             .into_iter()
@@ -273,9 +304,9 @@ impl ProfileSync {
         link.settled
             && self.in_flight.is_none()
             && self.desired.as_ref().is_some_and(|desired| {
-                [&self.quiet, &self.last_pushed, &self.rejected]
+                [self.quiet.as_ref(), self.pushed(), self.rejected.as_ref()]
                     .iter()
-                    .all(|f| f.as_ref() != Some(&desired.fingerprint))
+                    .all(|f| *f != Some(&desired.fingerprint))
             })
     }
 
@@ -307,7 +338,7 @@ impl ProfileSync {
             && ready
             && self.quiet.as_ref() != Some(&desired.fingerprint)
             && self.in_flight.is_none()
-            && self.last_pushed.as_ref() != Some(&desired.fingerprint)
+            && self.pushed() != Some(&desired.fingerprint)
             && self.rejected.as_ref() != Some(&desired.fingerprint)
             && self.settle_at.is_none_or(|at| now >= at)
             && self.retry_at.is_none_or(|at| now >= at);
@@ -327,7 +358,7 @@ impl ProfileSync {
                 && self.quiet.as_ref() != Some(&desired.fingerprint)
                 && self.attempt == 0
                 && self.retry_at.is_none()
-                && self.last_pushed.as_ref() != Some(&desired.fingerprint)
+                && self.pushed() != Some(&desired.fingerprint)
                 && self.rejected.as_ref() != Some(&desired.fingerprint))
     }
 
@@ -347,11 +378,26 @@ impl ProfileSync {
         self.last_pushed = None;
     }
 
-    /// An upload completed. `tag` is the sync's (or `None` for another
+    /// The upload of `fingerprint` would write what the DE1 already holds:
+    /// it holds that profile now. False, changing nothing, when it wouldn't.
+    fn already_holds(&mut self, fingerprint: &str, writes: &ProfileWrites) -> bool {
+        let Some(pushed) = self.last_pushed.as_mut().filter(|p| p.writes == *writes) else {
+            return false;
+        };
+        fingerprint.clone_into(&mut pushed.fingerprint);
+        true
+    }
+
+    /// An upload of `writes` completed. `tag` is the sync's (or `None` for another
     /// upload: the cold-maintenance profile). Returns whether a raised
     /// warning must be cleared and, for a sync upload of this generation,
     /// the fingerprint the DE1 now holds.
-    fn completed(&mut self, tag: Option<SyncTag>, generation: u32) -> (bool, Option<String>) {
+    fn completed(
+        &mut self,
+        tag: Option<SyncTag>,
+        writes: ProfileWrites,
+        generation: u32,
+    ) -> (bool, Option<String>) {
         let Some(tag) = tag else {
             // Something else is on the machine now.
             self.last_pushed = None;
@@ -363,7 +409,10 @@ impl ProfileSync {
         self.in_flight = None;
         self.attempt = 0;
         self.retry_at = None;
-        self.last_pushed = Some(tag.fingerprint.clone());
+        self.last_pushed = Some(Pushed {
+            fingerprint: tag.fingerprint.clone(),
+            writes,
+        });
         (std::mem::take(&mut self.warned), Some(tag.fingerprint))
     }
 
@@ -727,13 +776,16 @@ impl CremaCore {
         self.profile_sync.upload_started();
     }
 
-    /// An upload completed; `tag` says whether it was a sync upload.
+    /// An upload of `writes` completed; `tag` says whether it was a sync upload.
     pub(crate) fn profile_sync_upload_completed(
         &mut self,
         tag: Option<SyncTag>,
+        writes: ProfileWrites,
         out: &mut CoreOutput,
     ) {
-        let (clear_warning, holds) = self.profile_sync.completed(tag, self.link.generation);
+        let (clear_warning, holds) = self
+            .profile_sync
+            .completed(tag, writes, self.link.generation);
         if clear_warning {
             out.events.push(Event::ProfileSyncWarning { active: false });
         }
@@ -802,6 +854,16 @@ impl CremaCore {
         let Some(desired) = self.profile_sync.due(self.clock, ready, self.link) else {
             return;
         };
+        if self
+            .crema_profile_writes(&desired.profile, &desired.qc)
+            .is_some_and(|w| self.profile_sync.already_holds(&desired.fingerprint, &w))
+        {
+            self.start_on_sync_holds(&desired.fingerprint, out);
+            out.events.push(Event::ProfileSyncHolds {
+                fingerprint: desired.fingerprint,
+            });
+            return;
+        }
         match self.upload_crema_profile(&desired.profile, &desired.qc, self.clock) {
             Ok((upload, fingerprint)) => {
                 out.events.extend(upload.events);
@@ -859,7 +921,17 @@ impl CremaCore {
     /// a shot starting now runs it (its `as_run`).
     pub(crate) fn hold_test_desired(&mut self) {
         let sync = &mut self.profile_sync;
-        sync.last_pushed = sync.desired.as_ref().map(|d| d.fingerprint.clone());
+        sync.last_pushed = sync.desired.as_ref().map(|d| Pushed {
+            fingerprint: d.fingerprint.clone(),
+            writes: ProfileWrites {
+                header: Vec::new(),
+                frames: Vec::new(),
+                tank_temp_c: 0,
+                title: d.profile.name.clone(),
+                beverage_type: BeverageType::default(),
+                step_weights: Vec::new(),
+            },
+        });
     }
 
     /// The desired profile's own yield, g (`None` = 0, no target).
@@ -890,6 +962,17 @@ mod tests {
         }
     }
 
+    fn writes() -> ProfileWrites {
+        ProfileWrites {
+            header: vec![1],
+            frames: vec![vec![2]],
+            tank_temp_c: 0,
+            title: "Daily".to_owned(),
+            beverage_type: BeverageType::default(),
+            step_weights: Vec::new(),
+        }
+    }
+
     fn desired(fp: &str) -> Desired {
         let profile = de1_domain::blank_profile(&de1_domain::BrewDefaults::default());
         Desired {
@@ -909,14 +992,20 @@ mod tests {
         let old = sync.started("a".into(), 0);
         assert!(!sync.disconnected());
         sync.settled();
-        assert_eq!(sync.completed(Some(old.clone()), 1), (false, None));
+        assert_eq!(
+            sync.completed(Some(old.clone()), writes(), 1),
+            (false, None)
+        );
         assert_eq!(sync.last_pushed, None);
         assert!(!sync.failed(&old, Duration::ZERO, 1));
         assert_eq!(sync.retry_at, None);
         // The new generation's own upload counts.
         let new = sync.started("a".into(), 1);
-        assert_eq!(sync.completed(Some(new), 1), (false, Some("a".into())));
-        assert_eq!(sync.last_pushed.as_deref(), Some("a"));
+        assert_eq!(
+            sync.completed(Some(new), writes(), 1),
+            (false, Some("a".into()))
+        );
+        assert_eq!(sync.pushed().map(String::as_str), Some("a"));
         let _ = tag(0, "x");
     }
 
@@ -940,7 +1029,7 @@ mod tests {
             .expect("a sync upload runs");
         let _ = core.reset();
         let mut out = CoreOutput::default();
-        core.profile_sync_upload_completed(Some(tag), &mut out);
+        core.profile_sync_upload_completed(Some(tag), writes(), &mut out);
         assert!(
             !out.events
                 .iter()
@@ -979,7 +1068,7 @@ mod tests {
         assert_eq!(warnings, 1, "one warning for the streak");
         let t = sync.started("a".into(), 0);
         assert_eq!(
-            sync.completed(Some(t), 0),
+            sync.completed(Some(t), writes(), 0),
             (true, Some("a".into())),
             "success clears it"
         );

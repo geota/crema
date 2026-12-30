@@ -1314,6 +1314,15 @@ mod tests {
         p
     }
 
+    /// [`profile`] with other frames for the DE1.
+    fn hotter(yield_out: f32) -> CremaProfile {
+        let mut p = profile(yield_out);
+        for step in &mut p.segments {
+            step.temp += 1.0;
+        }
+        p
+    }
+
     fn report(core: &mut CremaCore, packet: [u8; 2], at_ms: u64) -> CoreOutput {
         core.on_notification(Source::De1State, &packet, at_ms)
     }
@@ -1492,7 +1501,7 @@ mod tests {
         );
         let _ = report(&mut core, ESPRESSO, 4_000);
         let _ = report(&mut core, IDLE, 40_000);
-        let r = start(&mut core, &profile(38.0), 50_000);
+        let r = start(&mut core, &hotter(38.0), 50_000);
         assert!(r.accepted);
         let done = ack(&mut core, &r.output, 50_200);
         assert_eq!(
@@ -1544,7 +1553,7 @@ mod tests {
         let _ = ack(&mut core, &r.output, 2_200);
         let _ = core.on_tick(2_700);
         let edit = core.set_desired_profile_settled(
-            Some(&profile(40.0)),
+            Some(&hotter(36.0)),
             &CupChanges::default(),
             Duration::from_millis(10_000),
         );
