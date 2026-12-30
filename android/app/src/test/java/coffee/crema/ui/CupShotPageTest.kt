@@ -460,12 +460,16 @@ class CupShotPageTest {
     /** The shot is over and its hot water counts down: the big button is its Stop. */
     private fun countdown(phone: Boolean) {
         waterFollows(phone)
-        repeat(80) {
+        // The DE1 ends the shot at Crema's stop, not later.
+        fun stopped() = vm.live.value.eventLog.any { "Auto-stop" in it }
+        for (it in 0 until 80) {
+            if (stopped()) break
             VmHarness.advance(150)
             feed(NotificationSource.DE1_SHOT_SAMPLE, ByteArray(19).also { b -> b[0] = (it / 2).toByte(); b[2] = 0x60; b[4] = 0x20; b[8] = 0x5C; b[11] = 0x5D })
             weigh(it * 0.45f, NotificationSource.SCALE_WEIGHT, readings = 1)
         }
-        weigh(36f, NotificationSource.SCALE_WEIGHT)
+        assertTrue(stopped(), "Crema stops the shot")
+        VmHarness.advance(100)
         de1(2, 0)
         weigh(36f, NotificationSource.SCALE_WEIGHT)
         assertTrue(waterCountingDown(run.view), "${run.view?.waterFollow} ${run.view?.current}")

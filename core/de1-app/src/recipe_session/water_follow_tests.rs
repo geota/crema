@@ -703,20 +703,23 @@ fn without_coffee_on_a_zeroed_scale_there_is_no_cup() {
     assert_eq!(rig.waters(), 0, "a zero that moved");
 }
 
-/// Someone may stop the shot at the machine as Crema decides to, and take the
-/// cup. Only a Stop that the DE1 took before it first said that the shot ends
-/// shows that it was Crema's; the times decide, not which the core heard first.
+/// The DE1 must acknowledge Crema's Stop. When, next to its report that the
+/// shot ends, doesn't matter: a real one gives the two 14 to 32 ms apart (X95).
 #[test]
-fn only_a_stop_the_de1_took_first_leads_on() {
+fn only_a_stop_the_de1_acknowledged_leads_on() {
     // The DE1 winds down 200 ms after the decision.
     for (acks, waters, ahead) in [
         (Some(100), 1, Some(100)),
         (Some(150), 1, Some(50)),
-        // Too close to say: each time is taken a little late.
-        (Some(151), 0, Some(49)),
-        (Some(199), 0, Some(1)),
-        (Some(200), 0, Some(0)),
-        (Some(300), 0, Some(-100)),
+        // The owner's DE1, on three shots.
+        (Some(168), 1, Some(32)),
+        (Some(186), 1, Some(14)),
+        (Some(200), 1, Some(0)),
+        (Some(300), 1, Some(-100)),
+        // A slow link: someone may have stopped it at the machine meanwhile.
+        (Some(500), 1, Some(-300)),
+        (Some(501), 0, Some(-301)),
+        (Some(1_800), 0, Some(-1_600)),
         (None, 0, None),
     ] {
         let mut rig = Rig::new();
@@ -750,6 +753,21 @@ fn only_a_stop_the_de1_took_first_leads_on() {
         assert_eq!(rig.waters(), waters, "heard {heard} ms after the end");
         assert_eq!(rig.ahead, [50], "the first counts");
     }
+    // The DE1 took the Stop at once, or late, but the shot ran on.
+    for (acked, after, waters) in [(40, 300, 1), (40, 400, 0), (590, 400, 0), (1_830, 1_700, 0)] {
+        let mut rig = Rig::new();
+        rig.shell.acks = Some(acked);
+        assert_eq!(rig.pull(), [StopReason::Weight]);
+        rig.run(after);
+        rig.idle();
+        assert_eq!(rig.waters(), waters, "ended {} ms later", after + 200);
+    }
+    // The end was reported no later than the decision: not its answer.
+    let mut rig = Rig::new();
+    assert_eq!(rig.pull(), [StopReason::Weight]);
+    rig.state(ESPRESSO, 6);
+    rig.idle();
+    assert_eq!(rig.waters(), 0, "ended as Crema decided");
     // A person's Stop, on top of Crema's.
     let mut rig = Rig::new();
     assert_eq!(rig.pull(), [StopReason::Weight]);
