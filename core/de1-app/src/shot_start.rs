@@ -895,10 +895,11 @@ impl CremaCore {
             .is_some_and(|s| !matches!(s.phase, Phase::Syncing { .. }))
     }
 
-    /// The profile sync reports the DE1 holds `fingerprint`.
+    /// The profile sync reports the DE1 holds `fingerprint`. Too late for a
+    /// start whose wait is over: the next tick ends it.
     pub(crate) fn start_on_sync_holds(&mut self, fingerprint: &str, out: &mut CoreOutput) {
         let waiting = self.starter.start.as_ref().is_some_and(
-            |s| matches!(&s.phase, Phase::Syncing { fingerprint: f, .. } if f == fingerprint),
+            |s| matches!(&s.phase, Phase::Syncing { fingerprint: f, until } if f == fingerprint && self.clock < *until),
         );
         if waiting {
             self.start_after_sync(out);

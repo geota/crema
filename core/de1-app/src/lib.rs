@@ -16888,6 +16888,21 @@ mod tests {
                 }));
                 assert!(!core.start_awaits_sync(), "past its wait");
 
+                // Landed after the start's own time was up: the tick ends it.
+                let mut core = connected();
+                let _ = desire(&mut core, &p, &CupChanges::default(), 10);
+                let first = sweep(&mut core, 20);
+                assert!(
+                    core.start_shot(&p, &dose(19.5), Duration::from_millis(30))
+                        .accepted
+                );
+                ack_header(&mut core, &first.commands, 15_100);
+                let _ = ack_every_frame(&mut core, &first.commands, 1);
+                assert!(core.profile_sync_status().holds_desired());
+                let late = core.on_tick(16_000);
+                assert!(!core.shot_starting(), "its wait is over");
+                assert!(late.state_requests().is_empty(), "{late:?}");
+
                 let mut core = connected();
                 let _ = desire(&mut core, &p, &CupChanges::default(), 10);
                 let first = sweep(&mut core, 20);
