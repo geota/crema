@@ -153,6 +153,9 @@ test('a recipe that needs the sleeping DE1 shows Wake, and a tap only wakes it',
 		getBrewSelectionStore().pickRecipe(RECIPE.id);
 		await settle();
 		expect(label()).toBe('Wake');
+		app.state.patch({ wakePending: true });
+		expect(label()).toBe('Waking…');
+		app.state.patch({ wakePending: false });
 
 		// A run: the hand step keeps Next, the shot waiting to start is Wake.
 		await machine(IDLE);

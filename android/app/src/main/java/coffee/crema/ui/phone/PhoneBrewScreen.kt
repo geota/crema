@@ -110,6 +110,7 @@ import coffee.crema.ui.grindHeaderText
 import coffee.crema.ui.gate
 import coffee.crema.ui.liveGrinders
 import coffee.crema.ui.unsavedGrindExplanation
+import coffee.crema.ui.wakeLabel
 import coffee.crema.ui.probeButtonLine
 import coffee.crema.ui.hubLinkDown
 import coffee.crema.ui.phoneRecipeRows
@@ -440,6 +441,7 @@ fun PhoneBrewScreen(
             if (hubPage != null && !stoppable) coffee.crema.ui.brewlog.HubRunFoot(vm, ui, hubPage, Modifier.fillMaxWidth(), fill = true)
             else if (!manual) CoffeeCta(
                 shows = ui.coffeeButton(),
+                wakeLabel = ui.wakeLabel(),
                 uploading = ui.profileUploading,
                 enabled = connected,
                 onTap = vm::coffeeTap,
@@ -1526,7 +1528,7 @@ internal fun ReadyHero(
             val (badge, badgeColor) = when (readiness) {
                 BrewReadiness.NOT_CONNECTED -> "Not connected" to MaterialTheme.colorScheme.onSurfaceVariant
                 BrewReadiness.SYNCING -> "Syncing with the DE1…" to MaterialTheme.colorScheme.onSurfaceVariant
-                BrewReadiness.ASLEEP -> (if (wakeWith == "Coffee") "Asleep — tap Coffee to wake" else "Asleep — tap $wakeWith") to MaterialTheme.colorScheme.onSurfaceVariant
+                BrewReadiness.ASLEEP -> (if (ui.wakePending) "Waking…" else if (wakeWith == "Coffee") "Asleep — tap Coffee to wake" else "Asleep — tap $wakeWith") to MaterialTheme.colorScheme.onSurfaceVariant
                 BrewReadiness.HEATING -> "" to HeatingAmber // counts down below
                 BrewReadiness.READY -> "Ready to brew" to tel.success
             }
@@ -2152,7 +2154,7 @@ private fun ModePill(
 }
 
 @Composable
-private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit, guard: PressGuard) {
+private fun CoffeeCta(shows: CoffeeButton, wakeLabel: String, uploading: Boolean, enabled: Boolean, onTap: (CoffeeButton) -> Unit, guard: PressGuard) {
     val running = shows == CoffeeButton.Stop
     val shown = rememberPressShown(shows)
     // In a recipe's button's place, a start takes a new press (a remote whose hub's run just ended).
@@ -2161,7 +2163,7 @@ private fun CoffeeCta(shows: CoffeeButton, uploading: Boolean, enabled: Boolean,
     val bg = if (running) StopContainer else MaterialTheme.colorScheme.primary
     val fg = if (running) StopContent else MaterialTheme.colorScheme.onPrimary
     val clickable = enabled && (shows != CoffeeButton.Coffee || !uploading)
-    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> "Wake"; uploading -> "Uploading…"; else -> "Coffee" }
+    val label = when { running -> "Stop"; shows == CoffeeButton.Wake -> wakeLabel; uploading -> "Uploading…"; else -> "Coffee" }
     val icon = when { running -> "stop"; shows == CoffeeButton.Wake -> "sun"; uploading -> "arrows-clockwise"; else -> "coffee" }
     Surface(
         onClick = tap,

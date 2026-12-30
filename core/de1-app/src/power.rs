@@ -242,6 +242,8 @@ pub(crate) struct PowerAuthority {
     tokens: u32,
     /// A tapped Wake ran out: [`Event::WakeExpired`] is owed.
     wake_expired: bool,
+    /// What [`Event::WakePending`] last said.
+    wake_told: bool,
 }
 
 /// What [`Event::WakeExpired`] says.
@@ -507,6 +509,14 @@ impl CremaCore {
             out.events.push(Event::WakeExpired {
                 message: WAKE_EXPIRED.to_owned(),
             });
+        }
+    }
+
+    /// Say when a tapped Wake starts or stops being under way.
+    pub(crate) fn tell_wake_pending(&mut self, out: &mut CoreOutput) {
+        let pending = self.power_intent.is_some_and(|i| i.tapped);
+        if std::mem::replace(&mut self.power_auth.wake_told, pending) != pending {
+            out.events.push(Event::WakePending { pending });
         }
     }
 

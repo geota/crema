@@ -560,6 +560,7 @@ internal class MachineSessionController(
             // One of them may have cancelled it.
             tellRemotes(event.content.message)
         }
+        lane.on<Event.WakePending> { event -> updateUi { it.copy(wakePending = event.content.pending) } }
         lane.on<Event.WakeExpired> { event ->
             appendLog(event.content.message)
             notify(event.content.message)

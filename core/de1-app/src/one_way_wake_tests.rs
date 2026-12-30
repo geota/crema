@@ -277,6 +277,56 @@ fn expiries(out: &CoreOutput) -> Vec<&str> {
         .collect()
 }
 
+fn pending(out: &CoreOutput) -> Vec<bool> {
+    out.events
+        .iter()
+        .filter_map(|e| match e {
+            Event::WakePending { pending } => Some(*pending),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A tapped Wake is under way from the tap, a profile upload it waits out
+/// included, until the DE1 is awake.
+#[test]
+fn a_tapped_wake_is_pending_until_the_de1_is_awake() {
+    let mut core = linked(SLEEP);
+    let up = upload(&mut core, 2_000);
+    let tap = core.request_wake().out;
+    assert!(requested(&tap).is_empty(), "held behind the upload");
+    assert_eq!(pending(&tap), [true]);
+    assert!(pending(&core.request_wake().out).is_empty(), "said once");
+    for out in complete(&mut core, &up, 2_300) {
+        assert!(pending(&out).is_empty());
+    }
+    let sent = core.on_tick(2_900);
+    assert_eq!(requested(&sent), [IDLE]);
+    assert!(pending(&sent).is_empty(), "still asleep");
+    let awake = core.on_notification(Source::De1State, &[IDLE, 0], 3_500);
+    assert_eq!(pending(&awake), [false]);
+
+    // Already awake: there is nothing to wait for.
+    assert!(pending(&core.request_wake().out).is_empty());
+}
+
+/// It also ends when it runs out or a Sleep replaces it.
+#[test]
+fn a_pending_wake_ends_with_its_ask() {
+    for replaced in [false, true] {
+        let mut core = linked(SLEEP);
+        core.on_tick(2_000);
+        assert_eq!(pending(&core.request_wake().out), [true]);
+        if replaced {
+            let _ = core.request_machine_state(MachineState::Sleep);
+        }
+        let mut said = pending(&core.on_tick(3_000));
+        assert_eq!(said.len(), usize::from(replaced));
+        said.extend(pending(&core.on_tick(62_001)));
+        assert_eq!(said, [false]);
+    }
+}
+
 /// A tapped Wake that ran out says so once, on the tick the core asks for,
 /// whether it never went out or the DE1 never woke.
 #[test]

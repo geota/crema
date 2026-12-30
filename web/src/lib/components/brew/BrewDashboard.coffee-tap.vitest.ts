@@ -68,7 +68,7 @@ describe("Brew's Coffee button (#1299)", () => {
 		await tick();
 		const button = () => {
 			flushSync();
-			return [...target.querySelectorAll<HTMLButtonElement>('.crema-bigbtn')].find((b) => /Coffee|Wake|Stop/.test(b.textContent ?? ''))!;
+			return [...target.querySelectorAll<HTMLButtonElement>('.crema-bigbtn')].find((b) => /Coffee|Wak|Stop/.test(b.textContent ?? ''))!;
 		};
 		const sent = () => requestMachineState.mock.calls.map((c) => c[0]);
 		return { button, sent, wakeMachine, startShot, stopShot };
@@ -89,6 +89,17 @@ describe("Brew's Coffee button (#1299)", () => {
 		expect(wakeMachine).toHaveBeenCalledTimes(1);
 		expect(sent()).toEqual([]);
 		expect(startShot).not.toHaveBeenCalled();
+	});
+
+	it('shows Waking… while a tapped Wake is under way, and still takes a tap', async () => {
+		const { button, wakeMachine } = await render({ machineStateName: MachineState.Sleep });
+		state.applyEvent({ type: 'WakePending', content: { pending: true } });
+		expect(button().textContent?.trim()).toBe('Waking…');
+		down(button());
+		up(button());
+		expect(wakeMachine).toHaveBeenCalledTimes(1);
+		state.applyEvent({ type: 'WakePending', content: { pending: false } });
+		expect(button().textContent?.trim()).toBe('Wake');
 	});
 
 	it('does nothing for a Wake touched as the DE1 woke', async () => {

@@ -140,6 +140,7 @@ impl CremaCore {
         if let Some(id) = answer.intent {
             self.note_wake_tapped(id);
         }
+        self.tell_wake_pending(&mut answer.out);
         self.emit_wake(&mut answer.out);
         answer
     }

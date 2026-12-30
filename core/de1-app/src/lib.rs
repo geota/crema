@@ -4716,6 +4716,7 @@ impl CremaCore {
         self.lift_eco_for_recipe(&mut out);
         self.drive_shot_settings(&mut out, false);
         self.drive_water_follow(&mut out);
+        self.tell_wake_pending(&mut out);
         self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);
@@ -4917,6 +4918,7 @@ impl CremaCore {
         self.maybe_finalize_post_shot_settle(now, &mut out);
         self.drive_water_follow(&mut out);
         self.emit_wake(&mut out);
+        self.tell_wake_pending(&mut out);
         self.save_steam_steps();
         // A flow-calibration write waiting for the machine to go quiet.
         self.flow_cal_pump(&mut out);

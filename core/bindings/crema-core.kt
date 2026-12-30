@@ -3090,6 +3090,13 @@ data class EventWakeExpiredInner (
 	val message: String
 )
 
+/// Generated type representing the anonymous struct variant `WakePending` of the `Event` Rust enum
+@Serializable
+data class EventWakePendingInner (
+	/// One is.
+	val pending: Boolean
+)
+
 /// Generated type representing the anonymous struct variant `IdleSleepBlocked` of the `Event` Rust enum
 @Serializable
 data class EventIdleSleepBlockedInner (
@@ -4101,6 +4108,14 @@ sealed class Event {
 	@Serializable
 	@SerialName("WakeExpired")
 	data class WakeExpired(val content: EventWakeExpiredInner): Event()
+	/// Whether a Wake someone tapped is under way changed: from the tap,
+	/// also while it waits for the link or a profile upload, until the DE1
+	/// is awake, it runs out ([`WakeExpired`](Self::WakeExpired)) or
+	/// something replaces it. The Wake button says "Waking…" meanwhile, and
+	/// still takes a tap.
+	@Serializable
+	@SerialName("WakePending")
+	data class WakePending(val content: EventWakePendingInner): Event()
 	/// The idle-sleep timer ("Sleep after") sent Sleep — see
 	/// [`de1_domain::idle_sleep`]. Once per countdown: a Sleep is never
 	/// retried. The shells log it; the Sleep report that follows raises the

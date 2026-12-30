@@ -2020,7 +2020,7 @@
 			case 'startSteam':
 				return 'Start steam';
 			case 'wake':
-				return 'Wake';
+				return wakeLabel;
 			case 'stop':
 				return 'Stop';
 			case 'purge':
@@ -2991,6 +2991,8 @@
 		await app?.stopShot();
 	}
 
+	/** The Wake button's words. It still takes a tap while the DE1 wakes. */
+	const wakeLabel = $derived(ui.wakePending ? 'Waking…' : 'Wake');
 	/** What the Coffee button shows (#1299): Stop, then Wake while the DE1 sleeps. */
 	const coffeeShows = $derived(
 		stoppable ? CoffeeButton.Stop : ui.machineStateName === MachineState.Sleep ? CoffeeButton.Wake : CoffeeButton.Coffee
@@ -3397,7 +3399,7 @@
 			{:else}
 				<CoffeeIcon aria-hidden="true" />
 			{/if}
-			<span>{stoppable ? 'Stop' : coffeeShows === CoffeeButton.Wake ? 'Wake' : 'Coffee'}</span>
+			<span>{stoppable ? 'Stop' : coffeeShows === CoffeeButton.Wake ? wakeLabel : 'Coffee'}</span>
 		{/if}
 	</button>
 {/snippet}

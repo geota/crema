@@ -269,6 +269,7 @@ class BrewModeButtonsTest {
         chip("brew-coffee").assertTextContains("Wake")
         chip("brew-coffee").performClick()
         settle()
+        chip("brew-coffee").assertTextContains("Waking…")
         // A wake waits out the guard after a profile upload, which may only just have ended here.
         VmHarness.advance(2_000)
         settle()
@@ -277,6 +278,9 @@ class BrewModeButtonsTest {
         assertFalse(vm.ui.value.shotStarting)
         de1(IDLE, 0)
         chip("brew-coffee").assertTextContains("Coffee")
+        // Asleep again, with no wake asked for.
+        de1(SLEEP, 0)
+        chip("brew-coffee").assertTextContains("Wake")
     }
 
     @Test
