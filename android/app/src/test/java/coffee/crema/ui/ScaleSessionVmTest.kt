@@ -59,7 +59,7 @@ class ScaleSessionVmTest {
         assertEquals(1.5f, vm.live.value.scaleFlowGPerS, "else the core's estimate")
         assertEquals(4, s.scaleVolume)
         assertEquals(10, s.scaleStandbyMinutes)
-        assertEquals(80, s.scaleBatteryPercent)
+        assertEquals(null, s.scaleBatteryPercent, "the core keeps the battery itself: none is a scale on USB power")
     }
 
     @Test
