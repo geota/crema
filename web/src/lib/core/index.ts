@@ -604,6 +604,10 @@ export interface CremaCore {
 	doseScaleCapabilities(): Promise<ScaleCapabilities | undefined>;
 	/** Tare the dose scale: a `CoreOutput` whose command writes it. */
 	tareDoseScale(): Promise<CoreOutput>;
+	/** Beep the dose scale (rejects when it has no beep). */
+	doseScaleBeep(): Promise<CoreOutput>;
+	/** Power the dose scale off (rejects when it has no power-off). */
+	powerOffDoseScale(): Promise<CoreOutput>;
 	/** One keep-alive to the dose scale (rejects when it needs none). */
 	doseScaleHeartbeat(): Promise<CoreOutput>;
 	/** How a dose-scale write went; may carry `DoseScaleLinkDead`. */
@@ -1811,6 +1815,12 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async tareDoseScale() {
 			return parseOutput(bridge.tare_dose_scale());
+		},
+		async doseScaleBeep() {
+			return parseOutput(bridge.dose_scale_beep());
+		},
+		async powerOffDoseScale() {
+			return parseOutput(bridge.power_off_dose_scale());
 		},
 		async doseScaleHeartbeat() {
 			return parseOutput(bridge.dose_scale_heartbeat());

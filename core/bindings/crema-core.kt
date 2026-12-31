@@ -12655,6 +12655,11 @@ data class ScaleCapabilities (
 	/// True when the scale exposes a toggle-unit command (Hiroia).
 	/// Mirrors [`Scale::toggle_unit_command`] returning `Some`.
 	val can_toggle_unit: Boolean,
+	/// The scale's display reads in the user's weight unit, grams or ounces:
+	/// drives the "Display unit" row. `false` for a scale Crema can only put
+	/// in grams (Skale, Eureka, Solo, Difluid, Hiroia), where the choice would
+	/// do nothing.
+	val can_choose_unit: Boolean,
 	/// Recommended cadence (milliseconds) between heartbeat writes when
 	/// the scale needs periodic keep-alives — `Some(2000)` for the
 	/// Decent Scale (keeps its on-scale LCD awake), `None` for every

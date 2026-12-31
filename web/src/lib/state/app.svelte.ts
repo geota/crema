@@ -1089,7 +1089,7 @@ export class CremaApp {
 				const gone = state === 'idle' || state === 'disconnected' || state === 'failed';
 				this.#patchDoseScale(
 					gone
-						? { state, deviceId: null, name: null, model: null, weight: null, flow: null, capabilities: null }
+						? { state, deviceId: null, name: null, model: null, battery: null, weight: null, flow: null, capabilities: null }
 						: { state, deviceId: this.doseScale.identity()?.id ?? null }
 				);
 				// The next link asks for its settings again.
@@ -2182,6 +2182,11 @@ export class CremaApp {
 				// A Decent Scale reports its buttons only after its first
 				// press: read the capabilities again until they say so.
 				if (this.state.current.scaleCapabilities?.buttons == null) void this.#reloadScaleCapabilities();
+			}
+			if (event.type === 'DoseScaleButtonPressed' && !replayed) {
+				getScaleButtonFeedback().pressed(event.content.button, ScaleRole.Dose);
+				// As the brew scale's: a Decent says so only now.
+				if (this.state.current.doseScale.capabilities?.buttons == null) void this.#refreshDoseScaleCapabilities();
 			}
 			if (event.type === 'ScaleButtonAction') this.#onScaleButtonAction(event.content, replayed);
 			if (event.type === 'TareRefusedMidShot') {
@@ -4404,22 +4409,15 @@ export class CremaApp {
 		return this.core.autoOffScaleOnSleep();
 	}
 
-	/**
-	 * Power off the connected scale. Capability-driven — Decent / Eureka
-	 * / Solo expose this; every other scale rejects with
-	 * `UnsupportedOnHardware`.
-	 *
-	 * No UI surface for this today; exposed here so a future Settings
-	 * action or Disconnect-button affordance can call it without touching
-	 * the core wiring again.
-	 */
-	async powerOffScale(): Promise<void> {
-		this.applyCoreOutput(await this.core.powerOffScale());
+	/** Power off `role`'s scale. Rejects for a scale without the command
+	 *  (its capabilities say so, and no button shows). */
+	async powerOffScale(role: ScaleRole = ScaleRole.Cup): Promise<void> {
+		this.applyCoreOutput(await (role === ScaleRole.Dose ? this.core.powerOffDoseScale() : this.core.powerOffScale()));
 	}
 
-	/** Beep the connected scale's buzzer — a test tone / locate-my-scale ping. */
-	async scaleBeep(): Promise<void> {
-		this.applyCoreOutput(await this.core.scaleBeep());
+	/** Beep `role`'s scale — a test tone / locate-my-scale ping. */
+	async scaleBeep(role: ScaleRole = ScaleRole.Cup): Promise<void> {
+		this.applyCoreOutput(await (role === ScaleRole.Dose ? this.core.doseScaleBeep() : this.core.scaleBeep()));
 	}
 
 	/**

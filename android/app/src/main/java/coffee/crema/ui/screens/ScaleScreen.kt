@@ -139,7 +139,7 @@ private fun shortModeLabel(mode: coffee.crema.core.ModeInfo): String = when (mod
 fun hasScaleCapabilityRows(caps: coffee.crema.core.ScaleCapabilities, showDisplayMode: Boolean = true): Boolean =
     caps.flow_smoothing || caps.anti_mistouch || caps.auto_stop_targets.isNotEmpty() || caps.auto_stop ||
         (showDisplayMode && caps.modes.isNotEmpty()) || caps.standby != null || caps.volume != null ||
-        caps.power_on != null || caps.shot_timer != null || caps.offered_modes != null || caps.update_hint != null
+        caps.can_choose_unit || caps.power_on != null || caps.shot_timer != null || caps.offered_modes != null || caps.update_hint != null
 
 @Composable
 fun ScaleCapabilityRows(
@@ -264,6 +264,11 @@ fun ScaleCapabilityRows(
         }
     }
     caps.shot_timer?.let { ShotTimerRow(it, ui) { id -> vm.setScaleTimerMode(it.scale, id) } }
+    // A scale whose display Crema can put in grams or ounces (the Decent). It
+    // is the app's weight unit, so it is only shown here, not set.
+    if (caps.can_choose_unit) {
+        CremaSettingsRow("Display unit", "What the on-scale display reads in. Change it with Weight in Settings › Display.") { Text(ui.weightUnit) }
+    }
     // What a newer firmware adds, in the core's words.
     caps.update_hint?.let { CremaSettingsRow("", it) }
 }

@@ -634,6 +634,8 @@ export interface DoseScaleView {
 	readonly model: string | null;
 	/** Whether a dose scale is remembered for launch reconnect. */
 	readonly remembered: boolean;
+	/** Its battery, percent, or null: not said, or not reported by the model. */
+	readonly battery: number | null;
 	/** The latest dose-scale weight, grams; null when disconnected or stale. */
 	readonly weight: number | null;
 	/** The flow onto it, g/s, while a recipe run weighs on it (#877); else null. */
@@ -667,6 +669,7 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	name: null,
 	model: null,
 	remembered: false,
+	battery: null,
 	weight: null,
 	flow: null,
 	net: null,
@@ -1956,12 +1959,13 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return { ...snapshot, vessels: { ...snapshot.vessels, [measure.scale]: { ...view, measure } } };
 		}
 		case 'DoseScaleReading': {
-			const { weight, net = null, flow = null, device_volume, device_standby } = event.content;
+			const { weight, battery = null, net = null, flow = null, device_volume, device_standby } = event.content;
 			const { follow, settings } = snapshot.doseScale;
 			return {
 				...snapshot,
 				doseScale: {
 					...snapshot.doseScale,
+					battery,
 					weight,
 					flow,
 					net,
@@ -2000,7 +2004,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				)
 			};
 		// The capture is already this cup's dose in the core: Brew redraws from
-		// `ResolvedCup`. A dose-scale button press has no web action yet (#672).
+		// `ResolvedCup`. A dose-scale button press lights
+		// its settings row in the app.
 		case 'FollowDose':
 		case 'DoseScaleButtonPressed':
 		// Follow mode (grinder-ble G3): the core API lands first; the web
