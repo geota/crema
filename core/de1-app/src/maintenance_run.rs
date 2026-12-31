@@ -27,17 +27,21 @@
 //! leaving it ([`MaintenancePhase::Finished`]); a descale reports its step,
 //! fraction and seconds left from the fixed 720 s schedule
 //! ([`de1_domain::DescaleTracker`]), recomputed on every notification and
-//! tick, emitted only when a whole second (or step / cycle / phase) moves.
+//! tick, emitted only when a whole second (or step / cycle / phase) moves. A
+//! descale that leaves well short of the schedule was stopped at the machine
+//! and ends [`MaintenancePhase::Cancelled`] (Decenza `755c72da`).
 //!
 //! **Cancel / disconnect.** [`CremaCore::cancel_maintenance`] drops a held
 //! request, or asks a running cycle to stop (Idle). A DE1 link drop or reset
-//! abandons whatever is being followed with [`MaintenancePhase::Cancelled`].
+//! drops a held request (`Cancelled`) and stops following a running cycle,
+//! which goes on without Crema ([`MaintenancePhase::Ended`]). A cycle already
+//! under way when the link comes up is followed from there.
 
 use std::time::Duration;
 
 use de1_domain::{
-    MaintenanceFailure, MaintenancePhase, cold_maintenance_profile, is_machine_heating,
-    is_maintenance_state, needs_cold_workaround,
+    DescaleEnding, MaintenanceFailure, MaintenancePhase, cold_maintenance_profile,
+    is_machine_heating, is_maintenance_state, needs_cold_workaround,
 };
 use de1_protocol::{MachineState, MmrRegister, StateInfo};
 
@@ -254,8 +258,10 @@ impl CremaCore {
                 }
                 self.request_state(MachineState::Idle, Initiator::User, &mut out);
             }
-            MaintenancePhase::Finished | MaintenancePhase::Cancelled | MaintenancePhase::Failed => {
-            }
+            MaintenancePhase::Finished
+            | MaintenancePhase::Cancelled
+            | MaintenancePhase::Ended
+            | MaintenancePhase::Failed => {}
         }
         self.gate_read_only(out)
     }
@@ -292,14 +298,21 @@ impl CremaCore {
                     carried_cold,
                 ));
             }
-        } else if self
+        } else if let Some(run) = self
             .maintenance
             .as_ref()
-            .is_some_and(|run| run.phase == MaintenancePhase::Running)
+            .filter(|run| run.phase == MaintenancePhase::Running)
         {
-            let cancelled = self.maintenance.as_ref().is_some_and(|run| run.cancelled);
-            let phase = if cancelled {
+            // Only a descale has a known length. How long a Clean or an
+            // AirPurge runs isn't known, so nothing tells one was cut short.
+            let phase = if run.cancelled {
                 MaintenancePhase::Cancelled
+            } else if run.state == MachineState::Descale {
+                match self.descale.ending() {
+                    DescaleEnding::Complete => MaintenancePhase::Finished,
+                    DescaleEnding::StoppedEarly => MaintenancePhase::Cancelled,
+                    DescaleEnding::Unknown => MaintenancePhase::Ended,
+                }
             } else {
                 MaintenancePhase::Finished
             };
@@ -337,8 +350,13 @@ impl CremaCore {
     /// The DE1 link dropped or the core is resetting: whatever cycle is being
     /// followed is over as far as the core can know.
     pub(crate) fn abandon_maintenance(&mut self, out: &mut CoreOutput) {
-        if self.maintenance.is_some() {
-            self.finish_maintenance(MaintenancePhase::Cancelled, self.clock, out);
+        if let Some(run) = &self.maintenance {
+            let phase = if run.phase == MaintenancePhase::Running && !run.cancelled {
+                MaintenancePhase::Ended
+            } else {
+                MaintenancePhase::Cancelled
+            };
+            self.finish_maintenance(phase, self.clock, out);
         }
         self.descale = de1_domain::DescaleTracker::default();
     }
@@ -424,7 +442,7 @@ fn release_held(run: Option<&mut MaintenanceRun>, now: Duration) -> Option<Machi
 
 #[cfg(test)]
 mod tests {
-    use de1_domain::{MaintenanceFailure, MaintenancePhase};
+    use de1_domain::{DescaleBoiler, MaintenanceFailure, MaintenancePhase};
 
     /// The 24-bit big-endian address bytes an MMR packet carries.
     fn addr_bytes(register: MmrRegister) -> [u8; 3] {
@@ -662,14 +680,87 @@ mod tests {
             progress(&out),
             vec![(MaintenancePhase::Running, 2, 680, false)]
         );
-        // Leaving Descale finishes it.
+        // Leaving Descale after 50 s: stopped at the group head.
         let out = core.on_notification(Source::De1State, &[2, 0], 60_000);
         assert_eq!(
             progress(&out),
-            vec![(MaintenancePhase::Finished, 0, 0, false)]
+            vec![(MaintenancePhase::Cancelled, 0, 0, false)]
         );
         let out = core.on_tick(61_000);
         assert!(progress(&out).is_empty());
+    }
+
+    /// The descale steps' substates from `first`, on schedule from `at_ms`;
+    /// when the last one ends.
+    fn run_steps(core: &mut CremaCore, first: usize, at_ms: u64) -> u64 {
+        let mut at = at_ms;
+        for (i, (_, seconds)) in de1_domain::DESCALE_SCHEDULE.iter().enumerate().skip(first) {
+            let substate = 8 + u8::try_from(i).unwrap();
+            let _ = core.on_notification(Source::De1State, &[10, substate], at);
+            at += u64::from(*seconds) * 1_000;
+        }
+        at
+    }
+
+    fn phases(out: &CoreOutput) -> Vec<MaintenancePhase> {
+        progress(out).into_iter().map(|p| p.0).collect()
+    }
+
+    #[test]
+    fn a_descale_that_ran_its_schedule_finishes() {
+        let mut core = heating_core(Some(1358));
+        let end = run_steps(&mut core, 0, 10_000);
+        let _ = core.on_notification(Source::De1State, &[10, 0], end); // Descale / Ready
+        let out = core.on_notification(Source::De1State, &[2, 0], end + 500);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Finished]);
+    }
+
+    #[test]
+    fn a_clean_has_no_known_length_and_finishes_whenever_it_leaves() {
+        let mut core = heating_core(Some(1358));
+        let _ = core.on_notification(Source::De1State, &[18, 0], 10_000);
+        let out = core.on_notification(Source::De1State, &[2, 0], 15_000);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Finished]);
+    }
+
+    #[test]
+    fn a_link_dropped_mid_descale_and_back_never_says_finished_or_stopped() {
+        // Back in the same step, which the core saw before the drop.
+        let mut core = heating_core(Some(1358));
+        let _ = run_steps(&mut core, 0, 10_000);
+        let out = core.de1_link_lost();
+        assert_eq!(phases(&out), vec![MaintenancePhase::Ended]);
+        let out = core.on_notification(Source::De1State, &[10, 12], 400_000);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Running]);
+        let out = core.on_notification(Source::De1State, &[2, 0], 420_000);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Ended]);
+        // Back after it was over: nothing to say.
+        let mut core = heating_core(Some(1358));
+        let _ = run_steps(&mut core, 0, 10_000);
+        let _ = core.de1_link_lost();
+        let out = core.on_notification(Source::De1State, &[2, 0], 900_000);
+        assert!(phases(&out).is_empty());
+    }
+
+    #[test]
+    fn connecting_during_a_descale_follows_it_without_a_wrong_ending() {
+        // In the last step: it may be nearly done.
+        let mut core = CremaCore::new_with_model(1);
+        let out = core.on_notification(Source::De1State, &[10, 12], 1_000);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Running]);
+        let out = core.on_notification(Source::De1State, &[2, 0], 60_000);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Ended]);
+        // Before it, then on schedule to the end.
+        let mut core = CremaCore::new_with_model(1);
+        let end = run_steps(&mut core, 2, 1_000);
+        let out = core.on_notification(Source::De1State, &[2, 0], end);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Finished]);
+        // Started at the group head while the link was down from Idle.
+        let mut core = heating_core(Some(1358));
+        let _ = core.de1_link_lost();
+        let _ = core.on_notification(Source::De1State, &[10, 12], 500_000);
+        let out = core.on_notification(Source::De1State, &[2, 0], 520_000);
+        assert_eq!(phases(&out), vec![MaintenancePhase::Ended]);
     }
 
     #[test]
@@ -723,13 +814,14 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_mid_schedule_cancels() {
+    fn a_dropped_link_ends_the_following_and_drops_a_held_request() {
         let mut core = heating_core(Some(1358));
         let _ = core.on_notification(Source::De1State, &[10, 12], 10_000); // DescaleSteam
         let out = core.de1_link_lost();
         assert_eq!(
             progress(&out),
-            vec![(MaintenancePhase::Cancelled, 0, 0, false)]
+            vec![(MaintenancePhase::Ended, 0, 0, false)],
+            "the descale goes on without Crema"
         );
         // And a held cold request is dropped by a reset too.
         let mut core = heating_core(Some(1355));
@@ -766,7 +858,7 @@ mod tests {
         let out = core.on_notification(Source::De1State, &[2, 0], 9_000);
         assert_eq!(
             progress(&out),
-            vec![(MaintenancePhase::Finished, 0, 0, true)]
+            vec![(MaintenancePhase::Cancelled, 0, 0, true)]
         );
         assert_eq!(tank_writes(&out), vec![30]);
     }
@@ -1018,5 +1110,66 @@ mod tests {
         assert_eq!(failures(&start), vec![None]);
         let out = core.cancel_maintenance();
         assert_eq!(failures(&out), vec![None]);
+    }
+
+    fn boiler(out: &CoreOutput) -> Vec<DescaleBoiler> {
+        out.events
+            .iter()
+            .filter_map(|e| match e {
+                Event::DescaleBoilerChanged { boiler } => Some(*boiler),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An idle telemetry packet with the steam boiler at `steam_c`.
+    fn steam_sample(steam_c: u8) -> [u8; 19] {
+        let mut packet = [0u8; 19];
+        packet[18] = steam_c;
+        packet
+    }
+
+    #[test]
+    fn the_shells_hear_when_the_boiler_is_cool_enough_to_descale() {
+        let mut core = heating_core(Some(1358));
+        // The machine holds a 150 °C steam target.
+        let settings = de1_protocol::ShotSettings {
+            steam_temp_c: 150.0,
+            ..de1_protocol::ShotSettings::default()
+        };
+        let _ = core.on_notification(Source::De1ShotSettings, &settings.encode(), 1_500);
+        let out = core.on_notification(Source::De1ShotSample, &steam_sample(150), 2_000);
+        assert_eq!(boiler(&out), vec![DescaleBoiler::HeaterOn]);
+        let out = core.on_notification(Source::De1ShotSample, &steam_sample(149), 2_250);
+        assert!(boiler(&out).is_empty(), "only a change is told");
+        // Too hot only advises: the descale still goes out.
+        assert_eq!(
+            state_writes(&core.request_machine_state(MachineState::Descale)),
+            vec![requested_state(MachineState::Descale)]
+        );
+        // Asleep, the heater is off and the boiler cools.
+        let _ = core.on_notification(Source::De1State, &[0, 0], 3_000);
+        let mut told = Vec::new();
+        for i in 0..6_u8 {
+            let at = 4_000 + u64::from(i) * 25_000;
+            told.extend(boiler(&core.on_notification(
+                Source::De1ShotSample,
+                &steam_sample(149 - i),
+                at,
+            )));
+        }
+        assert_eq!(told[0], DescaleBoiler::Cooling { minutes_left: None });
+        assert!(matches!(
+            told[1],
+            DescaleBoiler::Cooling {
+                minutes_left: Some(_)
+            }
+        ));
+        // The link's end takes the reading with it.
+        assert_eq!(boiler(&core.de1_link_lost()), vec![DescaleBoiler::Unknown]);
+        let out = core.on_notification(Source::De1ShotSample, &steam_sample(40), 200_000);
+        assert_eq!(boiler(&out), vec![DescaleBoiler::Cool]);
+        // So does a sleeping DE1 that stops reporting.
+        assert_eq!(boiler(&core.on_tick(230_000)), vec![DescaleBoiler::Unknown]);
     }
 }

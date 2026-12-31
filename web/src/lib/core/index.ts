@@ -2515,7 +2515,7 @@ export type {
 	FlashStatus,
 	FlashStep
 } from './crema-core';
-export { FlashPhase, FirmwareChannel } from './crema-core';
+export { FlashPhase, FirmwareChannel, FirmwareLabel } from './crema-core';
 export type { Event, Command, ModeInfo, RangeCapability } from './crema-core';
 export type { CalibrationRefusal } from './crema-core';
 // Telemetry wire types — now typeshare-generated (review #01 F24); replaced the

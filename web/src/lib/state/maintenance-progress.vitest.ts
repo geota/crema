@@ -57,6 +57,7 @@ describe('maintenance progress fold', () => {
 		for (const phase of [
 			MaintenancePhase.Finished,
 			MaintenancePhase.Cancelled,
+			MaintenancePhase.Ended,
 			MaintenancePhase.Failed
 		]) {
 			expect(applyEvent(running, progress({ phase })).maintenance).toBeNull();

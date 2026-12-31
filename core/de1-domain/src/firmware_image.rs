@@ -34,11 +34,15 @@
 //!
 //! Each [`FirmwareArtifact`] names the URL(s) the image is downloaded from at
 //! runtime — crema never bundles or commits firmware bytes — and its
-//! [`FirmwareChannel`]. The digests of the official images were taken from the
+//! [`FirmwareChannel`], which says who serves the file. What the user reads
+//! ("Stable", "Older build") is its [`FirmwareLabel`], from Decent's release
+//! page by way of the known-builds table. The digests of the official images were taken from the
 //! files Decent's channels served on [`FIRMWARE_MANIFEST_VERIFIED`]; the 1358
 //! digest equals decaid's manifest
 //! entry (`assets/firmware/manifest.json`, `de1-1358`) and de1app `main`'s
-//! `bootfwupdate.dat` (`25a66f66`); the 1333 digest equals de1app's
+//! `bootfwupdate.dat` (`25a66f66`), and the descriptor of Decent's own release
+//! `de1-stable-v1358.0.0` gives the same digest, length and header values (read
+//! 2026-12-31); the 1333 digest equals de1app's
 //! `stable` branch file (`c8087ad0`). When Decent publishes a new file on a
 //! channel, its digest no longer matches and crema refuses it until the
 //! manifest is updated — a deliberate fail-safe.
@@ -63,8 +67,8 @@ use sha2::{Digest, Sha256};
 use typeshare::typeshare;
 
 use crate::firmware_builds::{
-    FirmwareChannel, KnownFirmwareBuild, known_builds, newer_than_official_in,
-    newest_pre_release_in,
+    FirmwareChannel, FirmwareLabel, KnownFirmwareBuild, known_builds, label_in,
+    newer_than_stable_in, newest_pre_release_in, stable_in,
 };
 
 /// Length of the `.dat` header.
@@ -81,7 +85,7 @@ pub const DE1_BOARD_MARKER: u32 = 0xDE10_0001;
 pub const BENGLE_BOARD_MARKER: u32 = 0xBE1C_0001;
 
 /// Revision of [`firmware_manifest`]. Bump on every edit.
-pub const FIRMWARE_MANIFEST_REVISION: u32 = 3;
+pub const FIRMWARE_MANIFEST_REVISION: u32 = 4;
 
 /// The date the official images' digests were checked against Decent's
 /// channels. 1359's own date is in its `provenance`.
@@ -119,7 +123,10 @@ pub struct FirmwareArtifact {
     pub id: String,
     /// The build the header carries and the DE1 reports afterwards.
     pub build: u32,
-    /// The channel crema labels this image with; it says who serves the file.
+    /// What crema calls this image, by Decent's release page.
+    pub label: FirmwareLabel,
+    /// The channel the file comes from; it says who serves it, not whether it
+    /// is stable.
     pub channel: FirmwareChannel,
     /// Every channel serving this exact file on the verified date.
     pub channels: Vec<FirmwareChannel>,
@@ -235,8 +242,9 @@ const PINNED: &[PinnedImage] = &[
         sha256: "eef434739ddf7bd988952d9b64c8ba82a1a2ef08ada9c88c2c242896ab5739c6",
         body_byte_count: 454_656,
         cpu_byte_count: 290_912,
-        release_notes: "Decent's stable firmware: auto-detect refill kit fixes (v1330) and the \
-                        build de1app restored after withdrawing 1363.",
+        release_notes: "An older build, for going back. Decent's own app still installs it. \
+                        Auto-detect refill kit fixes (v1330); the build Decent returned to \
+                        after withdrawing 1363.",
         provenance: "fast.decentespresso.com de1plus + de1beta bootfwupdate.dat (Last-Modified \
                      2025-05-14), probed 2026-10-11; identical to de1app stable (c8087ad0) \
                      de1plus/fw/bootfwupdate.dat",
@@ -255,7 +263,9 @@ const PINNED: &[PinnedImage] = &[
                         requests allowed in refill with no refill kit (out of water).",
         provenance: "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified \
                      2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and \
-                     decaid assets/firmware/de1/de1-1358.bin",
+                     decaid assets/firmware/de1/de1-1358.bin; same digest, length and header \
+                     values as the descriptor of github.com/decentespresso/decent-firmware \
+                     de1-stable-v1358.0.0, read 2026-12-31",
     },
     PinnedImage {
         id: "de1-1359",
@@ -281,6 +291,7 @@ fn artifact(p: &PinnedImage) -> FirmwareArtifact {
     FirmwareArtifact {
         id: p.id.to_owned(),
         build: p.build,
+        label: label_in(known_builds(), p.build),
         channel: p.channel,
         channels: p.channels.to_vec(),
         urls: p.urls.iter().map(|u| (*u).to_owned()).collect(),
@@ -295,7 +306,7 @@ fn artifact(p: &PinnedImage) -> FirmwareArtifact {
     }
 }
 
-/// Every image crema can verify, offered or not: Decent's channels, stable
+/// Every image crema can verify, offered or not: Decent's channels, oldest
 /// first, then 1359. The updater lists [`offered_firmware`].
 #[must_use]
 pub fn firmware_manifest() -> Vec<FirmwareArtifact> {
@@ -335,10 +346,10 @@ pub fn firmware_artifact_for_channel(channel: FirmwareChannel) -> Option<Firmwar
         .map(artifact)
 }
 
-/// The image the updater selects when it opens: the newest on Decent's own
-/// channels. `None` when the `installed` build is newer than all of those, or not
-/// read yet, so the updater never opens on a downgrade. Never an image from another channel: 1359
-/// is only ever the user's own choice.
+/// The image the updater selects when it opens: Decent's stable build
+/// ([`crate::stable_firmware_build`]). `None` when the `installed` build is newer
+/// than that, or not read yet, so the updater never opens on a downgrade. Never
+/// an image from another channel: 1359 is only ever the user's own choice.
 #[must_use]
 pub fn preselected_firmware(installed: Option<u32>) -> Option<FirmwareArtifact> {
     preselected_in(PINNED, known_builds(), installed).map(artifact)
@@ -349,13 +360,12 @@ fn preselected_in<'a>(
     rows: &[KnownFirmwareBuild],
     installed: Option<u32>,
 ) -> Option<&'a PinnedImage> {
-    if installed.is_none_or(|build| newer_than_official_in(rows, build)) {
+    if installed.is_none_or(|build| newer_than_stable_in(rows, build)) {
         return None;
     }
     images
         .iter()
-        .filter(|p| p.channel.is_official())
-        .max_by_key(|p| p.build)
+        .find(|p| p.channel.is_official() && p.build == stable_in(rows))
 }
 
 fn le_u32(bytes: &[u8], at: usize) -> u32 {
@@ -538,8 +548,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_manifest_pins_stable_1333_nightly_1358_and_decenzas_1359() {
-        assert_eq!(FIRMWARE_MANIFEST_REVISION, 3);
+    fn the_manifest_pins_1333_1358_and_decenzas_1359() {
+        assert_eq!(FIRMWARE_MANIFEST_REVISION, 4);
         let m = firmware_manifest();
         assert_eq!(m.len(), 3);
         assert_eq!(m[0].build, 1333);
@@ -550,6 +560,14 @@ pub(crate) mod tests {
         assert_eq!(m[1].chunk_count, 28_992);
         assert_eq!(m[2].build, 1359);
         assert_eq!(m[2].channel, FirmwareChannel::NightlyDecenza);
+        assert_eq!(
+            [m[0].label, m[1].label, m[2].label],
+            [
+                FirmwareLabel::Older,
+                FirmwareLabel::Stable,
+                FirmwareLabel::NightlyDecenza
+            ]
+        );
         assert_eq!(m[2].chunk_count, 29_056);
         for a in &m {
             assert_eq!(a.sha256.len(), 64);
@@ -611,7 +629,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_updater_opens_on_decents_newest_and_never_on_a_downgrade() {
+    fn the_updater_opens_on_decents_stable_build_and_never_on_a_downgrade() {
         // The withdrawn 1363 is numbered higher, but it isn't newer.
         let on_1358 = [0, 1, 1238, 1332, 1333, 1352, 1356, 1357, 1358, 1363];
         for installed in on_1358 {
@@ -621,7 +639,7 @@ pub(crate) mod tests {
                 "installed {installed}"
             );
         }
-        // Not read yet: it could be newer than all of Decent's.
+        // Not read yet: it could be newer than Decent's stable build.
         assert_eq!(preselected_firmware(None), None);
         for installed in [1359, 1360, 1362, 1364, u32::MAX] {
             assert_eq!(preselected_firmware(Some(installed)), None, "{installed}");
@@ -677,10 +695,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_de1_on_1359_gets_decents_newer_build_preselected() {
-        use crate::firmware_builds::test_tables::moved;
+    fn a_de1_on_1359_gets_decents_newer_stable_build_preselected() {
+        use crate::firmware_builds::test_tables::{moved, published};
         let images = images_with_nightly_on(1360);
-        let rows = moved(FirmwareChannel::Nightly, 1360);
+        // Not while it is only on Nightly.
+        let nightly = moved(FirmwareChannel::Nightly, 1360);
+        assert!(preselected_in(&images, &nightly, Some(1359)).is_none());
+        let rows = published(1360);
         for installed in [1333, 1358, 1359, 1363] {
             assert_eq!(
                 preselected_in(&images, &rows, Some(installed)).map(|p| p.build),

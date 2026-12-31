@@ -47,11 +47,6 @@ pub(crate) fn de_f64<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     Ok(as_f64(&Value::deserialize(d)?).unwrap_or(0.0))
 }
 
-#[allow(clippy::cast_possible_truncation)]
-pub(crate) fn de_i32<'de, D: Deserializer<'de>>(d: D) -> Result<i32, D::Error> {
-    Ok(as_f64(&Value::deserialize(d)?).unwrap_or(0.0) as i32)
-}
-
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

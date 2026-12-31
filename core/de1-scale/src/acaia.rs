@@ -70,10 +70,58 @@ const EVENT_WEIGHT: u8 = 5;
 /// Event 11: a heartbeat reply. Byte 7 selects its body — `5` weight, `7`
 /// timer, `8` button — and only a weight body follows at byte 8.
 const EVENT_HEARTBEAT: u8 = 11;
+/// Payload offset of the unit in a status message, counted from the length
+/// byte, on the models that need it (Acaia protocol §§6.5, 7).
+const STATUS_UNIT_OFFSET: usize = 2;
+/// Trailing checksum bytes of a frame.
+const CHECKSUM_LEN: usize = 2;
+/// Fewest decimal places of a weight in ounces; grams have fewer (Acaia
+/// protocol §6.2).
+const MIN_OUNCE_DECIMALS: u8 = 3;
+/// Decimal places of an ounce weight on Pyxis and Cinco, whose weight frame
+/// doesn't carry the right number (Acaia protocol §6.7).
+const PYXIS_OUNCE_DECIMALS: u8 = 4;
+/// Grams in an avoirdupois ounce.
+const GRAMS_PER_OUNCE: f32 = 28.349_524;
 /// Sanity cap on the receive buffer. With [`MAX_PAYLOAD_LEN`] bounding a
 /// frame at 69 bytes, a buffer past this is a hostile stream — it is dropped
 /// rather than retained unboundedly.
 const MAX_BUFFER_LEN: usize = 256;
+
+/// How a model tells the unit of its weights. The scale sends the number it
+/// shows, so one set to ounces sends ounces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum UnitSource {
+    /// Each weight's decimal places tell it: 3 or more are ounces.
+    Decimals,
+    /// The last status message tells it (Pyxis, Cinco).
+    Status,
+    /// A model Crema can't name: ounces only when the last status message and
+    /// the decimal places both say so, else grams.
+    #[default]
+    Both,
+}
+
+impl UnitSource {
+    /// The rule for an advertised name, by the prefixes of the Acaia open
+    /// protocol §7 (decaid f6add06b uses the same ones). The BLE service
+    /// doesn't tell the model.
+    fn for_name(name: &str) -> Self {
+        const DECIMALS: [&str; 10] = [
+            "ACAIAL", "LUNAR-", "ACAIAP", "PEARL", "INFOS", "PROCHBT", "ACAIAS", "UMBRA", "COSMO",
+            "ACAIAM-O",
+        ];
+        const STATUS: [&str; 2] = ["PYXIS", "CINCO"];
+        let name = name.to_ascii_uppercase();
+        if DECIMALS.iter().any(|p| name.starts_with(p)) {
+            Self::Decimals
+        } else if STATUS.iter().any(|p| name.starts_with(p)) {
+            Self::Status
+        } else {
+            Self::Both
+        }
+    }
+}
 
 /// Stateful decoder for the Acaia framed protocol.
 ///
@@ -108,6 +156,9 @@ pub struct AcaiaDecoder {
     weight_seen: bool,
     /// How many times the handshake has been re-sent with a heartbeat.
     handshake_resends: u8,
+    unit_source: UnitSource,
+    /// The last status message said ounces. `false` before the first one.
+    status_ounces: bool,
 }
 
 /// Most times [`AcaiaDecoder::take_handshake_resend`] grants a re-send before
@@ -119,6 +170,23 @@ impl AcaiaDecoder {
     /// Create an empty decoder.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty decoder for the scale advertising `name`, which tells how the
+    /// model reports its unit.
+    #[must_use]
+    pub fn for_name(name: &str) -> Self {
+        Self {
+            unit_source: UnitSource::for_name(name),
+            ..Self::default()
+        }
+    }
+
+    /// The link dropped: the unit may be another one when it is back, so a
+    /// status message has to tell it again.
+    pub fn link_lost(&mut self) {
+        self.buffer.clear();
+        self.status_ounces = false;
     }
 
     /// The most recently observed battery percentage from a `msgType == 8`
@@ -208,9 +276,9 @@ impl AcaiaDecoder {
         let msg_type = frame[2];
         let event_type = frame[4];
         match msg_type {
-            12 if event_type == EVENT_WEIGHT => decode_weight(frame, METADATA_LEN),
+            12 if event_type == EVENT_WEIGHT => self.decode_weight(frame, METADATA_LEN),
             12 if event_type == EVENT_HEARTBEAT && frame.get(7) == Some(&EVENT_WEIGHT) => {
-                decode_weight(frame, METADATA_LEN + 3)
+                self.decode_weight(frame, METADATA_LEN + 3)
             }
             8 => {
                 // Settings frame: byte 4 is the battery, the top bit a
@@ -222,30 +290,52 @@ impl AcaiaDecoder {
                 if battery <= 100 {
                     self.battery_percent = Some(battery);
                 }
+                // A short status carries no unit; don't read its checksum.
+                let payload = &frame[3..frame.len().saturating_sub(CHECKSUM_LEN).max(3)];
+                if let Some(unit) = payload.get(STATUS_UNIT_OFFSET) {
+                    // `01` and `05` are ounces, anything else grams (§6.5).
+                    self.status_ounces = matches!(unit & 0x7F, 1 | 5);
+                }
                 None
             }
             _ => None,
         }
     }
-}
 
-/// Decode the weight body at `offset` within one `frame`. Returns `None` if
-/// the frame ends before the six-byte body does (mirroring the references,
-/// which silently ignore it).
-fn decode_weight(frame: &[u8], offset: usize) -> Option<f32> {
-    let body = frame.get(offset..offset + WEIGHT_BODY_LEN)?;
-    // Weight is a little-endian 24-bit value; byte 4 is the decimal exponent.
-    let value = (u32::from(body[2]) << 16) | (u32::from(body[1]) << 8) | u32::from(body[0]);
-    let unit = body[4];
-    // Real frames carry exponent 1..=4 (reaprime `acaia_scale.dart:678-681`
-    // marks anything else malformed). Exponent 0 would read 10x heavy and a
-    // large one near zero — one bad sample into stop-at-weight (cohort
-    // review 2026-10-25, scales appendix F-09).
-    if !(1..=4).contains(&unit) {
-        return None;
+    /// Decode the weight body at `offset` within one `frame` into grams.
+    /// Returns `None` if the frame ends before the six-byte body does
+    /// (mirroring the references, which silently ignore it).
+    fn decode_weight(&self, frame: &[u8], offset: usize) -> Option<f32> {
+        let body = frame.get(offset..offset + WEIGHT_BODY_LEN)?;
+        // Weight is a little-endian 24-bit value; byte 4 is the decimal exponent.
+        let value = (u32::from(body[2]) << 16) | (u32::from(body[1]) << 8) | u32::from(body[0]);
+        let mut decimals = body[4];
+        // Real frames carry exponent 1..=4, and 5 for ounces on a model whose
+        // decimals tell the unit (Acaia protocol §6.2). Exponent 0 would read
+        // 10x heavy and a large one near zero — one bad sample into
+        // stop-at-weight (cohort review 2026-10-25, scales appendix F-09).
+        let max = if self.unit_source == UnitSource::Decimals {
+            5
+        } else {
+            4
+        };
+        if !(1..=max).contains(&decimals) {
+            return None;
+        }
+        let ounces = match self.unit_source {
+            UnitSource::Decimals => decimals >= MIN_OUNCE_DECIMALS,
+            UnitSource::Status => self.status_ounces,
+            UnitSource::Both => self.status_ounces && decimals >= MIN_OUNCE_DECIMALS,
+        };
+        if ounces && self.unit_source == UnitSource::Status {
+            decimals = PYXIS_OUNCE_DECIMALS;
+        }
+        let mut grams = value as f32 / 10f32.powi(i32::from(decimals));
+        if ounces {
+            grams *= GRAMS_PER_OUNCE;
+        }
+        Some(if body[5] > 1 { -grams } else { grams })
     }
-    let grams = value as f32 / 10f32.powi(i32::from(unit));
-    Some(if body[5] > 1 { -grams } else { grams })
 }
 
 #[cfg(test)]
@@ -501,5 +591,107 @@ mod tests {
         assert!(d.buffer.len() <= MAX_BUFFER_LEN);
         // After the drop the decoder still works for a fresh, valid frame.
         assert_eq!(d.push(&weight_frame(180, 0)), Some(18.0));
+    }
+
+    /// A weight event (the Acaia protocol's data layout) with `decimals`.
+    fn weight(value: u32, decimals: u8) -> Vec<u8> {
+        let v = value.to_le_bytes();
+        event_frame(5, &[v[0], v[1], v[2], v[3], decimals, 0])
+    }
+
+    /// A status message with `unit` at offset 2, as Lunar, Pearl and Pyxis
+    /// send it.
+    fn status(unit: u8) -> Vec<u8> {
+        frame(0x08, &[0x5A, unit])
+    }
+
+    fn assert_grams(got: Option<f32>, want: f32) {
+        let got = got.expect("a weight");
+        assert!((got - want).abs() < 0.02, "{got} g, not {want} g");
+    }
+
+    #[test]
+    fn a_lunar_or_pearl_tells_ounces_by_its_decimals() {
+        for name in [
+            "LUNAR-0001",
+            "ACAIAL10001",
+            "PEARLS-0001",
+            "Pearl-0001",
+            "PROCHBT001",
+            "ACAIAP0001",
+            "ACAIAS-P01",
+            "ACAIAM-O01",
+        ] {
+            let mut d = AcaiaDecoder::for_name(name);
+            // The Pearl's 0.005 oz steps carry three decimals (decaid's notes
+            // from a real one): 1.270 oz.
+            assert_grams(d.push(&weight(1270, 3)), 36.0);
+            assert_grams(d.push(&weight(12_699, 4)), 36.0);
+            assert_grams(d.push(&weight(126_986, 5)), 36.0);
+            // Switching the unit leaves no step, whatever the status says.
+            assert_grams(d.push(&weight(360, 1)), 36.0);
+            assert_eq!(d.push(&status(5)), None);
+            assert_grams(d.push(&weight(3600, 2)), 36.0);
+            assert_grams(d.push(&weight(1270, 3)), 36.0);
+        }
+    }
+
+    #[test]
+    fn an_ounce_weight_in_a_heartbeat_reply_and_a_negative_one_convert() {
+        let mut d = AcaiaDecoder::for_name("LUNAR-0001");
+        let mut p = vec![0, 0, 5];
+        p.extend([0xF6, 0x04, 0, 0, 3, 2]);
+        assert_grams(d.push(&event_frame(11, &p)), -36.0);
+    }
+
+    /// The protocol's §6.7 examples: value 1234 is 12.34 g, and 0.1234 oz
+    /// once the status says ounces, whatever decimals the frame carries.
+    #[test]
+    fn a_pyxis_tells_ounces_by_its_status() {
+        let mut d = AcaiaDecoder::for_name("PYXIS-0001");
+        // Before a status: grams, as the frame has it.
+        assert_grams(d.push(&weight(1234, 2)), 12.34);
+        d.push(&status(5));
+        for decimals in [1, 2, 4] {
+            assert_grams(d.push(&weight(1234, decimals)), 0.1234 * 28.349_524);
+        }
+        d.push(&status(2));
+        assert_grams(d.push(&weight(1234, 2)), 12.34);
+    }
+
+    #[test]
+    fn a_new_link_has_to_tell_the_unit_again() {
+        let mut d = AcaiaDecoder::for_name("PYXIS-0001");
+        d.push(&status(5));
+        assert_grams(d.push(&weight(12_699, 4)), 36.0);
+        d.link_lost();
+        assert_grams(d.push(&weight(3600, 2)), 36.0);
+    }
+
+    #[test]
+    fn an_unnamed_acaia_reads_as_before_unless_both_signs_say_ounces() {
+        for name in ["", "ACAIA-X", "Some Scale"] {
+            let mut d = AcaiaDecoder::for_name(name);
+            assert_eq!(d.push(&weight(1270, 3)), Some(1.27), "no status");
+            d.push(&status(5));
+            assert_eq!(d.push(&weight(360, 1)), Some(36.0), "gram decimals");
+            assert_grams(d.push(&weight(1270, 3)), 36.0);
+            // decaid's captured settings frame says grams.
+            d.push(&REAL_SETTINGS_FRAME);
+            assert_eq!(d.push(&REAL_WEIGHT_FRAME), Some(175.9));
+            assert_eq!(d.push(&weight(1270, 3)), Some(1.27));
+        }
+    }
+
+    #[test]
+    fn a_status_too_short_for_a_unit_changes_nothing() {
+        let mut d = AcaiaDecoder::for_name("PYXIS-0001");
+        d.push(&status(5));
+        // Battery only: the byte at the unit's place is the checksum.
+        assert_eq!(d.push(&[0xEF, 0xDD, 0x08, 0x02, 0x5A, 0x02, 0x5A]), None);
+        assert_grams(d.push(&weight(12_699, 4)), 36.0);
+        d.push(&status(2));
+        assert_eq!(d.push(&[0xEF, 0xDD, 0x08, 0x02, 0x5A, 0x05, 0x5A]), None);
+        assert_grams(d.push(&weight(3600, 2)), 36.0);
     }
 }

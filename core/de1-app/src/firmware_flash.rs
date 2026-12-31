@@ -3457,7 +3457,8 @@ mod core_tests {
             assert!(!core.firmware_locks_writes());
             let report = core.firmware_build_report();
             assert_eq!(report.installed, Some(1359));
-            assert!(report.official_update, "1360 is there for it");
+            assert_eq!(report.newest_build, 1360);
+            assert!(!report.official_update, "1360 isn't stable");
         });
     }
 

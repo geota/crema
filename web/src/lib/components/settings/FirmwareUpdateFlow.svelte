@@ -31,7 +31,7 @@
 		VERIFY_OFFLINE,
 		blockerText,
 		cancelQuestion,
-		channelLabel,
+		buildLabel,
 		etaText,
 		failureText,
 		phaseLabel,
@@ -187,7 +187,7 @@
 								onchange={() => flow.select(a.id)}
 							/>
 							<span class="fu-choice-body">
-								<span class="fu-choice-title">Build {a.build} · {channelLabel(a.channel)}</span>
+								<span class="fu-choice-title">Build {a.build} · {buildLabel(a.label)}</span>
 								{#if rel.text}
 									<span class="fu-choice-rel" class:is-warn={rel.warn}>{rel.text}</span>
 								{/if}
@@ -272,7 +272,7 @@
 					<div class="fu-row">
 						<span class="fu-row-label">Installing</span>
 						<span class="fu-row-value fu-row-value-chosen"
-							>{confirmed.build} · {channelLabel(confirmed.channel)}</span
+							>{confirmed.build} · {buildLabel(confirmed.label)}</span
 						>
 					</div>
 					<div class="fu-row">

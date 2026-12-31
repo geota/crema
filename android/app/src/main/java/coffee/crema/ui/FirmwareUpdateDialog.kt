@@ -61,7 +61,7 @@ import coffee.crema.firmware.UNCONFIRMED
 import coffee.crema.firmware.VERIFY_OFFLINE
 import coffee.crema.firmware.blockerText
 import coffee.crema.firmware.cancelQuestion
-import coffee.crema.firmware.channelLabel
+import coffee.crema.firmware.buildLabel
 import coffee.crema.firmware.etaText
 import coffee.crema.firmware.failureText
 import coffee.crema.firmware.waitingText
@@ -222,7 +222,7 @@ private fun ColumnScope.ChooseStep(ui: FirmwareFlowUi, flow: FirmwareUpdateContr
             ) {
                 RadioButton(selected = chosen, onClick = null)
                 Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Build ${a.build} · ${channelLabel(a.channel)}", style = MaterialTheme.typography.titleSmall)
+                    Text("Build ${a.build} · ${buildLabel(a.label)}", style = MaterialTheme.typography.titleSmall)
                     relation(a.build, installed)?.let { (text, warn) ->
                         Text(
                             text,
@@ -272,7 +272,7 @@ private fun ColumnScope.ConfirmStep(ui: FirmwareFlowUi, flow: FirmwareUpdateCont
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Kv("Installed", installed?.toString() ?: "—")
-        Kv("Installing", "${a.build} · ${channelLabel(a.channel)}")
+        Kv("Installing", "${a.build} · ${buildLabel(a.label)}")
         Kv("Verified", "SHA-256 ${a.sha256.take(12)}…")
         val lo = Math.round(a.chunkCount.toDouble() * 0.03 / 60)
         Kv("Takes about", "$lo–${lo + 10} min")

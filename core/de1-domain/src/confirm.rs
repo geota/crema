@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::calibration_confirm_word;
+use crate::descale_boiler::{DESCALE_MAX_STEAM_C, DescaleBoiler};
+use crate::units::celsius_to_fahrenheit;
 
 /// The word a Replace restore asks the user to type: it wipes this device's
 /// library and history.
@@ -208,12 +210,12 @@ pub fn confirm_gate_json(input_json: &str) -> Result<String, String> {
     serde_json::to_string(&confirm_gate(&action)).map_err(|e| e.to_string())
 }
 
-/// The maintenance cycles that ask before they start.
+/// The maintenance cycles that ask before they start, besides the descale
+/// ([`ConfirmQuestion::StartDescale`]).
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MaintenanceCycle {
-    Descale,
     Clean,
     SteamRinse,
 }
@@ -291,6 +293,14 @@ pub enum ConfirmQuestion {
     ForgetRelayHub(String),
     ResetRelayKey,
     StartMaintenance(MaintenanceCycle),
+    /// Start a descale, with the steam boiler as the core last said
+    /// (`Event::DescaleBoilerChanged`). Too hot only advises, as in Decenza.
+    #[serde(rename_all = "camelCase")]
+    StartDescale {
+        boiler: DescaleBoiler,
+        /// Temperatures show in °F.
+        fahrenheit: bool,
+    },
     FirmwareUpdate,
     SetMainsVoltage(u16),
     SetMainsFrequency(u16),
@@ -310,6 +320,34 @@ pub struct ConfirmText {
     /// Empty for the firmware update, whose step shows the builds instead.
     pub body: String,
     pub confirm_label: String,
+}
+
+/// What to wait for before a descale, or `None` with the boiler cool enough.
+/// The limit and the reason are Decenza's (`DescalingPage.qml`).
+fn descale_wait(boiler: DescaleBoiler, fahrenheit: bool) -> Option<String> {
+    let limit = if fahrenheit {
+        format!("{:.0} °F", celsius_to_fahrenheit(DESCALE_MAX_STEAM_C))
+    } else {
+        format!("{DESCALE_MAX_STEAM_C:.0} °C")
+    };
+    let until = format!("ait until it is below {limit}");
+    let from_hot = "which can take an hour and a half from hot";
+    let wait = match boiler {
+        DescaleBoiler::Cool => return None,
+        DescaleBoiler::Unknown => {
+            format!("The steam boiler’s temperature isn’t known yet. W{until}.")
+        }
+        DescaleBoiler::HeaterOn => format!(
+            "The steam boiler is hot and its heater is on. Turn steam off or put the DE1 to sleep, then w{until}, {from_hot}."
+        ),
+        DescaleBoiler::Cooling { minutes_left: None } => {
+            format!("The steam boiler is still hot. W{until}, {from_hot}.")
+        }
+        DescaleBoiler::Cooling {
+            minutes_left: Some(minutes),
+        } => format!("The steam boiler is still hot. W{until}, in about {minutes} min."),
+    };
+    Some(format!("{wait} Descaling it hot can damage the machine."))
 }
 
 const UNDONE: &str = "This can’t be undone.";
@@ -562,11 +600,20 @@ pub fn confirm_text(question: &ConfirmQuestion) -> ConfirmText {
             "Every paired device has to pair with this one again.",
             "Reset",
         ),
-        Q::StartMaintenance(MaintenanceCycle::Descale) => text(
-            "Start the descale cycle?",
-            "Have descaling solution in the tank and a container under the group. It takes about 15 minutes.",
-            "Start",
-        ),
+        Q::StartDescale { boiler, fahrenheit } => {
+            let wait = descale_wait(*boiler, *fahrenheit).map_or_else(String::new, |w| w + "\n\n");
+            let hot = matches!(
+                boiler,
+                DescaleBoiler::HeaterOn | DescaleBoiler::Cooling { .. }
+            );
+            text(
+                "Start the descale cycle?",
+                &format!(
+                    "{wait}Have descaling solution in the tank and a container under the group. It takes about 15 minutes."
+                ),
+                if hot { "Descale anyway" } else { "Start" },
+            )
+        }
         Q::StartMaintenance(MaintenanceCycle::Clean) => text(
             "Start the cleaning cycle?",
             "Fit the blind basket with a cleaning tablet. It pumps water through at high pressure.",
@@ -948,5 +995,44 @@ mod tests {
             serde_json::to_value(ConfirmLevel::Ask).unwrap(),
             serde_json::json!({ "type": "ask" })
         );
+    }
+
+    /// The descale confirm says to wait only while the boiler isn't known to
+    /// be cool, and never blocks the start.
+    #[test]
+    fn a_descale_says_to_wait_for_the_steam_boiler() {
+        const USUAL: &str = "Have descaling solution in the tank and a container under the group. It takes about 15 minutes.";
+        let ask = |boiler, fahrenheit| {
+            confirm_text(&ConfirmQuestion::StartDescale { boiler, fahrenheit })
+        };
+        let cool = ask(DescaleBoiler::Cool, false);
+        assert_eq!(cool.body, USUAL);
+        assert_eq!(cool.confirm_label, "Start");
+
+        let cooling = ask(
+            DescaleBoiler::Cooling {
+                minutes_left: Some(45),
+            },
+            false,
+        );
+        assert_eq!(
+            cooling.body,
+            format!(
+                "The steam boiler is still hot. Wait until it is below 60 °C, in about 45 min. Descaling it hot can damage the machine.\n\n{USUAL}"
+            )
+        );
+        assert_eq!(cooling.confirm_label, "Descale anyway");
+
+        let unsettled = ask(DescaleBoiler::Cooling { minutes_left: None }, true);
+        assert!(unsettled.body.contains("below 140 °F, which can take"));
+        assert!(!unsettled.body.contains(" min."));
+
+        let heated = ask(DescaleBoiler::HeaterOn, false);
+        assert!(heated.body.contains("put the DE1 to sleep"));
+        assert_eq!(heated.confirm_label, "Descale anyway");
+
+        let unknown = ask(DescaleBoiler::Unknown, false);
+        assert!(unknown.body.contains("isn’t known yet"));
+        assert_eq!(unknown.confirm_label, "Start");
     }
 }
