@@ -2,8 +2,9 @@
 //! switch errors (218 to 222). The frames of 21 and 220 are decaid's captures
 //! (`f7c967c5`); the other errors have never been captured.
 
-use crate::{CoreOutput, CremaCore, Event, ShotPhase, Source};
-use de1_protocol::SubState;
+use crate::{Command, CoreOutput, CremaCore, Event, ShotPhase, Source};
+use de1_domain::stop::StopState;
+use de1_protocol::{MachineState, SubState};
 
 const BENGLE: u32 = 128;
 
@@ -137,27 +138,26 @@ fn a_pour_ends_on_one_and_it_starts_none() {
     }
 }
 
+/// In a session the model changes nothing until the next report: the same
+/// shot and the same owed stop as with no model at all.
 #[test]
-fn a_start_is_refused_with_the_reason() {
-    let start = |model, byte| {
-        let mut core = core_of(Some(model));
-        report(&mut core, [2, byte], 0);
-        core.start_shot(
-            &de1_domain::blank_profile(&de1_domain::BrewDefaults::default()),
-            &de1_domain::CupChanges::default(),
-            std::time::Duration::from_secs(1),
-        )
-        .refusal
+fn a_model_read_in_a_shot_leaves_the_shot_alone() {
+    let run = |model: Option<u32>| {
+        let mut core = core_of(None);
+        report(&mut core, [2, 0], 0);
+        report(&mut core, [4, 21], 1_000);
+        core.request_machine_state(MachineState::Idle);
+        assert!(matches!(core.session.unwrap().stop, StopState::Owed { .. }));
+        let before = (core.session, core.shot_started, core.flow_started);
+        if let Some(model) = model {
+            let out = read_model(&mut core, model, 1_200);
+            assert!(faults(&out).is_empty());
+            assert!(!out.commands.contains(&Command::CancelStop));
+        }
+        assert_eq!(before, (core.session, core.shot_started, core.flow_started));
+        assert_eq!(core.last_state.unwrap().substate, SubState::Unknown);
+        let out = report(&mut core, [4, 1], 2_000);
+        (core.session, core.shot_started, core.flow_started, out)
     };
-    for byte in [21, 218, 219, 220, 221, 222] {
-        assert!(
-            matches!(
-                start(BENGLE, byte),
-                Some(crate::StartRefusal::MachineNotReady { .. })
-            ),
-            "{byte}"
-        );
-        assert_eq!(start(3, byte), None, "{byte}");
-    }
-    assert_eq!(start(BENGLE, 0), None);
+    assert_eq!(run(Some(BENGLE)), run(None));
 }

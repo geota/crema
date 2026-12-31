@@ -1509,7 +1509,8 @@ pub struct CremaCore {
     de1_machine_model: Option<u32>,
     /// The last state report, while the model isn't known: only a Bengle's
     /// own substates mean what [`SubState::is_bengle_only`] says, so the model
-    /// read reads it again.
+    /// read reads it again, outside a session: in one, a second reading could
+    /// not take back what the first counted as flow.
     state_before_model: Option<[u8; de1_protocol::STATE_INFO_LEN]>,
     /// The idle-sleep timer ("Sleep after") — see
     /// [`idle_sleep`](crate::idle_sleep). User configuration plus the
@@ -7800,6 +7801,7 @@ impl CremaCore {
                 self.de1_machine_model = Some(value);
                 if let Some(report) = self.state_before_model.take()
                     && self.link.state_seen
+                    && self.session.is_none()
                     && de1_protocol::is_bengle_model(value)
                     && self
                         .last_state

@@ -13495,15 +13495,7 @@ export type StartRefusal =
 	/** A firmware flash holds the link. */
 	| { kind: "FirmwareLocked", details?: undefined }
 	/** The machine has not reported its state (not connected yet). */
-	| { kind: "NotConnected", details?: undefined }
-	/**
-	 * A Bengle zeroes its pumps, or reports one of its pump or front switch
-	 * errors.
-	 */
-	| { kind: "MachineNotReady", details: {
-	/** Why, for the user. */
-	why: string;
-}};
+	| { kind: "NotConnected", details?: undefined };
 
 /**
  * What [`CremaCore::start_shot`] returns: whether the start was accepted, why

@@ -143,12 +143,6 @@ pub enum StartRefusal {
     FirmwareLocked,
     /// The machine has not reported its state (not connected yet).
     NotConnected,
-    /// A Bengle zeroes its pumps, or reports one of its pump or front switch
-    /// errors.
-    MachineNotReady {
-        /// Why, for the user.
-        why: String,
-    },
 }
 
 impl StartRefusal {
@@ -176,7 +170,6 @@ impl StartRefusal {
             }
             Self::FirmwareLocked => "Shot not started — a firmware update is running".to_owned(),
             Self::NotConnected => "Shot not started — the machine isn’t connected".to_owned(),
-            Self::MachineNotReady { why } => format!("Shot not started. {why}"),
         }
     }
 }
@@ -640,14 +633,6 @@ impl CremaCore {
             Some(StartRefusal::ShotRunning)
         } else if current.is_none() {
             Some(StartRefusal::NotConnected)
-        } else if let Some(info) = self.last_state.filter(|i| i.substate.is_bengle_only()) {
-            Some(StartRefusal::MachineNotReady {
-                why: info
-                    .substate
-                    .error_message()
-                    .unwrap_or("The machine is zeroing its pumps. Try again in a moment.")
-                    .to_owned(),
-            })
         } else if profile.segments.len() > usize::from(MAX_PROFILE_STEPS) {
             Some(StartRefusal::TooManySteps {
                 name: profile.name.clone(),
