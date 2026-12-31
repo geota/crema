@@ -539,6 +539,12 @@ export interface CremaCore {
 	 */
 	beginReplay(): Promise<void>;
 	/**
+	 * Whether the replayed shot ran behind the first-step guard (the capture's
+	 * `firstStepGuard`): its samples' frames are then one above the profile's
+	 * steps. After {@link beginReplay}, before the samples.
+	 */
+	setFirstStepGuard(on: boolean): Promise<void>;
+	/**
 	 * Leave replay mode: discard the replay-driven shadow core and
 	 * restore the previously-stashed live core. Idempotent — safe to
 	 * call from a `finally` whether or not {@link beginReplay} ran.
@@ -1763,6 +1769,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async beginReplay() {
 			bridge.begin_replay();
+		},
+		async setFirstStepGuard(on) {
+			bridge.set_first_step_guard(on);
 		},
 		async endReplay() {
 			bridge.end_replay();

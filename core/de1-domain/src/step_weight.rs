@@ -220,6 +220,14 @@ impl StepWeightExit {
         }
     }
 
+    /// The DE1 runs a frame that is no step of the profile (the first-step
+    /// guard): nothing is judged until the next [`on_frame`](Self::on_frame).
+    pub fn off_profile(&mut self) {
+        self.frame = None;
+        self.pending = None;
+        self.deferral = None;
+    }
+
     /// Whether a mixed frame's skip should wait for the firmware's own exit
     /// (Decenza `StepExitArbiter::evaluate`). Records the reading while near.
     fn defer_to_firmware(&mut self, frame: u8) -> bool {

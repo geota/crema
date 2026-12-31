@@ -104,6 +104,11 @@ pub struct ReplayMeta {
     /// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub grind: Option<String>,
+    /// The shot ran behind the first-step guard, so its samples' frames are
+    /// one above the profile's steps: the replay hands it to the core before
+    /// the samples. Absent = the frames are the steps.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub first_step_guard: Option<bool>,
 }
 
 /// Fold a sequence of `src:"META"` payload JSON strings into one
@@ -197,6 +202,9 @@ fn fold_one(acc: &mut ReplayMeta, obj: &serde_json::Map<String, Value>) {
     }
     if let Some(b) = obj.get("autoTare").and_then(Value::as_bool) {
         acc.auto_tare = Some(b);
+    }
+    if let Some(b) = obj.get("firstStepGuard").and_then(Value::as_bool) {
+        acc.first_step_guard = Some(b);
     }
     if let Some(s) = obj.get("grinderModel").and_then(Value::as_str) {
         acc.grinder_model = Some(s.to_owned());

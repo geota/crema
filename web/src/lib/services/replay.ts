@@ -47,7 +47,7 @@ export const MAX_GAP_MS = 1000;
 /** The core surface the replay program drives. */
 type ReplayCoreSlice = Pick<
 	CremaCore,
-	'beginReplay' | 'endReplay' | 'onNotification' | 'connectScale'
+	'beginReplay' | 'endReplay' | 'setFirstStepGuard' | 'onNotification' | 'connectScale'
 >;
 
 /**
@@ -233,6 +233,8 @@ export function replayCaptureProgram(d: ReplayCaptureDeps): Effect.Effect<void> 
 			d.setActiveShot(replayMetaToActiveShot(d.parsed.meta));
 			d.setShotSelections(replayMetaToSelections(d.parsed.meta));
 		});
+		// How the samples' frames map to the profile's steps, before any of them.
+		yield* Effect.promise(() => d.core.setFirstStepGuard(d.parsed.meta.firstStepGuard ?? false));
 
 		// Identify the scale so SCALE_WEIGHT bytes decode into ScaleReading events.
 		// Non-fatal: a failure just leaves the weight series empty.

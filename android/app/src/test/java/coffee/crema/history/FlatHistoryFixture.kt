@@ -17,13 +17,18 @@ object FlatHistoryFixture {
 
     /**
      * The shots it holds, as that build saved them: each machine shot's
-     * profile a built-in, as the core captures it. Every sixth curve is in an
+     * profile a built-in of that build, as the core captures it: 16 have
+     * changed since (X102), and a stored shot keeps the one it ran. Every sixth curve is in an
      * older build's form: no frame numbers, and a scale and resistance
      * reading 0 at the start.
      */
     fun shots(): List<StoredShot> {
+        val before = (coreJson.parseToJsonElement(File("../../core/de1-domain/tests/fixtures/doubled-first-step-profiles.json").readText()) as JsonArray)
+            .map { coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire(coffee.crema.core.cremaProfileFromWire(it.toString()))) as JsonObject }
+            .associateBy { it["id"] }
         val builtins = (coreJson.parseToJsonElement(coffee.crema.core.builtinCremaProfiles()) as JsonArray)
             .map { coreJson.parseToJsonElement(coffee.crema.core.cremaProfileToWire(it.toString())) as JsonObject }
+            .map { before[it["id"]] ?: it }
         return HistoryFixtures.rows(ROWS, samplesPer = 24, start = 1_790_000_000_000L).mapIndexed { i, shot ->
             // That build kept no TDS or extraction yield (#767).
             val s = shot.copy(tds = null, extractionYield = null)

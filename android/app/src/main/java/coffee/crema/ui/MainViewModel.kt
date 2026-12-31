@@ -393,6 +393,8 @@ class MainViewModel @JvmOverloads constructor(
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
         pushConfig = { proxy.pushConfig() },
+        pushConfigIfChanged = { proxy.pushConfigIfChanged() },
+        recordFirstStepGuard = { on, at -> bleRecorder.recordFirstStepGuard(on, at) },
         armWake = { wake.arm(it) },
         scaleRemembered = { connection.state.value.rememberedScaleAddress != null },
         kickScaleReconnect = { connection.kickScaleReconnect() },
@@ -1841,6 +1843,7 @@ class MainViewModel @JvmOverloads constructor(
         json = json,
         scope = viewModelScope,
         setCoreReadOnly = { bridge.setReadOnly(it) },
+        setFirstStepGuard = { bridge.setFirstStepGuard(it) },
         setRecorderEnabled = { bleRecorder.enabled = it },
         notify = { notifyUser(it) },
         appendLog = { appendLog(it) },
@@ -2000,6 +2003,8 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { appendLog("Hub weight estimate model failed: ${it.message}") }
             flowCal.refresh()
         },
+        firstStepGuard = { bridge.firstStepGuard() },
+        onFirstStepGuard = { bridge.setFirstStepGuard(it) },
         hubRecipeFields = ::ownRecipeFields,
     )
 

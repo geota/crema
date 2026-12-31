@@ -399,6 +399,9 @@ val SNAPSHOT_META: Set<String> = setOf(
     "hotWaterTarget",
     // The hub's time to ready (#671): a readout of its warm-up, never adopted.
     "timeToReady",
+    // The first-step guard of the hub's DE1 (X102): a remote's core numbers
+    // the mirrored steps by it, never adopted.
+    "firstStepGuard",
     // The hub's connected grinder (grinder-ble §6.2): a readout, never adopted.
     "grinder",
     // The hub's dose follow (#667) and scale role identities are device

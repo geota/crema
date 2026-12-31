@@ -54,6 +54,10 @@ internal class RemoteConfigController(
     private val hubRetention: () -> coffee.crema.core.RetentionView? = { null },
     /** A remote got the hub's model (#747): its core and its row take it. */
     private val onHubRetention: (coffee.crema.core.RetentionView?) -> Unit = {},
+    /** The core's first-step guard, for the snapshot. */
+    private val firstStepGuard: () -> Boolean = { false },
+    /** A remote got the hub's: its core numbers the shot's steps by it. */
+    private val onFirstStepGuard: (Boolean) -> Unit = {},
     private val editLibraryState: ((MainUiState) -> MainUiState) -> Unit = updateUi,
     /** The hub's recipe fields, as its core builds them (#859); null when this device runs no recipes. */
     private val hubRecipeFields: () -> kotlinx.serialization.json.JsonObject? = { null },
@@ -126,6 +130,7 @@ internal class RemoteConfigController(
                 // so the two clocks needn't agree (#1485).
                 timeToReady = ui.timeToReadyAt(System.currentTimeMillis()),
                 retention = hubRetention(),
+                firstStepGuard = firstStepGuard(),
                 qcFlushTimeS = ui.qcFlushTimeS,
                 qcFlushTempC = ui.qcFlushTempC,
                 qcGrind = ui.qcGrind,
@@ -265,6 +270,7 @@ internal class RemoteConfigController(
             pushedInputs = inputs
             pushCoreInputs(effectiveState())
             onHubRetention(cfg.retention)
+            onFirstStepGuard(cfg.firstStepGuard ?: false)
         }
         appendLog("Config from the hub applied (profile ${cfg.activeProfileId})")
     }

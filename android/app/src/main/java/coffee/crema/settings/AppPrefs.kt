@@ -853,6 +853,10 @@ data class ConfigSnapshot(
      *  its Settings row use the hub's learned retention, not the default.
      *  Null from an older hub (the remote keeps the default). */
     val retention: coffee.crema.core.RetentionView? = null,
+    /** The hub's shot, or else its next one, runs behind the first-step guard:
+     *  the DE1's frames are then one above the profile's steps, and only the
+     *  core that uploaded the profile knows. Null from an older hub = no. */
+    val firstStepGuard: Boolean? = null,
     /** The hub's cup (#663): this cup's changes and the next cup they
      *  resolve to, with each value's source. A remote shows the resolved cup
      *  and lays its unanswered edits over the changes. Null from a hub that

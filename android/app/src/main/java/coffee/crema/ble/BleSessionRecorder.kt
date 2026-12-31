@@ -29,7 +29,8 @@ import java.util.Locale
  *
  * ## Capture format — JSON Lines, one BLE message per line, no header
  *
- * Each line is `{"t": <u64 ms>, "dir": "in"|"out", "src": "<string>", "hex":
+ * A `META` line carries the first-step guard of the shots after it
+ * ([recordFirstStepGuard]). Each other line is `{"t": <u64 ms>, "dir": "in"|"out", "src": "<string>", "hex":
  * "<lowercase hex payload>"}`:
  *  - `t` — millisecond timestamp; here `SystemClock.elapsedRealtime()`, the
  *    same monotonic value passed to [coffee.crema.core.CremaBridge.onNotification].
@@ -82,6 +83,9 @@ class BleSessionRecorder(private val context: Context) {
     /** Absolute path of the current capture file, or `null` when not recording. */
     var filePath: String? = null
         private set
+
+    /** The first-step guard the open file last said ([recordFirstStepGuard]); none said is false. */
+    private var guardSaid = false
 
     /** When false (a read-only mirror — a multi-device secondary), recording is
      *  suppressed: the connection counter still tracks, but no file opens and
@@ -185,6 +189,7 @@ class BleSessionRecorder(private val context: Context) {
                 val file = File(dir, "session-$stamp.jsonl")
                 writer = BufferedWriter(FileWriter(file))
                 filePath = file.absolutePath
+                guardSaid = false
                 Log.i(TAG, "Recording BLE session to ${file.absolutePath}")
             } catch (e: Exception) {
                 Log.w(TAG, "Could not start BLE session recording", e)
@@ -232,6 +237,20 @@ class BleSessionRecorder(private val context: Context) {
         append(tMs, "out", label, data)
     }
 
+    /**
+     * A shot starts, behind the core's first-step guard or not: say so in a
+     * `META` line when that differs from what the file last said, so a replay
+     * maps the shot's frames to the profile's steps as this session did. A file
+     * that says nothing has no guard.
+     */
+    fun recordFirstStepGuard(on: Boolean, tMs: Long) {
+        synchronized(lock) {
+            if (writer == null || guardSaid == on) return
+            guardSaid = on
+            write("""{"t":$tMs,"dir":"in","src":"META","hex":"","meta":{"firstStepGuard":$on}}""")
+        }
+    }
+
     /** Flush and close the capture file. A no-op if not recording. */
     private fun stop() {
         synchronized(lock) {
@@ -272,11 +291,14 @@ class BleSessionRecorder(private val context: Context) {
     }
 
     /** Write one capture line; logs and swallows any IO failure. */
-    private fun append(tMs: Long, dir: String, src: String, data: ByteArray) {
+    private fun append(tMs: Long, dir: String, src: String, data: ByteArray) =
+        write("""{"t":$tMs,"dir":"$dir","src":"$src","hex":"${Hex.encode(data)}"}""")
+
+    private fun write(line: String) {
         synchronized(lock) {
             val w = writer ?: return
             try {
-                w.write("""{"t":$tMs,"dir":"$dir","src":"$src","hex":"${Hex.encode(data)}"}""")
+                w.write(line)
                 w.newLine()
                 w.flush()
             } catch (e: Exception) {

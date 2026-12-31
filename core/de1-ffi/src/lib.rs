@@ -6715,6 +6715,20 @@ impl CremaBridge {
         self.core().set_auto_tare(enabled);
     }
 
+    /// Whether the shot running now, or else the next one, runs behind the
+    /// first-step guard: for a hub's snapshot and a session capture. See
+    /// [`de1_app::CremaCore::first_step_guard`].
+    pub fn first_step_guard(&self) -> bool {
+        self.core().first_step_guard()
+    }
+
+    /// Say so instead for shots whose program this core didn't upload: a
+    /// remote's hub's, a replayed capture's. See
+    /// [`de1_app::CremaCore::set_first_step_guard`].
+    pub fn set_first_step_guard(&self, on: bool) {
+        self.core().set_first_step_guard(Some(on));
+    }
+
     /// Enable or disable stop-at-weight (SAW).
     pub fn set_stop_on_weight(&self, enabled: bool) {
         self.core().set_stop_on_weight(enabled);

@@ -19,12 +19,13 @@ import type { CaptureEvent, ParsedCapture, ReplayMeta } from '#lib/replay/index.
 
 const EMPTY_OUTPUT = {} as CoreOutput;
 
-type CoreSlice = Pick<CremaCore, 'beginReplay' | 'endReplay' | 'onNotification' | 'connectScale'>;
+type CoreSlice = Pick<CremaCore, 'beginReplay' | 'endReplay' | 'setFirstStepGuard' | 'onNotification' | 'connectScale'>;
 
 function mkCore(over: Partial<CoreSlice> = {}): CoreSlice {
 	return {
 		beginReplay: vi.fn(() => Promise.resolve()),
 		endReplay: vi.fn(() => Promise.resolve()),
+		setFirstStepGuard: vi.fn(() => Promise.resolve()),
 		onNotification: vi.fn(() => Promise.resolve(EMPTY_OUTPUT)),
 		connectScale: vi.fn(() => Promise.resolve<string | undefined>(undefined)),
 		...over
@@ -67,6 +68,25 @@ function lastReplayPhase(patch: ReturnType<typeof vi.fn>): string | undefined {
 	}
 	return undefined;
 }
+
+describe('replayCaptureProgram — first-step guard', () => {
+	it.each([
+		[{ firstStepGuard: true }, true],
+		[{}, false]
+	])('tells the shadow core before the first sample (%o)', async (meta, on) => {
+		const order: string[] = [];
+		const core = mkCore({
+			beginReplay: vi.fn(async () => void order.push('begin')),
+			setFirstStepGuard: vi.fn(async (v: boolean) => void order.push(`guard ${v}`)),
+			onNotification: vi.fn(async () => {
+				order.push('sample');
+				return EMPTY_OUTPUT;
+			})
+		});
+		await Effect.runPromise(replayCaptureProgram(mkDeps(mkParsed(mkEvents([0]), meta), core)));
+		expect(order).toEqual(['begin', `guard ${on}`, 'sample']);
+	});
+});
 
 describe('replayCaptureProgram — happy path', () => {
 	it('swaps in the shadow core, feeds events in order, then restores', async () => {

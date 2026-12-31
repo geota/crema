@@ -26,6 +26,11 @@
 //!   holds the desired profile, and [`Event::ProfileSyncHolds`] says so.
 //!   Except for a start already waiting for its profile: it goes on when an
 //!   upload lands, never from a tick or a state report in between.
+//! - **First-step guard.** Some profiles go out differently to a DE1 whose
+//!   firmware can skip a first step ([`crate::first_step`]). A build read
+//!   after such an upload, or while it runs, that calls for the other form
+//!   counts as a change: nothing is reported as held, a waiting start goes on
+//!   waiting, and the profile goes out again.
 //! - **Coalescing.** A change while an upload runs waits for it; the latest
 //!   desired profile goes out when it finishes.
 //! - **Settle.** A changed desired profile waits [`DESIRED_SETTLE`] (500 ms,
@@ -161,6 +166,9 @@ pub(crate) struct ProfileWrites {
     /// The per-step weight exits, which the app sends, with the thresholds
     /// of the firmware's own exits beside them, unrounded.
     pub(crate) step_weight: StepWeightExit,
+    /// Whether the first-step guard is in the frames; `None` for a profile
+    /// that takes none (see [`crate::first_step`]).
+    pub(crate) guard: Option<bool>,
 }
 
 /// What this connection last pushed successfully.
@@ -193,6 +201,9 @@ pub(crate) struct ProfileSync {
     /// a resend or a reconnect included. A changed desired fingerprint or
     /// a start lifts it.
     quiet: Option<String>,
+    /// The machine needs no first-step guard, as of the last
+    /// [`CremaCore::refresh_first_step`].
+    pub(crate) runs_first_step: bool,
 }
 
 /// How long a changed desired profile rests before it uploads: de1app's 0.5 s
@@ -200,9 +211,15 @@ pub(crate) struct ProfileSync {
 pub const DESIRED_SETTLE: Duration = Duration::from_millis(500);
 
 impl ProfileSync {
-    /// The fingerprint of what this connection last pushed.
+    /// The fingerprint of what this connection last pushed, while it went out
+    /// as this machine needs it: a firmware build read since can call for the
+    /// same profile with or without its first-step guard. The fingerprint
+    /// itself says nothing about the machine.
     fn pushed(&self) -> Option<&String> {
-        self.last_pushed.as_ref().map(|p| &p.fingerprint)
+        self.last_pushed
+            .as_ref()
+            .filter(|p| p.writes.guard.is_none_or(|on| on != self.runs_first_step))
+            .map(|p| &p.fingerprint)
     }
 
     fn status(&self) -> ProfileSyncStatus {
@@ -215,10 +232,12 @@ impl ProfileSync {
     }
 
     /// The desired library profile and its overrides, when this connection
-    /// pushed it and the DE1 still holds it — what a shot starting now runs.
+    /// pushed it and the DE1 still holds it — what a shot starting now runs,
+    /// first-step guard or not.
     pub(crate) fn held_profile(&self) -> Option<(&CremaProfile, &CupChanges)> {
         let desired = self.desired.as_ref()?;
-        (self.pushed() == Some(&desired.fingerprint)).then_some((&desired.profile, &desired.qc))
+        (self.last_pushed.as_ref().map(|p| &p.fingerprint) == Some(&desired.fingerprint))
+            .then_some((&desired.profile, &desired.qc))
     }
 
     /// The desired library profile and its overrides, if any: what the stop
@@ -394,7 +413,9 @@ impl ProfileSync {
     /// An upload of `writes` completed. `tag` is the sync's (or `None` for another
     /// upload: the cold-maintenance profile). Returns whether a raised
     /// warning must be cleared and, for a sync upload of this generation,
-    /// the fingerprint the DE1 now holds.
+    /// the fingerprint the DE1 now holds: none when the machine turned out,
+    /// while it ran, to need the profile the other way (see
+    /// [`pushed`](Self::pushed)).
     fn completed(
         &mut self,
         tag: Option<SyncTag>,
@@ -416,7 +437,7 @@ impl ProfileSync {
             fingerprint: tag.fingerprint.clone(),
             writes,
         });
-        (std::mem::take(&mut self.warned), Some(tag.fingerprint))
+        (std::mem::take(&mut self.warned), self.pushed().cloned())
     }
 
     /// A sync upload of `tag` failed at `now`: schedule the retry. Returns
@@ -786,6 +807,7 @@ impl CremaCore {
         writes: ProfileWrites,
         out: &mut CoreOutput,
     ) {
+        self.refresh_first_step();
         let (clear_warning, holds) = self
             .profile_sync
             .completed(tag, writes, self.link.generation);
@@ -869,6 +891,7 @@ impl CremaCore {
     /// [`drive_profile_sync`](Self::drive_profile_sync); `landed`: an upload
     /// has just completed.
     fn drive_profile_sync_when(&mut self, landed: bool, out: &mut CoreOutput) {
+        self.refresh_first_step();
         let ready = !self.read_only
             && !self.firmware_locks_writes()
             && self.profile_upload.is_none()
@@ -956,6 +979,7 @@ impl CremaCore {
                 title: d.profile.name.clone(),
                 beverage_type: BeverageType::default(),
                 step_weight: StepWeightExit::default(),
+                guard: None,
             },
         });
     }
@@ -996,6 +1020,7 @@ mod tests {
             title: "Daily".to_owned(),
             beverage_type: BeverageType::default(),
             step_weight: StepWeightExit::default(),
+            guard: None,
         }
     }
 

@@ -2500,9 +2500,11 @@ mod tests {
     fn a_skipped_profile_held_at_its_limit_gets_no_grind_verdict() {
         // 4.5 ml/s asked for under an 8.6 bar limit, 3.5 ml/s at 8.5 bar.
         let profile = builtin("Rao Allongé");
+        let flow_step = profile.steps.iter().position(|s| s.pump == Pump::Flow);
+        let frame = u8::try_from(flow_step.expect("a flow step")).unwrap();
         let samples = (0..160u64)
             .map(|i| {
-                let mut s = stored_sample(i * 250, u8::from(i >= 16), 0.0, 4.5, None);
+                let mut s = stored_sample(i * 250, frame, 0.0, 4.5, None);
                 s.sample.group_pressure = 8.5;
                 s.sample.group_flow = 3.5;
                 s
