@@ -403,7 +403,8 @@ fn on_dose_scale() -> CremaCore {
     core
 }
 
-/// Hold `g` on the dose scale for 1.2 s. It never writes to the DE1.
+/// Hold `g` on the dose scale for 1.2 s. It writes nothing but the dose
+/// scale's own settings queries.
 fn hold(core: &mut CremaCore, g: f32, from: u64) {
     for i in 0..=12 {
         let out = core.on_notification(
@@ -411,7 +412,13 @@ fn hold(core: &mut CremaCore, g: f32, from: u64) {
             &crate::scale_trust_tests::bookoo(g),
             from + i * 100,
         );
-        assert!(out.commands.is_empty(), "{:?}", out.commands);
+        assert!(
+            out.commands
+                .iter()
+                .all(crate::dose_scale_settings_tests::is_connect_query),
+            "{:?}",
+            out.commands
+        );
     }
 }
 

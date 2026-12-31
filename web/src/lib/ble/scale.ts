@@ -172,7 +172,7 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		query: async () => null,
 		disconnect: (core) => core.disconnectDoseScale(),
 		linkLost: (core) => core.doseScaleLinkLost(),
-		linkReady: async () => undefined,
+		linkReady: (core) => core.doseScaleLinkReady(),
 		writeResult: (core, ok) => core.onDoseScaleWriteResult(ok)
 	}
 };

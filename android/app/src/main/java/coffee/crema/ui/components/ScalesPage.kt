@@ -672,6 +672,8 @@ internal fun ScaleSettingsBody(
     val connected = link == ScaleLink.CONNECTED
     val view = ui.scaleRoleView(role.core)
     val caps = if (brew && connected) ui.scaleCapabilities else null
+    // On a remote the dose scale is its hub's, and none of its settings show.
+    val settingCaps = if (brew) caps else ui.doseScale.caps.takeIf { connected && !remote }
     val pad = Modifier.padding(horizontal = if (phone) 0.dp else 20.dp)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         CompositionLocalProvider(LocalSettingsRowDense provides phone) {
@@ -682,10 +684,15 @@ internal fun ScaleSettingsBody(
                 CremaSettingsRow("Tare a dosing cup", "When Crema recognizes an empty dosing cup on the dose scale, it zeroes the scale. Wait for 0 before adding beans.") {
                     CremaSwitch(ui.doseScale.tareCup, vm::setDoseScaleTareCup)
                 }
+                settingCaps?.avoid_auto?.let { sub ->
+                    CremaSettingsRow("Avoid Auto when dosing", sub) {
+                        CremaSwitch(ui.doseScale.avoidAuto, vm::setDoseScaleAvoidAuto)
+                    }
+                }
             }
-            if (caps != null && hasScaleCapabilityRows(caps)) {
+            if (settingCaps != null && hasScaleCapabilityRows(settingCaps)) {
                 SettingsGroup("On the scale", pad)
-                ScaleCapabilityRows(vm, ui, caps)
+                ScaleCapabilityRows(vm, ui, settingCaps, role = role.core)
             }
             if (caps != null && showScaleButtonsSection(caps, ui.scaleModel)) {
                 ScaleButtonsSection(vm, ui, phone = phone)
@@ -702,7 +709,7 @@ internal fun ScaleSettingsBody(
                 add(view.status)
                 if (connected) {
                     (if (brew) ui.scaleBatteryPercent else ui.doseScale.battery)?.let { add("$it%") }
-                    if (brew) ui.scaleFirmware?.let { add("FW $it") }
+                    (if (brew) ui.scaleFirmware else ui.doseScale.settings.firmware)?.let { add("FW $it") }
                 }
             }.joinToString(" · ")
             Text(stat, style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono), color = MaterialTheme.colorScheme.onSurfaceVariant)

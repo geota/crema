@@ -7,7 +7,14 @@ import '#lib/testing/dom-stubs.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import type { ModeInfo, ScaleCapabilities } from '#lib/core/crema-core.js';
-import { INITIAL_SNAPSHOT, type UiSnapshot } from '#lib/state/ui-state.svelte.js';
+import {
+	INITIAL_SNAPSHOT,
+	NO_DOSE_SCALE,
+	NO_DOSE_SCALE_SETTINGS,
+	type DoseScaleSettings,
+	type DoseScaleView,
+	type UiSnapshot
+} from '#lib/state/ui-state.svelte.js';
 import type { CremaApp } from '#lib/state/index.js';
 import { getSettingsStore } from '#lib/settings/index.js';
 import ScaleCapabilityRows from './ScaleCapabilityRows.svelte';
@@ -56,7 +63,7 @@ describe('ScaleCapabilityRows', () => {
 		expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'false', 'true']);
 		expect(target.querySelector('.sc-set-row')?.classList.contains('is-stacked')).toBe(true);
 		buttons[1].click();
-		expect(setScaleMode).toHaveBeenCalledExactlyOnceWith(1);
+		expect(setScaleMode).toHaveBeenCalledExactlyOnceWith(1, 'cup');
 	});
 
 	it('keeps three modes beside the title', () => {
@@ -96,7 +103,7 @@ describe('ScaleCapabilityRows', () => {
 		expect(all.every((s) => !s.disabled)).toBe(true);
 		all[1].click();
 		all[2].click();
-		expect(setScaleModeOffered.mock.calls).toEqual([[1, true], [3, false]]);
+		expect(setScaleModeOffered.mock.calls).toEqual([[1, true, 'cup'], [3, false, 'cup']]);
 	});
 
 	it('keeps the last mode on, and waits for the scale to say which are', () => {
@@ -113,7 +120,7 @@ describe('ScaleCapabilityRows', () => {
 		const buttons = [...target.querySelectorAll('button')];
 		expect(buttons.map((b) => b.getAttribute('aria-pressed'))).toEqual(['true', 'false']);
 		buttons[1].click();
-		expect(setScalePowerOn).toHaveBeenCalledExactlyOnceWith(1);
+		expect(setScalePowerOn).toHaveBeenCalledExactlyOnceWith(1, 'cup');
 	});
 
 	it('keeps the mode a shot switches each kind of scale to, and tells the core', () => {
@@ -146,5 +153,59 @@ describe('ScaleCapabilityRows', () => {
 		const { target } = render({ update_hint: 'Update the scale in the BOOKOO N app.' });
 		expect(target.textContent?.trim()).toBe('Update the scale in the BOOKOO N app.');
 		expect(target.querySelectorAll('button')).toHaveLength(0);
+	});
+
+	describe('for the dose scale', () => {
+		const caps = {
+			modes: OLDER,
+			anti_mistouch: true,
+			volume: { min: 0, max: 3 },
+			standby: { min: 5, max: 30 },
+			mode_warning: { mode: 2, text: 'In Auto, the scale may zero your beans.' }
+		};
+		function renderDose(settings: Partial<DoseScaleSettings>) {
+			const doseScale = {
+				...NO_DOSE_SCALE,
+				state: 'ready',
+				capabilities: caps,
+				settings: { ...NO_DOSE_SCALE_SETTINGS, ...settings }
+			} as unknown as DoseScaleView;
+			// The brew scale's own values are others.
+			const current = { ...INITIAL_SNAPSHOT, scaleActiveMode: 1, scaleVolume: 3, scaleAntiMistouch: true, doseScale } as UiSnapshot;
+			const app = { state: { current }, setScaleMode: vi.fn(), setScaleVolume: vi.fn(), setScaleAntiMistouch: vi.fn(), setScaleStandby: vi.fn() };
+			const target = document.body.appendChild(document.createElement('div'));
+			cmp = mount(ScaleCapabilityRows, { target, props: { app: app as unknown as CremaApp, role: 'dose-scale' } });
+			flushSync();
+			return { target, app };
+		}
+		const pressed = (target: HTMLElement) =>
+			[...target.querySelectorAll('[aria-pressed="true"]')].map((b) => b.textContent);
+
+		it('shows no value for what it has not said', () => {
+			const { target } = renderDose({});
+			expect([...target.querySelectorAll('.sc-set-title')].map((t) => t.textContent)).toEqual([
+				'Anti-mistouch', 'Auto-sleep', 'Beeper volume', 'Display mode'
+			]);
+			expect(pressed(target)).toEqual([]);
+			expect([...target.querySelectorAll('span.sc-set-sub')].map((s) => s.textContent)).toEqual(['—', '—']);
+			expect(target.textContent).not.toContain('may zero');
+		});
+
+		it('shows and sets its own, with the line on Auto while in it', () => {
+			const { target, app } = renderDose({ activeMode: 2, volume: 1, antiMistouch: false, standby: 10 });
+			expect(pressed(target)).toEqual(['1', 'Auto']);
+			expect(target.textContent).toContain('In Auto, the scale may zero your beans.');
+			const button = (name: string) => [...target.querySelectorAll('button')].find((b) => b.textContent === name)!;
+			button('Timer').click();
+			expect(app.setScaleMode).toHaveBeenCalledExactlyOnceWith(1, 'dose');
+			button('2').click();
+			expect(app.setScaleVolume).toHaveBeenCalledExactlyOnceWith(2, 'dose');
+			target.querySelector<HTMLButtonElement>('[aria-label="Anti-mistouch"]')!.click();
+			expect(app.setScaleAntiMistouch).toHaveBeenCalledExactlyOnceWith(true, 'dose');
+		});
+
+		it('has no line on Auto in another mode', () => {
+			expect(renderDose({ activeMode: 1 }).target.textContent).not.toContain('may zero');
+		});
 	});
 });

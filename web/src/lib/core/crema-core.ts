@@ -3817,6 +3817,10 @@ export type Event =
 	 * `ScaleReading`'s is on the cup scale.
 	 */
 	flow?: number;
+	/** The scale's live beeper volume, as `ScaleReading`'s. */
+	device_volume?: number;
+	/** The scale's live auto-standby, minutes, as `ScaleReading`'s. */
+	device_standby?: number;
 }}
 	/**
 	 * The vessel on a scale changed (#669): recognised, picked, put back,
@@ -4099,6 +4103,11 @@ export type Event =
 	 * weight-stream settings already use.
 	 */
 	| { type: "ScaleConfig", content: {
+	/**
+	 * Which scale said it. One scale's reply never says anything about
+	 * the other.
+	 */
+	role: ScaleRole;
 	/**
 	 * The scale's live anti-mistouch state — `Some` only for a `03 0c`
 	 * serial response, `None` for a `03 0e` settings response.
@@ -12116,6 +12125,14 @@ export interface ShotTimerInfo {
 	setting: ScaleSettingInfo;
 }
 
+/** A mode the dose scale shouldn't be in, and why. */
+export interface ScaleModeWarning {
+	/** The mode's id, as the `ScaleConfig` event's `active_mode`. */
+	mode: number;
+	/** One plain line to show while the scale is in it. */
+	text: string;
+}
+
 /**
  * What a connected scale can do, beyond reporting a bare weight.
  * 
@@ -12218,6 +12235,17 @@ export interface ScaleCapabilities {
 	 * where to update, for a scale that hasn't got it.
 	 */
 	update_hint?: string;
+	/**
+	 * The dose scale's: the line to show while it is in a mode that may zero
+	 * the beans by itself. `None` on the cup scale.
+	 */
+	mode_warning?: ScaleModeWarning;
+	/**
+	 * The dose scale's: the line under the "Avoid Auto when dosing" setting,
+	 * for a scale Crema can switch out of its automatic mode. `None` for any
+	 * other, and on the cup scale.
+	 */
+	avoid_auto?: string;
 	/**
 	 * True when the scale's on-scale LCD is settable — drives the
 	 * shell's "Enable on-scale LCD" toggle UI. Mirrors

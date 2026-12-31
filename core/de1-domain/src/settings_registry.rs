@@ -1249,6 +1249,15 @@ pub const SETTINGS: &[SettingSpec] = &[
         &[],
     ),
     row(
+        "DOSE_SCALE_AVOID_AUTO",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    ),
+    row(
         "GRINDER_ADDRESS",
         Personal,
         Local,

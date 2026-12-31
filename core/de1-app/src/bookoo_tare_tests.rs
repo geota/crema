@@ -734,7 +734,8 @@ fn a_timer_start_lost_with_its_link_restarts_nothing_on_the_next() {
 }
 
 /// An Ultra heard finishing its automatic brew before the drop may have left
-/// it meanwhile: the next link's tare is the plain one, on either scale.
+/// it meanwhile: the next link's tare is the plain one. The dose scale's
+/// always is.
 #[test]
 fn a_finished_brew_heard_before_the_drop_is_forgotten() {
     let done = {
@@ -762,7 +763,7 @@ fn a_finished_brew_heard_before_the_drop_is_forgotten() {
             .filter(|c| matches!(c, Command::WriteDoseScale { data } if data[..] == bookoo::TARE_AND_START))
             .count();
         let sent = usize::from(!lost);
-        assert_eq!((cup, dose), (sent, sent), "lost {lost}");
+        assert_eq!((cup, dose), (sent, 0), "lost {lost}");
     }
 }
 

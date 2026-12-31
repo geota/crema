@@ -1,44 +1,60 @@
 <script lang="ts">
 	/**
-	 * The brew scale's own settings ("On the scale"), each shown only when the
+	 * A scale's own settings ("On the scale"), the brew scale's or the dose
+	 * scale's by `role`, each shown only when the
 	 * scale reports the capability: flow smoothing, anti-mistouch, auto-stop,
 	 * auto-sleep, beeper volume, display mode, the shot timer, the modes
 	 * offered, power on and display unit, and a line on what newer firmware adds.
 	 * Moved from Devices › Scale's Quick settings card (#988); the setters are the
 	 * same two-way `CremaApp` calls. Renders nothing for a weight-only scale.
+	 * The dose scale's capabilities leave out what is about a shot; a setting it
+	 * hasn't said yet shows no value.
 	 */
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
+	import { ScaleRole as CoreScaleRole } from '#lib/core/crema-core.js';
+	import type { ScaleRole } from '#lib/scale/scale-rows.js';
 	import type { CremaApp } from '#lib/state/index.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 
-	let { app }: { app: CremaApp | null } = $props();
+	let { app, role = 'scale' }: { app: CremaApp | null; role?: ScaleRole } = $props();
 
 	const settings = getSettingsStore();
 	const prefs = $derived(settings.current);
 	const snap = $derived(app?.state.current ?? null);
-	const caps = $derived(snap?.scaleState === 'ready' ? (snap?.scaleCapabilities ?? null) : null);
+	const dose = $derived(role === 'dose-scale' ? (snap?.doseScale ?? null) : null);
+	const coreRole = $derived(role === 'dose-scale' ? CoreScaleRole.Dose : CoreScaleRole.Cup);
+	const caps = $derived(
+		dose
+			? dose.state === 'ready' ? dose.capabilities : null
+			: snap?.scaleState === 'ready' ? (snap?.scaleCapabilities ?? null) : null
+	);
 
 	const flowSmoothing = $derived(snap?.scaleFlowSmoothing ?? false);
-	const antiMistouch = $derived(snap?.scaleAntiMistouch ?? false);
-	const standbyMinutes = $derived(snap?.scaleStandby ?? 0);
-	const autoSleepOn = $derived(standbyMinutes > 0);
-	const scaleVolume = $derived(snap?.scaleVolume ?? 0);
+	const antiMistouch = $derived(dose ? dose.settings.antiMistouch : (snap?.scaleAntiMistouch ?? false));
+	const standbyMinutes = $derived(dose ? dose.settings.standby : (snap?.scaleStandby ?? 0));
+	const autoSleepOn = $derived((standbyMinutes ?? 0) > 0);
+	const scaleVolume = $derived(dose ? dose.settings.volume : (snap?.scaleVolume ?? 0));
+	const activeMode = $derived(dose ? dose.settings.activeMode : (snap?.scaleActiveMode ?? null));
+	const powerOn = $derived(dose ? dose.settings.powerOn : (snap?.scalePowerOn ?? null));
+	const offeredModes = $derived(dose ? dose.settings.offeredModes : (snap?.scaleOfferedModes ?? null));
+	/** The dose scale is in a mode that may zero the beans. */
+	const modeWarning = $derived(dose && caps?.mode_warning?.mode === activeMode ? caps?.mode_warning?.text : null);
 	const autoStopModes = $derived(caps?.auto_stop_modes ?? []);
 
 	function toggleFlowSmoothing(): void {
 		if (caps?.flow_smoothing) app?.setScaleFlowSmoothing(!flowSmoothing);
 	}
 	function toggleAntiMistouch(): void {
-		if (caps?.anti_mistouch) app?.setScaleAntiMistouch(!antiMistouch);
+		if (caps?.anti_mistouch) app?.setScaleAntiMistouch(!antiMistouch, coreRole);
 	}
 	/** Off → the range's minimum; on → 5 min, clamped to the scale's range. */
 	function toggleAutoSleep(): void {
 		if (!app || !caps?.standby) return;
 		const range = caps.standby;
-		app.setScaleStandby(autoSleepOn ? range.min : Math.max(range.min, Math.min(5, range.max)));
+		app.setScaleStandby(autoSleepOn ? range.min : Math.max(range.min, Math.min(5, range.max)), coreRole);
 	}
 	function setVolume(level: number): void {
-		if (caps?.volume) app?.setScaleVolume(level);
+		if (caps?.volume) app?.setScaleVolume(level, coreRole);
 	}
 	/** The mode a shot switches this kind of scale to (#1513); the first option
 	 *  while none is picked. Crema keeps it, not the scale. */
@@ -55,7 +71,7 @@
 		app?.applyScaleTimerModes(settings.current.scaleTimerModes);
 	}
 	function setMode(id: number): void {
-		app?.setScaleMode(id);
+		app?.setScaleMode(id, coreRole);
 	}
 	/** The on-scale unit follows the global weight unit, both ways. */
 	async function setLcdUnit(unit: 'g' | 'oz'): Promise<void> {
@@ -91,12 +107,16 @@
 				<div class="sc-set-title">Anti-mistouch</div>
 				<div class="sc-set-sub">Ignore accidental taps on the scale's buttons.</div>
 			</div>
-			<button
-				class="qmini-tog"
-				class:on={antiMistouch}
-				onclick={toggleAntiMistouch}
-				aria-label="Anti-mistouch"
-			></button>
+			{#if antiMistouch === null}
+				<span class="sc-set-sub">—</span>
+			{:else}
+				<button
+					class="qmini-tog"
+					class:on={antiMistouch}
+					onclick={toggleAntiMistouch}
+					aria-label="Anti-mistouch"
+				></button>
+			{/if}
 		</div>
 	{/if}
 
@@ -157,12 +177,16 @@
 					{/if}
 				</div>
 			</div>
-			<button
-				class="qmini-tog"
-				class:on={autoSleepOn}
-				onclick={toggleAutoSleep}
-				aria-label="Auto-sleep"
-			></button>
+			{#if standbyMinutes === null}
+				<span class="sc-set-sub">—</span>
+			{:else}
+				<button
+					class="qmini-tog"
+					class:on={autoSleepOn}
+					onclick={toggleAutoSleep}
+					aria-label="Auto-sleep"
+				></button>
+			{/if}
 		</div>
 	{/if}
 
@@ -202,13 +226,18 @@
 				{#each caps.modes as m (m.id)}
 					<button
 						type="button"
-						class:is-active={snap?.scaleActiveMode === m.id}
-						aria-pressed={snap?.scaleActiveMode === m.id}
+						class:is-active={activeMode === m.id}
+						aria-pressed={activeMode === m.id}
 						onclick={() => setMode(m.id)}>{m.name}</button
 					>
 				{/each}
 			</div>
 		</div>
+	{/if}
+
+	<!-- In the core's words. -->
+	{#if modeWarning}
+		<p class="sc-set-sub sc-set-hint">{modeWarning}</p>
 	{/if}
 
 	<!-- The mode a shot switches the scale to, so it shows the shot time (a
@@ -238,7 +267,7 @@
 	<!-- The modes the scale offers, each on or off (a Bookoo Ultra from 4.0.5).
 	     Nothing to flip until the scale has said which are on. -->
 	{#if caps?.offered_modes}
-		{@const on = snap?.scaleOfferedModes ?? null}
+		{@const on = offeredModes}
 		<div role="group" aria-labelledby="sc-offered-title">
 			<div class="sc-set-row is-head">
 				<div>
@@ -258,7 +287,7 @@
 						aria-checked={isOn}
 						aria-labelledby="sc-offered-{m.id}"
 						disabled={on === null || (isOn && on.length === 1)}
-						onclick={() => app?.setScaleModeOffered(m.id, !isOn)}
+						onclick={() => app?.setScaleModeOffered(m.id, !isOn, coreRole)}
 					></button>
 				</div>
 			{/each}
@@ -276,9 +305,9 @@
 				{#each caps.power_on.options as o (o.id)}
 					<button
 						type="button"
-						class:is-active={snap?.scalePowerOn === o.id}
-						aria-pressed={snap?.scalePowerOn === o.id}
-						onclick={() => app?.setScalePowerOn(o.id)}>{o.name}</button
+						class:is-active={powerOn === o.id}
+						aria-pressed={powerOn === o.id}
+						onclick={() => app?.setScalePowerOn(o.id, coreRole)}>{o.name}</button
 					>
 				{/each}
 			</div>

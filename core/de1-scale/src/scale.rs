@@ -313,6 +313,17 @@ pub struct ShotTimerInfo {
     pub setting: ScaleSettingInfo,
 }
 
+/// A mode the dose scale shouldn't be in, and why.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScaleModeWarning {
+    /// The mode's id, as the `ScaleConfig` event's `active_mode`.
+    pub mode: u8,
+    /// One plain line to show while the scale is in it.
+    pub text: String,
+}
+
 /// The auto-stop condition a scale reports for one of its
 /// [`ScaleCapabilities::auto_stop_targets`].
 #[typeshare]
@@ -450,6 +461,15 @@ pub struct ScaleCapabilities {
     /// where to update, for a scale that hasn't got it.
     #[cfg_attr(feature = "serde", serde(default))]
     pub update_hint: Option<String>,
+    /// The dose scale's: the line to show while it is in a mode that may zero
+    /// the beans by itself. `None` on the cup scale.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mode_warning: Option<ScaleModeWarning>,
+    /// The dose scale's: the line under the "Avoid Auto when dosing" setting,
+    /// for a scale Crema can switch out of its automatic mode. `None` for any
+    /// other, and on the cup scale.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub avoid_auto: Option<String>,
     /// True when the scale's on-scale LCD is settable — drives the
     /// shell's "Enable on-scale LCD" toggle UI. Mirrors
     /// [`Scale::lcd_enable_command`] returning `Some`.
@@ -481,6 +501,27 @@ pub struct ScaleCapabilities {
     /// `ScaleButtonPressed`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub buttons: Option<ButtonLayout>,
+}
+
+impl ScaleCapabilities {
+    /// What of these the dose scale shows and takes. It weighs beans, so the
+    /// settings about a shot go: auto-stop, the shot timer and flow
+    /// smoothing. The display commands go too: Crema sends the dose scale
+    /// none.
+    #[must_use]
+    pub fn on_dose_scale(self) -> Self {
+        ScaleCapabilities {
+            flow_smoothing: false,
+            auto_stop: false,
+            auto_stop_targets: Vec::new(),
+            auto_stop_modes: Vec::new(),
+            shot_timer: None,
+            can_lcd: false,
+            can_set_unit_grams: false,
+            can_toggle_unit: false,
+            ..self
+        }
+    }
 }
 
 /// A structured configuration update decoded from a scale's command
@@ -1131,6 +1172,23 @@ impl Scale {
                 ),
                 shot_timer: bookoo_shot_timer(state),
                 update_hint: state.update_hint().map(str::to_owned),
+                mode_warning: state
+                    .self_zeroing_mode()
+                    .map(|(mode, name)| ScaleModeWarning {
+                        mode,
+                        text: format!(
+                            "In {name}, the scale may zero your beans. Use another mode for dosing."
+                        ),
+                    }),
+                avoid_auto: state
+                    .self_zeroing_mode()
+                    .filter(|_| state.can_leave_auto())
+                    .map(|(_, name)| {
+                        format!(
+                            "If the scale is in {name} when it connects as the dose scale, Crema \
+                             switches it to another mode."
+                        )
+                    }),
                 can_lcd,
                 can_power_off,
                 can_beep,
@@ -2080,6 +2138,23 @@ impl Scale {
     pub fn decent_tare_counter(&self) -> Option<u8> {
         match &self.inner {
             Inner::Decent(state) => Some(state.tare_counter()),
+            _ => None,
+        }
+    }
+
+    /// This is the dose scale: see [`bookoo::BookooScale::for_dose`]. No-op
+    /// for every other scale.
+    pub fn for_dose(&mut self) {
+        if let Inner::Bookoo(state) = &mut self.inner {
+            state.for_dose();
+        }
+    }
+
+    /// The switch out of the dose scale's automatic mode — see
+    /// [`bookoo::BookooScale::leave_auto`].
+    pub fn leave_auto(&self, set: u8) -> Option<bookoo::TimerSwitch> {
+        match &self.inner {
+            Inner::Bookoo(state) => state.leave_auto(set),
             _ => None,
         }
     }

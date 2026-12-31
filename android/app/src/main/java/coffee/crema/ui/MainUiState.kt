@@ -859,9 +859,14 @@ data class DoseScaleUi(
     val fillBrew: Boolean = true,
     /** "Tare a dosing cup" (default off): the core tares one it recognises. */
     val tareCup: Boolean = false,
-    /** The connected dose scale's capabilities (its button layout, when its
-     *  buttons reach Crema); null before it is identified. */
+    /** "Avoid Auto when dosing" (default off): the core switches a scale in
+     *  its automatic mode to another when it connects. */
+    val avoidAuto: Boolean = false,
+    /** The connected dose scale's capabilities (its settings, and its button
+     *  layout, when its buttons reach Crema); null before it is identified. */
     val caps: coffee.crema.core.ScaleCapabilities? = null,
+    /** What the connected dose scale said of its own settings. */
+    val settings: DoseScaleSettings = DoseScaleSettings(),
     /** The connected dose scale's battery, percent, when it reports one. */
     val battery: Int? = null,
     /** The dose scale's model as the core names it ("Skale II"): its button
@@ -875,6 +880,18 @@ data class DoseScaleUi(
     /** There is a dose scale: one remembered, or one connected. */
     val setUp: Boolean get() = rememberedAddress != null || connected
 }
+
+/** The dose scale's own settings as it last said them, or as the user just
+ *  set them. Null: not said yet on this connection. */
+data class DoseScaleSettings(
+    val volume: Int? = null,
+    val standbyMinutes: Int? = null,
+    val antiMistouch: Boolean? = null,
+    val activeMode: Int? = null,
+    val powerOn: Int? = null,
+    val offeredModes: Set<Int>? = null,
+    val firmware: String? = null,
+)
 
 /** The Wake button's words. It still takes a tap while the DE1 wakes. */
 fun MainUiState.wakeLabel(): String = if (wakePending) "Waking…" else "Wake"

@@ -6560,6 +6560,11 @@ impl CremaBridge {
         self.emit(self.core().set_dose_fill_enabled(enabled))
     }
 
+    /// "Avoid Auto when dosing" on or off. A JSON [`CoreOutput`].
+    pub fn set_dose_avoid_auto_enabled(&self, enabled: bool) -> String {
+        self.emit(self.core().set_dose_avoid_auto_enabled(enabled))
+    }
+
     /// "Tare a dosing cup" on or off.
     pub fn set_dose_cup_tare_enabled(&self, enabled: bool) {
         self.core().set_dose_cup_tare_enabled(enabled);
@@ -6640,6 +6645,33 @@ impl CremaBridge {
     pub fn set_scale_mode_for(&self, role: String, mode_id: u8) -> Result<String, CremaError> {
         let role = scale_role(&role)?;
         Ok(self.emit(self.core().set_scale_mode_for(role, mode_id)))
+    }
+
+    /// A scale's anti-mistouch for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_anti_mistouch_for(
+        &self,
+        role: String,
+        enabled: bool,
+    ) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_anti_mistouch_for(role, enabled)))
+    }
+
+    /// A scale's power-on press for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_power_on_for(&self, role: String, id: u8) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_power_on_for(role, id)))
+    }
+
+    /// A scale's offered mode `id`, on or off, for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_mode_offered_for(
+        &self,
+        role: String,
+        id: u8,
+        offered: bool,
+    ) -> Result<String, CremaError> {
+        let role = scale_role(&role)?;
+        Ok(self.emit(self.core().set_scale_mode_offered_for(role, id, offered)))
     }
 
     /// The last 20 completed grinds and purges, oldest first, as a

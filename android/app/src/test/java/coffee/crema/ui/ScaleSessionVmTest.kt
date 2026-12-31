@@ -2,6 +2,7 @@ package coffee.crema.ui
 
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
+import coffee.crema.core.ScaleRole
 import coffee.crema.settings.Setting
 import org.junit.After
 import org.junit.Test
@@ -64,8 +65,8 @@ class ScaleSessionVmTest {
     @Test
     fun `the config channel folds in what each response carries`() {
         val vm = build()
-        deliver(vm, """{"type":"ScaleConfig","content":{"anti_mistouch":true,"serial":"S1","firmware":"F1"}}""")
-        deliver(vm, """{"type":"ScaleConfig","content":{"active_mode":2,"enabled_modes":3}}""")
+        deliver(vm, """{"type":"ScaleConfig","content":{"role":"cup","anti_mistouch":true,"serial":"S1","firmware":"F1"}}""")
+        deliver(vm, """{"type":"ScaleConfig","content":{"role":"cup","active_mode":2,"enabled_modes":3}}""")
         val s = vm.ui.value
         assertEquals(true, s.scaleAntiMistouch)
         assertEquals(2, s.scaleActiveMode)
@@ -205,6 +206,57 @@ class ScaleSessionVmTest {
         VmHarness.drainCoreLane(vm)
         VmHarness.idle()
         assertNull(vm.ui.value.scalePowerOn)
+    }
+
+    private fun doseAnswer(vm: MainViewModel, frame: ByteArray) {
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(coffee.crema.core.NotificationSource.DOSE_SCALE_COMMAND, frame, 2_000uL))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+    }
+
+    /** The dose scale's settings are its own: read, set and cleared apart from
+     *  the brew scale's, and unknown until it says them. */
+    @Test
+    fun `each scale's settings are its own`() {
+        val vm = bookoo(405)
+        answer(vm, reply(0x03, 0x0e, 0, 0b0101))
+        VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList())
+        assertEquals(DoseScaleSettings(), vm.ui.value.doseScale.settings, "nothing until the scale says")
+        val brew = vm.ui.value.scales.copy(doseScale = DoseScaleUi())
+
+        doseAnswer(vm, bookooSerial(151))
+        doseAnswer(vm, reply(0x03, 0x0e, 2, 0b1111))
+        doseAnswer(vm, reply(0x03, 0x27, 0))
+        var dose = vm.ui.value.doseScale
+        assertEquals(listOf(0, 1, 2, 5), dose.caps?.modes?.map { it.id.toInt() })
+        assertEquals(2, dose.caps?.mode_warning?.mode?.toInt())
+        assertEquals(DoseScaleSettings(antiMistouch = false, activeMode = 2, powerOn = 0, firmware = "1.5.1"), dose.settings)
+        deliver(vm, """{"type":"DoseScaleReading","content":{"weight":18.0,"steady":true,"device_volume":2,"device_standby":10}}""")
+        deliver(vm, """{"type":"DoseScaleReading","content":{"weight":18.0,"steady":true}}""")
+        assertEquals(2, vm.ui.value.doseScale.settings.volume)
+        assertEquals(10, vm.ui.value.doseScale.settings.standbyMinutes)
+
+        vm.setScaleVolume(9, ScaleRole.Dose)
+        vm.setScaleStandbyMinutes(1, ScaleRole.Dose)
+        vm.setScaleAntiMistouch(true, ScaleRole.Dose)
+        vm.setScaleMode(5, ScaleRole.Dose)
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        dose = vm.ui.value.doseScale
+        assertEquals(3, dose.settings.volume, "within the scale's range")
+        assertEquals(5, dose.settings.standbyMinutes)
+        assertEquals(true, dose.settings.antiMistouch)
+        assertEquals(5, dose.settings.activeMode)
+        assertEquals(brew, vm.ui.value.scales.copy(doseScale = DoseScaleUi()), "the brew scale's state is untouched")
+
+        answer(vm, reply(0x03, 0x0e, 1, 0b0111))
+        assertEquals(dose, vm.ui.value.doseScale, "and the other way round")
+
+        vm.disconnectDoseScale()
+        VmHarness.idle()
+        assertEquals(DoseScaleSettings(), vm.ui.value.doseScale.settings)
+        assertNull(vm.ui.value.doseScale.caps)
+        assertEquals(1, vm.ui.value.scaleActiveMode)
     }
 
     /** #1513: the row's choice is kept per kind of scale and reaches the core

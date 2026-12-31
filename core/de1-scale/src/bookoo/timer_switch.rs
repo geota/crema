@@ -19,6 +19,9 @@
 //! as they are then, so nothing more is asked: the switch is done when one
 //! says the target and the full set. While none has said the full set, the
 //! others go on once more at the shot's end.
+//!
+//! The dose scale's "Avoid Auto when dosing" goes the same way, from the
+//! automatic mode to one that isn't ([`TimerSwitch::leaving`]).
 
 use super::{
     BookooFirmware, BookooMode, BookooModel, UltraMode, WEIGHT_MODE, set_mode_enabled,
@@ -47,6 +50,8 @@ enum Step {
 pub struct TimerSwitch {
     firmware: BookooFirmware,
     target: u8,
+    /// The one mode that is left for the target; `None`: one without a timer.
+    leaves: Option<u8>,
     /// The modes that are on in the end: those the answer said, and the
     /// target.
     full_set: u8,
@@ -63,9 +68,18 @@ impl TimerSwitch {
         Self {
             firmware,
             target,
+            leaves: None,
             full_set: 0,
             step: Step::Asked,
             late: false,
+        }
+    }
+
+    /// A try to leave the mode `leaves`, and no other, for `target`.
+    pub(super) const fn leaving(firmware: BookooFirmware, leaves: u8, target: u8) -> Self {
+        Self {
+            leaves: Some(leaves),
+            ..Self::new(firmware, target)
         }
     }
 
@@ -100,14 +114,19 @@ impl TimerSwitch {
     }
 
     /// The answer to the shot's question: the writes that leave only the
-    /// target on, for a mode without a timer. None for any other mode, or a
-    /// set the active mode isn't in.
+    /// target on, for a mode without a timer (or the one the switch
+    /// [`leaves`](Self::leaves)). None for any other mode, or a set the active
+    /// mode isn't in.
     fn start(&mut self, mode: u8, set: u8) -> Vec<[u8; 6]> {
         self.step = Step::Done;
         let (Some(active), Some(target)) = (self.bit(mode), self.bit(self.target)) else {
             return Vec::new();
         };
-        if !self.lacks_timer(mode) || set & active == 0 {
+        let leave = match self.leaves {
+            Some(leaves) => mode == leaves,
+            None => self.lacks_timer(mode),
+        };
+        if !leave || set & active == 0 {
             return Vec::new();
         }
         self.full_set = set | target;
@@ -280,6 +299,31 @@ mod tests {
             assert!(switch.reported(1, full).is_empty());
             assert!(!switch.blocks_timer());
             assert!(switch.end().is_empty());
+        }
+    }
+
+    /// "Avoid Auto when dosing": from that mode only, and the set the scale
+    /// had comes back.
+    #[test]
+    fn a_switch_that_leaves_one_mode_leaves_no_other() {
+        let mut switch = TimerSwitch::leaving(MINI, 2, 5);
+        assert_eq!(
+            switch.reported(2, 0b1111),
+            [w(5, 1), w(0, 0), w(1, 0), w(2, 0)],
+            "the active one last"
+        );
+        assert_eq!(switch.reported(5, 0b1000), [w(0, 1), w(1, 1), w(2, 1)]);
+        assert!(switch.reported(5, 0b1111).is_empty());
+        assert!(switch.end().is_empty());
+        let mut switch = TimerSwitch::leaving(ULTRA, 3, 0);
+        assert_eq!(switch.reported(3, 0b1111), [w(1, 0)]);
+        assert_eq!(switch.reported(0, 1), [w(0b1111, 0)]);
+        for (fw, leaves, target, modes) in [(MINI, 2, 5, [0, 1, 5]), (ULTRA, 3, 0, [0, 1, 2])] {
+            for mode in modes {
+                let mut switch = TimerSwitch::leaving(fw, leaves, target);
+                assert!(switch.reported(mode, 0b1111).is_empty(), "{mode}");
+                assert!(switch.end().is_empty());
+            }
         }
     }
 

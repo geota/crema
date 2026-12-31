@@ -485,6 +485,15 @@ export const STORES: readonly StoreEntry[] = [
 	},
 	{
 		kind: 'localStorage',
+		name: 'crema.ble.doseAvoidAuto.v1',
+		what: '"Avoid Auto when dosing"',
+		backup: { not: DEVICE_LOCAL },
+		restore: null,
+		reset: 'removed',
+		health: false
+	},
+	{
+		kind: 'localStorage',
 		name: 'crema.grinder.links.v1',
 		what: 'which grinder record a connected grinder is',
 		backup: { not: "keyed by the browser's Bluetooth id" },

@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.core.ScaleRole
 import coffee.crema.ble.proxy.RemotePeer
 import android.app.Application
 import androidx.lifecycle.ViewModelStore
@@ -67,9 +68,9 @@ class RemoteEditFlowTest {
     private val samples: Map<String, List<Any?>> = mapOf(
         "setSteamEco" to listOf(true), "setSteamTwoTap" to listOf(true), "setFanThreshold" to listOf(58f),
         "setWaterRefillPointMm" to listOf(8f), "setHeaterVoltage" to listOf(230), "setFlowMultiplier" to listOf(1.1f),
-        "setLineFrequency" to listOf(50f), "writeCalibration" to listOf(coffee.crema.core.CalTarget.Pressure, 9.0f, 9.1f), "setCupWarmerTemp" to listOf(60), "setScaleVolume" to listOf(3),
-        "setScaleStandbyMinutes" to listOf(10), "setScaleFlowSmoothing" to listOf(true), "setScaleAntiMistouch" to listOf(true),
-        "setScaleMode" to listOf(1), "setScaleAutoStop" to listOf(1), "setScaleAutoStopFor" to listOf(1, 1), "setScalePowerOn" to listOf(1), "setScaleTimerMode" to listOf("Bookoo Mini", 1), "setScaleModeOffered" to listOf(1, true), "setMaxShotDuration" to listOf(41f),
+        "setLineFrequency" to listOf(50f), "writeCalibration" to listOf(coffee.crema.core.CalTarget.Pressure, 9.0f, 9.1f), "setCupWarmerTemp" to listOf(60), "setScaleVolume" to listOf(3, ScaleRole.Cup),
+        "setScaleStandbyMinutes" to listOf(10, ScaleRole.Cup), "setScaleFlowSmoothing" to listOf(true), "setScaleAntiMistouch" to listOf(true, ScaleRole.Cup),
+        "setScaleMode" to listOf(1, ScaleRole.Cup), "setScaleAutoStop" to listOf(1), "setScaleAutoStopFor" to listOf(1, 1), "setScalePowerOn" to listOf(1, ScaleRole.Cup), "setScaleTimerMode" to listOf("Bookoo Mini", 1), "setScaleModeOffered" to listOf(1, true, ScaleRole.Cup), "setMaxShotDuration" to listOf(41f),
         "setVolumeStopWithScale" to listOf(true), "setFlowEstimateStop" to listOf(true), "setWaterAfterShot" to listOf(true), "setSteamFromMilk" to listOf(false), "setSteamLearnFromStops" to listOf(true), "setMachineSchedule" to listOf(coffee.crema.core.MachineSchedule(enabled = true)), "setRequireScale" to listOf(true), "setPreFlush" to listOf(true),
         "setSteamPurge" to listOf(true), "setIdleSleepMin" to listOf(60), "setGrinderModel" to listOf("Niche"),
         "setQcSteamTemp" to listOf(150f), "setQcSteamTime" to listOf(30f), "setQcSteamFlow" to listOf(1.6f),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Event } from '#lib/core/crema-core.js';
-import { applyEvent, INITIAL_SNAPSHOT } from './ui-state.svelte';
+import { applyEvent, INITIAL_SNAPSHOT, NO_DOSE_SCALE_SETTINGS } from './ui-state.svelte';
 
 /**
  * A `ScaleConfig` event exactly as the core serialises it: every absent
@@ -11,6 +11,7 @@ function scaleConfig(content: Record<string, unknown>): Event {
 	return {
 		type: 'ScaleConfig',
 		content: {
+			role: 'cup',
 			anti_mistouch: null,
 			active_mode: null,
 			enabled_modes: null,
@@ -47,6 +48,29 @@ describe('scale config log (round-3 clean check C1 P3-2)', () => {
 		expect(s.scalePowerOn).toBe(0);
 		expect(s.scaleOfferedModes).toEqual([0, 2]);
 		expect(s.scaleActiveMode).toBe(0);
+	});
+
+	it("keeps the dose scale's settings apart from the cup scale's", () => {
+		const before = applyEvent(INITIAL_SNAPSHOT, scaleConfig({ active_mode: 1, enabled_modes: 7 }));
+		expect(before.doseScale.settings).toEqual(NO_DOSE_SCALE_SETTINGS);
+		let s = applyEvent(before, scaleConfig({ role: 'dose', anti_mistouch: true, serial: 'SN1', firmware: '1.5.1' }));
+		expect(s.eventLog[0]?.text, 'no serial number in the log').toBe('Dose scale config: anti-mistouch=true, fw=1.5.1');
+		s = applyEvent(s, scaleConfig({ role: 'dose', active_mode: 2, enabled_modes: 15, offered_modes: [2] }));
+		s = applyEvent(s, scaleConfig({ role: 'dose', power_on: 1 }));
+		const reading = { weight: 18, steady: true, device_volume: 2, device_standby: 10 };
+		s = applyEvent(s, { type: 'DoseScaleReading', content: reading } as unknown as Event);
+		s = applyEvent(s, { type: 'DoseScaleReading', content: { weight: 18, steady: true } } as unknown as Event);
+		expect(s.doseScale.settings).toEqual({
+			volume: 2,
+			standby: 10,
+			antiMistouch: true,
+			activeMode: 2,
+			powerOn: 1,
+			offeredModes: [2],
+			firmware: '1.5.1'
+		});
+		const cup = ({ doseScale: _d, eventLog: _l, ...rest }: typeof s) => rest;
+		expect(cup(s)).toEqual(cup(before));
 	});
 
 	it('logs nothing and keeps earlier values for an all-null frame', () => {

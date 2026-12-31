@@ -28,7 +28,7 @@ import {
 	type CoreOutput,
 	type CremaCore
 } from '#lib/core/index.js';
-import { MilkProbeStatus, ScaleRole } from '#lib/core/crema-core.js';
+import { MilkProbeStatus, ScaleRole, type ScaleCapabilities } from '#lib/core/crema-core.js';
 import type { GrinderApplyTarget, GrinderPreset, GrinderSyncSettings, PickOrigin, PickRequest, PickVerdict, QuickSaveRecipe, RecipeShotPreview, WaterFollowSetting, WaterPourView } from '#lib/core/crema-core.js';
 import { ownedByBrew, setGrinderApplySink, type BrewPicks, type GrinderApplyOwner } from '#lib/grinder/apply.js';
 import { RecipeApplyToast } from '#lib/grinder/recipe-apply-toast.js';
@@ -224,6 +224,8 @@ import { selectGrinder } from '#lib/bean/activate.js';
 import { getGrinderLinkStore, resolveGrinderLink } from '#lib/grinder/connected-link.svelte.js';
 import {
 	NO_DOSE_SCALE,
+	NO_DOSE_SCALE_SETTINGS,
+	type DoseScaleSettings,
 	NO_VESSEL,
 	NO_GRINDER,
 	type ConnectedGrinderView,
@@ -292,6 +294,14 @@ export const DOSE_FILL_KEY = 'crema.ble.doseScaleFill.v1';
 
 /** localStorage key for "Tare a dosing cup" (#1526): device-local, as {@link DOSE_FILL_KEY}. */
 export const DOSE_CUP_TARE_KEY = 'crema.ble.doseCupTare.v1';
+
+/** localStorage key for "Avoid Auto when dosing": device-local, as {@link DOSE_FILL_KEY}. */
+export const DOSE_AVOID_AUTO_KEY = 'crema.ble.doseAvoidAuto.v1';
+
+/** "the scale’s volume", or the dose scale's, for a refusal's words. */
+function scaleSettingName(role: ScaleRole, what: string): string {
+	return role === ScaleRole.Dose ? `the dose scale’s ${what}` : `the scale’s ${what}`;
+}
 
 /** Whether a link state means the device is wanted: up, or on its way (back) up. */
 function linkWanted(state: string): boolean {
@@ -1082,6 +1092,8 @@ export class CremaApp {
 						? { state, deviceId: null, name: null, model: null, weight: null, flow: null, capabilities: null }
 						: { state, deviceId: this.doseScale.identity()?.id ?? null }
 				);
+				// The next link asks for its settings again.
+				if (gone || state === 'reconnecting') this.#patchDoseScale({ settings: NO_DOSE_SCALE_SETTINGS });
 				this.ticker.onDoseScaleState(state);
 				// A link that's gone ends its keep-alive; a recovering one keeps
 				// the clock, which skips writes until it is ready again.
@@ -1090,10 +1102,10 @@ export class CremaApp {
 				if (state === 'ready' && was !== 'ready') this.#rememberConnected('dose-scale');
 			},
 			onScaleIdentified: (advertisedName, label) => {
-				this.#patchDoseScale({ name: advertisedName, model: label });
+				this.#patchDoseScale({ name: advertisedName, model: label, settings: NO_DOSE_SCALE_SETTINGS });
 				void this.#refreshDoseScaleCapabilities();
 			},
-			// No settings query on the dose scale: nothing to re-read.
+			// The core asks for its settings again by itself on the new link.
 			onReconnected: () => undefined
 		}, runtime, {
 			role: 'dose',
@@ -1113,9 +1125,16 @@ export class CremaApp {
 		const tareCup = readJson<boolean>(DOSE_CUP_TARE_KEY, false, {
 			valid: (v): v is boolean => typeof v === 'boolean'
 		});
-		this.state.patch({
-			doseScale: { ...NO_DOSE_SCALE, remembered: hasRememberedDevice('dose-scale'), fillBrew, tareCup }
+		const avoidAuto = readJson<boolean>(DOSE_AVOID_AUTO_KEY, false, {
+			valid: (v): v is boolean => typeof v === 'boolean'
 		});
+		this.state.patch({
+			doseScale: { ...NO_DOSE_SCALE, remembered: hasRememberedDevice('dose-scale'), fillBrew, tareCup, avoidAuto }
+		});
+		void this.core
+			.setDoseAvoidAutoEnabled(avoidAuto)
+			.then((out) => this.applyCoreOutput(out))
+			.catch(() => undefined);
 		void this.core.setDoseCupTareEnabled(tareCup).catch(() => undefined);
 		void this.core
 			.setDoseFillEnabled(fillBrew)
@@ -1431,6 +1450,7 @@ export class CremaApp {
 			scaleLinkLost: () => this.#orderedRecipeInput(() => raw.scaleLinkLost(), noOutput, now(), { device: true }),
 			scaleLinkReady: () => this.#orderedRecipeInput(() => raw.scaleLinkReady(), noOutput, now(), { device: true }),
 			doseScaleLinkLost: () => this.#orderedRecipeInput(() => raw.doseScaleLinkLost(), noOutput, now(), { device: true }),
+			doseScaleLinkReady: () => this.#orderedRecipeInput(() => raw.doseScaleLinkReady(), noOutput, now(), { device: true }),
 			connectDoseScale: (...args: Parameters<CremaCore['connectDoseScale']>) => this.#orderedRecipeInput(() => raw.connectDoseScale(...args), noOutput, now(), { device: true }),
 			disconnectDoseScale: () => device(() => raw.disconnectDoseScale(), now(), { discrete: true }),
 			// No app path swaps roles (#991); a direct swap would skip the ordered lane.
@@ -2023,7 +2043,8 @@ export class CremaApp {
 				// Some capabilities (a Bookoo's auto-stop, power-off and
 				// keep-awake) depend on the firmware the scale has just
 				// reported: read them again.
-				void this.#reloadScaleCapabilities();
+				if (event.content.role === ScaleRole.Dose) void this.#refreshDoseScaleCapabilities();
+				else void this.#reloadScaleCapabilities();
 			}
 			if (event.type === 'GrinderFollowChanged') {
 				getGrinderFollow().update(event.content.follow, this.core.followedGrinderId());
@@ -3651,6 +3672,30 @@ export class CremaApp {
 		this.#patchDoseScale({ tareCup: on });
 	}
 
+	/**
+	 * "Avoid Auto when dosing": the core switches the dose scale out of its
+	 * automatic mode when it connects, and now if it is connected. Device-local
+	 * (not a setting), re-applied at launch.
+	 */
+	async setDoseAvoidAuto(on: boolean): Promise<void> {
+		const output = await this.core.setDoseAvoidAutoEnabled(on);
+		writeJson(DOSE_AVOID_AUTO_KEY, on);
+		this.#patchDoseScale({ avoidAuto: on });
+		this.applyCoreOutput(output);
+	}
+
+	/** Show a setting of `role`'s scale as the user just set it. */
+	#showScaleSetting(role: ScaleRole, cup: Partial<UiSnapshot>, dose: Partial<DoseScaleSettings>): void {
+		if (role === ScaleRole.Dose) {
+			this.#patchDoseScale({ settings: { ...this.state.current.doseScale.settings, ...dose } });
+		} else this.state.patch(cup);
+	}
+
+	/** What `role`'s scale can do, or null. */
+	#scaleCapsOf(role: ScaleRole): ScaleCapabilities | null {
+		return role === ScaleRole.Dose ? this.state.current.doseScale.capabilities : this.state.current.scaleCapabilities;
+	}
+
 	/** Resume only the exact remembered role, rechecking after flash teardown. */
 	async #resumeScaleAfterFlash(role: 'scale' | 'dose-scale', device: BluetoothDevice | null): Promise<void> {
 		const state = role === 'scale' ? this.state.current.scaleState : this.state.current.doseScale.state;
@@ -4691,25 +4736,26 @@ export class CremaApp {
 	 * Set the scale beeper volume to `level`. Clamps to the scale's
 	 * `volume` capability bounds, updates the shown value optimistically, then
 	 * routes the core's command — the live `device_volume` stream confirms it.
+	 * It and the setters below with a `role` set that scale's.
 	 */
-	async setScaleVolume(level: number): Promise<void> {
-		const range = this.state.current.scaleCapabilities?.volume;
+	async setScaleVolume(level: number, role = ScaleRole.Cup): Promise<void> {
+		const range = this.#scaleCapsOf(role)?.volume;
 		const clamped =
 			range !== undefined ? Math.min(Math.max(level, range.min), range.max) : level;
-		this.state.patch({ scaleVolume: clamped });
-		this.#applyAsked(await this.core.setScaleVolume(clamped), 'the scale’s volume');
+		this.#showScaleSetting(role, { scaleVolume: clamped }, { volume: clamped });
+		this.#applyAsked(await this.core.setScaleVolume(clamped, role), scaleSettingName(role, 'volume'));
 	}
 
 	/**
 	 * Set the scale auto-standby timeout to `minutes`. Clamped to the
 	 * `standby` capability bounds; optimistic, then stream-confirmed.
 	 */
-	async setScaleStandby(minutes: number): Promise<void> {
-		const range = this.state.current.scaleCapabilities?.standby;
+	async setScaleStandby(minutes: number, role = ScaleRole.Cup): Promise<void> {
+		const range = this.#scaleCapsOf(role)?.standby;
 		const clamped =
 			range !== undefined ? Math.min(Math.max(minutes, range.min), range.max) : minutes;
-		this.state.patch({ scaleStandby: clamped });
-		this.#applyAsked(await this.core.setScaleStandby(clamped), 'the scale’s standby time');
+		this.#showScaleSetting(role, { scaleStandby: clamped }, { standby: clamped });
+		this.#applyAsked(await this.core.setScaleStandby(clamped, role), scaleSettingName(role, 'standby time'));
 	}
 
 	/** Toggle the scale's flow smoothing. Optimistic, then stream-confirmed. */
@@ -4722,9 +4768,9 @@ export class CremaApp {
 	 * Toggle the scale's anti-mistouch. Optimistic; the `03 0c` serial
 	 * response confirms it.
 	 */
-	async setScaleAntiMistouch(enabled: boolean): Promise<void> {
-		this.state.patch({ scaleAntiMistouch: enabled });
-		this.#applyAsked(await this.core.setScaleAntiMistouch(enabled), 'the scale’s anti-mistouch setting');
+	async setScaleAntiMistouch(enabled: boolean, role = ScaleRole.Cup): Promise<void> {
+		this.#showScaleSetting(role, { scaleAntiMistouch: enabled }, { antiMistouch: enabled });
+		this.#applyAsked(await this.core.setScaleAntiMistouch(enabled, role), scaleSettingName(role, 'anti-mistouch setting'));
 	}
 
 	/**
@@ -4732,9 +4778,9 @@ export class CremaApp {
 	 * `WriteScale` command per mode, which the core emits in order; {@link applyCoreOutput}'s
 	 * loop preserves that order. Optimistic, then stream-confirmed.
 	 */
-	async setScaleMode(modeId: number): Promise<void> {
-		this.state.patch({ scaleActiveMode: modeId });
-		this.#applyAsked(await this.core.setScaleMode(modeId), 'the scale’s mode');
+	async setScaleMode(modeId: number, role = ScaleRole.Cup): Promise<void> {
+		this.#showScaleSetting(role, { scaleActiveMode: modeId }, { activeMode: modeId });
+		this.#applyAsked(await this.core.setScaleMode(modeId, role), scaleSettingName(role, 'mode'));
 	}
 
 	/**
@@ -4760,16 +4806,16 @@ export class CremaApp {
 	}
 
 	/** Set how the scale powers on. The scale's answer is what the row shows. */
-	async setScalePowerOn(id: number): Promise<void> {
-		this.#applyAsked(await this.core.setScalePowerOn(id), 'the scale’s power-on setting');
+	async setScalePowerOn(id: number, role = ScaleRole.Cup): Promise<void> {
+		this.#applyAsked(await this.core.setScalePowerOn(id, role), scaleSettingName(role, 'power-on setting'));
 	}
 
 	/**
 	 * Have the scale offer one of its `offered_modes` or not. The core writes
 	 * the whole set and asks for it back; the answer is what the rows show.
 	 */
-	async setScaleModeOffered(id: number, offered: boolean): Promise<void> {
-		this.#applyAsked(await this.core.setScaleModeOffered(id, offered), 'the scale’s modes');
+	async setScaleModeOffered(id: number, offered: boolean, role = ScaleRole.Cup): Promise<void> {
+		this.#applyAsked(await this.core.setScaleModeOffered(id, offered, role), scaleSettingName(role, 'modes'));
 	}
 
 	/**

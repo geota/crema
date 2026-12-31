@@ -166,6 +166,33 @@ impl ScaleSlot {
         }
     }
 
+    /// The settings queries to send on this weight reading: the serial and
+    /// settings queries on a link's first, then once the ones only newer
+    /// firmware has, when the serial reply has told it. Those wait while
+    /// `busy` (a shot or a water pour). Recorded as sent.
+    pub(crate) fn connect_queries(&mut self, busy: bool) -> Vec<Vec<u8>> {
+        if !self.config_queried {
+            // Marked even for a weight-only scale, so the capability check is
+            // not repeated on every weight notification.
+            self.config_queried = true;
+            return self.codec.as_ref().map_or_else(Vec::new, |scale| {
+                [scale.query_serial_command(), scale.query_settings_command()]
+                    .into_iter()
+                    .flatten()
+                    .collect()
+            });
+        }
+        if self.extras_queried || self.link_down || busy {
+            return Vec::new();
+        }
+        let extra = self
+            .codec
+            .as_ref()
+            .and_then(Scale::query_extra_settings_command);
+        self.extras_queried = extra.is_some();
+        extra.into_iter().collect()
+    }
+
     /// The link's state at `now`; `dormant` is a silent-by-design scale
     /// (see [`dormant`](Self::dormant)).
     pub(crate) fn link(&self, now: Duration, dormant: bool) -> ScaleLink {

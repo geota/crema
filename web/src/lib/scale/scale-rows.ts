@@ -165,7 +165,7 @@ interface SettingCaps {
 	can_toggle_unit: boolean;
 }
 
-/** Whether the brew scale has any "On the scale" row; a weight-only scale has none. */
+/** Whether a scale has any "On the scale" row; a weight-only scale has none. */
 export function hasCapabilityRows(caps: SettingCaps | null): boolean {
 	return (
 		!!caps &&

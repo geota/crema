@@ -2,8 +2,8 @@
 	/**
 	 * One scale's settings, behind its cog on Devices › Scale (#988): a bottom
 	 * sheet on the phone, the right-hand column on wide screens. In order: the
-	 * dose scale's Fill Brew's dose and Tare a dosing cup; "On the scale" (the brew scale's
-	 * capability rows); Buttons; Connection; then Beep, Reset peak (brew),
+	 * dose scale's Fill Brew's dose, Tare a dosing cup and Avoid Auto when
+	 * dosing; "On the scale" (the scale's capability rows); Buttons; Connection; then Beep, Reset peak (brew),
 	 * Power off and Disconnect or Reconnect; Choose another and Forget last,
 	 * offered only while nothing is brewing. A weight-only scale shows
 	 * Connection and the actions: never an empty "No settings yet".
@@ -41,11 +41,12 @@
 	const linkWord = $derived(
 		status === 'connected' ? 'Connected' : status === 'connecting' ? 'Connecting…' : status === 'reconnecting' ? 'Reconnecting…' : 'Not connected'
 	);
+	const firmware = $derived(brew ? snap?.scaleFirmware : dose.settings.firmware);
 	const connection = $derived(
 		[
 			linkWord,
 			brew && live && snap?.scaleBattery != null ? `${Math.round(snap.scaleBattery)}%` : null,
-			brew && live && snap?.scaleFirmware ? `FW ${snap.scaleFirmware}` : null,
+			live && firmware ? `FW ${firmware}` : null,
 			brew && live && snap?.scaleSerial ? `SN ${snap.scaleSerial}` : null
 		]
 			.filter((p) => p != null)
@@ -100,11 +101,27 @@
 				onclick={() => void app?.setDoseCupTare(!dose.tareCup)}
 			></button>
 		</div>
+		{#if caps?.avoid_auto}
+			<div class="sset-row">
+				<div>
+					<div class="sset-title" id="sset-avoid-auto">Avoid Auto when dosing</div>
+					<div class="sset-sub">{caps.avoid_auto}</div>
+				</div>
+				<button
+					type="button"
+					class={['qmini-tog', { on: dose.avoidAuto }]}
+					role="switch"
+					aria-checked={dose.avoidAuto}
+					aria-labelledby="sset-avoid-auto"
+					onclick={() => void app?.setDoseAvoidAuto(!dose.avoidAuto)}
+				></button>
+			</div>
+		{/if}
 	{/if}
 
-	{#if brew && hasCapabilityRows(caps)}
+	{#if hasCapabilityRows(caps)}
 		<h3 class="sset-group">On the scale</h3>
-		<ScaleCapabilityRows {app} />
+		<ScaleCapabilityRows {app} {role} />
 	{/if}
 
 	{#if buttons}

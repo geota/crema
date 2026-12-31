@@ -641,6 +641,12 @@ pub enum Event {
         /// `ScaleReading`'s is on the cup scale.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flow: Option<f32>,
+        /// The scale's live beeper volume, as `ScaleReading`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_volume: Option<u8>,
+        /// The scale's live auto-standby, minutes, as `ScaleReading`'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_standby: Option<u8>,
     },
     /// The vessel on a scale changed (#669): recognised, picked, put back,
     /// gone, or one that matches nothing went on.
@@ -867,6 +873,9 @@ pub enum Event {
     /// keeps its last value for the rest, the two-way pattern the Bookoo's
     /// weight-stream settings already use.
     ScaleConfig {
+        /// Which scale said it. One scale's reply never says anything about
+        /// the other.
+        role: de1_domain::ScaleRole,
         /// The scale's live anti-mistouch state — `Some` only for a `03 0c`
         /// serial response, `None` for a `03 0e` settings response.
         anti_mistouch: Option<bool>,
