@@ -23,8 +23,9 @@
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::builtin::builtin_profiles;
 use crate::history::StoredShot;
-use crate::profile::{BeverageType, Compare, ExitMetric, Pump};
+use crate::profile::{BeverageType, Compare, ExitMetric, Profile, Pump};
 
 // ---------------------------------------------------------------------------
 // Thresholds (tune here, applies everywhere) — `shotanalysis.h:84-302`.
@@ -1273,6 +1274,45 @@ fn push_line(lines: &mut Vec<QualityLine>, text: impl Into<String>, line_type: &
 /// insufficient-data early return anyway, so callers can skip the bridge
 /// round-trip and hide the quality card (both shells used 10).
 const MIN_STORED_SAMPLES: usize = 10;
+/// Built-ins whose grind isn't judged: their flow goal isn't a target the
+/// puck should let through. The ones Decenza's `resources/ai/profile_knowledge.json`
+/// (f85c5921) marks `grind_check_skip`; its sixth entry, the Hendon turbo
+/// shots, has no built-in here. Titles as [`normalized_title`] gives them.
+const GRIND_CHECK_SKIP_TITLES: [&str; 6] = [
+    "advanced spring lever",
+    "blooming allonge",
+    "rao allonge",
+    "turbobloom",
+    "turboturbo",
+    "weiss advanced spring lever",
+];
+
+/// A title as Decenza compares them: lowercase, trimmed, no accent on an e
+/// (`normalizeProfileKey`).
+fn normalized_title(title: &str) -> String {
+    title
+        .trim()
+        .to_lowercase()
+        .replace(['é', 'è', 'ê', 'ë'], "e")
+}
+
+/// Whether `profile` is one of [`GRIND_CHECK_SKIP_TITLES`]: the built-in by
+/// its id, else a title that is one of them or starts with one, up to a
+/// character that isn't a letter ("Rao Allongé (copy)"), as in Decenza's
+/// `profilePrefixResolve`. Decenza also matches a renamed copy by the shape
+/// of its steps; Crema doesn't, so such a copy is judged.
+fn skips_grind_check(profile: &Profile) -> bool {
+    let builtin = builtin_profiles()
+        .iter()
+        .find(|b| !b.id.is_empty() && b.id == profile.id);
+    let title = normalized_title(&builtin.unwrap_or(profile).title);
+    GRIND_CHECK_SKIP_TITLES.iter().any(|skipped| {
+        title
+            .strip_prefix(skipped)
+            .is_some_and(|rest| !rest.starts_with(char::is_alphabetic))
+    })
+}
+
 /// Median commanded-goal thresholds for the per-frame flow-vs-pressure
 /// mode call: a frame is flow-driven when the machine commanded meaningful
 /// flow and essentially no pressure.
@@ -1472,7 +1512,11 @@ pub fn input_from_stored_shot(shot: &StoredShot) -> Option<ShotQualityInput> {
         final_weight_g,
         expected_frame_count: recipe
             .map_or(-1, |p| i32::try_from(p.steps.len()).unwrap_or(i32::MAX)),
-        analysis_flags: Vec::new(),
+        analysis_flags: recipe
+            .filter(|p| skips_grind_check(p))
+            .map(|_| "grind_check_skip".to_string())
+            .into_iter()
+            .collect(),
         profile_kb_resolved: recipe.is_some(),
         frame_exits: recipe.map_or_else(Vec::new, |p| {
             p.steps
@@ -2398,14 +2442,97 @@ mod tests {
         assert!(approx(input.final_weight_g, 0.0, 1e-9));
     }
 
+    fn builtin(title: &str) -> &'static Profile {
+        builtin_profiles()
+            .iter()
+            .find(|p| p.title == title)
+            .expect("built-in")
+    }
+
+    #[test]
+    fn every_skipped_title_is_a_built_in() {
+        let skipped: Vec<&str> = builtin_profiles()
+            .iter()
+            .filter(|p| skips_grind_check(p))
+            .map(|p| p.title.as_str())
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                "Advanced spring lever",
+                "Blooming Allongé",
+                "TurboBloom",
+                "TurboTurbo",
+                "Weiss advanced spring lever",
+                "Rao Allongé",
+            ]
+        );
+        for title in GRIND_CHECK_SKIP_TITLES {
+            assert!(
+                skipped.iter().any(|b| normalized_title(b) == title),
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_copy_is_skipped_by_its_title_as_decenza_matches_it() {
+        let mut copy = builtin("Rao Allongé").clone();
+        copy.id = "copy".to_string();
+        for (title, skipped) in [
+            ("Rao Allongé", true),
+            (" RAO ALLONGE ", true),
+            ("Rao Allongé (copy)", true),
+            ("Rao Allongé2", true),
+            ("Rao Allongés", false),
+            ("My Rao Allongé", false),
+            ("Morning", false),
+        ] {
+            copy.title = title.to_string();
+            assert_eq!(skips_grind_check(&copy), skipped, "{title}");
+        }
+        // The built-in itself, whatever its title.
+        copy.id.clone_from(&builtin("Rao Allongé").id);
+        assert!(skips_grind_check(&copy));
+    }
+
+    #[test]
+    fn a_skipped_profile_held_at_its_limit_gets_no_grind_verdict() {
+        // 4.5 ml/s asked for under an 8.6 bar limit, 3.5 ml/s at 8.5 bar.
+        let profile = builtin("Rao Allongé");
+        let samples = (0..160u64)
+            .map(|i| {
+                let mut s = stored_sample(i * 250, u8::from(i >= 16), 0.0, 4.5, None);
+                s.sample.group_pressure = 8.5;
+                s.sample.group_flow = 3.5;
+                s
+            })
+            .collect();
+        let mut shot = stored_shot_with(samples);
+        shot.profile = Some(profile.clone());
+        let report = analyze_stored_shot(&shot).expect("report");
+        let d = &report.detectors;
+        assert!(!d.grind_checked);
+        assert_eq!(d.grind_coverage, "skipped");
+        assert!(!d.grind_limiter_pinned);
+        assert!(!d.grind_verified_clean);
+        assert!(!report.badges.grind_issue);
+        assert!(!report.lines.iter().any(|l| l.kind.starts_with("grind_")));
+
+        // The same shot on a profile that isn't skipped fires.
+        let mut renamed = profile.clone();
+        renamed.id = "copy".to_string();
+        renamed.title = "Morning".to_string();
+        shot.profile = Some(renamed);
+        let report = analyze_stored_shot(&shot).expect("report");
+        assert!(report.detectors.grind_limiter_pinned);
+    }
+
     #[test]
     fn a_stored_shot_reads_the_pressure_limit_from_its_own_profile() {
         // Damian's Q pours in frame 2 at 1.8 ml/s under a 10 bar limit; this
         // shot held 1.5 ml/s at 9.8 bar.
-        let profile = crate::builtin::builtin_profiles()
-            .iter()
-            .find(|p| p.title == "Damian's Q")
-            .expect("built-in");
+        let profile = builtin("Damian's Q");
         let samples = (0..160u64)
             .map(|i| {
                 let (frame, set_p, set_f, p, f) = match i {
