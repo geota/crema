@@ -2,6 +2,7 @@ package coffee.crema.firmware
 
 import coffee.crema.ble.De1BleManager
 import coffee.crema.core.FirmwareChannel
+import coffee.crema.core.FirmwareLabel
 import coffee.crema.core.FirmwareArtifact
 import coffee.crema.core.FirmwareImageCheck
 import coffee.crema.core.FirmwareImageError
@@ -71,11 +72,12 @@ fun waitingText(s: FlashStatus): String {
     return "$now$unsure Crema keeps other commands away from the DE1 until then."
 }
 
-fun channelLabel(channel: FirmwareChannel): String = when (channel) {
-    FirmwareChannel.Stable -> "Stable"
-    FirmwareChannel.Beta -> "Beta"
-    FirmwareChannel.Nightly -> "Nightly (early access)"
-    FirmwareChannel.NightlyDecenza -> "Nightly (Decenza)"
+/** What the updater calls a build. The core decides; the serving channel doesn't. */
+fun buildLabel(label: FirmwareLabel): String = when (label) {
+    FirmwareLabel.Stable -> "Stable"
+    FirmwareLabel.Older -> "Older build"
+    FirmwareLabel.EarlyAccess -> "Early access"
+    FirmwareLabel.NightlyDecenza -> "Nightly (Decenza)"
 }
 
 /** Who serves a channel's file. */

@@ -6,7 +6,9 @@ import coffee.crema.core.ConfirmQuestionDeleteBagInner
 import coffee.crema.core.ConfirmQuestionDeleteDriveCopiesInner
 import coffee.crema.core.ConfirmQuestionDeleteProfileInner
 import coffee.crema.core.ConfirmQuestionDeleteShotInner
+import coffee.crema.core.ConfirmQuestionStartDescaleInner
 import coffee.crema.core.ConfirmText
+import coffee.crema.core.DescaleBoiler
 import coffee.crema.core.MaintenanceCycle
 import coffee.crema.core.confirmTextJson
 import java.time.Instant
@@ -57,13 +59,14 @@ internal fun deleteProfileText(name: String, linkedBags: Int): ConfirmText =
 internal fun driveCopiesText(next: Int, doomed: Int?): ConfirmText =
     confirmText(ConfirmQuestion.DeleteDriveCopies(ConfirmQuestionDeleteDriveCopiesInner(next.toUInt(), doomed?.toUInt())))
 
-/** Start a descale, cleaning or steam-rinse cycle ("descale", "clean", anything else a rinse). */
-internal fun maintenanceText(cycle: String): ConfirmText = confirmText(
-    ConfirmQuestion.StartMaintenance(
-        when (cycle) {
-            "descale" -> MaintenanceCycle.Descale
-            "clean" -> MaintenanceCycle.Clean
-            else -> MaintenanceCycle.SteamRinse
-        },
-    ),
+/**
+ * Start a descale, cleaning or steam-rinse cycle ("descale", "clean", anything
+ * else a rinse). A descale also says how long to wait for the steam [boiler] to cool.
+ */
+internal fun maintenanceText(cycle: String, boiler: DescaleBoiler, fahrenheit: Boolean): ConfirmText = confirmText(
+    when (cycle) {
+        "descale" -> ConfirmQuestion.StartDescale(ConfirmQuestionStartDescaleInner(boiler, fahrenheit))
+        "clean" -> ConfirmQuestion.StartMaintenance(MaintenanceCycle.Clean)
+        else -> ConfirmQuestion.StartMaintenance(MaintenanceCycle.SteamRinse)
+    },
 )

@@ -1493,6 +1493,10 @@ pub struct CremaCore {
     maintenance: Option<maintenance_run::MaintenanceRun>,
     /// Descale step schedule tracker (Decenza `b1ceab8c`).
     descale: de1_domain::DescaleTracker,
+    /// Whether the steam boiler is cool enough to descale.
+    descale_boiler: de1_domain::DescaleBoilerTracker,
+    /// What the shells were last told of it.
+    descale_boiler_told: de1_domain::DescaleBoiler,
     /// The tank-temperature threshold the shell's connect sweep last
     /// asserted, °C — re-written after a cold-maintenance cycle, whose 1 °C
     /// profile zeroed it.
@@ -1963,6 +1967,8 @@ impl CremaCore {
             clock: Duration::ZERO,
             maintenance: None,
             descale: de1_domain::DescaleTracker::default(),
+            descale_boiler: de1_domain::DescaleBoilerTracker::default(),
+            descale_boiler_told: de1_domain::DescaleBoiler::Unknown,
             tank_temp_threshold_c: None,
             usb_charging: de1_domain::UsbChargingMode::AlwaysOn,
             usb_discharging: false,
@@ -4731,6 +4737,8 @@ impl CremaCore {
         // Descale progress advances between substate boundaries that can be
         // seven minutes apart; the tank level's steady stream drives it.
         self.update_maintenance(now, &mut out);
+        self.descale_boiler.expire(now);
+        self.tell_descale_boiler(&mut out);
         // Any input may have moved the packet (a scale's recovery, a state
         // leaving a flow, a foreign change); notifications keep arriving when
         // a browser tab is hidden and its timers throttle.
@@ -4922,6 +4930,8 @@ impl CremaCore {
         self.watch_steam_time();
         self.update_machine_error(now, &mut out);
         self.update_maintenance(now, &mut out);
+        self.descale_boiler.expire(now);
+        self.tell_descale_boiler(&mut out);
         // A request waiting out the profile-download guard goes out.
         self.drive_held_request(&mut out);
         self.expire_prepared_water();
@@ -5021,6 +5031,8 @@ impl CremaCore {
         // The tank may be refilled while the link is down: warn afresh.
         self.low_water.rearm();
         self.abandon_maintenance(&mut out);
+        self.descale_boiler = de1_domain::DescaleBoilerTracker::default();
+        self.tell_descale_boiler(&mut out);
         self.shot_start_lost_link(&mut out);
         self.held_request_lost_link(&mut out);
         self.forget_steam_rinse();
@@ -5094,6 +5106,8 @@ impl CremaCore {
             self.end_timer_switch(&mut out);
         }
         self.abandon_maintenance(&mut out);
+        self.descale_boiler = de1_domain::DescaleBoilerTracker::default();
+        self.tell_descale_boiler(&mut out);
         // A pending shot start is over; its settings are user config.
         self.abandon_shot_start(&mut out);
         // The scale-button map is the user's; the rest is the scale link's,
@@ -5304,6 +5318,29 @@ impl CremaCore {
         self.drive_shot_settings(out, false);
     }
 
+    /// Whether the machine heats the steam boiler: not asleep, not during a
+    /// maintenance cycle, and not with a 0 °C steam target. Unread settings
+    /// don't say, and count as off: the boiler's own fall then shows it.
+    fn steam_heater_on(&self) -> bool {
+        let asleep = self
+            .last_state
+            .is_some_and(|s| matches!(s.state, MachineState::Sleep | MachineState::GoingToSleep));
+        !asleep
+            && !self.maintenance_steam_off
+            && self
+                .steam_hotwater_settings
+                .as_ref()
+                .is_some_and(|s| s.steam_temp_c > 0.0)
+    }
+
+    /// Emit [`Event::DescaleBoilerChanged`] when it did.
+    fn tell_descale_boiler(&mut self, out: &mut CoreOutput) {
+        let boiler = self.descale_boiler.now();
+        if std::mem::replace(&mut self.descale_boiler_told, boiler) != boiler {
+            out.events.push(Event::DescaleBoilerChanged { boiler });
+        }
+    }
+
     /// Emit [`Event::MachineErrorChanged`] when the fault the shells should
     /// surface changes. Every `Error*` substate is surfaced at once except
     /// `ErrorNoAc`, which needs firmware ≥ [`NO_AC_MIN_FIRMWARE`] *and* an
@@ -5427,6 +5464,11 @@ impl CremaCore {
         if changed || first_on_link {
             self.idle_sleep.machine_state(info.state, info.substate);
         }
+        // A cycle still in the step it was in before the link dropped.
+        if first_on_link && !changed && de1_domain::is_maintenance_state(info.state) {
+            self.descale.on_state(None, info, now);
+            self.advance_maintenance(info, now, out);
+        }
         if changed {
             let prev_info = self.last_state;
             let prev_state = prev_info.map(|s| s.state);
@@ -5437,7 +5479,9 @@ impl CremaCore {
             if asleep(info.state) && !prev_state.is_some_and(asleep) {
                 self.recipe_de1_slept(now);
             }
-            self.descale.on_state(prev_info, info, now);
+            // A link's first state says nothing about when it began.
+            self.descale
+                .on_state(prev_info.filter(|_| !first_on_link), info, now);
             self.advance_maintenance(info, now, out);
             out.events.push(Event::MachineStateChanged {
                 state: info.state,
@@ -5630,6 +5674,8 @@ impl CremaCore {
             .last_sample_at
             .is_none_or(|then| now.saturating_sub(then).as_secs_f32() <= MAX_COUNTED_GAP_S);
         self.last_sample_at = Some(now);
+        self.descale_boiler
+            .on_sample(sample.steam_temp, self.steam_heater_on(), now);
         self.ask_after_quiet_flow(sample.group_flow, now, out);
         // Proof of flow counts before anything this sample sends.
         self.note_flow_proof(sample.group_flow);

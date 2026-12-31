@@ -46,10 +46,10 @@ describe('the firmware picker', () => {
 	});
 
 	it('still says how the others relate, and the way back from 1359', () => {
-		expect(choices(1333).get('Build 1358 · Nightly (early access)')).toBe('Newer than installed');
+		expect(choices(1333).get('Build 1358 · Stable')).toBe('Newer than installed');
 		const from1359 = choices(1359);
-		expect(from1359.get('Build 1358 · Nightly (early access)')).toContain('downgrade');
-		expect(from1359.get('Build 1333 · Stable')).toContain('downgrade');
+		expect(from1359.get('Build 1358 · Stable')).toContain('downgrade');
+		expect(from1359.get('Build 1333 · Older build')).toContain('downgrade');
 	});
 
 	it('has nothing to download until a build is picked', () => {

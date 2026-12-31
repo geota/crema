@@ -12,9 +12,10 @@ import coffee.crema.core.MaintenancePhase
  * profile has loaded and preheat has ended; a descale reads Decenza's
  * "42% · Step 4 of 5 · 7 min 0 s left" from the firmware's fixed 720 s schedule.
  */
-/** Whether a `MaintenanceProgress` [phase] ends the cycle (finished, cancelled, or never started). */
+/** Whether a `MaintenanceProgress` [phase] ends the cycle (finished, cancelled, ended without core knowing how, or never started). */
 internal fun isMaintenanceTerminal(phase: MaintenancePhase): Boolean =
-    phase == MaintenancePhase.Finished || phase == MaintenancePhase.Cancelled || phase == MaintenancePhase.Failed
+    phase == MaintenancePhase.Finished || phase == MaintenancePhase.Cancelled ||
+        phase == MaintenancePhase.Ended || phase == MaintenancePhase.Failed
 
 /**
  * The notice for a cycle core never started (`MaintenancePhase.Failed`, round-2

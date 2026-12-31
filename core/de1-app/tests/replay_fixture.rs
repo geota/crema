@@ -106,8 +106,12 @@ fn recorded_session_decodes_to_pinned_event_sequence() {
                 decode_errors += 1;
             }
             // The time to ready (#671) is pinned by `warmup_replay.rs`; its
-            // views follow the estimate's maths, not the decode path.
-            if matches!(event, Event::TimeToReady { .. }) {
+            // views follow the estimate's maths, not the decode path. So is
+            // the boiler before a descale, by its own tests.
+            if matches!(
+                event,
+                Event::TimeToReady { .. } | Event::DescaleBoilerChanged { .. }
+            ) {
                 continue;
             }
             events.push(event);

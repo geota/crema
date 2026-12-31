@@ -1,5 +1,6 @@
 package coffee.crema.ui
 
+import coffee.crema.core.DescaleBoiler
 import coffee.crema.core.EventMaintenanceProgressInner
 import coffee.crema.core.ScaleCapabilities
 import coffee.crema.core.Bean
@@ -67,6 +68,8 @@ data class MainUiState(
      *  requested, or running with the descale countdown; null when none is
      *  (including once it finishes or is cancelled). Web: `snapshot.maintenance`. */
     val maintenanceRun: EventMaintenanceProgressInner? = null,
+    /** Whether the steam boiler is cool enough to descale (`Event.DescaleBoilerChanged`), for the descale confirm. */
+    val descaleBoiler: DescaleBoiler = DescaleBoiler.Unknown,
     /** The core's resolved hot-water target (`Event.HotWaterTarget`, or a
      *  re-read after this device's own input changes): the chips and mode
      *  card show its amount. Null until the core has a dose. */
