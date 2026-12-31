@@ -370,8 +370,8 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
             mapOf(
                 "defaults" to JsonObject(s.lastRecipeByMethod.mapValues { JsonPrimitive(it.value) }),
                 "hiddenBuiltins" to JsonArray(s.hiddenBuiltinRecipes.map { JsonPrimitive(it) }),
-                "builtinPins" to JsonObject(s.brewLibrary.builtinPins.mapValues { JsonPrimitive(it.value.toLong()) }),
-            ),
+            ) + if (s.brewLibrary.builtinPins.isEmpty()) emptyMap()
+            else mapOf("builtinPins" to JsonObject(s.brewLibrary.builtinPins.mapValues { JsonPrimitive(it.value.toLong()) })),
         ),
     )
     val customMethods = rowStrings(s.customMethods) { json.encodeToString(coffee.crema.core.CustomBrewMethod.serializer(), it) }
