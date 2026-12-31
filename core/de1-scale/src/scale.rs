@@ -7,6 +7,7 @@ use typeshare::typeshare;
 use crate::acaia::{self, AcaiaDecoder};
 use crate::decent_scale::DecentScale;
 use crate::smartchef::SmartchefScale;
+use crate::timemore::TimemoreDecoder;
 use crate::{
     atomheart_eclair, bookoo, decent_scale, difluid, eureka_precisa, felicita, hiroia_jimmy, skale,
     smartchef, timemore, varia_aku,
@@ -747,7 +748,9 @@ enum Inner {
     Smartchef(SmartchefScale),
     HiroiaJimmy,
     VariaAku,
-    Timemore,
+    /// The Dot's frames can span notifications, and its unit button changes
+    /// what a weight means.
+    Timemore(TimemoreDecoder),
 }
 
 impl Scale {
@@ -895,7 +898,7 @@ impl Scale {
             "Smartchef" => Inner::Smartchef(SmartchefScale::new()),
             "Hiroia Jimmy" => Inner::HiroiaJimmy,
             "Varia Aku" => Inner::VariaAku,
-            "Timemore Dot" => Inner::Timemore,
+            "Timemore Dot" => Inner::Timemore(TimemoreDecoder::default()),
             _ => return None,
         };
         Some(Scale {
@@ -922,7 +925,7 @@ impl Scale {
             Inner::Smartchef(_) => "Smartchef",
             Inner::HiroiaJimmy => "Hiroia Jimmy",
             Inner::VariaAku => "Varia Aku",
-            Inner::Timemore => "Timemore Dot",
+            Inner::Timemore(_) => "Timemore Dot",
         }
     }
 
@@ -997,7 +1000,7 @@ impl Scale {
                 eureka_precisa::STATUS_UUID,
                 eureka_precisa::COMMAND_UUID,
             ),
-            Inner::Timemore => (
+            Inner::Timemore(_) => (
                 timemore::SERVICE_UUID,
                 timemore::STATUS_UUID,
                 timemore::COMMAND_UUID,
@@ -1042,7 +1045,7 @@ impl Scale {
         let command_write_no_response = matches!(
             &self.inner,
             Inner::AcaiaGen1(_)
-                | Inner::Timemore
+                | Inner::Timemore(_)
                 | Inner::Skale
                 | Inner::EurekaPrecisa
                 | Inner::SoloBarista
@@ -1109,7 +1112,7 @@ impl Scale {
             Inner::AcaiaGen1(_) | Inner::AcaiaPyxis(_) => {
                 Some(u32::try_from(acaia::HEARTBEAT_INTERVAL_MS).unwrap_or(u32::MAX))
             }
-            Inner::Timemore => {
+            Inner::Timemore(_) => {
                 Some(u32::try_from(timemore::HEARTBEAT_INTERVAL_MS).unwrap_or(u32::MAX))
             }
             // Only once the firmware is known to take a keep-awake.
@@ -1223,7 +1226,7 @@ impl Scale {
             | Inner::Smartchef(_)
             | Inner::HiroiaJimmy
             | Inner::VariaAku
-            | Inner::Timemore => ScaleCapabilities {
+            | Inner::Timemore(_) => ScaleCapabilities {
                 can_lcd,
                 can_power_off,
                 can_beep,
@@ -1282,20 +1285,13 @@ impl Scale {
             Inner::EurekaPrecisa | Inner::SoloBarista => {
                 vec![&eureka_precisa::SET_UNIT_GRAMS[..]]
             }
-            // The Dot's hardware tare / timer stay locked until the init
-            // sequence lands; the official app (and Decenza
-            // timemorescale.cpp:170-186) sends all six commands TWICE.
-            // Decenza paces the writes ~150 ms apart via timers; here they
-            // ride the write queue back-to-back — bench-verify on hardware.
-            Inner::Timemore => {
-                let mut writes: Vec<&'static [u8]> = Vec::with_capacity(12);
-                for _round in 0..2 {
-                    for cmd in &timemore::INIT_SEQUENCE {
-                        writes.push(&cmd[..]);
-                    }
-                }
-                writes
-            }
+            // Decenza timemorescale.cpp `onNotificationsIssued` (26497932):
+            // the weight is read as grams, so the unit first.
+            Inner::Timemore(_) => vec![
+                &timemore::SET_UNIT_GRAMS[..],
+                &timemore::SET_MODE_STANDARD[..],
+                &timemore::READ_BATTERY[..],
+            ],
             _ => Vec::new(),
         }
     }
@@ -1410,9 +1406,8 @@ impl Scale {
             // The Acaia stops streaming without a periodic keep-alive
             // (Decenza acaiascale.cpp:264-277 — 3 s cadence for the session).
             Inner::AcaiaGen1(_) | Inner::AcaiaPyxis(_) => Some(vec![&acaia::HEARTBEAT]),
-            // The Dot goes quiet without the ~10 s poll pair (Decenza
-            // timemorescale.cpp:193-199 sendKeepAlive) — two separate writes.
-            Inner::Timemore => Some(vec![&timemore::POLL_1, &timemore::POLL_2]),
+            // Refreshes the battery level, as Decenza's `sendKeepAlive` does.
+            Inner::Timemore(_) => Some(vec![&timemore::READ_BATTERY]),
             // The Bookoo's keep-awake resets its auto-off countdown, which a
             // connected session otherwise lets run out. Version-gated: `0x25`
             // on Mini >= V1.4.3 and Ultra >= V4.0.1, `0x12` on Mini V1.4.2
@@ -1529,6 +1524,12 @@ impl Scale {
                     bytes: &difluid::SET_UNIT_GRAMS,
                 })
             }
+            // Timemore Dot: set to ounces by its own button. The decoder drops
+            // its weights but has to see the frame that says grams again
+            // (Decenza timemorescale.cpp `handleFrame`).
+            Inner::Timemore(decoder) if decoder.in_ounces() => Some(UnitRecovery::Continue {
+                bytes: &timemore::SET_UNIT_GRAMS,
+            }),
             _ => None,
         }
     }
@@ -1544,7 +1545,7 @@ impl Scale {
             Inner::HiroiaJimmy => 250,
             // Timemore Dot: de1app `device_scale.tcl:221` lists 0.50 s
             // (cohort review 2026-10-25, scales appendix F-13).
-            Inner::Felicita | Inner::Bookoo(_) | Inner::AtomheartEclair | Inner::Timemore => 500,
+            Inner::Felicita | Inner::Bookoo(_) | Inner::AtomheartEclair | Inner::Timemore(_) => 500,
             // The legacy switch has no `acaiapyxis` arm (a Pyxis would hit the
             // 0.38 default); the Pyxis is physically an Acaia, so it shares the
             // Acaia sensor lag here — a deliberate correction of that gap.
@@ -1593,7 +1594,7 @@ impl Scale {
             }
             Inner::HiroiaJimmy => hiroia_jimmy::parse_weight(data),
             Inner::VariaAku => varia_aku::parse_weight(data),
-            Inner::Timemore => timemore::parse_weight(data),
+            Inner::Timemore(decoder) => decoder.push(data),
         }
     }
 
@@ -1648,10 +1649,12 @@ impl Scale {
             .then(|| varia_aku::parse_battery_percent(data))
             .flatten();
         // Acaia's framed protocol carries battery on `msgType == 8` rather
-        // than the weight frame, but the decoder reads both off the same
-        // characteristic — query the running value here.
-        let acaia_battery = match &self.inner {
+        // than the weight frame, and the Timemore Dot in a frame of its own,
+        // but their decoders read both off the same characteristic — query
+        // the running value here.
+        let decoder_battery = match &self.inner {
             Inner::AcaiaGen1(decoder) | Inner::AcaiaPyxis(decoder) => decoder.battery_percent(),
+            Inner::Timemore(decoder) => decoder.battery_percent(),
             _ => None,
         };
         // Fold every per-frame battery source into one, cache it, and carry it
@@ -1659,7 +1662,7 @@ impl Scale {
         // 0x85, no weight): without a cache that frame yields no reading and the
         // field never surfaces. Caching re-attaches it to the next weight frame
         // (reaprime does the same with `_batteryLevel`).
-        let frame_battery = felicita_battery.or(varia_battery).or(acaia_battery);
+        let frame_battery = felicita_battery.or(varia_battery).or(decoder_battery);
         if frame_battery.is_some() {
             self.last_battery_percent = frame_battery;
         }
@@ -1718,7 +1721,7 @@ impl Scale {
             | Inner::Smartchef(_)
             | Inner::HiroiaJimmy
             | Inner::VariaAku
-            | Inner::Timemore => None,
+            | Inner::Timemore(_) => None,
         }
     }
 
@@ -2170,12 +2173,13 @@ impl Scale {
 
     /// The link dropped, and the same scale is expected back: what it was
     /// doing then is no longer known (a Bookoo Ultra's mode and automatic
-    /// phase, an Acaia's unit). What it is stays: firmware, the Mini's mode
+    /// phase, an Acaia's or a Timemore's unit). What it is stays: firmware, the Mini's mode
     /// its tare fallback goes by, the Decent tare counter.
     pub fn link_lost(&mut self) {
         match &mut self.inner {
             Inner::Bookoo(state) => state.link_lost(),
             Inner::AcaiaGen1(decoder) | Inner::AcaiaPyxis(decoder) => decoder.link_lost(),
+            Inner::Timemore(decoder) => decoder.link_lost(),
             _ => {}
         }
     }
@@ -2223,7 +2227,7 @@ impl Scale {
             }
             Inner::HiroiaJimmy => hiroia_jimmy::TARE.to_vec(),
             Inner::VariaAku => varia_aku::TARE.to_vec(),
-            Inner::Timemore => timemore::TARE.to_vec(),
+            Inner::Timemore(_) => timemore::TARE.to_vec(),
         })
     }
 
@@ -2270,7 +2274,7 @@ impl Scale {
                 Stop => difluid::TIMER_STOP.to_vec(),
                 Reset => difluid::TIMER_RESET.to_vec(),
             },
-            Inner::Timemore => match command {
+            Inner::Timemore(_) => match command {
                 Start => timemore::TIMER_START.to_vec(),
                 Stop => timemore::TIMER_STOP.to_vec(),
                 Reset => timemore::TIMER_RESET.to_vec(),
@@ -3352,23 +3356,49 @@ mod tests {
             "Timemore Dot"
         );
         // Capability surface: tare + timer commands, write-without-response,
-        // the ~10 s keep-alive PAIR (two separate writes per beat).
+        // and a battery read every 30 s.
         assert_eq!(dot.tare(), Some(timemore::TARE.to_vec()));
         assert_eq!(
             dot.timer(TimerCommand::Start),
             Some(timemore::TIMER_START.to_vec())
         );
         assert!(dot.uuids().command_write_no_response);
-        assert_eq!(dot.capabilities().heartbeat_interval_ms, Some(10_000));
-        assert_eq!(dot.heartbeat_command().unwrap().len(), 2);
-        // The six-command init sequence rides connect_writes twice over.
-        assert_eq!(dot.connect_writes().len(), 12);
-        // No LCD / battery / flow surface.
+        assert_eq!(dot.capabilities().heartbeat_interval_ms, Some(30_000));
+        assert_eq!(
+            dot.heartbeat_command().unwrap(),
+            [&timemore::READ_BATTERY[..]]
+        );
+        // Decenza's order: grams, standard mode, battery.
+        assert_eq!(
+            dot.connect_writes(),
+            [
+                &timemore::SET_UNIT_GRAMS[..],
+                &timemore::SET_MODE_STANDARD[..],
+                &timemore::READ_BATTERY[..],
+            ]
+        );
         assert!(!dot.capabilities().can_lcd);
-        // Weight decode end-to-end: opcode 01, cmd 01, 4-byte payload whose
-        // bytes 8-9 are 0x00B4 BE = 180 tenths = 18.0 g, then the CRC.
+        // The battery comes in its own frame and rides the next weight.
+        let battery = [0xA5, 0x5A, 0x02, 0x05, 0x00, 0x02, 3, 64, 0, 0];
+        assert_eq!(dot.parse_reading(&battery), None);
         let packet = [0xA5, 0x5A, 0x01, 0x01, 0x00, 0x04, 0, 0, 0x00, 0xB4, 0, 0];
-        assert_eq!(dot.parse_weight(&packet), Some(18.0));
+        let reading = dot.parse_reading(&packet).unwrap();
+        assert_eq!(reading.weight_g, 18.0);
+        assert_eq!(reading.battery_percent, Some(64));
+        // In ounces it is asked for grams until it confirms.
+        assert_eq!(dot.unit_recovery(&packet), None);
+        let unit = |opcode: u8| [0xA5, 0x5A, opcode, 0x06, 0x00, 0x01, 1, 0, 0];
+        assert_eq!(dot.parse_reading(&unit(1)), None);
+        assert_eq!(
+            dot.unit_recovery(&packet),
+            Some(UnitRecovery::Continue {
+                bytes: &timemore::SET_UNIT_GRAMS
+            })
+        );
+        assert_eq!(dot.parse_reading(&packet), None);
+        assert_eq!(dot.parse_reading(&unit(3)), None);
+        assert_eq!(dot.unit_recovery(&packet), None);
+        assert!(dot.parse_reading(&packet).is_some());
     }
 
     #[test]

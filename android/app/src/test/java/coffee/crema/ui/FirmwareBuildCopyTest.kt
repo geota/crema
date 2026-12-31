@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 /**
  * The Settings firmware card copy (web `build-copy.ts` parity). The status
  * comes from the core classifier; these reports mirror what it returns for
- * each build against the 2026-10-11 table (stable/beta 1333, nightly 1358).
+ * each build against the 2026-12-31 table (stable 1358; Decent's own app installs 1333).
  */
 class FirmwareBuildCopyTest {
     private fun report(
@@ -20,6 +20,7 @@ class FirmwareBuildCopyTest {
         installed: Int?,
         channels: List<FirmwareChannel> = emptyList(),
         newest: UInt = 1358u,
+        stable: UInt = 1358u,
         preRelease: UInt? = 1359u,
         update: Boolean = false,
     ) = FirmwareBuildReport(
@@ -28,30 +29,40 @@ class FirmwareBuildCopyTest {
         newestBuild = newest,
         newestPreRelease = preRelease,
         officialUpdate = update,
-        stableBuild = 1333u,
-        betaBuild = 1333u,
-        nightlyBuild = newest,
+        stableBuild = stable,
+        decentAppBuild = 1333u,
         channels = channels,
         tableRevision = 1u,
-        tableVerified = "2026-10-11",
+        tableVerified = "2026-12-31",
     )
 
     @Test
-    fun build1358IsTheNewestReleaseNoUpdateOffered() {
+    fun build1358IsStableNoUpdateOffered() {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.Newest, 1358, listOf(FirmwareChannel.Nightly)), connected = true)
-        assertEquals("Build 1358 · Decent’s newest", c.title)
+        assertEquals("Build 1358 · stable", c.title)
         assertEquals(
-            "Decent’s stable channel is on build 1333. A newer pre-release, build 1359 (Decenza), is available.",
+            "Decent’s newest stable build. A newer pre-release, build 1359 (Decenza), is available.",
             c.note,
         )
         assertFalse(c.offerUpdate)
     }
 
     @Test
-    fun build1333IsDecentStableNotUpToDateAndOffers1358() {
-        val c = firmwareCardCopy(report(FirmwareBuildStatus.Stable, 1333, update = true), connected = true)
-        assertEquals("Build 1333 · stable", c.title)
-        assertEquals("Decent’s stable build. Newer: build 1358 (nightly).", c.note)
+    fun aNewerBuildThatIsntStableYetIsNamedNotRecommended() {
+        val on1358 = firmwareCardCopy(report(FirmwareBuildStatus.Stable, 1358, newest = 1362u, preRelease = null), connected = true)
+        assertEquals("Build 1358 · stable", on1358.title)
+        assertEquals("Decent’s newest stable build. Newer: build 1362 (early access).", on1358.note)
+        assertFalse(on1358.offerUpdate)
+        val on1362 = firmwareCardCopy(report(FirmwareBuildStatus.Newest, 1362, newest = 1362u, preRelease = null), connected = true)
+        assertEquals("Build 1362 · Decent’s newest", on1362.title)
+        assertEquals("Decent’s stable build is 1358. There is no newer build.", on1362.note)
+    }
+
+    @Test
+    fun build1333IsAnOlderBuildDecentsAppInstallsAndOffers1358() {
+        val c = firmwareCardCopy(report(FirmwareBuildStatus.OlderThanStable, 1333, update = true), connected = true)
+        assertEquals("Build 1333 · older than stable", c.title)
+        assertEquals("An older build that Decent’s own app still installs. Newer: build 1358 (stable).", c.note)
         assertTrue(c.offerUpdate)
         assertFalse("up to date" in (c.title + c.note).lowercase())
     }
@@ -65,9 +76,10 @@ class FirmwareBuildCopyTest {
     }
 
     @Test
-    fun betweenStableAndNewest() {
-        val c = firmwareCardCopy(report(FirmwareBuildStatus.BetweenStableAndNewest, 1352, update = true), connected = true)
-        assertEquals("Build 1352 · newer than stable", c.title)
+    fun aBuildBetween1333AndStable() {
+        val c = firmwareCardCopy(report(FirmwareBuildStatus.OlderThanStable, 1352, update = true), connected = true)
+        assertEquals("Build 1352 · older than stable", c.title)
+        assertEquals("Newer: build 1358 (stable).", c.note)
         assertTrue(c.offerUpdate)
     }
 
@@ -75,14 +87,17 @@ class FirmwareBuildCopyTest {
     fun anOldBuild() {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.OlderThanStable, 1320, update = true), connected = true)
         assertEquals("Build 1320 · older than stable", c.title)
-        assertContains(c.note, "1333")
+        assertEquals("Newer: build 1358 (stable).", c.note)
     }
 
     @Test
     fun build1363IsRolledBackNotNewer() {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.RolledBack, 1363, update = true), connected = true)
         assertEquals("Build 1363 · withdrawn", c.title)
-        assertContains(c.note, "isn’t newer than build 1358")
+        assertEquals(
+            "Decent withdrew this build. Its stable build is 1358. Its number is higher, but it isn’t newer than build 1358.",
+            c.note,
+        )
         assertTrue(c.offerUpdate)
     }
 
@@ -91,18 +106,18 @@ class FirmwareBuildCopyTest {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.VendorBuild, 1359), connected = true)
         assertEquals("Build 1359 · newest, pre-release", c.title)
         assertEquals(
-            "Nightly (Decenza): a build Decent made for the Decenza app. Newest on Decent’s own channels: build 1358 (nightly).",
+            "Nightly (Decenza): a build Decent made for the Decenza app. Newest on Decent’s own channels: build 1358 (stable).",
             c.note,
         )
         assertFalse(c.offerUpdate)
     }
 
     @Test
-    fun onceDecentHasANewerBuild1359GetsThatOne() {
-        val r = report(FirmwareBuildStatus.VendorBuild, 1359, newest = 1360u, preRelease = null, update = true)
+    fun onceDecentHasANewerStableBuild1359GetsThatOne() {
+        val r = report(FirmwareBuildStatus.VendorBuild, 1359, newest = 1360u, stable = 1360u, preRelease = null, update = true)
         val c = firmwareCardCopy(r, connected = true)
         assertEquals("Build 1359 · pre-release", c.title)
-        assertContains(c.note, "Newer: build 1360 (nightly).")
+        assertContains(c.note, "Newer: build 1360 (stable).")
         assertTrue(c.offerUpdate)
     }
 
@@ -110,7 +125,7 @@ class FirmwareBuildCopyTest {
     fun aBuildAboveTheNewestKnown() {
         val c = firmwareCardCopy(report(FirmwareBuildStatus.NewerThanKnown, 1370), connected = true)
         assertEquals("Build 1370 · newer than Crema knows", c.title)
-        assertContains(c.note, "2026-10-11")
+        assertContains(c.note, "2026-12-31")
         assertFalse(c.offerUpdate)
     }
 

@@ -469,9 +469,9 @@ pub use error::{DomainError, ImportError};
 #[cfg(any(test, feature = "test-tables"))]
 pub use firmware_builds::test_tables as firmware_build_test_tables;
 pub use firmware_builds::{
-    FirmwareBuildReport, FirmwareBuildStatus, FirmwareChannel, KNOWN_FIRMWARE_BUILDS,
-    KNOWN_FIRMWARE_BUILDS_REVISION, KNOWN_FIRMWARE_BUILDS_VERIFIED, classify_firmware_build,
-    classify_firmware_build_json,
+    FirmwareBuildReport, FirmwareBuildStatus, FirmwareChannel, FirmwareLabel,
+    KNOWN_FIRMWARE_BUILDS, KNOWN_FIRMWARE_BUILDS_REVISION, KNOWN_FIRMWARE_BUILDS_VERIFIED,
+    classify_firmware_build, classify_firmware_build_json, stable_firmware_build,
 };
 pub use firmware_image::{
     BENGLE_BOARD_MARKER, DE1_BOARD_MARKER, FIRMWARE_CHUNK_LEN, FIRMWARE_HEADER_LEN,

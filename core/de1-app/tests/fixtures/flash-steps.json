@@ -28,7 +28,8 @@
         "chunkCount": 28992,
         "cpuByteCount": 298880,
         "id": "de1-1358",
-        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
+        "label": "Stable",
+        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin; same digest, length and header values as the descriptor of github.com/decentespresso/decent-firmware de1-stable-v1358.0.0, read 2026-12-31",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
         "urls": [
@@ -107,7 +108,8 @@
         "chunkCount": 28992,
         "cpuByteCount": 298880,
         "id": "de1-1358",
-        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
+        "label": "Stable",
+        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin; same digest, length and header values as the descriptor of github.com/decentespresso/decent-firmware de1-stable-v1358.0.0, read 2026-12-31",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
         "urls": [
@@ -211,7 +213,8 @@
         "chunkCount": 28992,
         "cpuByteCount": 298880,
         "id": "de1-1358",
-        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
+        "label": "Stable",
+        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin; same digest, length and header values as the descriptor of github.com/decentespresso/decent-firmware de1-stable-v1358.0.0, read 2026-12-31",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
         "urls": [
@@ -339,7 +342,8 @@
         "chunkCount": 28992,
         "cpuByteCount": 298880,
         "id": "de1-1358",
-        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin",
+        "label": "Stable",
+        "provenance": "fast.decentespresso.com de1nightly bootfwupdate.dat (Last-Modified 2026-09-21), probed 2026-10-11; identical to de1app main (25a66f66) and decaid assets/firmware/de1/de1-1358.bin; same digest, length and header values as the descriptor of github.com/decentespresso/decent-firmware de1-stable-v1358.0.0, read 2026-12-31",
         "releaseNotes": "Cold maintenance forwards requests through preheat; sleep and air-purge requests allowed in refill with no refill kit (out of water).",
         "sha256": "ada25161ebbd661b44b3aab2c7756f42d95064a931462b3d134e8db66d198747",
         "urls": [
