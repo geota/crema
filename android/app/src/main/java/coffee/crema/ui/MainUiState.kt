@@ -41,6 +41,9 @@ data class MainUiState(
     val shotPhase: String? = null,
     /** Zero-based active frame index (`Event.ShotFrameChanged`); resets each shot. */
     val shotFrame: Int = 0,
+    /** The running or last shot's steps up to its last step change, in the
+     *  core's words: what ended each finished one. Read on each frame change. */
+    val shotSteps: List<coffee.crema.core.ShotStep> = emptyList(),
     /** True between `ShotStarted` and `ShotCompleted` — drives resting↔extracting UI. */
     val shotInProgress: Boolean = false,
     /** A de1app settings.tdb import waiting on the user's yes (#656). */

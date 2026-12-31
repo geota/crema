@@ -3856,6 +3856,7 @@
 									seconds={elapsedSec}
 									frame={ui.shotFrame}
 									segments={activeProfile?.segments}
+									steps={ui.shotSteps}
 								/>
 							{/if}
 							<!-- The status card takes the Last shot / Dial-in slot while it

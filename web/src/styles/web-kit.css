@@ -405,11 +405,8 @@ summary:focus-visible,
   font-size: 10px;
   color: var(--fg-muted);
 }
-/* The channel symbol is dim until the segment actually exits on it. */
+/* The symbol of the channel a coming segment waits for. */
 .crema-phase-row-time > :is(i, svg) { font-size: 12px; opacity: 0.5; }
-.crema-phase-row-time > i.is-fired { opacity: 1; }
-/* Small vertical bar = "this segment early-exited on its pressure/flow criterion". */
-.crema-phase-exitbar { width: 2px; height: 11px; border-radius: 1px; flex: 0 0 auto; }
 .crema-phase-row-bar {
   display: block;
   height: 3px;

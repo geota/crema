@@ -2842,8 +2842,9 @@ export interface CommonSettings {
 	/**
 	 * Enabled live-chart channel keys (Android's vocabulary:
 	 * `pressure`/`flow`/`weight`/`headTemp`/`mixTemp`/`weightFlow`/`resistance`/
-	 * `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
-	 * (its `volume` ↔ `dispensedVolume`).
+	 * `dispensedVolume`), and `steps`, the step lines on History's graph. Web
+	 * maps its `show*` booleans to/from this list (its `volume` ↔
+	 * `dispensedVolume`).
 	 */
 	chartChannels: string[];
 	/**
@@ -13360,6 +13361,41 @@ export interface ShotStatInput {
 	rating?: number;
 }
 
+/** The colour of what ended a step: its line's on the graph. */
+export enum StepTint {
+	Pressure = "pressure",
+	Flow = "flow",
+	Weight = "weight",
+	/** Time, a stop by hand, or not known. */
+	Plain = "plain",
+}
+
+/**
+ * One step of a shot as the Steps card, the Phase card and the graph's step
+ * lines show it.
+ */
+export interface ShotStep {
+	/** The profile step, zero-based. */
+	step: number;
+	name: string;
+	/** When it began and ended, ms from the shot's start. */
+	startMs: number;
+	endMs: number;
+	/** The step the shot is in: it hasn't ended. */
+	running: boolean;
+	tint: StepTint;
+	/** What ended it in a word or two, "4 bar"; absent when not known. */
+	short?: string;
+	/** What ended it, "Reached 4 bar"; absent when not known. */
+	long?: string;
+	/** How long it ran, "7 s". */
+	time: string;
+	/** The Phase card's line, "4 bar · 7s", or only the seconds. */
+	brief: string;
+	/** Its average pressure and flow, "2.4 bar · 5.1 ml/s". */
+	averages: string;
+}
+
 /** What a History row shows of a shot without its series. */
 export interface ShotSummary {
 	/** The summary's format: 1. */
@@ -13811,6 +13847,25 @@ export interface SteamStopRecord {
 	 * known, [`PEAK_WINDOW`](crate::milk_stop::PEAK_WINDOW) after the stop.
 	 */
 	milkProbe?: MilkProbeRecord;
+}
+
+/** A skip to the next step that Crema sent the DE1 during a shot. */
+export interface StepSkip {
+	/** The profile step it left, zero-based. */
+	step: number;
+	/**
+	 * The step's weight that Crema skipped at, grams. Absent: someone asked
+	 * for the skip.
+	 */
+	grams?: number;
+}
+
+/** The units the words are in, as the settings store them. */
+export interface StepUnits {
+	/** `"oz"`, else grams. */
+	weight: string;
+	/** `"psi"`, else bar. */
+	pressure: string;
 }
 
 /** What a load did, for the "Your 3 guided brews are recipes now" notice. */

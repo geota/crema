@@ -6754,6 +6754,21 @@ impl CremaBridge {
         }
     }
 
+    /// What ended each step of a persisted shot: a core-shape `StoredShot`
+    /// JSON and a `StepUnits` JSON in, a `ShotStep` array JSON out, empty
+    /// when it can't be told. See `de1_domain::step_endings`.
+    #[wasm_bindgen(js_name = storedShotSteps)]
+    pub fn stored_shot_steps(&self, shot_json: &str, units_json: &str) -> Result<String, String> {
+        de1_domain::step_endings::stored_shot_steps_json(shot_json, units_json)
+    }
+
+    /// The running shot's steps so far, as a `ShotStep` array JSON. See
+    /// `CremaCore::running_shot_steps`.
+    #[wasm_bindgen(js_name = runningShotSteps)]
+    pub fn running_shot_steps(&self, units_json: &str) -> Result<String, String> {
+        self.state().core.running_shot_steps_json(units_json)
+    }
+
     /// Clear the running scale-derived peaks (peak weight + final
     /// weight). The Scale page's "Reset peak" button.
     pub fn reset_scale_peaks(&self) {

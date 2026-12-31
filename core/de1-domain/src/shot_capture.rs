@@ -151,6 +151,15 @@ pub struct CompletedShot {
     pub profile_title: Option<String>,
     /// Why the core stopped the shot, if it did.
     pub stop_reason: Option<StopReason>,
+    /// The user stopped it from Crema.
+    pub stopped_by_user: bool,
+    /// The weight target in force when a weight stop fired, grams.
+    pub stop_target_g: Option<f32>,
+    /// The step skips Crema sent; `None` on a core that sends none (a
+    /// remote's), which can't tell.
+    pub step_skips: Option<Vec<crate::step_endings::StepSkip>>,
+    /// The first-step guard ran in front of the profile.
+    pub first_step_guard: bool,
     /// The settled final weight, grams.
     pub final_weight: Option<f32>,
     /// The flow-estimated cup weight, grams, when no scale weighed the shot
@@ -281,6 +290,10 @@ fn assemble_with_minter(
     // `stop_reason`, which older builds parse), flagged
     // `stop_by_scale_button`.
     s.stop_by_scale_button = shot.stop_reason == Some(StopReason::ScaleButton);
+    s.stop_by_user = shot.stopped_by_user && shot.stop_reason.is_none();
+    s.stop_target_g = shot.stop_target_g;
+    s.step_skips = shot.step_skips;
+    s.first_step_guard = shot.first_step_guard;
     s.stop_reason = shot.stop_reason.and_then(|reason| match reason {
         StopReason::EstimatedWeight | StopReason::FlowEstimate => Some(StopReason::Weight),
         StopReason::ScaleButton => None,
@@ -395,6 +408,10 @@ mod tests {
             as_run,
             profile_title: Some("Foreign".into()),
             stop_reason: None,
+            stopped_by_user: false,
+            stop_target_g: None,
+            step_skips: Some(Vec::new()),
+            first_step_guard: false,
             final_weight: Some(36.4),
             estimated_weight: None,
             stop_on_weight: true,

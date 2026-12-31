@@ -1306,6 +1306,13 @@ pub struct CremaCore {
     pending_grind_ended_at: Option<u64>,
     /// The first stop the core commanded for the current shot, if any.
     shot_stop_reason: Option<StopReason>,
+    /// The user's Stop reached the running shot before its flow ended.
+    shot_stopped_by_user: bool,
+    /// The weight target in force when a weight stop fired, grams.
+    shot_stop_target_g: Option<f32>,
+    /// The step skips sent during the running shot
+    /// ([`de1_domain::step_endings`]).
+    shot_step_skips: Vec<de1_domain::step_endings::StepSkip>,
     /// The last finished shot, waiting for the shell's
     /// [`take_stored_shot`](Self::take_stored_shot) — set when
     /// `Event::ShotCompleted` is emitted.
@@ -1929,6 +1936,9 @@ impl CremaCore {
             shot_grind_ended_at: None,
             pending_grind_ended_at: None,
             shot_stop_reason: None,
+            shot_stopped_by_user: false,
+            shot_stop_target_g: None,
+            shot_step_skips: Vec::new(),
             pending_shot: None,
             recipe_shot_claim: None,
             recipe_shot_binding: None,
@@ -8043,6 +8053,11 @@ impl CremaCore {
             as_run: self.shot_as_run.take(),
             profile_title: self.last_active_profile_title.clone(),
             stop_reason: self.shot_stop_reason.take(),
+            stopped_by_user: std::mem::take(&mut self.shot_stopped_by_user),
+            stop_target_g: self.shot_stop_target_g.take(),
+            // A remote sends no skips and doesn't see the hub's.
+            step_skips: Some(std::mem::take(&mut self.shot_step_skips)).filter(|_| !self.read_only),
+            first_step_guard: false,
             final_weight,
             estimated_weight,
             stop_on_weight: self.user_session.stop_on_weight,
@@ -8242,6 +8257,9 @@ impl CremaCore {
                 (self.shot_grinder_observed, self.shot_grind_ended_at) =
                     self.grinder_observation_for_shot(start_ms, shot_grinder.as_deref());
                 self.shot_stop_reason = None;
+                self.shot_stopped_by_user = false;
+                self.shot_stop_target_g = None;
+                self.shot_step_skips.clear();
                 // Flow hasn't begun yet (the shot opens in the heating phase) —
                 // the elapsed clock is zeroed at the first preinfusion/pouring
                 // phase below, so the preheat isn't counted. See `flow_started`.
@@ -8719,6 +8737,46 @@ impl CremaCore {
         {
             self.request_state(MachineState::SkipToNext, Initiator::Core, out);
         }
+    }
+
+    /// The running shot's steps so far, for the Phase card: what ended each
+    /// finished one, and the one it is in. Empty without a shot, or when the
+    /// core doesn't know the profile it runs. Read it on each
+    /// `ShotFrameChanged`.
+    #[must_use]
+    pub fn running_shot_steps(
+        &self,
+        units: &de1_domain::step_endings::StepUnits,
+    ) -> Vec<de1_domain::step_endings::ShotStep> {
+        use de1_domain::step_endings::{ShotStop, StepShot, step_endings};
+        let samples = self.monitor.running_samples();
+        let Some(ran) = self.shot_as_run.as_ref().filter(|_| !samples.is_empty()) else {
+            return Vec::new();
+        };
+        let profile =
+            de1_domain::to_wire(&de1_domain::effective_crema_profile(&ran.profile, &ran.qc));
+        step_endings(&StepShot {
+            profile: &profile,
+            samples,
+            duration: None,
+            stop: ShotStop::Unknown,
+            skips: (!self.read_only).then_some(&self.shot_step_skips),
+            first_step_guard: false,
+        })
+        .iter()
+        .map(|step| step.view(units))
+        .collect()
+    }
+
+    /// [`running_shot_steps`](Self::running_shot_steps) over JSON:
+    /// `StepUnits` in, the `ShotStep` array out.
+    ///
+    /// # Errors
+    ///
+    /// The JSON error string on malformed units.
+    pub fn running_shot_steps_json(&self, units_json: &str) -> Result<String, String> {
+        let units = serde_json::from_str(units_json).map_err(|e| e.to_string())?;
+        serde_json::to_string(&self.running_shot_steps(&units)).map_err(|e| e.to_string())
     }
 
     /// What will end the shot: the live legs while a shot is running,
@@ -17998,6 +18056,76 @@ mod tests {
                     assert_eq!(shot.metadata.grinder_setting.as_deref(), Some("2.1.3"));
                 }
 
+                /// A shot of a known profile, up to its second step, 1 s in.
+                fn on_the_second_step() -> CremaCore {
+                    let p = library("Daily");
+                    let mut core = connected();
+                    let _ = desire(&mut core, &p, &CupChanges::default(), 0);
+                    let sent = sweep(&mut core, 0);
+                    let _ = ack_every_frame(&mut core, &sent.commands, 1);
+                    core.on_notification(Source::De1State, &[4, 5], 1_000);
+                    for (t, frame) in [(1_250, 0), (1_500, 0), (1_750, 1), (2_000, 1)] {
+                        core.on_notification(Source::De1ShotSample, &sample_in(frame), t);
+                    }
+                    core
+                }
+
+                #[test]
+                fn the_running_steps_are_the_saved_ones() {
+                    let units = de1_domain::step_endings::StepUnits::default();
+                    let mut core = on_the_second_step();
+                    let live = core.running_shot_steps(&units);
+                    assert_eq!(live.len(), 2);
+                    assert!(!live[0].running && live[1].running);
+                    idle(&mut core, 2_250);
+                    assert!(core.running_shot_steps(&units).is_empty());
+                    let shot = core.take_stored_shot(ctx()).unwrap();
+                    let saved = de1_domain::step_endings::stored_shot_steps(&shot, &units);
+                    assert_eq!(saved[0], live[0]);
+                    assert_eq!(saved.len(), 2);
+                    assert!(!saved[1].running);
+                    assert!(!shot.stop_by_user);
+                    assert_eq!(shot.step_skips, Some(vec![]));
+                }
+
+                #[test]
+                fn the_users_stop_is_recorded_while_it_pours() {
+                    let mut core = on_the_second_step();
+                    core.request_machine_state(MachineState::Idle);
+                    idle(&mut core, 2_250);
+                    assert!(core.take_stored_shot(ctx()).unwrap().stop_by_user);
+                    // The next shot starts afresh.
+                    pour(&mut core, 10_000);
+                    assert!(!core.take_stored_shot(ctx()).unwrap().stop_by_user);
+                    // A Stop once the DE1 is ending the shot stopped nothing.
+                    let mut core = on_the_second_step();
+                    core.on_notification(Source::De1State, &[4, 6], 2_100);
+                    core.request_machine_state(MachineState::Idle);
+                    idle(&mut core, 2_250);
+                    assert!(!core.take_stored_shot(ctx()).unwrap().stop_by_user);
+                }
+
+                #[test]
+                fn a_skip_someone_asked_for_is_recorded_without_a_weight() {
+                    let mut core = on_the_second_step();
+                    core.request_machine_state(MachineState::SkipToNext);
+                    idle(&mut core, 2_250);
+                    let shot = core.take_stored_shot(ctx()).unwrap();
+                    let skip = de1_domain::step_endings::StepSkip {
+                        step: 1,
+                        grams: None,
+                    };
+                    assert_eq!(shot.step_skips, Some(vec![skip]));
+                }
+
+                #[test]
+                fn a_mirror_doesnt_say_no_skip_was_sent() {
+                    let mut core = connected();
+                    core.set_read_only(true);
+                    pour(&mut core, 1_000);
+                    assert_eq!(core.take_stored_shot(ctx()).unwrap().step_skips, None);
+                }
+
                 #[test]
                 fn the_stop_reason_and_settled_yield_are_recorded() {
                     let mut core = connected();
@@ -18255,6 +18383,13 @@ mod tests {
             let mut core = scale_core(&[None, Some(3.6), None]);
             pour_on_frame(&mut core, 1);
             assert_eq!(feed_weights(&mut core, 4.0, 0.0, 1_100, 1).len(), 1);
+            assert_eq!(
+                core.shot_step_skips,
+                [de1_domain::step_endings::StepSkip {
+                    step: 1,
+                    grams: Some(3.6),
+                }]
+            );
             // The DE1 moves to frame 2 (no weight): nothing more, however
             // long the readings keep coming.
             core.on_notification(Source::De1ShotSample, &sample_packet(60, 2.0, 2), 1_250);

@@ -18,7 +18,7 @@ use de1_domain::stop::{
     FLOW_PROOF_ML_S, FLOW_PROOF_SAMPLES, STOP_ALERT_AFTER, STOP_RETRY_CAP, StopCause, StopState,
     stop_retry_interval,
 };
-use de1_domain::{AutoStop, HotWaterTarget, StopConfig, StopReason, StopTargets};
+use de1_domain::{AutoStop, HotWaterTarget, ShotPhase, StopConfig, StopReason, StopTargets};
 use de1_protocol::{MachineState, StateInfo};
 
 use crate::machine_requests::Initiator;
@@ -355,13 +355,31 @@ impl CremaCore {
             return;
         }
         self.stop_triggered_this_shot = true;
-        self.shot_stop_reason.get_or_insert(reason);
+        if self.shot_stop_reason.is_none() {
+            self.shot_stop_reason = Some(reason);
+            self.shot_stop_target_g = match reason {
+                StopReason::Weight | StopReason::EstimatedWeight | StopReason::FlowEstimate => {
+                    self.fired_weight_target()
+                }
+                _ => None,
+            };
+        }
         out.events.push(Event::StopTriggered { reason });
         if self.read_only {
             return;
         }
         self.follow_stop_decided(reason, now);
         self.owe_stop(StopCause::Auto(reason), now, out);
+    }
+
+    /// The weight target a weight leg just fired at: the measured stop's own,
+    /// else the one in force.
+    fn fired_weight_target(&self) -> Option<f32> {
+        self.auto_stop
+            .as_ref()
+            .and_then(|running| running.stop.stop_capture())
+            .map(|capture| capture.target_g)
+            .or_else(|| self.effective_target_weight())
     }
 
     /// The user's Stop with a session open (from
@@ -373,6 +391,12 @@ impl CremaCore {
     /// flow runs, it's for the flow running now, whichever that is.
     pub(crate) fn user_stop(&mut self, now: Duration, out: &mut CoreOutput) {
         self.milk_user_stopped();
+        // Not in the Ending phase: the flow was over by then.
+        self.shot_stopped_by_user |= self.shot_started.is_some()
+            && matches!(
+                self.monitor.phase(),
+                ShotPhase::Heating | ShotPhase::Preinfusion | ShotPhase::Pouring
+            );
         self.stop_for_current |=
             self.outage_check.is_some() || (self.link.heard && !self.link.state_seen);
         self.owe_stop(StopCause::User, now, out);

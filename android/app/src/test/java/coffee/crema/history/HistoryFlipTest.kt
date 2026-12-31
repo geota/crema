@@ -611,6 +611,7 @@ class HistoryFlipTest {
             id = "m-full", completedAtMs = 1_700_000_000_000L, doseG = 18.123457f, yieldG = 36.1f, tds = 8.37f, stopEstimated = true,
             estimatedYieldG = 35.7f, flowMultiplier = 1.013f, estimateModelShots = 3, visualizerId = "vis-full", visualizerUpdatedAt = 5, pinned = true,
             grindRpm = 90, brewTempC = 92.6f, waterG = 41.3f, profileId = "p1", grinderId = "g1", doseSource = "scale", stopByScaleButton = true,
+            stepFacts = StepFacts(stopByUser = true, stopTargetG = 36.5f, stepSkips = listOf(coffee.crema.core.StepSkip(1u, 4.2f)), firstStepGuard = true),
             brewSeries = rows.firstNotNullOf { it.brewSeries },
         )
     }

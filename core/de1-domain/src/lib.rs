@@ -198,6 +198,7 @@ pub mod start_policy;
 pub mod steam;
 pub mod steam_calc;
 pub mod steam_input;
+pub mod step_endings;
 pub mod step_weight;
 pub mod stolen_serials;
 pub mod stop;

@@ -682,6 +682,9 @@ impl CremaCore {
             Leaves::Prepared { admission } => admission,
         };
         push_requested_state(state, admission, out);
+        if state == MachineState::SkipToNext {
+            self.note_step_skipped(initiator);
+        }
         if state == MachineState::Espresso {
             self.starter.asked();
         }
@@ -695,6 +698,25 @@ impl CremaCore {
             }
         }
         true
+    }
+
+    /// A skip went out: the running shot records the step it leaves, and the
+    /// weight it was for when Crema sent it by itself. A retry for the same
+    /// step is the same skip.
+    fn note_step_skipped(&mut self, initiator: Initiator) {
+        if self.shot_started.is_none() {
+            return;
+        }
+        let Some((step, grams)) = self.step_weight.current_step() else {
+            return;
+        };
+        if self.shot_step_skips.iter().all(|s| s.step != step) {
+            self.shot_step_skips
+                .push(de1_domain::step_endings::StepSkip {
+                    step,
+                    grams: grams.filter(|_| initiator == Initiator::Core),
+                });
+        }
     }
 
     /// Whether `initiator` may bounce the `running` flow through Idle.

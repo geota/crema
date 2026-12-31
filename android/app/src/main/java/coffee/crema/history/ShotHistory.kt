@@ -171,6 +171,8 @@ data class StoredShot(
      *  `StoredShot.stop_by_scale_button`): stored as a manual stop
      *  ([stopReason] null), which older builds read. */
     override val stopByScaleButton: Boolean = false,
+    /** What Crema did to the shot's steps, for the core's Steps card. */
+    override val stepFacts: StepFacts = StepFacts(),
     /** The cup weight estimated from the DE1's flow, grams, for a shot no
      *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
      *  [yieldG] stays null and no upload sends it. */
@@ -399,9 +401,10 @@ val ShotMeta.beanLabel: String?
 
 /**
  * Project a [StoredShot] onto the core's `de1_domain::StoredShot` JSON shape
- * (camelCase) — the input `analyzeStoredShotQuality` parses. Only what the
- * quality analysis reads is carried: the profile snapshot, journal metadata,
- * the dialled yield target, and the telemetry record. The core `ShotSample`
+ * (camelCase) — the input `analyzeStoredShotQuality` and `storedShotSteps`
+ * parse. Only what they read is carried: the profile snapshot, journal
+ * metadata, the dialled yield target, how the shot was stopped, and the
+ * telemetry record. The core `ShotSample`
  * fields are non-optional, so the channels Android never persisted
  * (sampleTime / setMixTemp / steamTemp) are zeroed; `frameNumber` is zeroed on
  * records from before the field existed, which the core builder degrades to a
@@ -423,6 +426,10 @@ fun StoredShot.coreShotJson(): JsonObject = buildJsonObject {
         drinker?.let { put("drinker", it) }
     }
     yieldTargetG?.let { put("yieldTarget", it) }
+    stopReason?.let { put("stopReason", it) }
+    if (stopEstimated) put("stopEstimated", true)
+    if (stopByScaleButton) put("stopByScaleButton", true)
+    putStepFacts(stepFacts)
     // Brew Log fields (issue #10) — ride the core shape so the v2
     // exporter emits the crema_brew_method extension keys.
     brewMethod?.let { put("brewMethod", it) }

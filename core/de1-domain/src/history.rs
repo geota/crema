@@ -472,6 +472,25 @@ pub struct StoredShot {
     /// Additive; absent means `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop_by_scale_button: bool,
+    /// The user stopped the shot from Crema. Additive; absent means `false`,
+    /// which on an older shot says nothing (`step_skips` tells them apart).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stop_by_user: bool,
+    /// The weight target that stopped the shot, grams: the one in force when
+    /// the stop fired, which a change during the shot can move away from
+    /// `yield_target`. Additive; omitted when no weight stop fired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_target_g: Option<f32>,
+    /// The step skips Crema sent during the shot. `None` on a shot from
+    /// before they were recorded, empty when it sent none
+    /// ([`crate::step_endings`]). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_skips: Option<Vec<crate::step_endings::StepSkip>>,
+    /// The shot ran behind the first-step guard, whose seconds are in the
+    /// first step's time and not in the profile. Additive; absent means
+    /// `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_step_guard: bool,
     /// The cup weight estimated from the DE1's flow at the shot's end, grams
     /// ([`crate::flow_weight`]), for a shot no scale weighed. **Never a
     /// measured yield**: `metadata.yield_out` stays `None`, and no upload
@@ -729,6 +748,10 @@ impl StoredShot {
             stop_reason: None,
             stop_estimated: false,
             stop_by_scale_button: false,
+            stop_by_user: false,
+            stop_target_g: None,
+            step_skips: None,
+            first_step_guard: false,
             estimated_yield: None,
             flow_multiplier: None,
             estimate_model_shots: None,

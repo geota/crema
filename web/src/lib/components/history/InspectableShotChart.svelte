@@ -20,6 +20,7 @@
 		nearestSampleIndex,
 		type ChartChannel
 	} from '#lib/history/chart-readout.js';
+	import type { ShotStep } from '#lib/core/crema-core.js';
 	import type { TelemetrySample } from '#lib/state/index.js';
 	import StaticShotChart from './StaticShotChart.svelte';
 
@@ -29,7 +30,8 @@
 		height = 360,
 		expanded = false,
 		onexpand,
-		externalExpand = false
+		externalExpand = false,
+		steps = []
 	}: {
 		/** The stored shot-telemetry series, oldest first. */
 		series: readonly TelemetrySample[];
@@ -46,6 +48,8 @@
 		 * the tab order and the accessibility tree.
 		 */
 		externalExpand?: boolean;
+		/** The step lines to draw, none by default. */
+		steps?: readonly ShotStep[];
 	} = $props();
 
 	const settings = getSettingsStore();
@@ -153,6 +157,7 @@
 			height={expanded ? Math.max(fillHeight, 120) : height}
 			scaleFlow
 			markerIndex={index}
+			{steps}
 		/>
 		{#if onexpand && !expanded}
 			<button

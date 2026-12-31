@@ -3,6 +3,8 @@ package coffee.crema.visualizer
 import coffee.crema.history.StoredShot
 import coffee.crema.history.effectiveGrindSetting
 import coffee.crema.history.beanLabel
+import coffee.crema.history.putStepFacts
+import coffee.crema.history.stepFactsOf
 import coffee.crema.core.exportCremaJsonl
 import coffee.crema.core.importCremaJsonl
 import kotlinx.serialization.json.JsonArray
@@ -183,6 +185,8 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
         shot.stopReason?.let { put("stopReason", it) }
         if (shot.stopEstimated) put("stopEstimated", true)
         if (shot.stopByScaleButton) put("stopByScaleButton", true)
+        // Local only: backups carry them, uploads never do.
+        if (forBackup) putStepFacts(shot.stepFacts)
         if (forBackup) shot.estimatedYieldG?.let { put("estimatedYield", it) }
         // Local only (#673): backups carry it, uploads never do.
         if (forBackup) shot.flowMultiplier?.let { put("flowMultiplier", it) }
@@ -355,6 +359,7 @@ fun storedShotFromBackupJson(o: JsonObject, json: kotlinx.serialization.json.Jso
         stopReason = str("stopReason")?.takeIf { it.isNotBlank() },
         stopEstimated = boolOf("stopEstimated") == true,
         stopByScaleButton = boolOf("stopByScaleButton") == true,
+        stepFacts = stepFactsOf(o),
         estimatedYieldG = str("estimatedYield")?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f },
         flowMultiplier = str("flowMultiplier")?.toFloatOrNull()?.takeIf { it.isFinite() && it > 0f },
         estimateModelShots = str("estimateModelShots")?.toIntOrNull()?.takeIf { it > 0 },

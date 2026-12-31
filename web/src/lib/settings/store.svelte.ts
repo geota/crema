@@ -383,6 +383,8 @@ export interface Settings {
 	showHeadTemp: boolean;
 	/** Plot the mix (group water) temperature line (paired with head). */
 	showMixTemp: boolean;
+	/** History's graph: a line where each step began, and what ended it. */
+	showSteps: boolean;
 	/** Plot the scale-weight line. */
 	showWeight: boolean;
 	/** Plot the mass-flow rate line in g/s (paired with weight). */
@@ -540,6 +542,7 @@ const COMMON_KEYS = [
 	'showMixTemp',
 	'showWeight',
 	'showWeightFlow',
+	'showSteps',
 	'showDebugPanel',
 	'webhookEnabled',
 	'webhookUrl',
@@ -589,7 +592,8 @@ const CHART_FLAG_TO_KEY: ReadonlyArray<readonly [keyof Settings, string]> = [
 	['showHeadTemp', 'headTemp'],
 	['showMixTemp', 'mixTemp'],
 	['showWeight', 'weight'],
-	['showWeightFlow', 'weightFlow']
+	['showWeightFlow', 'weightFlow'],
+	['showSteps', 'steps']
 ];
 
 /** The web-only settings that are NOT part of the cross-shell `CommonSettings` —
@@ -788,6 +792,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		showMixTemp: on.has('mixTemp'),
 		showWeight: on.has('weight'),
 		showWeightFlow: on.has('weightFlow'),
+		showSteps: on.has('steps'),
 		keepScreenOnBrew: c.keepScreenOnBrew,
 		brewCueSound: c.brewCueSound ?? null,
 		grindAutoSave: c.grindAutoSave ?? null,

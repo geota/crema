@@ -38,7 +38,7 @@ import type { CalTarget, MmrRegister } from './crema-core';
 import type { Container } from './crema-core';
 import { ScaleRole } from './crema-core';
 import type { CalibrationPoint, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStepTime } from './crema-core';
-import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
+import type { ShotQualityInput, ShotQualityReport, ShotStep, StepUnits, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
 import type {
 	BrewDefaults,
@@ -1117,6 +1117,14 @@ export interface CremaCore {
 	 */
 	analyzeStoredShotQuality(shot: unknown): Promise<ShotQualityReport | null>;
 	/**
+	 * What ended each step of a persisted shot, in the words both apps show
+	 * (`de1_domain::step_endings`). Empty when it can't be told: no profile, no
+	 * step numbers, a brew log.
+	 */
+	storedShotSteps(shot: unknown, units: StepUnits): Promise<ShotStep[]>;
+	/** The running shot's steps so far; read it on each `ShotFrameChanged`. */
+	runningShotSteps(units: StepUnits): ShotStep[];
+	/**
 	 * Clear the running scale-derived peaks (peak weight + final weight)
 	 * without disturbing pressure / temperature peaks. The Scale page's
 	 * "Reset peak" button.
@@ -2168,6 +2176,12 @@ async function createCore(): Promise<CremaCore> {
 			const raw = bridge.analyzeStoredShotQuality(JSON.stringify(shot));
 			return JSON.parse(raw) as ShotQualityReport | null;
 		},
+		async storedShotSteps(shot, units) {
+			return JSON.parse(bridge.storedShotSteps(JSON.stringify(shot), JSON.stringify(units))) as ShotStep[];
+		},
+		runningShotSteps(units) {
+			return JSON.parse(bridge.runningShotSteps(JSON.stringify(units))) as ShotStep[];
+		},
 		async resetScalePeaks() {
 			bridge.reset_scale_peaks();
 		},
@@ -2522,6 +2536,8 @@ export { CalCommand, CalTarget, MmrRegister } from './crema-core';
 export type {
 	ShotQualityInput,
 	ShotQualityReport,
+	ShotStep,
+	StepUnits,
 	QualityLine,
 	QualityBadges,
 	PhaseMarker,

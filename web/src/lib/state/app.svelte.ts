@@ -1936,6 +1936,10 @@ export class CremaApp {
 			const priorMachineState = this.state.current.machineStateName;
 			const priorProbe = this.state.current.milkProbe?.status;
 			this.state.applyEvent(event);
+			if (event.type === 'ShotFrameChanged') {
+				const { weightUnit: weight, pressureUnit: pressure } = getSettingsStore().current;
+				this.state.patch({ shotSteps: this.core.runningShotSteps({ weight, pressure }) });
+			}
 			// "Stop now", where Crema can't stop the steam itself (X57): the
 			// hand brews' "stop pouring" cue, if their sounds are on.
 			if (

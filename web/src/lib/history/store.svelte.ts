@@ -60,6 +60,7 @@ import { excludedFromUpload, readSyncConfig } from '#lib/visualizer/sync-config.
 import { pendingEdits } from '#lib/visualizer/pending-edits.js';
 import { readDecentAccount } from '#lib/decent/account.js';
 import type { RustStoredShot, TimedSample } from '#lib/core/index.js';
+import type { StepSkip } from '#lib/core/crema-core.js';
 import type {
 	BrewSeries,
 	ShotPatch as RemoteShotPatch,
@@ -4654,6 +4655,15 @@ export interface ImportExtras {
  * `tags`, by contrast, ARE kept — they're the bean's tags frozen at shot time
  * (see {@link ShotBean.tags}), distinct from the mutable `StoredShot.tags`.
  */
+/** A stored shot's step skips; an entry without a step number is dropped. */
+function coerceStepSkips(raw: readonly unknown[]): StepSkip[] {
+	return raw.flatMap((item) => {
+		const { step, grams } = (item ?? {}) as Partial<StepSkip>;
+		if (!Number.isInteger(step)) return [];
+		return [{ step: step as number, ...(Number.isFinite(grams) ? { grams } : {}) }];
+	});
+}
+
 function coerceShotBean(raw: unknown): ShotBean | null {
 	if (typeof raw !== 'object' || raw === null) return null;
 	const obj = raw as Record<string, unknown>;
@@ -4894,6 +4904,12 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		stopReason: (obj.stopReason as unknown) ?? null,
 		...(obj.stopEstimated === true ? { stopEstimated: true } : {}),
 		...(obj.stopByScaleButton === true ? { stopByScaleButton: true } : {}),
+		...(obj.stopByUser === true ? { stopByUser: true } : {}),
+		...(typeof obj.stopTargetG === 'number' && Number.isFinite(obj.stopTargetG)
+			? { stopTargetG: obj.stopTargetG as number }
+			: {}),
+		...(Array.isArray(obj.stepSkips) ? { stepSkips: coerceStepSkips(obj.stepSkips) } : {}),
+		...(obj.firstStepGuard === true ? { firstStepGuard: true } : {}),
 		...(typeof obj.estimatedYield === 'number' && Number.isFinite(obj.estimatedYield)
 			? { estimatedYield: obj.estimatedYield as number }
 			: {}),

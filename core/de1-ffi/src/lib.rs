@@ -7196,6 +7196,27 @@ impl CremaBridge {
         }
     }
 
+    /// What ended each step of a persisted shot: a core-shape `StoredShot`
+    /// JSON and a `StepUnits` JSON in, a `ShotStep` array JSON out, empty
+    /// when it can't be told. Derived on view, nothing persisted. See
+    /// `de1_domain::step_endings`.
+    pub fn stored_shot_steps(
+        &self,
+        shot_json: String,
+        units_json: String,
+    ) -> Result<String, CremaError> {
+        de1_domain::step_endings::stored_shot_steps_json(&shot_json, &units_json)
+            .map_err(CremaError::Failed)
+    }
+
+    /// The running shot's steps so far, as a `ShotStep` array JSON. See
+    /// `CremaCore::running_shot_steps`.
+    pub fn running_shot_steps(&self, units_json: String) -> Result<String, CremaError> {
+        self.core()
+            .running_shot_steps_json(&units_json)
+            .map_err(CremaError::Failed)
+    }
+
     /// The pour's averages (pressure, flow, head temperature) over a
     /// core-shape `StoredShot` JSON, as a `PourAverages` JSON, or the string
     /// `"null"` when its samples hold no pour (#299). Derived on view,

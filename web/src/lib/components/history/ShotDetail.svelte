@@ -56,7 +56,8 @@
 	import { methodLabel } from '#lib/brew/methods.js';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
 	import BrewSessionChart from './BrewSessionChart.svelte';
-	import { loadCore, type ShotQualityReport } from '#lib/core/index.js';
+	import { loadCore, type ShotQualityReport, type ShotStep } from '#lib/core/index.js';
+	import { stepTint } from '#lib/components/charts/step-tint.js';
 	import { getCaptureStore, captureJsonl } from '#lib/capture/index.js';
 	import { daysOffRoast, roastBand, roastFreshness, freshnessColor, type Bean, type Roaster } from '#lib/bean/index.js';
 	import { getSettingsStore, convertWeight, convertTemp, convertPressure } from '#lib/settings/index.js';
@@ -519,6 +520,33 @@
 
 	// Unit-aware metric readouts — driven by the Settings unit prefs (D1).
 	const settings = getSettingsStore();
+	// ── Steps ────────────────────────────────────────────────────────────
+	/**
+	 * What ended each step, in the core's words (`storedShotSteps`): the Steps
+	 * card and the graph's step lines. Empty while in flight and when it can't
+	 * be told, and nothing shows then. Worked out on view, never stored.
+	 */
+	let steps = $state.raw<readonly ShotStep[]>([]);
+	// On their own, so another setting's change (the step lines' switch) reads nothing again.
+	const stepWeightUnit = $derived(settings.current.weightUnit);
+	const stepPressureUnit = $derived(settings.current.pressureUnit);
+	$effect(() => {
+		const id = shotId;
+		const whole = full;
+		const units = { weight: stepWeightUnit, pressure: stepPressureUnit };
+		steps = [];
+		if (!whole) return;
+		void loadCore()
+			.then((core) => core.storedShotSteps(whole, units))
+			.then((read) => {
+				if (shot.id === id && full === whole) steps = read;
+			})
+			.catch(() => {});
+	});
+	/** The steps the graph marks: with the legend's Steps on. */
+	const NO_STEPS: readonly ShotStep[] = [];
+	const chartSteps = $derived(settings.current.showSteps ? steps : NO_STEPS);
+
 	/** The solid lines this shot draws; the legends and the readout follow it. */
 	const chartChannels = $derived(
 		drawnChannels(flatSeries, { showResistance: settings.current.showResistance })
@@ -1170,6 +1198,44 @@
 	{/if}
 {/snippet}
 
+{#snippet stepsLegend()}
+	{#if steps.length > 0}
+		<button
+			type="button"
+			class="hi-leg-steps"
+			aria-pressed={settings.current.showSteps}
+			title={settings.current.showSteps ? 'Hide the step lines' : 'Show the step lines'}
+			onclick={() => settings.set('showSteps', !settings.current.showSteps)}
+		><i aria-hidden="true"></i>Steps</button>
+	{/if}
+{/snippet}
+
+{#snippet stepsCard()}
+	{#if steps.length > 0}
+		<div class="hi-quality" data-testid="steps-card">
+			<span class="t-eyebrow" style="color:var(--fg-3)">Steps</span>
+			<ul class="hi-steps">
+				{#each steps as step (step.step)}
+					<li class="hi-step">
+						<div class="hi-step-row">
+							<span class="hi-step-name">{step.name}</span>
+							<span class="hi-step-time">{step.time}</span>
+						</div>
+						<div class="hi-step-row">
+							<span class="hi-step-why">
+								{#if step.long}
+									<i class="hi-step-dot" style:background={stepTint(step.tint)}></i>{step.long}
+								{/if}
+							</span>
+							<span class="hi-step-avg">{step.averages}</span>
+						</div>
+					</li>
+				{/each}
+			</ul>
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet doseStepper(cls: string)}
 	<!-- A machine shot's dose beside the grind, styled as it (X43): stepping it
 	     joins the draft; under it, where the dose came from and, once stepped,
@@ -1485,12 +1551,14 @@
 						{#each chartChannels as channel (channel)}
 							{@render chartLegendDot(PHONE_LEGEND[channel], CHANNEL_META[channel].color)}
 						{/each}
+						{@render stepsLegend()}
 					</div>
 					<div class="pshot-plot">
 						<InspectableShotChart
 							series={flatSeries}
 							channels={chartChannels}
 							height={190}
+							steps={chartSteps}
 							onexpand={() => (chartExpanded = true)}
 						/>
 						{#if expandHint}
@@ -1559,6 +1627,7 @@
 			{/if}
 
 			{@render qualityCard()}
+			{@render stepsCard()}
 
 			<div class="pshot-journal">
 				<div class="pshot-row">
@@ -1898,6 +1967,7 @@
 			series={flatSeries}
 			channels={chartChannels}
 			height={380}
+			steps={chartSteps}
 			onexpand={() => (chartExpanded = true)}
 			externalExpand
 		/>
@@ -1949,11 +2019,16 @@
 					{/if}
 				</span>
 			{/if}
+			{#if steps.length > 0}
+				<span class="hi-leg-rule" aria-hidden="true"></span>
+				{@render stepsLegend()}
+			{/if}
 		</div>
 	</div>
 	{/if}
 
 	{@render qualityCard()}
+	{@render stepsCard()}
 
 	<!-- Metric strip -->
 	{#if isBrew}
@@ -2100,7 +2175,7 @@
 
 {#if chartExpanded}
 	<ChartModal onclose={() => (chartExpanded = false)}>
-		<InspectableShotChart series={flatSeries} channels={chartChannels} expanded />
+		<InspectableShotChart series={flatSeries} channels={chartChannels} steps={chartSteps} expanded />
 	</ChartModal>
 {/if}
 
@@ -2544,6 +2619,88 @@
 		border-radius: 50%;
 		flex-shrink: 0;
 		margin-top: 5px;
+	}
+
+	/* Steps card: a step per row, what ended it under its name. */
+	.hi-steps {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+	.hi-step {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+		padding: 7px 0;
+		border-top: 1px solid rgba(var(--tint-rgb), 0.08);
+		font-family: var(--font-sans);
+	}
+	.hi-step:first-child {
+		padding-top: 0;
+		border-top: 0;
+	}
+	.hi-step:last-child {
+		padding-bottom: 0;
+	}
+	.hi-step-row {
+		display: flex;
+		justify-content: space-between;
+		align-items: baseline;
+		gap: 12px;
+	}
+	.hi-step-name {
+		font-size: 13px;
+		font-weight: 600;
+		color: var(--fg-1);
+	}
+	.hi-step-time,
+	.hi-step-avg {
+		flex-shrink: 0;
+		font-family: var(--font-mono);
+		font-size: 12px;
+		color: var(--fg-1);
+	}
+	.hi-step-avg {
+		font-size: 11px;
+		color: rgba(var(--tint-rgb), 0.65);
+	}
+	.hi-step-why {
+		font-size: 12px;
+		color: rgba(var(--tint-rgb), 0.75);
+	}
+	.hi-step-dot {
+		display: inline-block;
+		width: 7px;
+		height: 7px;
+		margin-right: 7px;
+		border-radius: 50%;
+		background: var(--fg-muted);
+	}
+	/* The graph's step lines: the legend's one entry that is a switch. */
+	.hi-leg-steps {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		padding: 1px 8px;
+		border: 1px solid rgba(var(--tint-rgb), 0.18);
+		border-radius: 999px;
+		background: none;
+		font-family: var(--font-sans);
+		font-size: 11px;
+		color: rgba(var(--tint-rgb), 0.65);
+		cursor: pointer;
+	}
+	.hi-leg-steps[aria-pressed='true'] {
+		background: rgba(var(--tint-rgb), 0.14);
+		color: var(--fg-1);
+	}
+	.hi-leg-steps:focus-visible {
+		outline: none;
+		box-shadow: var(--shadow-focus);
+	}
+	.hi-leg-steps i {
+		height: 11px;
+		border-left: 1.5px dashed currentColor;
 	}
 
 	/* Rating (left) + grind stepper (right) on one line; wraps on narrow. */

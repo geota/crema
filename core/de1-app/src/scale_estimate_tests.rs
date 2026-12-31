@@ -738,6 +738,7 @@ fn an_estimated_stop_is_stored_as_weight_and_never_learned() {
         .expect("a stored shot");
     assert_eq!(stored.stop_reason, Some(StopReason::Weight));
     assert!(stored.stop_estimated);
+    assert_eq!(stored.stop_target_g, Some(36.0));
     assert_eq!(core.saw_model_json(), before, "no drip learning");
 }
 

@@ -13,7 +13,7 @@
 //! fields in and out (`theme`↔`themeMode`, `autoTareOnShotStart`↔`autoTare`,
 //! `steamEcoMode`↔`steamEco`, `groupFlushBeforeShot`↔`preFlush`,
 //! `autoPurgeAfterSteam`↔`steamPurge`, `defaultPreinfusionS`↔`defaultPreinfuseS`,
-//! and the eight `show*` chart booleans ↔ [`CommonSettings::chart_channels`],
+//! and the `show*` chart booleans ↔ [`CommonSettings::chart_channels`],
 //! with the `dispensedVolume`/`volume` key alias).
 //!
 //! NOT here (per-device / per-shell platform extras, kept shell-local and
@@ -154,8 +154,9 @@ pub struct CommonSettings {
     pub usb_charging_mode: Option<String>,
     /// Enabled live-chart channel keys (Android's vocabulary:
     /// `pressure`/`flow`/`weight`/`headTemp`/`mixTemp`/`weightFlow`/`resistance`/
-    /// `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
-    /// (its `volume` ↔ `dispensedVolume`).
+    /// `dispensedVolume`), and `steps`, the step lines on History's graph. Web
+    /// maps its `show*` booleans to/from this list (its `volume` ↔
+    /// `dispensedVolume`).
     pub chart_channels: Vec<String>,
     /// "Keep screen on": hold the screen awake while a shot, steam, hot water
     /// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
@@ -392,7 +393,7 @@ impl CommonSettings {
 }
 
 /// The chart-channel keys a [`CommonSettings::chart_channels`] list may hold.
-pub const CHART_CHANNEL_KEYS: [&str; 8] = [
+pub const CHART_CHANNEL_KEYS: [&str; 9] = [
     "pressure",
     "flow",
     "weight",
@@ -401,6 +402,7 @@ pub const CHART_CHANNEL_KEYS: [&str; 8] = [
     "weightFlow",
     "resistance",
     "dispensedVolume",
+    "steps",
 ];
 
 /// The fan threshold a shell reads for an unset one, °C.
@@ -982,6 +984,7 @@ mod tests {
                 "bogus".into(),
                 "pressure".into(),
                 "flow".into(),
+                "steps".into(),
             ],
             ..CommonSettings::default()
         };
@@ -1006,7 +1009,7 @@ mod tests {
         assert_eq!(s.default_preinfuse_s, d.default_preinfuse_s);
         assert_eq!(s.qc_steam_temp_c, d.qc_steam_temp_c);
         assert_eq!(s.qc_hot_water_volume_ml, d.qc_hot_water_volume_ml);
-        assert_eq!(s.chart_channels, ["pressure", "flow"]);
+        assert_eq!(s.chart_channels, ["pressure", "flow", "steps"]);
     }
 
     #[test]
