@@ -72,6 +72,13 @@ describe('ScaleCapabilityRows', () => {
 		expect(target.querySelector('.sc-set-row')?.classList.contains('is-stacked')).toBe(false);
 	});
 
+	it('offers grams or ounces only where Crema can set both', () => {
+		expect(render({ can_choose_unit: true, can_lcd: true }).target.textContent).toContain('Display unit');
+		unmount(cmp!);
+		cmp = null;
+		expect(render({ can_lcd: true, can_set_unit_grams: true }).target.textContent).not.toContain('Display unit');
+	});
+
 	it("names an Ultra's auto-stop rows as the scale does", () => {
 		const { target } = render({
 			auto_stop: true,
@@ -200,6 +207,9 @@ describe('ScaleCapabilityRows', () => {
 			expect(app.setScaleMode).toHaveBeenCalledExactlyOnceWith(1, 'dose');
 			button('2').click();
 			expect(app.setScaleVolume).toHaveBeenCalledExactlyOnceWith(2, 'dose');
+			expect(target.querySelector('[aria-label="Edit Auto-sleep: 10 min"]')).not.toBeNull();
+			target.querySelector<HTMLButtonElement>('[aria-label="Increase Auto-sleep"]')!.click();
+			expect(app.setScaleStandby).toHaveBeenCalledExactlyOnceWith(11, 'dose');
 			target.querySelector<HTMLButtonElement>('[aria-label="Anti-mistouch"]')!.click();
 			expect(app.setScaleAntiMistouch).toHaveBeenCalledExactlyOnceWith(true, 'dose');
 		});

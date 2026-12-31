@@ -101,7 +101,7 @@ class ScalesPageTest {
         val caps = coffee.crema.core.ScaleCapabilities(
             reports_flow = false, reports_timer = true, flow_smoothing = false, anti_mistouch = false,
             auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(), modes = emptyList(),
-            can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
+            can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false, can_choose_unit = false,
             buttons = null,
         )
         show(brewReady.copy(scales = brewReady.scales.copy(cupScale = brewReady.cupScale.copy(capabilities = caps))))
@@ -188,7 +188,7 @@ class ScalesPageTest {
         modes = listOf(coffee.crema.core.ModeInfo(1u, "Timer"), coffee.crema.core.ModeInfo(2u, "Auto")),
         mode_warning = coffee.crema.core.ScaleModeWarning(2u, "In Auto, the scale may zero your beans."),
         avoid_auto = "Crema switches it to another mode.",
-        can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
+        can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false, can_choose_unit = false,
         buttons = null,
     )
 
@@ -230,6 +230,41 @@ class ScalesPageTest {
         dose = dose.copy(link = ScaleBleManager.State.IDLE)
         compose.waitForIdle()
         for (row in rows) assertEquals(0, count(row), row)
+    }
+
+    /** By what the model can do, in either role (X105); never on a remote for the dose scale. */
+    @Test
+    fun `beep, power off and display unit show where the scale has them`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        var caps by mutableStateOf(doseCaps.copy(can_beep = true, can_power_off = true))
+        var role by mutableStateOf(ScaleRowRole.DOSE)
+        var proxyRole by mutableStateOf("off")
+        compose.setContent {
+            CremaTheme {
+                val scales = ScalesUi(
+                    cupScale = CupScaleUi(state = ScaleBleManager.State.READY, capabilities = caps),
+                    doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, caps = caps),
+                )
+                ScaleSettingsBody(
+                    vm, MainUiState(scales = scales).let { it.copy(multiDevice = it.multiDevice.copy(proxyRole = proxyRole)) },
+                    role, phone = true, onConnect = {},
+                )
+            }
+        }
+        fun shown() = listOf("Beep", "Power off", "Display unit").filter { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("Beep", "Power off"), shown())
+        role = ScaleRowRole.BREW
+        compose.waitForIdle()
+        assertEquals(listOf("Beep", "Power off"), shown())
+        caps = doseCaps.copy(can_choose_unit = true)
+        compose.waitForIdle()
+        assertEquals(listOf("Display unit"), shown())
+        role = ScaleRowRole.DOSE
+        caps = doseCaps.copy(can_beep = true, can_power_off = true)
+        proxyRole = "secondary"
+        compose.waitForIdle()
+        assertEquals(emptyList(), shown())
     }
 
     @Test

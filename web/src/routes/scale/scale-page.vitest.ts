@@ -86,6 +86,8 @@ function render(snap: Snap = {}) {
 		stopTimer: vi.fn(async () => {}),
 		resetTimer: vi.fn(async () => {}),
 		resetScalePeaks: vi.fn(async () => {}),
+		scaleBeep: vi.fn(async () => {}),
+		powerOffScale: vi.fn(async () => {}),
 		setDoseFillBrew: vi.fn(async () => {}),
 		setDoseCupTare: vi.fn(async () => {}),
 		setDoseAvoidAuto: vi.fn(async () => {}),
@@ -239,6 +241,27 @@ describe('Devices › Scale (direction C)', () => {
 		expect(p.calls.setDoseAvoidAuto).toHaveBeenCalledWith(true);
 	});
 
+	it('each scale beeps and powers off by itself, where the model can', () => {
+		const capabilities = { modes: [], can_beep: true, can_power_off: true } as unknown as DoseScaleView['capabilities'];
+		for (const [title, role] of [['Dose scale settings', ScaleRole.Dose], ['Brew scale settings', ScaleRole.Cup]] as const) {
+			const p = render({
+				scaleState: 'ready', scaleWeight: 0, scaleCapabilities: capabilities as unknown as Record<string, unknown>,
+				doseScale: { ...DOSE, battery: 64, capabilities }
+			});
+			p.button(p.target, title)!.click();
+			flushSync();
+			const panel = p.target.querySelector('.sc-panel')!;
+			p.button(panel, 'Beep')!.click();
+			p.button(panel, 'Power off')!.click();
+			expect(p.calls.scaleBeep).toHaveBeenCalledExactlyOnceWith(role);
+			expect(p.calls.powerOffScale).toHaveBeenCalledExactlyOnceWith(role);
+			expect(p.text(panel)).toContain(role === ScaleRole.Dose ? '64%' : '82%');
+			unmount(component!);
+			component = null;
+			document.body.innerHTML = '';
+		}
+	});
+
 	it('a dose scale with no such settings has no empty group', () => {
 		const p = render({ scaleState: 'ready', scaleWeight: 0, doseScale: DOSE });
 		p.button(p.rows()[0], 'Dose scale settings')!.click();
@@ -246,6 +269,7 @@ describe('Devices › Scale (direction C)', () => {
 		const text = p.text(p.target.querySelector('.sc-panel'));
 		expect(text).not.toContain('On the scale');
 		expect(text).not.toContain('Avoid Auto');
+		expect(text).not.toMatch(/Beep|Power off/);
 	});
 
 	it('wide: the cog opens that scale\'s settings beside the table, and Back closes them', () => {

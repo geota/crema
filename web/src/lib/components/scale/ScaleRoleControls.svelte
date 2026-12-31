@@ -32,7 +32,7 @@
 		: status === 'connected' ? 'Connected' : status === 'connecting' || pairing?.role === role ? 'Connecting…'
 		: status === 'reconnecting' ? 'Reconnecting…' : state === 'failed' ? 'Connection failed'
 		: 'Not connected');
-	const battery = $derived(role === 'scale' && status === 'connected' ? snap?.scaleBattery : null);
+	const battery = $derived(status !== 'connected' ? null : role === 'scale' ? snap?.scaleBattery : snap?.doseScale.battery);
 	const busy = $derived(!app || !!pairing || status === 'connecting' || status === 'reconnecting');
 	const assignmentDisabled = $derived(busy || !!app?.scaleAssignmentLocked);
 	// Choose another and Forget stay offered while a connect or reconnect is

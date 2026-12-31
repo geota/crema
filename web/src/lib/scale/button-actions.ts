@@ -8,7 +8,7 @@
  * Pure (no runes) so the event-log fold in `ui-state` can use it.
  */
 
-import { scale_button_same_as_above } from '#lib/wasm/de1_wasm.js';
+import { buttonActionsForJson, scale_button_same_as_above } from '#lib/wasm/de1_wasm.js';
 import {
 	ButtonAction,
 	ButtonContext,
@@ -56,6 +56,15 @@ export const BUTTON_ACTION_OPTIONS: readonly ButtonActionOption[] = [
 /** The divider sits before this index of {@link BUTTON_ACTION_OPTIONS}. */
 export const BUTTON_ACTION_DIVIDER = 4;
 
+/** The picker's rows for `role`'s buttons: the core's `button_actions_for`
+ *  (the dose scale never gets the shot's start or stop, Next step or the
+ *  shot timer, #664). */
+export function buttonActionOptions(role: ScaleRole): readonly ButtonActionOption[] {
+	if (role === ScaleRole.Cup) return BUTTON_ACTION_OPTIONS;
+	const offered = JSON.parse(buttonActionsForJson(JSON.stringify({ role }))) as ButtonAction[];
+	return BUTTON_ACTION_OPTIONS.filter((o) => offered.includes(o.action));
+}
+
 /** The picker label of `action`. */
 export function buttonActionLabel(action: ButtonAction): string {
 	return BUTTON_ACTION_OPTIONS.find((o) => o.action === action)?.label ?? String(action);
@@ -84,6 +93,8 @@ export const BUTTONS: readonly number[] = [1, 2];
 /** Which entry a settings row edits. */
 export interface ButtonSlot {
 	readonly model: string;
+	/** Whose button; the brew scale's when left out. */
+	readonly role?: ScaleRole;
 	readonly button: number;
 	readonly long: boolean;
 	readonly context: ButtonContext;
@@ -92,7 +103,7 @@ export interface ButtonSlot {
 function matches(e: ButtonMapEntry, slot: ButtonSlot): boolean {
 	return (
 		e.model === slot.model &&
-		(e.role ?? ScaleRole.Cup) === ScaleRole.Cup &&
+		(e.role ?? ScaleRole.Cup) === (slot.role ?? ScaleRole.Cup) &&
 		e.button === slot.button &&
 		(e.long ?? false) === slot.long &&
 		(e.context ?? ButtonContext.Any) === slot.context
@@ -129,7 +140,7 @@ export function withButtonAction(
 	if (action === null) return rest;
 	const entry: ButtonMapEntry = {
 		model: slot.model,
-		role: ScaleRole.Cup,
+		role: slot.role ?? ScaleRole.Cup,
 		button: slot.button,
 		action
 	};
@@ -138,9 +149,9 @@ export function withButtonAction(
 	return [...rest, entry];
 }
 
-/** "Reset to defaults": `entries` without any of `model`'s. */
-export function withoutModel(entries: readonly ButtonMapEntry[], model: string): ButtonMapEntry[] {
-	return entries.filter((e) => e.model !== model);
+/** "Reset to defaults": `entries` without any of `model`'s in `role`. */
+export function withoutModel(entries: readonly ButtonMapEntry[], model: string, role: ScaleRole = ScaleRole.Cup): ButtonMapEntry[] {
+	return entries.filter((e) => e.model !== model || (e.role ?? ScaleRole.Cup) !== role);
 }
 
 /** The long-press rows show only on a layout that tells long presses apart. */

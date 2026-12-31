@@ -11,20 +11,23 @@
 	 * override (default "Same as above" = no `manual` entry) and, on a layout
 	 * that tells them apart, a long-press action. A press lights the pressed
 	 * button's row (press-to-find). Below: "Show what a press did" and Reset
-	 * to defaults (this model's entries go). Wide screens use selects; the
+	 * to defaults (this model's entries go). The dose scale's (`role`) offer
+	 * only what the core lets them do, with no recipe override or feedback
+	 * switch: the core maps a dose press with no context. Wide screens use selects; the
 	 * phone a list whose rows open a bottom-sheet picker.
 	 */
 	import {
 		ButtonAction,
 		ButtonContext,
+		ScaleRole,
 		type ButtonLayout,
 		type ButtonMapEntry
 	} from '#lib/core/crema-core.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
 	import {
 		BUTTON_ACTION_DIVIDER,
-		BUTTON_ACTION_OPTIONS,
 		BUTTONS,
+		buttonActionOptions,
 		sameAsAbove,
 		buttonActionLabel,
 		buttonName,
@@ -45,12 +48,15 @@
 	let {
 		layout,
 		model,
+		role = ScaleRole.Cup,
 		phone = false
 	}: {
 		/** The connected scale's `capabilities.buttons`. */
 		layout: ButtonLayout;
 		/** The connected scale's model (`Scale::label()`), the map's key. */
 		model: string;
+		/** Whose buttons these are. */
+		role?: ScaleRole;
 		/** The phone list with a bottom-sheet picker. */
 		phone?: boolean;
 	} = $props();
@@ -61,7 +67,11 @@
 	const entries = $derived<readonly ButtonMapEntry[]>(settings.current.scaleButtons ?? []);
 	const longPress = $derived(showsLongPress(layout));
 	const showPill = $derived(settings.current.showButtonFeedback !== false);
-	const hasEntries = $derived(entries.some((e) => e.model === model));
+	const cup = $derived(role === ScaleRole.Cup);
+	const options = $derived(buttonActionOptions(role));
+	const hasEntries = $derived(entries.some((e) => e.model === model && (e.role ?? ScaleRole.Cup) === role));
+	/** The button just pressed on this scale. */
+	const found = $derived(feedback.foundOn === role ? feedback.found : null);
 
 	/** One editable row: which entry it writes and how it reads. */
 	interface Row {
@@ -77,7 +87,7 @@
 	/** The rows of one button: the press, its long press (if told apart) and the recipe override. */
 	function rowsFor(button: number): Row[] {
 		const name = buttonName(layout.kind, button);
-		const slot = (long: boolean, context: ButtonContext): ButtonSlot => ({ model, button, long, context });
+		const slot = (long: boolean, context: ButtonContext): ButtonSlot => ({ model, role, button, long, context });
 		const rows: Row[] = [
 			{
 				key: `${button}-press`,
@@ -96,13 +106,15 @@
 				recipe: false
 			});
 		}
-		rows.push({
-			key: `${button}-recipe`,
-			slot: slot(false, ButtonContext.Manual),
-			label: 'During a recipe',
-			ariaLabel: `${name}, during a recipe, does`,
-			recipe: true
-		});
+		if (cup) {
+			rows.push({
+				key: `${button}-recipe`,
+				slot: slot(false, ButtonContext.Manual),
+				label: 'During a recipe',
+				ariaLabel: `${name}, during a recipe, does`,
+				recipe: true
+			});
+		}
 		return rows;
 	}
 
@@ -123,11 +135,12 @@
 	}
 
 	function resetToDefaults(): void {
-		settings.set('scaleButtons', withoutModel(entries, model));
+		settings.set('scaleButtons', withoutModel(entries, model, role));
 	}
 
 	/** Why each button starts where it does (the board's hints). */
 	function buttonHint(button: number): string {
+		if (!cup) return button === 1 ? 'Starts as Tare: it tares the dose scale.' : 'Starts as Nothing.';
 		return button === 1
 			? 'de1app and decaid use it to tare.'
 			: 'Starts as Nothing: starting shots from the scale is opt-in.';
@@ -136,7 +149,7 @@
 	/** The selected action's own line, else the button's. */
 	function rowHint(row: Row, button: number): string {
 		const v = valueOf(row);
-		return BUTTON_ACTION_OPTIONS.find((o) => o.action === v)?.hint ?? buttonHint(button);
+		return options.find((o) => o.action === v)?.hint ?? buttonHint(button);
 	}
 
 	// ── Phone picker ─────────────────────────────────────────────────────
@@ -146,7 +159,7 @@
 	let sheetOpen = $state(false);
 	const sheetOptions = $derived<PhoneOption[]>([
 		...(sheetRow?.recipe ? [{ id: sameAs, label: sameAs }] : []),
-		...BUTTON_ACTION_OPTIONS.map((o) => ({ id: o.action, label: o.label, title: o.hint }))
+		...options.map((o) => ({ id: o.action, label: o.label, title: o.hint }))
 	]);
 	const sheetTitle = $derived(
 		sheetRow ? `${buttonName(layout.kind, sheetRow.slot.button)} button · ${sheetRow.label.toLowerCase()}` : ''
@@ -157,8 +170,8 @@
 	{#if recipe}
 		<option value={sameAs}>{sameAs}</option>
 	{/if}
-	{#each BUTTON_ACTION_OPTIONS as o, i (o.action)}
-		{#if i === BUTTON_ACTION_DIVIDER}
+	{#each options as o, i (o.action)}
+		{#if cup && i === BUTTON_ACTION_DIVIDER}
 			<option disabled value="">──────────</option>
 		{/if}
 		<option value={o.action}>{o.label}</option>
@@ -173,14 +186,18 @@
 	<div class="sbs-head">
 		<h2 id="sbs-head" class={phone ? 't-eyebrow sbs-phead' : 'sbs-title'}>Scale buttons</h2>
 		<p class="sbs-sub">
-			What the buttons on this {model} do in Crema. Saved for every {model} you connect. Press one to find its row.
+			{#if cup}
+				What the buttons on this {model} do in Crema. Saved for every {model} you connect. Press one to find its row.
+			{:else}
+				What the buttons on this {model} do as the dose scale. Saved for every {model} you use as the dose scale. Press one to find its row.
+			{/if}
 		</p>
 	</div>
 
 	{#if phone}
 		{#each BUTTONS as button (button)}
 			<h3 class="t-eyebrow sbs-peye">{buttonName(layout.kind, button)} button</h3>
-			<div class={['sbs-pcard', { 'is-found': feedback.found === button }]} data-button={button}>
+			<div class={['sbs-pcard', { 'is-found': found === button }]} data-button={button}>
 				{#each rowsFor(button) as row (row.key)}
 					<button
 						type="button"
@@ -215,7 +232,7 @@
 			{#each BUTTONS as button (button)}
 				{#each rowsFor(button) as row, i (row.key)}
 					<div
-						class={['sbs-row', { 'is-sub': i > 0, 'is-found': feedback.found === button }]}
+						class={['sbs-row', { 'is-sub': i > 0, 'is-found': found === button }]}
 						data-button={button}
 					>
 						{#if i === 0}
@@ -247,28 +264,32 @@
 		</div>
 	{/if}
 
-	<div class={phone ? 'sbs-pcard' : 'sbs-card'}>
-		<div class="sbs-row sbs-row-2">
-			<div class="sbs-row-text">
-				<span class="sbs-row-title">Show what a press did</span>
-				<span class="sbs-hint">A short note at the top of the screen. Off: presses still work, quietly.</span>
-			</div>
-			<StToggle
-				on={showPill}
-				onChange={(v) => settings.set('showButtonFeedback', v)}
-				label="Show what a press did"
-			/>
-		</div>
-		{#if !longPress}
-			<div class="sbs-row sbs-row-2">
-				<div class="sbs-row-text">
-					<span class="sbs-row-title">Long press</span>
-					<span class="sbs-hint">This scale reports only short presses.</span>
+	{#if cup || !longPress}
+		<div class={phone ? 'sbs-pcard' : 'sbs-card'}>
+			{#if cup}
+				<div class="sbs-row sbs-row-2">
+					<div class="sbs-row-text">
+						<span class="sbs-row-title">Show what a press did</span>
+						<span class="sbs-hint">A short note at the top of the screen. Off: presses still work, quietly.</span>
+					</div>
+					<StToggle
+						on={showPill}
+						onChange={(v) => settings.set('showButtonFeedback', v)}
+						label="Show what a press did"
+					/>
 				</div>
-				<span class="sbs-note">not on this scale</span>
-			</div>
-		{/if}
-	</div>
+			{/if}
+			{#if !longPress}
+				<div class="sbs-row sbs-row-2">
+					<div class="sbs-row-text">
+						<span class="sbs-row-title">Long press</span>
+						<span class="sbs-hint">This scale reports only short presses.</span>
+					</div>
+					<span class="sbs-note">not on this scale</span>
+				</div>
+			{/if}
+		</div>
+	{/if}
 	<button type="button" class="sbs-reset" onclick={resetToDefaults} disabled={!hasEntries}>Reset to defaults</button>
 </section>
 

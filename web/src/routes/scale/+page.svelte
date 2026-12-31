@@ -354,7 +354,7 @@
 			status={doseStatus}
 			name={dose.name ?? remembered['dose-scale']?.name ?? 'Scale'}
 			shortId={shortScaleId(null, remembered['dose-scale']?.id ?? dose.deviceId)}
-			battery={null}
+			battery={dose.battery}
 			value={w.value}
 			unit={w.unit}
 			stale={doseRead.stale}

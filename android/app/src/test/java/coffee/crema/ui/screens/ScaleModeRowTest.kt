@@ -66,7 +66,7 @@ class ScaleModeRowTest {
         val caps = ScaleCapabilities(
             reports_flow = true, reports_timer = true, flow_smoothing = false, anti_mistouch = false,
             auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(), modes = modes,
-            can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
+            can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false, can_choose_unit = false,
             buttons = null, power_on = powerOn, offered_modes = offered, shot_timer = shotTimer, update_hint = hint,
         )
         val vm = VmHarness.build(store)

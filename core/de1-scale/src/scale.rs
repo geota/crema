@@ -488,6 +488,11 @@ pub struct ScaleCapabilities {
     /// True when the scale exposes a toggle-unit command (Hiroia).
     /// Mirrors [`Scale::toggle_unit_command`] returning `Some`.
     pub can_toggle_unit: bool,
+    /// The scale's display reads in the user's weight unit, grams or ounces:
+    /// drives the "Display unit" row. `false` for a scale Crema can only put
+    /// in grams (Skale, Eureka, Solo, Difluid, Hiroia), where the choice would
+    /// do nothing.
+    pub can_choose_unit: bool,
     /// Recommended cadence (milliseconds) between heartbeat writes when
     /// the scale needs periodic keep-alives — `Some(2000)` for the
     /// Decent Scale (keeps its on-scale LCD awake), `None` for every
@@ -505,13 +510,16 @@ pub struct ScaleCapabilities {
 }
 
 impl ScaleCapabilities {
-    /// What of these the dose scale shows and takes. It weighs beans, so the
-    /// settings about a shot go: auto-stop, the shot timer and flow
-    /// smoothing. The display commands go too: Crema sends the dose scale
-    /// none.
+    /// What of these the dose scale shows and takes, for every model. It
+    /// weighs beans, so what is about a shot goes: auto-stop, the shot timer,
+    /// flow smoothing, and the scale's own timer and flow. The display
+    /// commands go too: Crema sends the dose scale none. Beep and power off
+    /// stay.
     #[must_use]
     pub fn on_dose_scale(self) -> Self {
         ScaleCapabilities {
+            reports_flow: false,
+            reports_timer: false,
             flow_smoothing: false,
             auto_stop: false,
             auto_stop_targets: Vec::new(),
@@ -520,6 +528,7 @@ impl ScaleCapabilities {
             can_lcd: false,
             can_set_unit_grams: false,
             can_toggle_unit: false,
+            can_choose_unit: false,
             ..self
         }
     }
@@ -1104,6 +1113,8 @@ impl Scale {
         let can_beep = self.beep_command().is_some();
         let can_set_unit_grams = self.set_unit_grams_command().is_some();
         let can_toggle_unit = self.toggle_unit_command().is_some();
+        // Only the Decent's LCD-enable has a packet for each unit.
+        let can_choose_unit = matches!(&self.inner, Inner::Decent(_));
         let heartbeat_interval_ms = match &self.inner {
             // u64 → u32 saturating; the constants are 2_000 / 3_000.
             Inner::Decent(_) => {
@@ -1206,14 +1217,15 @@ impl Scale {
                 can_beep,
                 can_set_unit_grams,
                 can_toggle_unit,
+                can_choose_unit,
                 heartbeat_interval_ms,
                 buttons: None,
             },
             // Every other supported scale is weight-only for the
-            // first-class flags above (flow / timer / volume / standby /
-            // smoothing / anti-mistouch / auto-stop / modes), but each
-            // may still light up one or more of the per-command flags
-            // derived above.
+            // first-class flags above (flow / volume / standby / smoothing /
+            // anti-mistouch / auto-stop / modes), but each may still light up
+            // one or more of the per-command flags derived above. The Eclair
+            // reports its timer with the weight.
             Inner::Decent(_)
             | Inner::Skale
             | Inner::Felicita
@@ -1227,11 +1239,13 @@ impl Scale {
             | Inner::HiroiaJimmy
             | Inner::VariaAku
             | Inner::Timemore(_) => ScaleCapabilities {
+                reports_timer: matches!(&self.inner, Inner::AtomheartEclair),
                 can_lcd,
                 can_power_off,
                 can_beep,
                 can_set_unit_grams,
                 can_toggle_unit,
+                can_choose_unit,
                 heartbeat_interval_ms,
                 buttons: self.button_layout(),
                 ..ScaleCapabilities::default()
@@ -3275,8 +3289,9 @@ mod tests {
     #[test]
     fn weight_only_scales_report_no_capabilities() {
         // Every non-Bookoo scale is weight-only for this slice.
-        // First-class capabilities (flow / timer / volume / standby /
-        // smoothing / anti_mistouch / auto_stop / modes) are Bookoo-only;
+        // First-class capabilities (flow / volume / standby / smoothing /
+        // anti_mistouch / auto_stop / modes) are Bookoo-only, the timer also
+        // the Eclair's;
         // the per-command capability flags (can_lcd / can_power_off / …)
         // legitimately fire for the scales that expose those bytes — see
         // `each_per_command_capability_flag_mirrors_its_command_method`.
@@ -3296,13 +3311,58 @@ mod tests {
         ] {
             let caps = Scale::from_label(label).unwrap().capabilities();
             assert!(!caps.reports_flow, "{label} reports_flow");
-            assert!(!caps.reports_timer, "{label} reports_timer");
+            assert_eq!(
+                caps.reports_timer,
+                label == "Atomheart Eclair",
+                "{label} reports_timer"
+            );
             assert_eq!(caps.volume, None, "{label} volume");
             assert_eq!(caps.standby, None, "{label} standby");
             assert!(!caps.flow_smoothing, "{label} flow_smoothing");
             assert!(!caps.anti_mistouch, "{label} anti_mistouch");
             assert!(!caps.auto_stop, "{label} auto_stop");
             assert!(caps.modes.is_empty(), "{label} modes");
+        }
+    }
+
+    /// Which rows and buttons each other model gets, as the brew scale and as
+    /// the dose scale (X105): timer, display unit, beep, power off.
+    #[test]
+    fn each_models_options_fit_its_role() {
+        for (label, cup, dose) in [
+            ("Decent Scale", [false, true, false, true], [false, true]),
+            ("Skale II", [false; 4], [false; 2]),
+            ("Felicita Arc", [false; 4], [false; 2]),
+            ("Acaia", [false; 4], [false; 2]),
+            ("Acaia Pyxis", [false; 4], [false; 2]),
+            ("Atomheart Eclair", [true, false, false, false], [false; 2]),
+            ("Eureka Precisa", [false, false, true, true], [true; 2]),
+            ("Solo Barista", [false, false, true, true], [true; 2]),
+            ("Difluid Microbalance", [false; 4], [false; 2]),
+            ("Difluid Microbalance Ti", [false; 4], [false; 2]),
+            ("Smartchef", [false; 4], [false; 2]),
+            ("Hiroia Jimmy", [false; 4], [false; 2]),
+            ("Varia Aku", [false; 4], [false; 2]),
+            ("Timemore Dot", [false; 4], [false; 2]),
+        ] {
+            let shown = |c: &ScaleCapabilities| {
+                [
+                    c.reports_timer,
+                    c.can_choose_unit,
+                    c.can_beep,
+                    c.can_power_off,
+                ]
+            };
+            let caps = Scale::from_label(label).unwrap().capabilities();
+            assert_eq!(shown(&caps), cup, "{label}, brew");
+            let buttons = caps.buttons;
+            let caps = caps.on_dose_scale();
+            assert_eq!(
+                shown(&caps),
+                [false, false, dose[0], dose[1]],
+                "{label}, dose"
+            );
+            assert_eq!(caps.buttons, buttons, "{label}: its buttons stay");
         }
     }
 

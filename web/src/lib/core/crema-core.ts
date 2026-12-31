@@ -12345,6 +12345,13 @@ export interface ScaleCapabilities {
 	 */
 	can_toggle_unit: boolean;
 	/**
+	 * The scale's display reads in the user's weight unit, grams or ounces:
+	 * drives the "Display unit" row. `false` for a scale Crema can only put
+	 * in grams (Skale, Eureka, Solo, Difluid, Hiroia), where the choice would
+	 * do nothing.
+	 */
+	can_choose_unit: boolean;
+	/**
 	 * Recommended cadence (milliseconds) between heartbeat writes when
 	 * the scale needs periodic keep-alives — `Some(2000)` for the
 	 * Decent Scale (keeps its on-scale LCD awake), `None` for every

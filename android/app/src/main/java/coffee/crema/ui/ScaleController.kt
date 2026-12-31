@@ -204,6 +204,8 @@ internal class ScaleController(
         // The dose scale's presses: press-to-find in its Buttons rows (#665 a4).
         lane.on<Event.DoseScaleButtonPressed> { event ->
             appendLog("Dose scale button pressed: ${event.content.button}")
+            // As the brew scale's: a Decent says so only after its first press.
+            if (uiState().doseScale.caps?.buttons == null) refreshDoseCapabilities()
             val press = ScaleButtonPress(event.content.button.toInt(), ++pressSeq)
             updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(lastPress = press))) }
         }
@@ -727,13 +729,22 @@ internal class ScaleController(
     )
 
     /**
-     * Beep the connected scale (locate / test tone). Capability-gated — the
+     * Beep [role]'s scale (locate / test tone). Capability-gated — the
      * core only emits a command for a scale that supports it; it throws
      * `CremaException` for one that doesn't, which we surface and swallow.
      */
-    fun beepScale() {
-        val raw = runCatching { bridge.scaleBeep() }.getOrElse {
+    fun beepScale(role: ScaleRole = ScaleRole.Cup) {
+        val raw = runCatching { if (role == ScaleRole.Dose) bridge.doseScaleBeep() else bridge.scaleBeep() }.getOrElse {
             appendLog("Beep failed: ${it.message}")
+            return
+        }
+        lane.deliver(raw)
+    }
+
+    /** Power [role]'s scale off. Capability-gated like [beepScale]. */
+    fun powerOffScale(role: ScaleRole = ScaleRole.Cup) {
+        val raw = runCatching { if (role == ScaleRole.Dose) bridge.powerOffDoseScale() else bridge.powerOffScale() }.getOrElse {
+            appendLog("Power off failed: ${it.message}")
             return
         }
         lane.deliver(raw)

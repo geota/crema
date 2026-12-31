@@ -21,6 +21,7 @@
 import {
 	ButtonAction,
 	ButtonKind,
+	ScaleRole,
 	type ButtonLayout,
 	type ButtonOutcome
 } from '#lib/core/crema-core.js';
@@ -116,6 +117,8 @@ export class ScaleButtonFeedback {
 	pulse = $state(0);
 	/** The button whose settings row is lit (press-to-find), or `null`. */
 	found = $state<number | null>(null);
+	/** Whose button {@link found} is. */
+	foundOn = $state<ScaleRole>(ScaleRole.Cup);
 	/** Where a press stopped the shot, seconds into it; `null` = no mark. */
 	stopMarkSec = $state<number | null>(null);
 	/**
@@ -128,9 +131,11 @@ export class ScaleButtonFeedback {
 	#pillTimer: ReturnType<typeof setTimeout> | null = null;
 	#findTimer: ReturnType<typeof setTimeout> | null = null;
 
-	/** A `ScaleButtonPressed`: light the button's row (press-to-find). */
-	pressed(button: number): void {
+	/** A `ScaleButtonPressed` or `DoseScaleButtonPressed`: light the button's
+	 *  row (press-to-find). */
+	pressed(button: number, role: ScaleRole = ScaleRole.Cup): void {
 		this.found = button;
+		this.foundOn = role;
 		if (this.#findTimer !== null) clearTimeout(this.#findTimer);
 		this.#findTimer = setTimeout(() => {
 			this.found = null;
