@@ -774,6 +774,15 @@ impl Scale {
     /// assert!(Scale::identify("Some Phone", &[]).is_none());
     /// ```
     pub fn identify(advertised_name: &str, discovered_services: &[String]) -> Option<Scale> {
+        let mut scale = Self::identify_model(advertised_name, discovered_services)?;
+        // The service tells an Acaia's protocol, only the name its model.
+        if let Inner::AcaiaGen1(decoder) | Inner::AcaiaPyxis(decoder) = &mut scale.inner {
+            *decoder = AcaiaDecoder::for_name(advertised_name);
+        }
+        Some(scale)
+    }
+
+    fn identify_model(advertised_name: &str, discovered_services: &[String]) -> Option<Scale> {
         // 1. Distinctive-service match — authoritative when present.
         for entry in SCALE_SCAN {
             if let Some(scale) = Self::from_label(entry.label) {
@@ -2164,11 +2173,12 @@ impl Scale {
 
     /// The link dropped, and the same scale is expected back: what it was
     /// doing then is no longer known (a Bookoo Ultra's mode and automatic
-    /// phase). What it is stays: firmware, the Mini's mode its tare fallback
-    /// goes by, the Decent tare counter.
+    /// phase, an Acaia's or a Timemore's unit). What it is stays: firmware, the Mini's mode
+    /// its tare fallback goes by, the Decent tare counter.
     pub fn link_lost(&mut self) {
         match &mut self.inner {
             Inner::Bookoo(state) => state.link_lost(),
+            Inner::AcaiaGen1(decoder) | Inner::AcaiaPyxis(decoder) => decoder.link_lost(),
             Inner::Timemore(decoder) => decoder.link_lost(),
             _ => {}
         }

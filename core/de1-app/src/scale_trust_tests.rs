@@ -408,3 +408,121 @@ fn a_silent_scale_connected_mid_flow_is_judged_dead_on_time() {
     let o = core.on_tick(27_000);
     assert!(!o.events.iter().any(|e| matches!(e, Event::WakeAt { .. })));
 }
+
+/// An Acaia weight frame showing `grams` with `decimals` places, in ounces
+/// when there are three or more, as a Lunar or a Pearl sends it.
+fn acaia(grams: f32, decimals: u8) -> Vec<u8> {
+    let shown = if decimals >= 3 {
+        grams / 28.349_524
+    } else {
+        grams
+    };
+    let v = ((shown * 10f32.powi(i32::from(decimals))).round() as u32).to_le_bytes();
+    let mut f = vec![0xEF, 0xDD, 0x0C, 0x08, 0x05];
+    f.extend([v[0], v[1], v[2], 0, decimals, 0, 0, 0]);
+    f
+}
+
+/// A 36 g shot on an Acaia advertising `name`, 2.5 g/s from 1 s on, whose
+/// weight frames come from `frame(t, grams)`. Returns each stop with the true
+/// grams in the cup, and the highest flow the scale's readings gave.
+fn acaia_shot(
+    name: &str,
+    frame: impl Fn(u64, f32) -> Vec<Vec<u8>>,
+) -> (Vec<(StopReason, f32)>, f32) {
+    let mut core = CremaCore::new();
+    core.connect_scale(name, &[]);
+    core.set_test_profile_yield(Some(36.0));
+    let mut stops = vec![];
+    let mut top_flow = 0.0f32;
+    for t in (0..40_000u64).step_by(100) {
+        if t == 100 {
+            core.on_notification(Source::De1State, &[2, 0], t);
+        }
+        if t == 200 {
+            core.on_notification(Source::De1State, &[4, 5], t);
+        }
+        let grams = (t.saturating_sub(1_000) as f32) * 0.0025;
+        let mut outs = vec![];
+        if t > 300 {
+            outs.push(core.on_notification(Source::De1ShotSample, &sample((t / 8) as u16), t));
+        }
+        for f in frame(t, grams) {
+            outs.push(core.on_notification(Source::ScaleWeight, &f, t + 1));
+        }
+        for o in &outs {
+            stops.extend(stop_reasons(o).into_iter().map(|r| (r, grams)));
+            for e in &o.events {
+                if let Event::ScaleReading { flow, .. } = e {
+                    top_flow = top_flow.max(*flow);
+                }
+            }
+        }
+    }
+    (stops, top_flow)
+}
+
+/// A Lunar set to ounces read 1.27 for 36 g, so the weight stop never came.
+/// It now comes where it does in grams, also when the unit is switched in the
+/// middle of the pour.
+#[test]
+fn a_lunar_in_ounces_stops_on_weight_as_in_grams() {
+    let (grams, _) = acaia_shot("LUNAR-0001", |_, g| vec![acaia(g, 1)]);
+    let (reason, at) = grams[0];
+    assert_eq!(reason, StopReason::Weight);
+    assert!((30.0..=36.5).contains(&at), "{at} g");
+    let (ounces, _) = acaia_shot("LUNAR-0001", |_, g| vec![acaia(g, 4)]);
+    assert_eq!(ounces[0].0, StopReason::Weight);
+    assert!(
+        (ounces[0].1 - at).abs() < 0.6,
+        "{} g, not {at} g",
+        ounces[0].1
+    );
+    let (switched, flow) = acaia_shot("LUNAR-0001", |t, g| {
+        vec![acaia(g, if (5_000..9_000).contains(&t) { 4 } else { 1 })]
+    });
+    assert_eq!(switched[0].0, StopReason::Weight);
+    assert!((switched[0].1 - at).abs() < 0.6);
+    assert!(flow < 4.0, "no flow spike: {flow} g/s");
+}
+
+/// A Pyxis tells its unit in a status message only, so a switch in the pour
+/// leaves a step once the message comes. The spike gate and the step detector
+/// take it as a disturbed scale, so it is neither flow nor coffee: the shot
+/// never stops early on it.
+#[test]
+fn a_pyxis_unit_switch_in_the_pour_is_no_weight() {
+    let status = |unit: u8| vec![0xEF, 0xDD, 0x08, 0x03, 0x5A, unit, 0x00, 0x00];
+    // Set to ounces all along: the first status comes before any weight.
+    let (ounces, _) = acaia_shot("PYXIS-0001", |t, g| {
+        let mut frames = vec![acaia(g, 4)];
+        if t == 0 {
+            frames.insert(0, status(5));
+        }
+        frames
+    });
+    assert_eq!(ounces[0].0, StopReason::Weight);
+    assert!((30.0..=36.5).contains(&ounces[0].1), "{} g", ounces[0].1);
+
+    for switch in (1_000u64..15_000).step_by(500) {
+        for (from, to) in [(2u8, 4u8), (4, 2)] {
+            let unit = |decimals: u8| if decimals == 4 { 5 } else { 2 };
+            let (stops, flow) = acaia_shot("PYXIS-0001", |t, g| {
+                let mut frames = vec![acaia(g, if t < switch { from } else { to })];
+                if t == 0 {
+                    frames.insert(0, status(unit(from)));
+                }
+                // The status lags the switch by half a second.
+                if t == switch + 500 {
+                    frames.insert(0, status(unit(to)));
+                }
+                frames
+            });
+            assert!(
+                stops.iter().all(|(_, g)| *g >= 30.0),
+                "{from} to {to} at {switch} ms: {stops:?}"
+            );
+            assert!(flow < 4.0, "{from} to {to} at {switch} ms: {flow} g/s");
+        }
+    }
+}
