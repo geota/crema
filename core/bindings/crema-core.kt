@@ -6118,11 +6118,31 @@ data class FilterPillsInput (
 	val selected: String? = null
 )
 
-/// Where a firmware build is published. Decent makes every build; three of the
-/// channels are its own (de1app's), and one is another app's.
+/// What crema calls a build in the updater's list. It goes by Decent's release
+/// page, not by the channel that serves the file.
+@Serializable
+enum class FirmwareLabel(val string: String) {
+	/// Decent's newest stable build.
+	@SerialName("Stable")
+	Stable("Stable"),
+	/// Older than the stable build. Kept for going back, never recommended.
+	@SerialName("Older")
+	Older("Older"),
+	/// Newer than the stable build, on one of Decent's own channels.
+	@SerialName("EarlyAccess")
+	EarlyAccess("EarlyAccess"),
+	/// A pre-release Decent made for the Decenza app.
+	@SerialName("NightlyDecenza")
+	NightlyDecenza("NightlyDecenza"),
+}
+
+/// Where a firmware file is served from. Decent makes every build; three of the
+/// channels are its own (de1app's), and one is another app's. These are the
+/// channels' names, not what a build is called: see [`FirmwareLabel`].
 @Serializable
 enum class FirmwareChannel(val string: String) {
-	/// `de1plus` — de1app's default (stable) channel.
+	/// `de1plus`, de1app's default channel: what Decent's own app installs. It
+	/// can be behind the stable build.
 	@SerialName("Stable")
 	Stable("Stable"),
 	/// `de1beta`.
@@ -6144,7 +6164,10 @@ data class FirmwareArtifact (
 	val id: String,
 	/// The build the header carries and the DE1 reports afterwards.
 	val build: UInt,
-	/// The channel crema labels this image with; it says who serves the file.
+	/// What crema calls this image, by Decent's release page.
+	val label: FirmwareLabel,
+	/// The channel the file comes from; it says who serves it, not whether it
+	/// is stable.
 	val channel: FirmwareChannel,
 	/// Every channel serving this exact file on the verified date.
 	val channels: List<FirmwareChannel>,
@@ -6179,7 +6202,7 @@ enum class FirmwareBuildStatus(val string: String) {
 	/// The newest released build in the table.
 	@SerialName("Newest")
 	Newest("Newest"),
-	/// The build Decent's stable channel serves (and not also the newest).
+	/// Decent's stable build, when it has a newer one that isn't stable yet.
 	@SerialName("Stable")
 	Stable("Stable"),
 	/// Newer than Decent's stable build, older than the newest release.
@@ -6217,14 +6240,14 @@ data class FirmwareBuildReport (
 	/// The newest pre-release from another channel (Decenza's), only while it
 	/// is newer than `newest_build`.
 	val newestPreRelease: UInt? = null,
-	/// Decent has a newer build on its own channels than the installed one.
+	/// Crema recommends Decent's stable build: the installed one is older, or
+	/// was withdrawn.
 	val officialUpdate: Boolean,
-	/// The build Decent's stable channel serves.
+	/// Decent's newest stable build, by its release page.
 	val stableBuild: UInt,
-	/// The build Decent's beta channel serves.
-	val betaBuild: UInt,
-	/// The build Decent's nightly channel serves.
-	val nightlyBuild: UInt,
+	/// The build Decent's own app installs (its default channel). It can be
+	/// older than `stable_build`.
+	val decentAppBuild: UInt,
 	/// The channels serving the installed build today (empty when
 	/// none do, or the build is unknown).
 	val channels: List<FirmwareChannel>,

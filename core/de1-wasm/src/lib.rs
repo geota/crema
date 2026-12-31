@@ -8086,7 +8086,7 @@ mod tests {
     #[test]
     fn firmware_build_facades_classify_through_the_table() {
         assert!(classify_firmware_build(Some(1363)).contains(r#""status":"RolledBack""#));
-        assert!(classify_firmware_build(Some(1333)).contains(r#""status":"Stable""#));
+        assert!(classify_firmware_build(Some(1333)).contains(r#""status":"OlderThanStable""#));
         assert!(classify_firmware_build(None).contains(r#""status":"Unknown""#));
         assert!(
             CremaBridge::new()

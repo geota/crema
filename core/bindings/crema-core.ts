@@ -6011,11 +6011,30 @@ export interface FilterPillsInput {
 }
 
 /**
- * Where a firmware build is published. Decent makes every build; three of the
- * channels are its own (de1app's), and one is another app's.
+ * What crema calls a build in the updater's list. It goes by Decent's release
+ * page, not by the channel that serves the file.
+ */
+export enum FirmwareLabel {
+	/** Decent's newest stable build. */
+	Stable = "Stable",
+	/** Older than the stable build. Kept for going back, never recommended. */
+	Older = "Older",
+	/** Newer than the stable build, on one of Decent's own channels. */
+	EarlyAccess = "EarlyAccess",
+	/** A pre-release Decent made for the Decenza app. */
+	NightlyDecenza = "NightlyDecenza",
+}
+
+/**
+ * Where a firmware file is served from. Decent makes every build; three of the
+ * channels are its own (de1app's), and one is another app's. These are the
+ * channels' names, not what a build is called: see [`FirmwareLabel`].
  */
 export enum FirmwareChannel {
-	/** `de1plus` — de1app's default (stable) channel. */
+	/**
+	 * `de1plus`, de1app's default channel: what Decent's own app installs. It
+	 * can be behind the stable build.
+	 */
 	Stable = "Stable",
 	/** `de1beta`. */
 	Beta = "Beta",
@@ -6034,7 +6053,12 @@ export interface FirmwareArtifact {
 	id: string;
 	/** The build the header carries and the DE1 reports afterwards. */
 	build: number;
-	/** The channel crema labels this image with; it says who serves the file. */
+	/** What crema calls this image, by Decent's release page. */
+	label: FirmwareLabel;
+	/**
+	 * The channel the file comes from; it says who serves it, not whether it
+	 * is stable.
+	 */
 	channel: FirmwareChannel;
 	/** Every channel serving this exact file on the verified date. */
 	channels: FirmwareChannel[];
@@ -6070,7 +6094,7 @@ export enum FirmwareBuildStatus {
 	Unknown = "Unknown",
 	/** The newest released build in the table. */
 	Newest = "Newest",
-	/** The build Decent's stable channel serves (and not also the newest). */
+	/** Decent's stable build, when it has a newer one that isn't stable yet. */
 	Stable = "Stable",
 	/** Newer than Decent's stable build, older than the newest release. */
 	BetweenStableAndNewest = "BetweenStableAndNewest",
@@ -6113,14 +6137,18 @@ export interface FirmwareBuildReport {
 	 * is newer than `newest_build`.
 	 */
 	newestPreRelease?: number;
-	/** Decent has a newer build on its own channels than the installed one. */
+	/**
+	 * Crema recommends Decent's stable build: the installed one is older, or
+	 * was withdrawn.
+	 */
 	officialUpdate: boolean;
-	/** The build Decent's stable channel serves. */
+	/** Decent's newest stable build, by its release page. */
 	stableBuild: number;
-	/** The build Decent's beta channel serves. */
-	betaBuild: number;
-	/** The build Decent's nightly channel serves. */
-	nightlyBuild: number;
+	/**
+	 * The build Decent's own app installs (its default channel). It can be
+	 * older than `stable_build`.
+	 */
+	decentAppBuild: number;
 	/**
 	 * The channels serving the installed build today (empty when
 	 * none do, or the build is unknown).

@@ -5,7 +5,7 @@
 
 import { beforeAll, describe, expect, it } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import { FirmwareChannel } from '#lib/core/crema-core.js';
+import { FirmwareChannel, FirmwareLabel } from '#lib/core/crema-core.js';
 import { downloadFirmwareImage, imageProblem, offeredFirmware, verifyImageFor } from './source';
 import { powerOk } from './power';
 
@@ -14,10 +14,10 @@ beforeAll(initTestWasm);
 describe('offeredFirmware', () => {
 	it("lists Decent's 1333 and 1358, then 1359 from Decenza's repository", () => {
 		const m = offeredFirmware();
-		expect(m.map((a) => [a.build, a.channel])).toEqual([
-			[1333, FirmwareChannel.Stable],
-			[1358, FirmwareChannel.Nightly],
-			[1359, FirmwareChannel.NightlyDecenza]
+		expect(m.map((a) => [a.build, a.label, a.channel])).toEqual([
+			[1333, FirmwareLabel.Older, FirmwareChannel.Stable],
+			[1358, FirmwareLabel.Stable, FirmwareChannel.Nightly],
+			[1359, FirmwareLabel.NightlyDecenza, FirmwareChannel.NightlyDecenza]
 		]);
 		expect(m[2].channels).toEqual([FirmwareChannel.NightlyDecenza]);
 		expect(m[2].urls).toEqual([
