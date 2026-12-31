@@ -13,8 +13,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -517,12 +520,23 @@ class ScaleBleManager(
         // An Acaia can stay silent until the MTU has been exchanged, and that
         // must come before the subscription (Acaia protocol §2.3). After the
         // attempt, so an answer that never comes can't use up its time cap.
-        if (uuids.mtu_request) {
-            val mtu = transport.requestLargeMtu(device)
-            requireOwner(gen) // it may have taken seconds
-            onStatus(if (mtu != null) "Scale MTU $mtu" else "Scale MTU unchanged")
+        try {
+            if (uuids.mtu_request) {
+                val mtu = transport.requestLargeMtu(device)
+                // It may have taken seconds, and it swallows a cancel (Retry).
+                currentCoroutineContext().ensureActive()
+                requireOwner(gen)
+                onStatus(if (mtu != null) "Scale MTU $mtu" else "Scale MTU unchanged")
+            }
+            subscribe(device, uuids, gen)
+        } catch (t: Throwable) {
+            // As [BleTransport.admit] does: the next attempt starts on a new link.
+            withContext(NonCancellable) {
+                withTimeoutOrNull(LinkScheduler.RELEASE_CAP_MS) { releaseLink(device, cleanup) }
+                    ?: Log.w(TAG, "Closing the scale's link took too long")
+            }
+            throw t
         }
-        subscribe(device, uuids, gen)
     }
 
     /** The part of [establish] that holds the radio alone. */

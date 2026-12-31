@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import coffee.crema.core.CremaBridge
 import coffee.crema.waitUntil
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -30,6 +32,8 @@ class ScaleMtuTest {
     ) : BleTransport {
         val events: MutableList<String> = Collections.synchronizedList(mutableListOf())
         private val state = MutableStateFlow(BleTransport.ConnState.DISCONNECTED)
+        /** Subscribing throws this many times. */
+        @Volatile var failSubscribes = 0
         fun drop() { state.value = BleTransport.ConnState.FAILED }
 
         override suspend fun <T> admit(request: LinkRequest, release: suspend () -> Unit, block: suspend () -> T): T {
@@ -46,13 +50,21 @@ class ScaleMtuTest {
             events += "connect"
             state.value = BleTransport.ConnState.CONNECTED
         }
-        override suspend fun disconnect(device: BleTransport.DeviceHandle) { state.value = BleTransport.ConnState.DISCONNECTED }
+        override suspend fun disconnect(device: BleTransport.DeviceHandle) {
+            events += "close"
+            state.value = BleTransport.ConnState.DISCONNECTED
+        }
         override fun connectionState(device: BleTransport.DeviceHandle): StateFlow<BleTransport.ConnState> = state
         override suspend fun requestLargeMtu(device: BleTransport.DeviceHandle): Int? {
             events += "mtu"
-            return mtu()
+            // Any failure is null, a cancel too, as in NordicBleTransport.
+            return runCatching { mtu() }.getOrNull()
         }
         override fun observe(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): Flow<BleTransport.Notification> {
+            if (failSubscribes > 0) {
+                failSubscribes--
+                error("no such characteristic")
+            }
             events += "subscribe"
             return emptyFlow()
         }
@@ -60,7 +72,7 @@ class ScaleMtuTest {
         override suspend fun read(device: BleTransport.DeviceHandle, service: UUID, characteristic: UUID): ByteArray = ByteArray(0)
     }
 
-    private fun connected(t: FakeTransport, name: String, slot: ScaleSlot = ScaleSlot.CUP, then: () -> Unit = {}): List<String> {
+    private fun connected(t: FakeTransport, name: String, slot: ScaleSlot = ScaleSlot.CUP, during: (ScaleBleManager) -> Unit = {}, then: () -> Unit = {}): List<String> {
         val m = ScaleBleManager(
             transport = t,
             bridge = CremaBridge(),
@@ -72,6 +84,7 @@ class ScaleMtuTest {
         )
         try {
             m.connect(Handle(name), name)
+            during(m)
             waitUntil("$name connected", 10_000) { m.state.value == ScaleBleManager.State.READY }
             then()
             return t.events.toList()
@@ -90,9 +103,10 @@ class ScaleMtuTest {
     }
 
     @Test
-    fun `another scale isn't asked`() {
-        val events = connected(FakeTransport(), "FELICITA-TEST")
-        assertEquals(listOf("connect", "subscribe"), events)
+    fun `another scale isn't asked, and connects as before`() {
+        // The Bookoo subscribes to its commands and its weight.
+        assertEquals(listOf("connect", "subscribe", "subscribe"), connected(FakeTransport(), "BOOKOO_SC 1111"))
+        assertEquals(listOf("connect", "subscribe"), connected(FakeTransport(), "FELICITA-TEST"))
     }
 
     @Test
@@ -110,10 +124,27 @@ class ScaleMtuTest {
     @Test
     fun `a reconnect asks again`() {
         val t = FakeTransport()
-        connected(t, "LUNAR-TEST") {
+        connected(t, "LUNAR-TEST", then = {
             t.drop()
             waitUntil("the second subscription", 20_000) { t.events.size >= 6 }
-        }
+        })
         assertEquals(listOf("connect", "mtu", "subscribe", "connect", "mtu", "subscribe"), t.events.take(6))
+    }
+
+    @Test
+    fun `Retry during an unanswered request subscribes once, on a new link`() {
+        val asked = AtomicInteger()
+        val t = FakeTransport { if (asked.incrementAndGet() == 1) awaitCancellation() else 247 }
+        val events = connected(t, "LUNAR-TEST", during = { m ->
+            waitUntil("the first request", 10_000) { asked.get() == 1 }
+            m.kickReconnect(ReconnectTrigger.USER_RETRY)
+        })
+        assertEquals(listOf("connect", "mtu", "close", "connect", "mtu", "subscribe"), events)
+    }
+
+    @Test
+    fun `a failure after the scale is identified closes the link`() {
+        val t = FakeTransport().apply { failSubscribes = 1 }
+        assertEquals(listOf("connect", "mtu", "close", "connect", "mtu", "subscribe"), connected(t, "LUNAR-TEST"))
     }
 }
