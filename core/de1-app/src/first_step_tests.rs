@@ -312,56 +312,41 @@ fn a_waiting_start_waits_for_the_right_upload() {
     assert!(core.shot_starting() && !core.start_awaits_sync());
 }
 
-/// The upload is in and the start's request waits out the 500 ms after it
-/// when the build arrives: the right form goes first, then one Espresso.
+/// The build arrives while the start's Espresso waits out the 500 ms after
+/// its upload: the start goes on, once, with the program the DE1 holds, the
+/// shot's steps and weights go by that program, and the right form follows it.
 #[test]
-fn a_build_read_while_the_request_is_held_sends_the_right_form_first() {
-    let p = titled(LONDONIUM);
-    for pre_flush in [false, true] {
-        let first_request = if pre_flush {
-            MachineState::HotWaterRinse
-        } else {
-            MachineState::Espresso
-        };
-        let (mut core, first) = connect(DE1, None, &p);
-        core.set_start_settings(pre_flush, false, false);
-        let start = core.start_shot(&p, &CupChanges::default(), Duration::from_millis(5));
-        assert!(start.accepted);
-        assert!(land(&mut core, &first, 10).state_requests().is_empty());
-        assert!(core.request_held() && !core.start_awaits_sync());
-        // The same answer again changes nothing.
-        assert_eq!(steps(&build(&mut core, 1333, 90)), None);
-        assert!(core.request_held());
+fn a_build_read_while_the_request_is_held_uploads_after_the_shot() {
+    let mut p = titled(LONDONIUM);
+    p.segments[0].exit = None;
+    p.segments[0].weight = Some(4.0);
+    p.yield_out = 0.0;
+    let (mut core, first) = connect(DE1, None, &p);
+    core.connect_scale("BOOKOO_SC", &[]);
+    assert_eq!(steps(&first), Some(7));
+    let start = core.start_shot(&p, &CupChanges::default(), Duration::from_millis(5));
+    assert!(start.accepted);
+    let landed = land(&mut core, &first, 10);
+    assert!(landed.state_requests().is_empty() && core.request_held());
 
-        let again = build(&mut core, 1358, 100);
-        assert_eq!(steps(&again), Some(6));
-        assert!(core.start_awaits_sync() && !core.request_held());
-        // Past the first upload's window: nothing goes out on it.
-        assert!(core.on_tick(600).state_requests().is_empty());
-        assert!(land(&mut core, &again, 700).state_requests().is_empty());
-        assert!(core.on_tick(1_100).state_requests().is_empty());
-        let mut sent = Vec::new();
-        for at in [1_200, 1_300, 2_200] {
-            sent.extend(core.on_tick(at).state_requests());
-        }
-        assert_eq!(sent, [requested_state(first_request)], "{pre_flush}");
-    }
-}
-
-/// Once the request is written the start goes on, whatever is read.
-#[test]
-fn a_build_read_after_the_request_went_out_leaves_the_start() {
-    let p = titled(LONDONIUM);
-    let mut core = holding(None, &p);
-    let start = core.start_shot(&p, &CupChanges::default(), Duration::from_secs(5));
-    assert_eq!(
-        start.output.state_requests(),
-        [requested_state(MachineState::Espresso)]
-    );
-    let read = build(&mut core, 1358, 5_050);
+    let read = build(&mut core, 1358, 100);
     assert_eq!(steps(&read), None);
-    assert!(read.state_requests().is_empty());
-    assert!(core.shot_starting() && !core.start_awaits_sync());
+    assert!(read.state_requests().is_empty() && core.request_held());
+    let mut sent = Vec::new();
+    for at in [300, 600, 700, 900] {
+        let out = core.on_tick(at);
+        assert_eq!(steps(&out), None);
+        sent.extend(out.state_requests());
+    }
+    assert_eq!(sent, [requested_state(MachineState::Espresso)]);
+
+    core.on_notification(Source::ScaleWeight, &bookoo(0.0), 950);
+    let _ = state(&mut core, 4, 4, 1_000);
+    assert_eq!(moved_to(&flow(&mut core, 0, 1_020)), [0]);
+    assert_eq!(skips_on(&mut core, 0, 1_100), 0, "the guard");
+    assert!(skips_on(&mut core, 1, 2_600) >= 1, "the first step");
+    assert_eq!(moved_to(&flow(&mut core, 2, 4_100)), [1]);
+    assert_eq!(steps(&state(&mut core, 2, 0, 9_000)), Some(6));
 }
 
 /// The same with the build read once the DE1 already held it: the start

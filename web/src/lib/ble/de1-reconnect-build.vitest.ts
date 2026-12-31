@@ -2,7 +2,9 @@
  * The firmware build after a reconnect (X102), on the real core and connect
  * programs: the core trusts a build only from the link it came on, and sends
  * 16 built-in profiles with a guard step in front to a DE1 whose build it
- * doesn't know. So each reconnect reads it again.
+ * doesn't know. So each reconnect reads it again. The reply comes on its own
+ * time, and nothing waits for it: after the connect upload has begun, the
+ * profile goes out a second time.
  */
 
 import { beforeAll, expect, it, vi } from 'vitest';
@@ -21,7 +23,10 @@ beforeAll(async () => {
 	await initTestWasm();
 });
 
-it('a healthy DE1 on 1358 gets Londonium without the guard, after a drop too', async () => {
+it.each([
+	{ reply: 'before the settings sweep', late: false, sent: [6] },
+	{ reply: 'after the connect upload', late: true, sent: [7, 6] }
+])('a DE1 on 1358 ends a reconnect with Londonium as it is, its build read $reply', async ({ late, sent }) => {
 	const { loadCore } = await import('#lib/core/index.js');
 	const { getProfileStore } = await import('#lib/profiles/index.js');
 	const { De1Manager } = await import('./de1');
@@ -33,12 +38,20 @@ it('a healthy DE1 on 1358 gets Londonium without the guard, after a drop too', a
 	const headers: number[] = [];
 	/** The writes, each answered as the DE1 does, one at a time. */
 	let writes = Promise.resolve();
+	/** Keep the build's reply back until the test lets it go. */
+	let holdBuild = false;
+	let heldBuild: (() => Promise<CoreOutput>) | null = null;
 	const answer = (target: WriteTarget, data: Uint8Array): Promise<CoreOutput> | null => {
 		const at = performance.now();
 		if (target === WriteTarget.De1MmrRequest) {
 			const address = (data[1]! << 16) | (data[2]! << 8) | data[3]!;
 			const value = address === FIRMWARE_VERSION ? 1358 : address === MACHINE_MODEL ? 3 : 0;
-			return core.onNotification('De1MmrRead', mmrReply(address, value), at);
+			const reply = () => core.onNotification('De1MmrRead', mmrReply(address, value), performance.now());
+			if (holdBuild && address === FIRMWARE_VERSION) {
+				heldBuild = reply;
+				return null;
+			}
+			return reply();
 		}
 		if (target === WriteTarget.De1ProfileHeader) {
 			headers.push(data[1]!);
@@ -95,8 +108,13 @@ it('a healthy DE1 on 1358 gets Londonium without the guard, after a drop too', a
 	/** The app's part on `ready`. */
 	const ready = async () => {
 		await vi.waitFor(() => expect(states.at(-1)).toBe('ready'));
+		await settled();
 		apply(await core.connectSweep({} as ConnectSweepSettings, performance.now()));
 		await settled();
+		if (heldBuild !== null) {
+			apply(await heldBuild());
+			await settled();
+		}
 		// Past the settle of a just picked profile.
 		apply(await core.onTick(performance.now() + 600));
 		await settled();
@@ -105,13 +123,14 @@ it('a healthy DE1 on 1358 gets Londonium without the guard, after a drop too', a
 	apply((await core.setDesiredProfile(londonium, performance.now())).output);
 	await (manager as unknown as { attach(d: De1Transport): Promise<void> }).attach(device as unknown as De1Transport);
 	await ready();
-	expect(headers.at(-1), 'the first connect').toBe(6);
+	expect(headers, 'the first connect').toEqual([6]);
 
 	headers.length = 0;
+	holdBuild = late;
 	cbs.ended!();
 	cbs.reconnected!();
 	expect(states.at(-1)).not.toBe('ready');
 	await ready();
-	expect(headers.at(-1), 'after the reconnect').toBe(6);
+	expect(headers, 'after the reconnect').toEqual(sent);
 	await manager.disconnect();
 });
