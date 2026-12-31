@@ -3244,8 +3244,8 @@ export type Event =
 	 * `cold_workaround` is `true` when the core loaded the 1 °C maintenance
 	 * profile because old firmware (< 1356, or unknown) drops a cold
 	 * request. The DE1 then holds that profile, not the user's: the shell
-	 * must forget any "already loaded" profile cache, and on `Finished` /
-	 * `Cancelled` re-upload its active profile.
+	 * must forget any "already loaded" profile cache, and once the cycle is
+	 * over re-upload its active profile.
 	 */
 	| { type: "MaintenanceProgress", content: {
 	/** The maintenance state being run. */
@@ -3269,6 +3269,16 @@ export type Event =
 	 * [`MaintenancePhase::Failed`].
 	 */
 	failure?: MaintenanceFailure;
+}}
+	/**
+	 * Whether the steam boiler is cool enough to descale changed, or the
+	 * minutes until it is. The descale confirm shows it
+	 * ([`de1_domain::ConfirmQuestion::StartDescale`]); unknown until the
+	 * first one on a link.
+	 */
+	| { type: "DescaleBoilerChanged", content: {
+	/** Where the boiler stands. */
+	boiler: DescaleBoiler;
 }}
 	/**
 	 * A scheduled wake or sleep came due ([`CremaCore::schedule_tick`](crate::CremaCore::schedule_tick)).
@@ -14993,6 +15003,15 @@ export type ConfirmQuestion =
 	| { type: "forgetRelayHub", content: string }
 	| { type: "resetRelayKey", content?: undefined }
 	| { type: "startMaintenance", content: MaintenanceCycle }
+	/**
+	 * Start a descale, with the steam boiler as the core last said
+	 * (`Event::DescaleBoilerChanged`). Too hot only advises, as in Decenza.
+	 */
+	| { type: "startDescale", content: {
+	boiler: DescaleBoiler;
+	/** Temperatures show in °F. */
+	fahrenheit: boolean;
+}}
 	| { type: "firmwareUpdate", content?: undefined }
 	| { type: "setMainsVoltage", content: number }
 	| { type: "setMainsFrequency", content: number }
@@ -15134,6 +15153,23 @@ export type DecentUploadReply =
 	status: number;
 	/** The reply body, trimmed and cut to 200 characters. */
 	detail: string;
+}};
+
+/** Where the steam boiler stands for a descale. */
+export type DescaleBoiler = 
+	/** No temperature read on this link, or none lately. */
+	| { type: "unknown", content?: undefined }
+	/** Cool enough to descale. */
+	| { type: "cool", content?: undefined }
+	/** Too hot, and the steam heater keeps it so. */
+	| { type: "heaterOn", content?: undefined }
+	/** Too hot, with the heater off. */
+	| { type: "cooling", content: {
+	/**
+	 * Minutes until it is cool enough; `None` until it has cooled for
+	 * long enough to say.
+	 */
+	minutesLeft?: number;
 }};
 
 /** Where a shot's dose came from (#664, `dual-scale.md`). */
@@ -15510,9 +15546,11 @@ export type MaintenanceAction =
 	enabled: boolean;
 }};
 
-/** The maintenance cycles that ask before they start. */
+/**
+ * The maintenance cycles that ask before they start, besides the descale
+ * ([`ConfirmQuestion::StartDescale`]).
+ */
 export enum MaintenanceCycle {
-	Descale = "descale",
 	Clean = "clean",
 	SteamRinse = "steamRinse",
 }
@@ -15551,10 +15589,22 @@ export enum MaintenancePhase {
 	Requested = "Requested",
 	/** The machine is in the maintenance state. */
 	Running = "Running",
-	/** The machine left the maintenance state. */
+	/**
+	 * The machine left the maintenance state: a descale after its full
+	 * schedule, any other cycle whenever it did (only a descale has a known
+	 * length).
+	 */
 	Finished = "Finished",
-	/** Cancelled by the user, by another state request, or by a DE1 link drop. */
+	/**
+	 * Cancelled by the user or by another state request, dropped by a DE1
+	 * link drop before it began, or a descale stopped early at the machine.
+	 */
 	Cancelled = "Cancelled",
+	/**
+	 * It was running, and the core can't tell whether it finished: the DE1
+	 * link dropped, or Crema connected too late in a descale to know.
+	 */
+	Ended = "Ended",
 	/**
 	 * The 1 °C cold-maintenance profile did not load (its upload failed,
 	 * was cancelled, or another upload replaced it), so the held request

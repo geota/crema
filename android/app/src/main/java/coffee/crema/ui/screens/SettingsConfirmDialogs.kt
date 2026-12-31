@@ -218,7 +218,7 @@ fun SettingsConfirmDialogs(state: SettingsConfirmState, vm: MainViewModel, ui: M
     // Maintenance cycles take minutes and need the kit fitted — confirm first
     // (web WaterSection's cycle ConfirmDialog).
     state.pendingCycle?.let { cycle ->
-        val text = coffee.crema.ui.maintenanceText(cycle)
+        val text = coffee.crema.ui.maintenanceText(cycle, ui.descaleBoiler, fahrenheit = ui.tempUnit == "F")
         CremaConfirmDialog(
             title = text.title,
             body = text.body,

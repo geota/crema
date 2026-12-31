@@ -3,8 +3,8 @@
 
 use de1_domain::idle_sleep::IdleSleepBlock;
 use de1_domain::{
-    MaintenanceFailure, MaintenancePhase, ShotDisposition, ShotPhase, SteamClogReason, StopReason,
-    WaterSessionKind,
+    DescaleBoiler, MaintenanceFailure, MaintenancePhase, ShotDisposition, ShotPhase,
+    SteamClogReason, StopReason, WaterSessionKind,
 };
 use de1_protocol::{CalCommand, CalTarget, MachineState, MmrRegister, SubState};
 use serde::{Deserialize, Serialize};
@@ -185,8 +185,8 @@ pub enum Event {
     /// `cold_workaround` is `true` when the core loaded the 1 °C maintenance
     /// profile because old firmware (< 1356, or unknown) drops a cold
     /// request. The DE1 then holds that profile, not the user's: the shell
-    /// must forget any "already loaded" profile cache, and on `Finished` /
-    /// `Cancelled` re-upload its active profile.
+    /// must forget any "already loaded" profile cache, and once the cycle is
+    /// over re-upload its active profile.
     MaintenanceProgress {
         /// The maintenance state being run.
         state: MachineState,
@@ -207,6 +207,14 @@ pub enum Event {
         /// Why the cycle never started; set only on
         /// [`MaintenancePhase::Failed`].
         failure: Option<MaintenanceFailure>,
+    },
+    /// Whether the steam boiler is cool enough to descale changed, or the
+    /// minutes until it is. The descale confirm shows it
+    /// ([`de1_domain::ConfirmQuestion::StartDescale`]); unknown until the
+    /// first one on a link.
+    DescaleBoilerChanged {
+        /// Where the boiler stands.
+        boiler: DescaleBoiler,
     },
     /// A scheduled wake or sleep came due ([`CremaCore::schedule_tick`](crate::CremaCore::schedule_tick)).
     /// For the shells' logs; the write, if any, follows.

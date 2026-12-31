@@ -3,10 +3,13 @@ package coffee.crema.ui
 import coffee.crema.core.CalTarget
 import coffee.crema.core.ConfirmQuestion
 import coffee.crema.core.ConfirmText
+import coffee.crema.core.DescaleBoiler
+import coffee.crema.core.DescaleBoilerCoolingInner
 import java.time.LocalDateTime
 import java.time.ZoneId
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 /** Android's side of the confirm words (X44): the core's table (`confirm_text`), through the bridge. Names are invented. */
 class ConfirmCopyTest {
@@ -45,8 +48,17 @@ class ConfirmCopyTest {
     @Test fun eachCycleHasItsOwnQuestion() {
         assertEquals(
             listOf("Start the descale cycle?", "Start the cleaning cycle?", "Start a steam rinse?"),
-            listOf("descale", "clean", "steam-rinse").map { maintenanceText(it).title },
+            listOf("descale", "clean", "steam-rinse").map { maintenanceText(it, DescaleBoiler.Cool, false).title },
         )
+    }
+
+    /** The steam boiler as the core last said it goes back with the question. */
+    @Test fun aHotDescaleSaysHowLongToWait() {
+        val hot = maintenanceText("descale", DescaleBoiler.Cooling(DescaleBoilerCoolingInner(45u)), fahrenheit = true)
+        assertTrue("below 140 °F, in about 45 min." in hot.body, hot.body)
+        assertEquals("Descale anyway", hot.confirmLabel)
+        assertTrue("min." !in maintenanceText("descale", DescaleBoiler.Cooling(DescaleBoilerCoolingInner(null)), false).body)
+        assertEquals("Start", maintenanceText("descale", DescaleBoiler.Unknown, false).confirmLabel)
     }
 
     @Test fun aQuestionWithAValueCrosses() {

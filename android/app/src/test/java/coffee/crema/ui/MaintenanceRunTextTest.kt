@@ -67,6 +67,7 @@ class MaintenanceRunTextTest {
         assertEquals(true, isMaintenanceTerminal(MaintenancePhase.Failed))
         assertEquals(true, isMaintenanceTerminal(MaintenancePhase.Finished))
         assertEquals(true, isMaintenanceTerminal(MaintenancePhase.Cancelled))
+        assertEquals(true, isMaintenanceTerminal(MaintenancePhase.Ended))
         assertEquals(false, isMaintenanceTerminal(MaintenancePhase.WaitingForPreheat))
         assertEquals(
             "Descale didn't start: the cold-start profile older DE1 firmware needs could not be loaded. Try again.",

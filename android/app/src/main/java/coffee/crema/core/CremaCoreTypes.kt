@@ -3069,6 +3069,13 @@ data class EventMaintenanceProgressInner (
 	val failure: MaintenanceFailure? = null
 )
 
+/// Generated type representing the anonymous struct variant `DescaleBoilerChanged` of the `Event` Rust enum
+@Serializable
+data class EventDescaleBoilerChangedInner (
+	/// Where the boiler stands.
+	val boiler: DescaleBoiler
+)
+
 /// Generated type representing the anonymous struct variant `ScheduleDue` of the `Event` Rust enum
 @Serializable
 data class EventScheduleDueInner (
@@ -4083,11 +4090,18 @@ sealed class Event {
 	/// `cold_workaround` is `true` when the core loaded the 1 °C maintenance
 	/// profile because old firmware (< 1356, or unknown) drops a cold
 	/// request. The DE1 then holds that profile, not the user's: the shell
-	/// must forget any "already loaded" profile cache, and on `Finished` /
-	/// `Cancelled` re-upload its active profile.
+	/// must forget any "already loaded" profile cache, and once the cycle is
+	/// over re-upload its active profile.
 	@Serializable
 	@SerialName("MaintenanceProgress")
 	data class MaintenanceProgress(val content: EventMaintenanceProgressInner): Event()
+	/// Whether the steam boiler is cool enough to descale changed, or the
+	/// minutes until it is. The descale confirm shows it
+	/// ([`de1_domain::ConfirmQuestion::StartDescale`]); unknown until the
+	/// first one on a link.
+	@Serializable
+	@SerialName("DescaleBoilerChanged")
+	data class DescaleBoilerChanged(val content: EventDescaleBoilerChangedInner): Event()
 	/// A scheduled wake or sleep came due ([`CremaCore::schedule_tick`](crate::CremaCore::schedule_tick)).
 	/// For the shells' logs; the write, if any, follows.
 	@Serializable
@@ -15459,6 +15473,14 @@ data class ConfirmQuestionDeleteDriveCopiesInner (
 	val doomed: UInt? = null
 )
 
+/// Generated type representing the anonymous struct variant `StartDescale` of the `ConfirmQuestion` Rust enum
+@Serializable
+data class ConfirmQuestionStartDescaleInner (
+	val boiler: DescaleBoiler,
+	/// Temperatures show in °F.
+	val fahrenheit: Boolean
+)
+
 /// What a confirm asks about, with the values its words name. Dates and
 /// sizes arrive as the shell shows them. The restore, discard and forget
 /// questions have their own words: the restore plan, [`discard_changes_text`]
@@ -15533,6 +15555,11 @@ sealed class ConfirmQuestion {
 	@Serializable
 	@SerialName("startMaintenance")
 	data class StartMaintenance(val content: MaintenanceCycle): ConfirmQuestion()
+	/// Start a descale, with the steam boiler as the core last said
+	/// (`Event::DescaleBoilerChanged`). Too hot only advises, as in Decenza.
+	@Serializable
+	@SerialName("startDescale")
+	data class StartDescale(val content: ConfirmQuestionStartDescaleInner): ConfirmQuestion()
 	@Serializable
 	@SerialName("firmwareUpdate")
 	object FirmwareUpdate: ConfirmQuestion()
@@ -15759,6 +15786,35 @@ sealed class DecentUploadReply {
 	@Serializable
 	@SerialName("Retry")
 	data class Retry(val content: DecentUploadReplyRetryInner): DecentUploadReply()
+}
+
+/// Generated type representing the anonymous struct variant `Cooling` of the `DescaleBoiler` Rust enum
+@Serializable
+data class DescaleBoilerCoolingInner (
+	/// Minutes until it is cool enough; `None` until it has cooled for
+	/// long enough to say.
+	val minutesLeft: UInt? = null
+)
+
+/// Where the steam boiler stands for a descale.
+@Serializable
+sealed class DescaleBoiler {
+	/// No temperature read on this link, or none lately.
+	@Serializable
+	@SerialName("unknown")
+	object Unknown: DescaleBoiler()
+	/// Cool enough to descale.
+	@Serializable
+	@SerialName("cool")
+	object Cool: DescaleBoiler()
+	/// Too hot, and the steam heater keeps it so.
+	@Serializable
+	@SerialName("heaterOn")
+	object HeaterOn: DescaleBoiler()
+	/// Too hot, with the heater off.
+	@Serializable
+	@SerialName("cooling")
+	data class Cooling(val content: DescaleBoilerCoolingInner): DescaleBoiler()
 }
 
 /// Where a shot's dose came from (#664, `dual-scale.md`).
@@ -16348,11 +16404,10 @@ sealed class MaintenanceAction {
 	data class BurrReminder(val content: MaintenanceActionBurrReminderInner): MaintenanceAction()
 }
 
-/// The maintenance cycles that ask before they start.
+/// The maintenance cycles that ask before they start, besides the descale
+/// ([`ConfirmQuestion::StartDescale`]).
 @Serializable
 enum class MaintenanceCycle(val string: String) {
-	@SerialName("descale")
-	Descale("descale"),
 	@SerialName("clean")
 	Clean("clean"),
 	@SerialName("steamRinse")
@@ -16390,12 +16445,19 @@ enum class MaintenancePhase(val string: String) {
 	/// The machine is in the maintenance state.
 	@SerialName("Running")
 	Running("Running"),
-	/// The machine left the maintenance state.
+	/// The machine left the maintenance state: a descale after its full
+	/// schedule, any other cycle whenever it did (only a descale has a known
+	/// length).
 	@SerialName("Finished")
 	Finished("Finished"),
-	/// Cancelled by the user, by another state request, or by a DE1 link drop.
+	/// Cancelled by the user or by another state request, dropped by a DE1
+	/// link drop before it began, or a descale stopped early at the machine.
 	@SerialName("Cancelled")
 	Cancelled("Cancelled"),
+	/// It was running, and the core can't tell whether it finished: the DE1
+	/// link dropped, or Crema connected too late in a descale to know.
+	@SerialName("Ended")
+	Ended("Ended"),
 	/// The 1 °C cold-maintenance profile did not load (its upload failed,
 	/// was cancelled, or another upload replaced it), so the held request
 	/// was never sent: running the cycle on the brew profile is what the

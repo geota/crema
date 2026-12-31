@@ -170,9 +170,8 @@
 		steamrinse: MachineState.SteamRinse
 	};
 
-	/** The core's name for each cycle, for its confirm. */
-	const CYCLES: Record<CycleKind, MaintenanceCycle> = {
-		descale: MaintenanceCycle.Descale,
+	/** The core's name for each cycle, for its confirm. The descale has its own question. */
+	const CYCLES: Record<Exclude<CycleKind, 'descale'>, MaintenanceCycle> = {
 		clean: MaintenanceCycle.Clean,
 		steamrinse: MaintenanceCycle.SteamRinse
 	};
@@ -182,7 +181,15 @@
 	/** Whether the request is in-flight — disables the Run button. */
 	let running = $state(false);
 
-	const pendingSpec = $derived(pendingCycle ? confirmText({ type: 'startMaintenance', content: CYCLES[pendingCycle] }) : null);
+	const pendingSpec = $derived.by(() => {
+		if (pendingCycle == null) return null;
+		if (pendingCycle !== 'descale') return confirmText({ type: 'startMaintenance', content: CYCLES[pendingCycle] });
+		// Says how long to wait for the steam boiler to cool; follows it while open.
+		return confirmText({
+			type: 'startDescale',
+			content: { boiler: snapshot.descaleBoiler, fahrenheit: prefs.tempUnit === 'F' }
+		});
+	});
 
 	function openCycle(kind: CycleKind): void {
 		if (!connected || !machineIdle) return;
