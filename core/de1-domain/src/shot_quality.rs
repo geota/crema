@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
 use crate::history::StoredShot;
-use crate::profile::{BeverageType, Compare, ExitMetric};
+use crate::profile::{BeverageType, Compare, ExitMetric, Pump};
 
 // ---------------------------------------------------------------------------
 // Thresholds (tune here, applies everywhere) — `shotanalysis.h:84-302`.
@@ -147,6 +147,15 @@ pub const FLOW_GOAL_STATIONARY_HALF_S: f64 = 0.75;
 /// (`shotanalysis.h:302`, `FLOW_GOAL_STATIONARY_REL`). Strictly
 /// greater-than skips.
 pub const FLOW_GOAL_STATIONARY_REL: f64 = 0.15;
+
+/// How close (bar) to a flow step's pressure limit counts as at the limit
+/// (`GRIND_LIMITER_PIN_MARGIN_BAR`, Decenza 452b7d4b). Inclusive.
+pub const GRIND_LIMITER_PIN_MARGIN_BAR: f64 = 0.5;
+
+/// How far under its goal, as a fraction, a sample's flow must be to count
+/// as held back at the limit (`GRIND_LIMITER_PIN_SHORTFALL`). Strictly
+/// more than.
+pub const GRIND_LIMITER_PIN_SHORTFALL: f64 = 0.10;
 
 /// Minimum pressure-series length for any analysis — below this
 /// `analyze_shot` bails with "Not enough data" (`shotanalysis.cpp:753`) and
@@ -325,6 +334,12 @@ pub struct ShotQualityInput {
     /// `serde(default)` — additive, absent on inputs built before it.
     #[serde(default)]
     pub frame_exits: Vec<FrameExitSpec>,
+    /// Each flow step's pressure limit (bar) from the profile snapshot,
+    /// indexed by frame number; 0 for a pressure step or a step with no
+    /// limit, empty when no profile was stored. The recorded pressure goal
+    /// doesn't carry it. `serde(default)`, as for `frame_exits`.
+    #[serde(default)]
+    pub flow_step_pressure_limits_bar: Vec<f64>,
 }
 
 // ---------------------------------------------------------------------------
@@ -351,7 +366,7 @@ pub struct QualityLine {
 /// `channeling` fires only on *sustained* severity (transients stay a prose
 /// caution); `grind_issue` mirrors `detectGrindIssue`
 /// (`shotanalysis.cpp:610-625`): not skipped, has data, and choked /
-/// overshoot / |delta| beyond [`FLOW_DEVIATION_THRESHOLD`];
+/// overshoot / held at the pressure limit / |delta| beyond [`FLOW_DEVIATION_THRESHOLD`];
 /// `pour_truncated` and `skip_first_frame` are 1:1 with their detectors.
 #[typeshare]
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -359,7 +374,8 @@ pub struct QualityLine {
 pub struct QualityBadges {
     /// Sustained channeling detected.
     pub channeling: bool,
-    /// Grind flagged: choked, gusher, or |flow-vs-goal delta| > threshold.
+    /// Grind flagged: choked, gusher, held under the flow goal at the
+    /// pressure limit, or |flow-vs-goal delta| > threshold.
     pub grind_issue: bool,
     /// The pour never pressurized (peak < [`PRESSURE_FLOOR_BAR`]).
     pub pour_truncated: bool,
@@ -415,6 +431,9 @@ pub struct DetectorResults {
     pub grind_choked_puck: bool,
     /// Yield ran past target by more than [`YIELD_OVERSHOOT_RATIO_MIN`].
     pub grind_yield_overshoot: bool,
+    /// Flow stayed under goal with pressure at the flow step's limit for at
+    /// least half the samples: the puck, not the pump, set the flow.
+    pub grind_limiter_pinned: bool,
     /// The puck behaved through a sustained pressurized pour — positive
     /// verification, not just absence of signal.
     pub grind_verified_clean: bool,
@@ -932,6 +951,8 @@ struct GrindCheck {
     choked_puck: bool,
     /// Yield / target above [`YIELD_OVERSHOOT_RATIO_MIN`] — gusher.
     yield_overshoot: bool,
+    /// Flow held under goal at the step's pressure limit: too fine.
+    limiter_pinned: bool,
     /// Sustained pressurized pour with no arm firing and delta within
     /// tolerance — positive verification.
     verified_clean: bool,
@@ -954,6 +975,9 @@ struct TimeRange {
 ///   pump-ramp leading trim, a limiter-tail trailing trim, and a flow-goal
 ///   stationarity gate (`shotanalysis.cpp:352-482`). Gated on
 ///   `profile_kb_resolved` and phase data being present.
+///   The same samples tell when the puck held the flow back: at least half
+///   of them at the step's pressure limit ([`GRIND_LIMITER_PIN_MARGIN_BAR`])
+///   and under goal ([`GRIND_LIMITER_PIN_SHORTFALL`]).
 /// * **Arm 2**: choked-puck check restricted to pressure-mode portions of
 ///   the pour — a severe arm (mean pressurized flow below
 ///   [`CHOKED_FLOW_MAX_ML_S`] behind the 15 s × 4 bar gate) and a moderate
@@ -987,7 +1011,8 @@ fn analyze_flow_vs_goal(input: &ShotQualityInput, pour_start: f64, pour_end: f64
     // trims are gated on the range staying at least 1 s long post-trim so
     // extreme puck-failure shots keep their (short) analyzable window.
     const MIN_POST_TRIM_RANGE_S: f64 = 1.0;
-    let mut flow_mode_ranges: Vec<TimeRange> = Vec::new();
+    // Each range with its step's pressure limit (0 = none).
+    let mut flow_mode_ranges: Vec<(TimeRange, f64)> = Vec::new();
     if input.profile_kb_resolved && !input.phases.is_empty() {
         let mut first_flow_mode_at_pour_start_seen = false;
         for (i, phase) in input.phases.iter().enumerate() {
@@ -1015,25 +1040,33 @@ fn analyze_flow_vs_goal(input: &ShotQualityInput, pour_start: f64, pour_end: f64
                 }
             }
             if end > start {
-                flow_mode_ranges.push(TimeRange { start, end });
+                let limit = usize::try_from(phase.frame_number)
+                    .ok()
+                    .and_then(|frame| input.flow_step_pressure_limits_bar.get(frame))
+                    .copied()
+                    .unwrap_or(0.0);
+                flow_mode_ranges.push((TimeRange { start, end }, limit));
             }
         }
     }
 
     // Arm 1: flow-vs-goal averaging (`shotanalysis.cpp:430-482`).
     if !flow_mode_ranges.is_empty() && !input.flow_goal.is_empty() {
-        let in_flow_mode = |t: f64| flow_mode_ranges.iter().any(|r| t >= r.start && t <= r.end);
         let mut actual_sum = 0.0;
         let mut goal_sum = 0.0;
         let mut count: i32 = 0;
+        let mut pinned: i32 = 0;
         for fp in &input.flow {
             let t = fp.t;
             if t < pour_start || t > pour_end {
                 continue;
             }
-            if !in_flow_mode(t) {
+            let Some((_, limit)) = flow_mode_ranges
+                .iter()
+                .find(|(r, _)| t >= r.start && t <= r.end)
+            else {
                 continue;
-            }
+            };
             let goal = find_value_at_time(&input.flow_goal, t);
             if goal < FLOW_GOAL_MIN_AVG {
                 continue; // preinfusion sentinel / unset goal
@@ -1052,11 +1085,19 @@ fn analyze_flow_vs_goal(input: &ShotQualityInput, pour_start: f64, pour_end: f64
             actual_sum += fp.v;
             goal_sum += goal;
             count += 1;
+            if *limit > 0.0
+                && !input.pressure.is_empty()
+                && find_value_at_time(&input.pressure, t) >= limit - GRIND_LIMITER_PIN_MARGIN_BAR
+                && fp.v < goal * (1.0 - GRIND_LIMITER_PIN_SHORTFALL)
+            {
+                pinned += 1;
+            }
         }
         result.sample_count = count;
         if count >= 5 {
             result.has_data = true;
             result.delta = actual_sum / f64::from(count) - goal_sum / f64::from(count);
+            result.limiter_pinned = pinned * 2 >= count;
         }
     }
 
@@ -1136,6 +1177,7 @@ fn analyze_flow_vs_goal(input: &ShotQualityInput, pour_start: f64, pour_end: f64
             // on choked_puck before reading it.
         } else if gate_passed
             && !result.yield_overshoot
+            && !result.limiter_pinned
             && result.delta.abs() <= FLOW_DEVIATION_THRESHOLD
         {
             // The puck behaved through a sustained pressurized pour.
@@ -1446,6 +1488,15 @@ pub fn input_from_stored_shot(shot: &StoredShot) -> Option<ShotQualityInput> {
                     exit_over: st.exit.is_some_and(|e| e.compare == Compare::Over),
                     threshold: st.exit.map_or(0.0, |e| f64::from(e.threshold)),
                     max_duration_s: f64::from(st.duration_seconds),
+                })
+                .collect()
+        }),
+        flow_step_pressure_limits_bar: recipe.map_or_else(Vec::new, |p| {
+            p.steps
+                .iter()
+                .map(|st| match (st.pump, st.limiter) {
+                    (Pump::Flow, Some(limiter)) => f64::from(limiter.value),
+                    _ => 0.0,
                 })
                 .collect()
         }),
@@ -1777,6 +1828,7 @@ pub fn analyze_shot(input: &ShotQualityInput) -> ShotQualityReport {
     d.grind_has_data = grind.has_data;
     d.grind_choked_puck = grind.choked_puck;
     d.grind_yield_overshoot = grind.yield_overshoot;
+    d.grind_limiter_pinned = grind.limiter_pinned;
     d.grind_verified_clean = grind.verified_clean;
     d.grind_flow_delta_ml_s = grind.delta;
     d.grind_sample_count = grind.sample_count;
@@ -1819,6 +1871,16 @@ pub fn analyze_shot(input: &ShotQualityInput) -> ShotQualityReport {
                  grind way too fine",
                 "warning",
                 "grind_choked_puck",
+            );
+        } else if grind.limiter_pinned {
+            // Before the average: it names the cause.
+            d.grind_direction = "tooFine".to_string();
+            push_line(
+                &mut lines,
+                "Flow stayed under target with pressure at the step's limit \u{2014} \
+                 grind too fine",
+                "caution",
+                "grind_limiter_pinned",
             );
         } else if grind.delta < -FLOW_DEVIATION_THRESHOLD {
             d.grind_direction = "tooFine".to_string();
@@ -1908,6 +1970,7 @@ pub fn analyze_shot(input: &ShotQualityInput) -> ShotQualityReport {
             && grind.has_data
             && (grind.choked_puck
                 || grind.yield_overshoot
+                || grind.limiter_pinned
                 || grind.delta.abs() > FLOW_DEVIATION_THRESHOLD),
         pour_truncated,
         skip_first_frame,
@@ -1917,7 +1980,8 @@ pub fn analyze_shot(input: &ShotQualityInput) -> ShotQualityReport {
     // minus the omitted expert-band branch) ---
     let has_warning = lines.iter().any(|l| l.line_type == "warning");
     let has_caution = lines.iter().any(|l| l.line_type == "caution");
-    let grind_fine = grind.has_data && grind.delta < -FLOW_DEVIATION_THRESHOLD;
+    let grind_fine =
+        grind.has_data && (grind.limiter_pinned || grind.delta < -FLOW_DEVIATION_THRESHOLD);
     let grind_coarse = grind.has_data && grind.delta > FLOW_DEVIATION_THRESHOLD;
 
     let (category, text): (&str, &str) = if pour_truncated {
@@ -2058,6 +2122,7 @@ mod tests {
             analysis_flags: Vec::new(),
             profile_kb_resolved: true,
             frame_exits: Vec::new(),
+            flow_step_pressure_limits_bar: Vec::new(),
         }
     }
 
@@ -2331,6 +2396,46 @@ mod tests {
         assert!(input.phases[1].is_flow_mode);
         // No scale + no metadata yield → 0 disables the yield arms.
         assert!(approx(input.final_weight_g, 0.0, 1e-9));
+    }
+
+    #[test]
+    fn a_stored_shot_reads_the_pressure_limit_from_its_own_profile() {
+        // Damian's Q pours in frame 2 at 1.8 ml/s under a 10 bar limit; this
+        // shot held 1.5 ml/s at 9.8 bar.
+        let profile = crate::builtin::builtin_profiles()
+            .iter()
+            .find(|p| p.title == "Damian's Q")
+            .expect("built-in");
+        let samples = (0..160u64)
+            .map(|i| {
+                let (frame, set_p, set_f, p, f) = match i {
+                    0..16 => (0, 6.0, 0.0, 3.0, 4.0),
+                    16..24 => (1, 6.0, 0.0, 6.0, 2.0),
+                    _ => (2, 0.0, 1.8, 9.8, 1.5),
+                };
+                let mut s = stored_sample(i * 250, frame, set_p, set_f, None);
+                s.sample.group_pressure = p;
+                s.sample.group_flow = f;
+                s
+            })
+            .collect();
+        let mut shot = stored_shot_with(samples);
+        shot.profile = Some(profile.clone());
+        let input = input_from_stored_shot(&shot).expect("input");
+        assert_eq!(input.flow_step_pressure_limits_bar, [0.0, 0.0, 10.0]);
+        let report = analyze_shot(&input);
+        assert!(report.detectors.grind_limiter_pinned);
+        assert!(report.badges.grind_issue);
+
+        // An older shot without its profile, or whose profile has no limit.
+        shot.profile = None;
+        let report = analyze_stored_shot(&shot).expect("report");
+        assert!(!report.detectors.grind_limiter_pinned);
+        let mut unlimited = profile.clone();
+        unlimited.steps[2].limiter = None;
+        shot.profile = Some(unlimited);
+        let report = analyze_stored_shot(&shot).expect("report");
+        assert!(!report.detectors.grind_limiter_pinned);
     }
 
     // -----------------------------------------------------------------
@@ -2738,6 +2843,103 @@ mod tests {
             report.lines.last().unwrap().text,
             "Verdict: Clean shot. Puck held well."
         );
+    }
+
+    /// A flow-mode pour at a 2.0 ml/s goal under a 10 bar limit: 1.7 ml/s
+    /// (15% under goal, inside the 0.4 ml/s tolerance) at 9.8 bar.
+    fn pinned_input() -> ShotQualityInput {
+        let mut input = arm1_input(1.7);
+        input.pressure = series(0.25, 161, |_| 9.8);
+        input.flow_step_pressure_limits_bar = vec![0.0, 10.0];
+        input
+    }
+
+    #[test]
+    fn held_under_goal_at_the_pressure_limit_is_too_fine() {
+        let report = analyze_shot(&pinned_input());
+        let d = &report.detectors;
+        assert!(d.grind_flow_delta_ml_s.abs() < FLOW_DEVIATION_THRESHOLD);
+        assert!(d.grind_limiter_pinned);
+        assert!(!d.grind_verified_clean);
+        assert_eq!(d.grind_direction, "tooFine");
+        assert!(report.badges.grind_issue);
+        assert!(!has_line(&report, "grind_clean", "good"));
+        assert!(has_line(&report, "grind_limiter_pinned", "caution"));
+        assert_eq!(
+            line_text(&report, "grind_limiter_pinned"),
+            "Flow stayed under target with pressure at the step's limit \u{2014} grind too fine"
+        );
+        assert_eq!(report.verdict_category, "minorIssuesGrindFine");
+    }
+
+    #[test]
+    fn a_step_not_held_back_at_its_limit_stays_clean() {
+        let mut on_goal = pinned_input();
+        on_goal.flow = series(0.25, 161, |_| 2.0);
+        let mut just_under_goal = pinned_input();
+        just_under_goal.flow = series(0.25, 161, |_| 1.85);
+        let mut below_the_limit = pinned_input();
+        below_the_limit.pressure = series(0.25, 161, |_| 9.4);
+        let mut no_limit = pinned_input();
+        no_limit.flow_step_pressure_limits_bar = vec![0.0, 0.0];
+        let mut limit_on_another_step = pinned_input();
+        limit_on_another_step.flow_step_pressure_limits_bar = vec![10.0, 0.0];
+        let mut nothing_saved = pinned_input();
+        nothing_saved.flow_step_pressure_limits_bar = Vec::new();
+        for (name, input) in [
+            ("on goal", on_goal),
+            ("just under goal", just_under_goal),
+            ("below the limit", below_the_limit),
+            ("no limit", no_limit),
+            ("limit on another step", limit_on_another_step),
+            ("nothing saved", nothing_saved),
+        ] {
+            let report = analyze_shot(&input);
+            assert!(!report.detectors.grind_limiter_pinned, "{name}");
+            assert!(report.detectors.grind_verified_clean, "{name}");
+            assert!(!report.badges.grind_issue, "{name}");
+            assert_eq!(report.verdict_category, "clean", "{name}");
+        }
+    }
+
+    #[test]
+    fn half_the_samples_at_the_limit_are_enough() {
+        // 140 samples: 5.5 s (pump-ramp trim) to 40 s, and the one at 5 s,
+        // which still counts to the step before.
+        let pinned_for = |samples: u32| {
+            let mut input = pinned_input();
+            let until = 5.5 + 0.25 * f64::from(samples);
+            input.pressure = series(0.25, 161, |t| if t < until { 9.8 } else { 8.0 });
+            let d = analyze_shot(&input).detectors;
+            assert_eq!(d.grind_sample_count, 140);
+            d.grind_limiter_pinned
+        };
+        assert!(pinned_for(70), "exactly half");
+        assert!(!pinned_for(69), "one short of half");
+    }
+
+    #[test]
+    fn a_firing_grind_verdict_and_the_pressure_limit() {
+        // Far enough under goal for the average too: one line, the limit's.
+        let mut both = pinned_input();
+        both.flow = series(0.25, 161, |_| 1.4);
+        let report = analyze_shot(&both);
+        assert!(report.detectors.grind_limiter_pinned);
+        assert!(has_line(&report, "grind_limiter_pinned", "caution"));
+        assert!(!has_line(&report, "grind_too_fine", "caution"));
+        assert_eq!(report.verdict_category, "minorIssuesGrindFine");
+
+        // A choked puck and a gusher keep their stronger verdict.
+        for (yield_g, category) in [(20.0, "chokedPuck"), (50.0, "yieldOvershoot")] {
+            let mut input = pinned_input();
+            input.target_weight_g = 36.0;
+            input.final_weight_g = yield_g;
+            let report = analyze_shot(&input);
+            assert!(report.detectors.grind_limiter_pinned);
+            assert!(!has_line(&report, "grind_limiter_pinned", "caution"));
+            assert_eq!(report.detectors.grind_direction, category);
+            assert_eq!(report.verdict_category, category);
+        }
     }
 
     /// A pressure-mode profile: Start(0) then Pour(4, confirmed exit).
