@@ -204,7 +204,8 @@
         "brewing",
         "steaming",
         "water",
-        "flushing"
+        "flushing",
+        "not-ready"
       ],
       "origin": {
         "name": "Crema",

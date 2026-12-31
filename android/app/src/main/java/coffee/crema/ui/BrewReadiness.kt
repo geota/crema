@@ -18,13 +18,17 @@ enum class BrewReadiness {
     SYNCING,
     ASLEEP,
     HEATING,
+    /** A Bengle that can't brew now; the core's `machineNotReady` says why. */
+    NOT_READY,
     READY,
 }
 
-fun brewReadiness(connected: Boolean, state: MachineState?, substate: String?): BrewReadiness = when {
+/** [notReady] is the core's `machineNotReady` for [substate]. */
+fun brewReadiness(connected: Boolean, state: MachineState?, substate: String?, notReady: String? = null): BrewReadiness = when {
     !connected -> BrewReadiness.NOT_CONNECTED
     state == null -> BrewReadiness.SYNCING
     state == MachineState.Sleep -> BrewReadiness.ASLEEP
+    notReady != null -> BrewReadiness.NOT_READY
     substate == "Heating" -> BrewReadiness.HEATING
     else -> BrewReadiness.READY
 }

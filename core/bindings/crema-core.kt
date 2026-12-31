@@ -8790,7 +8790,8 @@ data class MqttSettings (
 )
 
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
-/// `0..=20` are operational substates, `200..=217` are error codes.
+/// `0..=21` are operational substates, `200..=222` are error codes. 21 and
+/// 218–222 are a Bengle's alone ([`SubState::is_bengle_only`]).
 @Serializable
 enum class SubState(val string: String) {
 	@SerialName("Ready")
@@ -8839,6 +8840,11 @@ enum class SubState(val string: String) {
 	UserNotPresent("UserNotPresent"),
 	@SerialName("Puffing")
 	Puffing("Puffing"),
+	/// Bengle: the pump boards are zeroing, for about 16 s after the front
+	/// switch comes back on (decaid `f7c967c5`, firmware 1186). Not the
+	/// `SchedIdle` machine state, which shares the value.
+	@SerialName("PumpZeroing")
+	PumpZeroing("PumpZeroing"),
 	/// Died with a NaN.
 	@SerialName("ErrorNaN")
 	ErrorNaN("ErrorNaN"),
@@ -8893,6 +8899,22 @@ enum class SubState(val string: String) {
 	/// Front power switch is off.
 	@SerialName("ErrorNoAc")
 	ErrorNoAc("ErrorNoAc"),
+	/// Bengle: zeroing the pumps failed (this and the four below: decaid
+	/// `65e9b0a9`).
+	@SerialName("ErrorPumpZero")
+	ErrorPumpZero("ErrorPumpZero"),
+	/// Bengle: a pump needs calibration.
+	@SerialName("ErrorPumpNeedsCalibration")
+	ErrorPumpNeedsCalibration("ErrorPumpNeedsCalibration"),
+	/// Bengle: the front switch is off. A DE1 reports [`Self::ErrorNoAc`].
+	@SerialName("ErrorFrontSwitchOff")
+	ErrorFrontSwitchOff("ErrorFrontSwitchOff"),
+	/// Bengle: a pump board reported a fault.
+	@SerialName("ErrorPumpFault")
+	ErrorPumpFault("ErrorPumpFault"),
+	/// Bengle: a pump board doesn't respond.
+	@SerialName("ErrorPumpSilent")
+	ErrorPumpSilent("ErrorPumpSilent"),
 	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
 	/// discriminant is outside the firmware's ranges and is never a decoded
 	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
@@ -8923,6 +8945,10 @@ enum class MqttReadiness(val string: String) {
 	Water("water"),
 	@SerialName("flushing")
 	Flushing("flushing"),
+	/// A Bengle zeroing its pumps or reporting one of its own errors. The
+	/// core says it in place of the shell's `Ready` or `Heating`.
+	@SerialName("not-ready")
+	NotReady("not-ready"),
 }
 
 /// The last run that closed.
@@ -13709,6 +13735,13 @@ data class StartRefusalTooManyStepsInner (
 	val count: UInt
 )
 
+/// Generated type representing the anonymous struct variant `MachineNotReady` of the `StartRefusal` Rust enum
+@Serializable
+data class StartRefusalMachineNotReadyInner (
+	/// Why, for the user.
+	val why: String
+)
+
 /// Why [`CremaCore::start_shot`] refused a start.
 @Serializable
 sealed class StartRefusal {
@@ -13737,6 +13770,11 @@ sealed class StartRefusal {
 	@Serializable
 	@SerialName("NotConnected")
 	object NotConnected: StartRefusal()
+	/// A Bengle zeroes its pumps, or reports one of its pump or front switch
+	/// errors.
+	@Serializable
+	@SerialName("MachineNotReady")
+	data class MachineNotReady(val details: StartRefusalMachineNotReadyInner): StartRefusal()
 }
 
 /// What [`CremaCore::start_shot`] returns: whether the start was accepted, why
