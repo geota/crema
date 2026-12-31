@@ -1045,7 +1045,7 @@ private fun PhoneShotDetail(
             // graph's step lines are the legend's switch, remembered.
             val steps = coffee.crema.ui.rememberOffMain(Triple(full, weightUnit, pressureUnit)) { full?.let(vm::shotSteps) }.orEmpty()
             val stepsOn by remember(vm) { vm.ui.map { STEP_LINES in it.chartChannels }.distinctUntilChanged() }
-                .collectAsStateWithLifecycle(STEP_LINES in vm.ui.value.chartChannels)
+                .collectAsStateWithLifecycle(remember(vm) { STEP_LINES in vm.ui.value.chartChannels })
             val stepLines = StepLines(steps, stepsOn) { vm.toggleChartChannel(STEP_LINES, it) }
 
             // Chart card + legend. Brew rows (issue #10): a guided session
