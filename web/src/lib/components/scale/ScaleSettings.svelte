@@ -17,7 +17,8 @@
 	import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 	import { readLastDevices } from '#lib/ble/launch-reconnect.js';
 	import { railStatus } from '#lib/components/rail-status.js';
-	import { doseButtonsSub, shortScaleId } from '#lib/scale/dose-scale.js';
+	import { shortScaleId } from '#lib/scale/dose-scale.js';
+	import { ScaleRole as CoreScaleRole } from '#lib/core/crema-core.js';
 	import { hasCapabilityRows, type ScaleRole } from '#lib/scale/scale-rows.js';
 	import ScaleButtonsSection from './ScaleButtonsSection.svelte';
 	import ScaleCapabilityRows from './ScaleCapabilityRows.svelte';
@@ -25,6 +26,7 @@
 	let { app, role, phone = false }: { app: CremaApp | null; role: ScaleRole; phone?: boolean } = $props();
 
 	const brew = $derived(role === 'scale');
+	const coreRole = $derived(brew ? CoreScaleRole.Cup : CoreScaleRole.Dose);
 	const snap = $derived(app?.state.current ?? null);
 	const dose = $derived(snap?.doseScale ?? NO_DOSE_SCALE);
 	const linkState = $derived(brew ? (snap?.scaleState ?? 'idle') : dose.state);
@@ -42,10 +44,11 @@
 		status === 'connected' ? 'Connected' : status === 'connecting' ? 'Connecting…' : status === 'reconnecting' ? 'Reconnecting…' : 'Not connected'
 	);
 	const firmware = $derived(brew ? snap?.scaleFirmware : dose.settings.firmware);
+	const battery = $derived(brew ? snap?.scaleBattery : dose.battery);
 	const connection = $derived(
 		[
 			linkWord,
-			brew && live && snap?.scaleBattery != null ? `${Math.round(snap.scaleBattery)}%` : null,
+			live && battery != null ? `${Math.round(battery)}%` : null,
 			live && firmware ? `FW ${firmware}` : null,
 			brew && live && snap?.scaleSerial ? `SN ${snap.scaleSerial}` : null
 		]
@@ -124,17 +127,8 @@
 		<ScaleCapabilityRows {app} {role} />
 	{/if}
 
-	{#if buttons}
-		{#if brew && model}
-			<ScaleButtonsSection layout={buttons} {model} {phone} />
-		{:else if !brew}
-			<div class="sset-row">
-				<div>
-					<div class="sset-title">Buttons</div>
-					<div class="sset-sub">{doseButtonsSub(buttons.kind)}</div>
-				</div>
-			</div>
-		{/if}
+	{#if buttons && model}
+		<ScaleButtonsSection layout={buttons} {model} role={coreRole} {phone} />
 	{/if}
 
 	<h3 class="sset-group">Connection</h3>
@@ -146,8 +140,8 @@
 	</div>
 
 	<div class="sset-actions">
-		{#if brew && caps?.can_beep}
-			<button type="button" class="sset-btn is-tonal" onclick={() => void app?.scaleBeep()}>
+		{#if caps?.can_beep}
+			<button type="button" class="sset-btn is-tonal" onclick={() => void app?.scaleBeep(coreRole)}>
 				<SpeakerHighIcon aria-hidden="true" />Beep
 			</button>
 		{/if}
@@ -163,8 +157,8 @@
 				{status === 'reconnecting' ? 'Retry now' : 'Reconnect'}
 			</button>
 		{/if}
-		{#if brew && caps?.can_power_off}
-			<button type="button" class="sset-btn is-danger" onclick={() => void app?.powerOffScale()}>
+		{#if caps?.can_power_off}
+			<button type="button" class="sset-btn is-danger" onclick={() => void app?.powerOffScale(coreRole)}>
 				<PowerIcon aria-hidden="true" />Power off
 			</button>
 		{/if}

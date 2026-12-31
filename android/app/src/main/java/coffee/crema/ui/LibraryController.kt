@@ -331,9 +331,11 @@ class LibraryController internal constructor(
     @androidx.annotation.VisibleForTesting
     @Volatile internal var bagWork: Job? = null
 
-    /** Test seam: every shot has taken from its bag, and every weight asked for is set. */
+    /** Test seam: every shot has taken from its bag, every weight asked for is set, and the rows say so. */
     @get:androidx.annotation.VisibleForTesting
-    internal val bagsSettledForTest: Boolean get() = historyStore.takesWaiting() == 0 && bagWork?.isCompleted != false
+    internal val bagsSettledForTest: Boolean
+        // In this order: a save that let the last one go is still at it until its rows are out.
+        get() = historyStore.takesWaiting() == 0 && bagWork?.isCompleted != false && !historyStore.busyForTest
 
     private fun saveBagCopy() {
         bagCopyOwed = true

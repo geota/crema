@@ -1683,6 +1683,14 @@ class HistoryStore(
         for (d in owed.values) if (d.shotId !in owedOnDisk && appendJournal(JournalEntry(debit = d))) owedOnDisk += d.shotId
     }
 
+    /**
+     * Test seam: a load, save or delete is under way. A row stops waiting
+     * ([takesWaiting]) a moment before the save that wrote it tells the
+     * readers of [rows], so "none waits" alone isn't "everyone sees it".
+     */
+    @get:androidx.annotation.VisibleForTesting
+    internal val busyForTest: Boolean get() = lock.isLocked
+
     /** How many shots still have to take from a bag: a weight set now would be charged for them after. */
     fun takesWaiting(): Int = if (!holdsBags) 0 else takers().size
 

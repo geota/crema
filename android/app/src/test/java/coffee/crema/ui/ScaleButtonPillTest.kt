@@ -160,7 +160,7 @@ class ScaleButtonPillTest {
     private fun caps(buttons: ButtonLayout?) = ScaleCapabilities(
         reports_flow = false, reports_timer = false, flow_smoothing = false, anti_mistouch = false,
         auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(), modes = emptyList(),
-        can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
+        can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false, can_choose_unit = false,
         buttons = buttons,
     )
 

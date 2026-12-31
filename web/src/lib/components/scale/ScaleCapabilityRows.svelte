@@ -15,6 +15,7 @@
 	import type { ScaleRole } from '#lib/scale/scale-rows.js';
 	import type { CremaApp } from '#lib/state/index.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
+	import StStepper from '#lib/components/settings/StStepper.svelte';
 
 	let { app, role = 'scale' }: { app: CremaApp | null; role?: ScaleRole } = $props();
 
@@ -32,7 +33,6 @@
 	const flowSmoothing = $derived(snap?.scaleFlowSmoothing ?? false);
 	const antiMistouch = $derived(dose ? dose.settings.antiMistouch : (snap?.scaleAntiMistouch ?? false));
 	const standbyMinutes = $derived(dose ? dose.settings.standby : (snap?.scaleStandby ?? 0));
-	const autoSleepOn = $derived((standbyMinutes ?? 0) > 0);
 	const scaleVolume = $derived(dose ? dose.settings.volume : (snap?.scaleVolume ?? 0));
 	const activeMode = $derived(dose ? dose.settings.activeMode : (snap?.scaleActiveMode ?? null));
 	const powerOn = $derived(dose ? dose.settings.powerOn : (snap?.scalePowerOn ?? null));
@@ -46,12 +46,6 @@
 	}
 	function toggleAntiMistouch(): void {
 		if (caps?.anti_mistouch) app?.setScaleAntiMistouch(!antiMistouch, coreRole);
-	}
-	/** Off → the range's minimum; on → 5 min, clamped to the scale's range. */
-	function toggleAutoSleep(): void {
-		if (!app || !caps?.standby) return;
-		const range = caps.standby;
-		app.setScaleStandby(autoSleepOn ? range.min : Math.max(range.min, Math.min(5, range.max)), coreRole);
 	}
 	function setVolume(level: number): void {
 		if (caps?.volume) app?.setScaleVolume(level, coreRole);
@@ -169,23 +163,20 @@
 		<div class="sc-set-row">
 			<div>
 				<div class="sc-set-title">Auto-sleep</div>
-				<div class="sc-set-sub">
-					{#if autoSleepOn}
-						Sleeps after {standbyMinutes} min of no activity.
-					{:else}
-						Put the scale to sleep after a few minutes of no activity.
-					{/if}
-				</div>
+				<div class="sc-set-sub">Minutes of inactivity before the scale sleeps.</div>
 			</div>
 			{#if standbyMinutes === null}
 				<span class="sc-set-sub">—</span>
 			{:else}
-				<button
-					class="qmini-tog"
-					class:on={autoSleepOn}
-					onclick={toggleAutoSleep}
-					aria-label="Auto-sleep"
-				></button>
+				<StStepper
+					label="Auto-sleep"
+					labelHidden
+					value={standbyMinutes}
+					unit=" min"
+					min={caps.standby.min}
+					max={caps.standby.max}
+					onCommit={(minutes) => void app?.setScaleStandby(minutes, coreRole)}
+				/>
 			{/if}
 		</div>
 	{/if}
@@ -314,15 +305,10 @@
 		</div>
 	{/if}
 
-	<!-- On-scale display unit — the scale's own LCD/readout shows the
-	     user's preferred weight unit. Bound to the global
-	     `Settings.weightUnit` so toggling here mirrors the Display
-	     section (and vice versa). Capability-gated to scales whose
-	     displayed unit is software-controlled (Decent LCD, Skale,
-	     Eureka, Difluid, Hiroia …); the handler re-emits via
-	     `refreshScaleLcd`, itself a no-op on scales without the
-	     underlying command. -->
-	{#if caps?.can_lcd || caps?.can_set_unit_grams || caps?.can_toggle_unit}
+	<!-- On-scale display unit: a scale whose display Crema can put in grams
+	     or ounces (the Decent). It is the app's weight unit, so toggling here
+	     changes Settings › Display too, and vice versa. -->
+	{#if caps?.can_choose_unit}
 		<div class="sc-set-row">
 			<div>
 				<div class="sc-set-title" id="sc-unit-title">Display unit</div>

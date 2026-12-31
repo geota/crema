@@ -720,7 +720,7 @@ internal fun ScaleSettingsBody(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (brew && caps?.can_beep == true) CremaButton(onClick = vm::beepScale, variant = CremaButtonVariant.Tonal, icon = "speaker-high", label = "Beep")
+            if (settingCaps?.can_beep == true) CremaButton(onClick = { vm.beepScale(role.core) }, variant = CremaButtonVariant.Tonal, icon = "speaker-high", label = "Beep")
             if (brew && !remote) {
                 CremaButton(onClick = vm::resetScalePeaks, enabled = connected, variant = CremaButtonVariant.Outlined, icon = "arrow-counter-clockwise", label = "Reset peak")
             }
@@ -735,6 +735,9 @@ internal fun ScaleSettingsBody(
                     )
                     ScaleLink.DISCONNECTED -> CremaButton(onClick = { onConnect(key) }, enabled = ui.bluetoothOn, variant = CremaButtonVariant.Outlined, label = "Reconnect")
                     ScaleLink.CONNECTING -> Unit
+                }
+                if (settingCaps?.can_power_off == true && !remote) {
+                    CremaButton(onClick = { vm.powerOffScale(role.core) }, variant = CremaButtonVariant.Outlined, icon = "power", danger = true, label = "Power off")
                 }
             }
         }
