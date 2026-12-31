@@ -59,6 +59,7 @@ use typeshare::typeshare;
 
 use crate::error::AppError;
 use crate::scale_buttons::{ButtonOutcome, ButtonRefusal};
+use crate::scale_trail::TareReason;
 use crate::{Command, CoreOutput, CremaCore, Event, ScaleLinkDeadReason};
 
 use de1_domain::{CupOfferContext, FlowAlgorithm, FlowEstimator, SteadyDetector};
@@ -216,6 +217,8 @@ struct Claim {
 #[derive(Debug, Clone)]
 pub(crate) struct DoseFollow {
     detector: SteadyDetector,
+    /// What the diagnostics say of the dose scale.
+    pub(crate) trail: crate::dose_trail::DoseTrail,
     /// The flow a recipe run weighing here shows (#877).
     flow: FlowEstimator,
     /// Paused for this session.
@@ -275,6 +278,7 @@ impl Default for DoseFollow {
     fn default() -> Self {
         DoseFollow {
             detector: SteadyDetector::default(),
+            trail: crate::dose_trail::DoseTrail::default(),
             flow: FlowEstimator::new(FlowAlgorithm::default()),
             paused: false,
             fill: true,
@@ -383,6 +387,7 @@ impl CremaCore {
         let was = self.dose_scale.codec.is_some();
         self.run_scale_lost();
         self.dose_scale.disconnect();
+        self.dose_follow.trail.link_lost();
         let follow = &mut self.dose_follow;
         follow.detector.clear();
         follow.flow.reset();
@@ -420,6 +425,7 @@ impl CremaCore {
         self.disconnect_scale();
         self.run_scale_lost();
         self.dose_scale.disconnect();
+        self.dose_follow.trail.link_lost();
         // Each device comes back in the other slot: neither keeps its vessel
         // (#925 item b; the shell reads `active_vessel`).
         let _ = self.vessel_dose_link_lost();
@@ -436,7 +442,13 @@ impl CremaCore {
     /// Tare the dose scale (a weigh in a cup is tared with the cup on).
     /// Never refused mid-shot: the dose scale isn't under the cup.
     pub fn tare_dose_scale(&mut self) -> CoreOutput {
+        self.send_dose_tare(TareReason::ByHand)
+    }
+
+    /// [`tare_dose_scale`](Self::tare_dose_scale), and what asked for it.
+    pub(crate) fn send_dose_tare(&mut self, why: TareReason) -> CoreOutput {
         let mut out = CoreOutput::default();
+        self.dose_trail_tare_sent(why, &mut out.events);
         if let Some(scale) = &mut self.dose_scale.codec {
             push_dose_writes(&mut out, scale.tare_writes());
             if let Some(counter) = scale.decent_tare_counter() {
@@ -868,6 +880,7 @@ impl CremaCore {
         };
         self.dose_scale.watch.reading(now);
         self.dose_scale.last_reading_g = Some(reading.weight_g);
+        self.dose_trail_reading(reading.weight_g, &mut out.events);
         if reading.battery_percent.is_some() {
             self.dose_scale.battery_percent = reading.battery_percent;
         }
@@ -891,10 +904,11 @@ impl CremaCore {
 
     /// A dose-scale command notification: state only (the Bookoo's serial
     /// reply).
-    pub(crate) fn handle_dose_scale_command(&mut self, data: &[u8]) {
+    pub(crate) fn handle_dose_scale_command(&mut self, data: &[u8], out: &mut CoreOutput) {
         if let Some(scale) = &mut self.dose_scale.codec {
             scale.absorb_command_notification(data);
         }
+        self.dose_trail_command(data, &mut out.events);
     }
 
     /// Whether a recipe run under way weighs on the dose scale (#877).

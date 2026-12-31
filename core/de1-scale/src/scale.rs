@@ -1609,6 +1609,22 @@ impl Scale {
         })
     }
 
+    /// What a scale's own automatic timer did, for the diagnostics. Seen on a
+    /// Bookoo Mini V1.5.1 in Auto too, though documented for the Ultra.
+    #[must_use]
+    pub fn own_timer_event(&self, data: &[u8]) -> Option<&'static str> {
+        if !matches!(self.inner, Inner::Bookoo(_)) {
+            return None;
+        }
+        Some(match bookoo::parse_auto_mode_event(data)? {
+            bookoo::AutoModeEvent::Started => "started",
+            bookoo::AutoModeEvent::Stopped => "stopped",
+            bookoo::AutoModeEvent::Ready => "ready",
+            bookoo::AutoModeEvent::ExitReady => "no longer ready",
+            bookoo::AutoModeEvent::ExitDone => "cleared",
+        })
+    }
+
     /// Decode a notification from the scale's *command* characteristic
     /// into a device-agnostic [`ScaleConfigUpdate`].
     ///

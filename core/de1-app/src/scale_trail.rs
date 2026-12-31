@@ -59,6 +59,8 @@ pub(crate) enum TareReason {
     HotWater,
     /// Asked for in the app, on a remote or with the scale's mapped button.
     ByHand,
+    /// "Tare a dosing cup" on the dose scale.
+    DosingCup,
     /// The scale's other tare command, after one that didn't land.
     Fallback,
 }
@@ -71,6 +73,7 @@ impl TareReason {
             Self::Preheat => "again in preheat",
             Self::HotWater => "hot water",
             Self::ByHand => "by hand",
+            Self::DosingCup => "a dosing cup",
             Self::Fallback => "fallback command",
         }
     }
@@ -136,7 +139,7 @@ struct Now {
 }
 
 /// See the module docs.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ScaleTrail {
     tare: Option<OpenTare>,
     zero: Option<ExactZero>,
@@ -147,7 +150,7 @@ pub(crate) struct ScaleTrail {
 }
 
 impl ScaleTrail {
-    fn sent(
+    pub(crate) fn sent(
         &mut self,
         why: TareReason,
         last_g: Option<f32>,
@@ -192,6 +195,30 @@ impl ScaleTrail {
         ))
     }
 
+    /// A tare went out and its end isn't known.
+    pub(crate) fn tare_open(&self) -> bool {
+        self.tare.is_some()
+    }
+
+    /// The last readings, when they are as many as a steady load needs and
+    /// within `band` of each other: when the last came, and what it said.
+    pub(crate) fn stood(&self, band: f32) -> Option<(Duration, f32)> {
+        let of = |pick: fn(f32, f32) -> f32| self.recent.iter().map(|r| r.1).reduce(pick);
+        (self.recent.len() == STEADY_READINGS && of(f32::max)? - of(f32::min)? <= band)
+            .then(|| self.recent.back().copied())
+            .flatten()
+    }
+
+    /// A raw reading of a scale no water flows on.
+    pub(crate) fn reading_at_rest(&mut self, g: f32, at: Duration, lines: &mut Vec<String>) {
+        let now = Now {
+            at,
+            flowed_ml: None,
+            settling: false,
+        };
+        self.reading(g, now, lines);
+    }
+
     fn note_recent(&mut self, g: f32, at: Duration) {
         let last = self.recent.back().map(|r| r.0);
         if last.is_some_and(|last| at.saturating_sub(last) > STALE_AFTER) {
@@ -220,7 +247,7 @@ impl ScaleTrail {
     }
 
     /// The open tare's wait is over at `at`, with no landing.
-    fn give_up(&mut self, at: Duration) -> Option<String> {
+    pub(crate) fn give_up(&mut self, at: Duration) -> Option<String> {
         let tare = self.tare?;
         if tare.link_lost {
             self.not_landed("before the scale's connection was lost")
@@ -231,7 +258,7 @@ impl ScaleTrail {
         }
     }
 
-    fn link_lost(&mut self) {
+    pub(crate) fn link_lost(&mut self) {
         if let Some(tare) = self.tare.as_mut() {
             tare.link_lost = true;
         }
@@ -374,7 +401,7 @@ impl ScaleTrail {
 }
 
 /// `g` with one decimal, or the two some scales have.
-fn grams(g: f32) -> String {
+pub(crate) fn grams(g: f32) -> String {
     let hundredths = (g * 100.0).round() + 0.0;
     if hundredths % 10.0 == 0.0 {
         format!("{:.1} g", hundredths / 100.0)

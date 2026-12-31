@@ -1,0 +1,1 @@
+- Diagnostics show what happens on the dose scale: each tare Crema sends and whether it landed, a zero the scale took by itself, the scale's mode, and the containers recognized.
