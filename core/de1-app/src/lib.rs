@@ -8056,7 +8056,7 @@ impl CremaCore {
             stopped_by_user: std::mem::take(&mut self.shot_stopped_by_user),
             stop_target_g: self.shot_stop_target_g.take(),
             // A remote sends no skips and doesn't see the hub's.
-            step_skips: Some(std::mem::take(&mut self.shot_step_skips)).filter(|_| !self.read_only),
+            step_skips: (!self.read_only).then_some(std::mem::take(&mut self.shot_step_skips)),
             first_step_guard: false,
             final_weight,
             estimated_weight,
