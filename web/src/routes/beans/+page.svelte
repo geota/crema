@@ -161,7 +161,7 @@
 	let status = $state<StatusFilter>('all');
 	/**
 	 * "Include archived" (#124): show archived bags — dimmed, as on a
-	 * roaster's shelf — alongside the rest under All / Favourite, with every
+	 * roaster's shelf — alongside the rest under All / Favorites, with every
 	 * other filter still applying. Off by default, so the working list looks
 	 * exactly as before until the user opts in. The Archived status chip
 	 * remains the archived-only view, and composes with roast / tags / search
@@ -311,7 +311,7 @@
 			{ f: 'active', label: 'Active' },
 			{ f: 'frozen', label: 'Frozen', icon: 'ph ph-snowflake' },
 			{ f: 'archived', label: 'Archived', icon: 'ph ph-archive' },
-			{ f: 'favourite', label: 'Favourite', icon: 'ph-fill ph-star' }
+			{ f: 'favourite', label: 'Favorites', icon: 'ph-fill ph-star' }
 		];
 		for (const s of statusEntries) {
 			items.push({
@@ -729,7 +729,7 @@
 				actions: [
 					{
 						id: 'favourite',
-						label: b.favourite ? 'Unpin from brew picker' : 'Pin to brew picker',
+						label: b.favourite ? 'Remove from favorites' : 'Add to favorites',
 						icon: StarIcon,
 						accent: b.favourite,
 						onclick: () => toggleFavourite(b.id)
@@ -848,7 +848,7 @@
 			{
 				id: 'favourite',
 				icon: StarIcon,
-				label: b.favourite ? 'Unfavourite' : 'Favourite',
+				label: b.favourite ? 'Remove from favorites' : 'Add to favorites',
 				onclick: () => toggleFavourite(b.id)
 			},
 			{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate bag', onclick: () => duplicateBeanRow(b.id) },

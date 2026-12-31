@@ -193,7 +193,7 @@ private fun ChooserRow(p: CremaProfile, ticked: Boolean, highlighted: Boolean, o
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (p.pinned) {
-                    PhIcon("star-fill", sizeDp = 13, tint = MaterialTheme.colorScheme.primary, contentDescription = "Pinned")
+                    PhIcon("star-fill", sizeDp = 13, tint = MaterialTheme.colorScheme.primary, contentDescription = "Favorite")
                     Spacer(Modifier.width(5.dp))
                 }
                 Text(p.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

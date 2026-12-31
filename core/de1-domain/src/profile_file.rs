@@ -37,6 +37,7 @@ use typeshare::typeshare;
 use crate::crema_profile::{CremaProfile, ProfileSource, Roast, from_wire, to_wire};
 use crate::effective_profile::with_derived_brew_temp;
 use crate::error::ImportError;
+use crate::first_step_guard::with_first_step_guard;
 use crate::ids::new_profile_id;
 use crate::profile_bounds::MAX_PROFILE_STEPS;
 use crate::profile_import::{export_v2_json_with, import_legacy_tcl, import_v2_json};
@@ -110,12 +111,14 @@ pub fn import_profile_file(text: &str) -> ProfileFileImport {
 /// the DE1 (the steps and the shot header's pre-infusion count, volume limit
 /// and tank temperature; ids are not part of it). A profile with the same steps under another title, or another
 /// version of the steps under the same title, is a deliberate copy and is
-/// imported.
+/// imported. A built-in counts in its older form too, with the doubled first
+/// step Crema stored before X102 ([`with_first_step_guard`]).
 #[must_use]
 pub fn import_profile_file_into(text: &str, library: &[CremaProfile]) -> ProfileFileImport {
     let text = text.trim_start_matches('\u{feff}').trim();
     let mut out = Importer {
         seen: library.iter().map(duplicate_key).collect(),
+        doubled: library.iter().filter_map(doubled_key).collect(),
         ..Importer::default()
     };
     if text.is_empty() {
@@ -199,6 +202,21 @@ fn duplicate_key(p: &CremaProfile) -> (String, String) {
         "tank": wire.tank_temperature,
     });
     (p.name.trim().to_lowercase(), machine.to_string())
+}
+
+/// The key of a built-in as Crema stored it before X102, for one of the 16
+/// that had a doubled first step: an [`unnamed_key`], as the copy had a name
+/// of its own ("Fill start").
+fn doubled_key(p: &CremaProfile) -> Option<(String, String)> {
+    with_first_step_guard(&to_wire(p)).map(|old| unnamed_key(from_wire(&old)))
+}
+
+/// The [`duplicate_key`] of `p` without its first step's name.
+fn unnamed_key(mut p: CremaProfile) -> (String, String) {
+    if let Some(first) = p.segments.first_mut() {
+        first.name.clear();
+    }
+    duplicate_key(&p)
 }
 
 /// Write `profiles` as a profile file: one profile as pretty community-v2
@@ -375,6 +393,8 @@ struct Importer {
     more_errors: usize,
     /// The library's and this file's profiles so far ([`duplicate_key`]).
     seen: std::collections::HashSet<(String, String)>,
+    /// The library's built-ins in their form from before X102 ([`doubled_key`]).
+    doubled: std::collections::HashSet<(String, String)>,
 }
 
 impl Importer {
@@ -443,7 +463,7 @@ impl Importer {
         p.pinned = false;
         p.last_used = None;
         let p = with_derived_brew_temp(p);
-        if !self.seen.insert(duplicate_key(&p)) {
+        if self.doubled.contains(&unnamed_key(p.clone())) || !self.seen.insert(duplicate_key(&p)) {
             self.result.skipped_duplicates += 1;
             return;
         }
@@ -858,6 +878,24 @@ mod tests {
             serde_json::from_str(&import_profile_file_json(&text, None).unwrap()).unwrap();
         assert_eq!(back.profiles.len(), set.len());
         assert!(export_profile_file_json("{}").is_err());
+    }
+
+    /// A file from before X102 holds the 16 built-ins with their doubled
+    /// first step: all are the library's. An edited one is a copy.
+    #[test]
+    fn the_16_older_builtins_are_already_in_the_library() {
+        let old: Vec<crate::Profile> = serde_json::from_str(include_str!(
+            "../tests/fixtures/doubled-first-step-profiles.json"
+        ))
+        .unwrap();
+        let mut old: Vec<CremaProfile> = old.iter().map(from_wire).collect();
+        let library = builtins();
+        let text = export_profile_file(&old).unwrap();
+        let import = import_profile_file_into(&text, &library);
+        assert_eq!((import.profiles.len(), import.skipped_duplicates), (0, 16));
+        old[0].segments[1].temp += 1.0;
+        let import = import_profile_file_into(&export_profile_file(&old).unwrap(), &library);
+        assert_eq!((import.profiles.len(), import.skipped_duplicates), (1, 15));
     }
 
     /// F12b: a profile already in the library — the same title (trimmed,

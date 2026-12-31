@@ -77,7 +77,7 @@ class BrewManualScreenTest {
         val profile = VmHarness.ownState(vm).profiles.first()
         vm.setActiveProfile(profile.id)
         val own = VmHarness.ownState(vm)
-        val recipe = coffee.crema.ui.brewlog.visibleBrewRecipes(own.brewRecipes, "", own.builtinRecipes, own.hiddenBuiltinRecipes).first()
+        val recipe = coffee.crema.ui.brewlog.visibleBrewRecipes(own.brewRecipes, "", own.builtinRecipes, own.hiddenBuiltinRecipes, order = own.brewLibrary.libraryOrder).first()
         tablet(vm)
         compose.onNodeWithText("Quick Controls").assertExists()
         compose.onNodeWithText("Steam").assertExists()
@@ -247,7 +247,7 @@ class BrewManualScreenTest {
         val vm = vm()
         val own = VmHarness.ownState(vm)
         val profile = own.profiles.first()
-        val recipe = coffee.crema.ui.brewlog.visibleBrewRecipes(own.brewRecipes, "", own.builtinRecipes, own.hiddenBuiltinRecipes).first()
+        val recipe = coffee.crema.ui.brewlog.visibleBrewRecipes(own.brewRecipes, "", own.builtinRecipes, own.hiddenBuiltinRecipes, order = own.brewLibrary.libraryOrder).first()
         val routes = mutableListOf<String>()
         var filter by androidx.compose.runtime.mutableStateOf<String?>(NavRestore.FILTER_RECIPES)
         compose.setContent {

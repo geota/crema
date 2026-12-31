@@ -393,6 +393,8 @@ class MainViewModel @JvmOverloads constructor(
         saveShotCapture = { id, jsonl, atStart, toMs -> library.saveShotCapture(id, jsonl, atStart, toMs) },
         setHotWaterTarget = { machineConfig.setHotWaterTarget(it) },
         pushConfig = { proxy.pushConfig() },
+        pushConfigIfChanged = { proxy.pushConfigIfChanged() },
+        recordFirstStepGuard = { on, at -> bleRecorder.recordFirstStepGuard(on, at) },
         armWake = { wake.arm(it) },
         scaleRemembered = { connection.state.value.rememberedScaleAddress != null },
         kickScaleReconnect = { connection.kickScaleReconnect() },
@@ -598,9 +600,9 @@ class MainViewModel @JvmOverloads constructor(
     /** The last menu read for a hub, by the library's rows: it is asked for every second. */
     private var hubMenu: Pair<List<kotlinx.serialization.json.JsonElement>, List<coffee.crema.core.MqttPinned>>? = null
 
-    /** The pinned recipes that need the DE1, as a hub's menu lists them (the core's `recipe_menu`). */
+    /** The favorite recipes that need the DE1, as a hub's menu lists them (the core's `recipe_menu`). */
     private fun hubMenu(): List<coffee.crema.core.MqttPinned> {
-        val rows = guided.recipes.libraryRows
+        val rows = guided.recipes.hubRecords()
         hubMenu?.takeIf { it.first === rows }?.let { return it.second }
         return runCatching { hubRecipeMenu(rows) }
             .getOrElse { appendLog("Recipes for the hub failed: ${it.message}"); emptyList() }
@@ -1731,6 +1733,9 @@ class MainViewModel @JvmOverloads constructor(
     fun isBuiltinRecipe(id: String): Boolean = guided.isBuiltinRecipe(id)
     fun deleteBrewRecipe(id: String) = guided.deleteBrewRecipe(id)
     fun setBuiltinRecipeHidden(id: String, hidden: Boolean) = guided.setBuiltinRecipeHidden(id, hidden)
+    fun toggleRecipeFavorite(id: String) = guided.toggleRecipeFavorite(id)
+    /** The rank a new favorite takes: after the others. */
+    fun nextRecipePinRank(): UInt = guided.recipes.nextPinRank()
     fun setDefaultBrewRecipe(recipe: coffee.crema.core.BrewRecipe) = guided.setDefaultBrewRecipe(recipe)
     fun defaultBrewRecipeFor(method: String): coffee.crema.core.BrewRecipe? = guided.defaultBrewRecipeFor(method)
     /** A recipe as the core runs it (unified JSON), or null (unknown, deleted, or opaque). */
@@ -1838,6 +1843,7 @@ class MainViewModel @JvmOverloads constructor(
         json = json,
         scope = viewModelScope,
         setCoreReadOnly = { bridge.setReadOnly(it) },
+        setFirstStepGuard = { bridge.setFirstStepGuard(it) },
         setRecorderEnabled = { bleRecorder.enabled = it },
         notify = { notifyUser(it) },
         appendLog = { appendLog(it) },
@@ -1997,6 +2003,8 @@ class MainViewModel @JvmOverloads constructor(
                 .onFailure { appendLog("Hub weight estimate model failed: ${it.message}") }
             flowCal.refresh()
         },
+        firstStepGuard = { bridge.firstStepGuard() },
+        onFirstStepGuard = { bridge.setFirstStepGuard(it) },
         hubRecipeFields = ::ownRecipeFields,
     )
 
@@ -3149,7 +3157,7 @@ class MainViewModel @JvmOverloads constructor(
                 LibraryController.RestoreDeps(
                     machineBusy = { _ui.value.shotInProgress || firmware.ui.value.holdsLink || firmware.ui.value.running },
                     totalLitres = { _ui.value.maintenance.totalLitres },
-                    restoreRecipes = { r, m, d, h -> guided.restoreRecipes(r, m, d, h) },
+                    restoreRecipes = { r, m, d, h, p -> guided.restoreRecipes(r, m, d, h, p) },
                     restoreSettings = { p -> restoreSettingsNow(p) },
                     restoreMaintenance = { m -> maintenance.restoreNow(m) },
                     flowCalibrationRows = {

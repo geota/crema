@@ -67,6 +67,9 @@ struct CaptureLine {
     src: String,
     /// Lowercase hex payload, no separators.
     hex: String,
+    /// A `META` line's payload.
+    #[serde(default)]
+    meta: serde_json::Value,
 }
 
 fn main() -> ExitCode {
@@ -117,6 +120,13 @@ fn replay(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
         match entry.dir.as_str() {
             "in" => {
+                // The first-step guard of the shots after it: the core maps
+                // their frames to the profile's steps by it.
+                if let Some(on) = entry.meta["firstStepGuard"].as_bool() {
+                    core.set_first_step_guard(Some(on));
+                    println!("[{:>10} ms] (in) first-step guard: {on}", entry.t);
+                    continue;
+                }
                 let Some(source) = source_from_name(&entry.src) else {
                     // An inbound line whose `src` is not a known
                     // `NotificationSource` is traffic the core does not model

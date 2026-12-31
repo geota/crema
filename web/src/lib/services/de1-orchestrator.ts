@@ -148,9 +148,14 @@ export const de1SeedProgram = (
  * without it that session never learns the model (Bengle frame encoding), the
  * serial (stolen-machine check) or the firmware build (cohort review
  * 2026-10-28, #3 P1).
+ *
+ * `buildOnly`: just the firmware build, on every other reconnect. The core
+ * takes it from the current link only, and a profile can need a guard step
+ * without it (X102).
  */
 export const de1MachineInfoProgram = (
-	d: Pick<De1ConnectDeps, 'core' | 'onStatus' | 'onCoreOutput'>
+	d: Pick<De1ConnectDeps, 'core' | 'onStatus' | 'onCoreOutput'>,
+	buildOnly = false
 ): Effect.Effect<void> =>
 	Effect.gen(function* () {
 		/** A non-fatal MMR read: dispatch → fold. Logs on skip; optional success line. */
@@ -169,6 +174,7 @@ export const de1MachineInfoProgram = (
 		if (first !== undefined) {
 			yield* readMmr(first, 'DE1 firmware-build MMR read dispatched ✓');
 		}
+		if (buildOnly) return;
 		yield* Effect.forEach(rest, (reg) => readMmr(reg), {
 			concurrency: 1,
 			discard: true

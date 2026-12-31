@@ -852,12 +852,16 @@ export class De1Manager {
 		if (this.identityPending) {
 			this.callbacks.onStatus('Reading machine identity…');
 			await this.runMachineInfo(device);
-			if (!current()) {
-				device.releaseReconnect?.(false);
-				return;
-			}
-			this.identityPending = false;
+		} else {
+			// The rest is known, but the core trusts a firmware build only from
+			// the link it came on: without it, it takes the DE1 for an old one.
+			await this.runMachineInfo(device, true);
 		}
+		if (!current()) {
+			device.releaseReconnect?.(false);
+			return;
+		}
+		this.identityPending = false;
 		// A read or write may have dropped the link after the seed: the loop
 		// that release starts reconnects (and re-seeds) again.
 		if (device.releaseReconnect && !device.releaseReconnect(true)) return;
@@ -881,7 +885,7 @@ export class De1Manager {
 	}
 
 	/** Run {@link de1MachineInfoProgram} on `device`; its output counts only while it is current. */
-	private async runMachineInfo(device: De1Transport): Promise<void> {
+	private async runMachineInfo(device: De1Transport, buildOnly = false): Promise<void> {
 		const current = () => this.device === device;
 		const info = de1MachineInfoProgram({
 			core: this.core,
@@ -891,7 +895,7 @@ export class De1Manager {
 			onCoreOutput: (output) => {
 				if (current()) this.callbacks.onCoreOutput(output);
 			}
-		});
+		}, buildOnly);
 		if (this.runtime === null) await Effect.runPromiseExit(info);
 		else await this.runtime.runPromiseExit(info);
 	}

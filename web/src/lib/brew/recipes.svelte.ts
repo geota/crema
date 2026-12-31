@@ -55,6 +55,8 @@ import { BUILTIN_LAST_USED_KEY, OLD_POINTERS_KEY, RECIPES_KEY, loadRecipeLibrary
 
 /** The hidden built-in ids (unchanged by the unified library). */
 export const HIDDEN_KEY = 'crema.brewRecipes.hiddenBuiltins.v1';
+/** Built-in id → `pinRank`: the built-ins that are favorites (X108). They have no stored row to hold it. */
+export const BUILTIN_PINS_KEY = 'crema.recipes.builtinPins.v1';
 /**
  * The migration notice still to show (recipes-unified §5.1, §5.2):
  * `{ count }`, written once when the old store is migrated, removed when it
@@ -178,10 +180,12 @@ export function brewClock(ms: number): string {
 	return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
 }
 
-/** The `recipeMeta` backup line: default pointers + hidden built-ins. */
+/** The `recipeMeta` backup line: default pointers, hidden built-ins and built-in favorites. */
 export interface RecipeBackupMeta {
 	defaults: Record<string, string>;
 	hiddenBuiltins: string[];
+	/** Built-in id → `pinRank`. A backup from before has none. */
+	builtinPins: Record<string, number>;
 }
 
 /** A stored library row: opaque JSON, the core's to read (§2.1). */
@@ -282,6 +286,13 @@ function whatOf(key: string): string {
 }
 const isTimes = (v: unknown): v is Record<string, number> => isJsonObject(v);
 
+/** `pins` without what isn't a built-in's rank. */
+function builtinRanks(pins: Record<string, unknown> | undefined): Record<string, number> {
+	return Object.fromEntries(
+		Object.entries(pins ?? {}).filter((p): p is [string, number] => isBuiltinRecipe(p[0]) && Number.isInteger(p[1]) && (p[1] as number) >= 0)
+	);
+}
+
 /**
  * The recipe library — a Svelte 5 `$state` class; obtain the singleton
  * with {@link getRecipeStore}.
@@ -301,6 +312,7 @@ export class RecipeStore {
 	private rows = $state.raw<RecipeRow[]>([]);
 	private builtinLast = $state<Record<string, number>>({});
 	private hidden = $state<string[]>([]);
+	private builtinPins = $state.raw<Record<string, number>>({});
 	/** Whether this load wrote the new store, or still has to (a failed write). */
 	private committed = true;
 	/** A store that couldn't be read: nothing is written over it this session. */
@@ -333,9 +345,21 @@ export class RecipeStore {
 		}
 	});
 
+	/** Every built-in in the stored shape, with the `pinRank` this device keeps for it. */
+	private readonly builtinRows: (RecipeRow & { id: string })[] = $derived.by(() =>
+		[...builtinRecipes().map(builtinDoc), ...this.drinkDocs].flatMap((doc) => {
+			if (!doc) return [];
+			const id = doc.id as string;
+			const rank = this.builtinPins[id];
+			return [{ ...doc, id, ...(rank == null ? {} : { pinRank: rank }) }];
+		})
+	);
+
 	constructor() {
 		const hidden = readStore<string[]>(HIDDEN_KEY, { what: 'hidden recipes list', valid: Array.isArray });
 		this.hidden = hidden.kind === 'loaded' ? hidden.value : [];
+		const pins = readStore<Record<string, number>>(BUILTIN_PINS_KEY, { what: 'favorite recipes list', valid: isJsonObject });
+		this.builtinPins = builtinRanks(pins.kind === 'loaded' ? pins.value : undefined);
 		this.load();
 		const notice = readStore<{ count: number }>(MIGRATION_NOTICE_KEY, { what: 'recipe notice', valid: isNotice });
 		this.migrationNotice = notice.kind === 'loaded' ? notice.value.count : null;
@@ -397,10 +421,14 @@ export class RecipeStore {
 		return this.rows;
 	}
 
-	/** The recipes a home automation hub can arm: the pinned ones that need the DE1, as the core's `recipe_menu` lists them. */
+	/**
+	 * The recipes a home automation hub can arm: the favorites that need the
+	 * DE1, as the core's `recipe_menu` lists them. A hidden built-in keeps its
+	 * star, but isn't offered, as with profiles.
+	 */
 	readonly hubMenu: readonly RecipeSummary[] = $derived.by(() => {
 		try {
-			return call<RecipeSummary[]>('recipe_menu', { records: this.rows });
+			return call<RecipeSummary[]>('recipe_menu', { records: this.viewRecords.filter((r) => !this.hidden.includes(r.id as string)) });
 		} catch {
 			return [];
 		}
@@ -411,7 +439,7 @@ export class RecipeStore {
 		return this.builtinLast;
 	}
 
-	/** Live (non-tombstoned) USER recipes today's screens can show, favourites first, then most recent. */
+	/** Live (non-tombstoned) USER recipes today's screens can show, favorites first, then most recent. */
 	get all(): BrewRecipe[] {
 		return this.views
 			.filter((v) => v.deletedAt == null && v.recipe != null)
@@ -471,8 +499,7 @@ export class RecipeStore {
 			const row = this.rows.find((r) => r.id === id);
 			return v.opaque || !row ? null : JSON.stringify(row);
 		}
-		const builtin = builtinRecipes().find((r) => r.id === id);
-		const doc = builtin ? builtinDoc(builtin) : this.drinkDocs.find((d) => d.id === id);
+		const doc = this.builtinRows.find((r) => r.id === id);
 		return doc ? JSON.stringify(doc) : null;
 	}
 
@@ -550,14 +577,12 @@ export class RecipeStore {
 
 	/**
 	 * What the core's list views read (§5): the stored rows, then each
-	 * built-in in the stored shape, with its last use on this device.
+	 * built-in in the stored shape, with its rank and last use on this device.
 	 */
 	private get viewRecords(): RecipeRow[] {
-		const docs = [...builtinRecipes().map((r) => ({ id: r.id, doc: builtinDoc(r) })), ...this.drinkDocs.map((d) => ({ id: d.id, doc: d }))];
-		const builtins = docs.flatMap(({ id, doc }) => {
-			if (!doc) return [];
-			const last = this.builtinLast[id];
-			return [last == null ? doc : { ...doc, lastUsedAt: last }];
+		const builtins = this.builtinRows.map((doc) => {
+			const last = this.builtinLast[doc.id];
+			return last == null ? doc : { ...doc, lastUsedAt: last };
 		});
 		return [...this.rows, ...builtins];
 	}
@@ -634,9 +659,31 @@ export class RecipeStore {
 		return this.defaultFor(recipe.method)?.id === recipe.id;
 	}
 
-	/** The rank a recipe newly marked favourite takes: after the last pin. */
+	/** The rank a new favorite takes: after the last one, built-ins included (core `recipe_next_pin_rank`). */
 	nextPinRank(): number {
-		return this.views.reduce((m, v) => (v.pinRank != null && v.pinRank >= m ? v.pinRank + 1 : m), 0);
+		return call<number>('recipe_next_pin_rank', { records: this.viewRecords });
+	}
+
+	/** Whether recipe `id`, a built-in or the person's own, is a favorite. */
+	isFavorite(id: string): boolean {
+		return isBuiltinRecipe(id) ? this.builtinPins[id] != null : this.views.some((v) => v.id === id && v.pinRank != null);
+	}
+
+	/**
+	 * Add recipe `id` to the favorites, after the others, or take it out: its
+	 * card's star (X108). The same `pinRank` as the editor's switch; a
+	 * built-in's is kept beside the library, so it needs no copy.
+	 */
+	setFavorite(id: string, on: boolean): void {
+		if (this.isFavorite(id) === on) return;
+		const rank = on ? this.nextPinRank() : null;
+		if (!isBuiltinRecipe(id)) {
+			if (this.setRow(id, { pinRank: rank })) this.persist();
+			return;
+		}
+		const { [id]: _, ...rest } = this.builtinPins;
+		this.builtinPins = rank == null ? rest : { ...rest, [id]: rank };
+		writeJsonChecked(BUILTIN_PINS_KEY, this.builtinPins);
 	}
 
 	private indexOf(id: string): number {
@@ -704,8 +751,8 @@ export class RecipeStore {
 		return this.putDoc({ ...copy, name }) ? copy.id : null;
 	}
 
-	/** Set top-level times on the row `id` (core `recipe_row_set`). */
-	private setRow(id: string, set: { lastUsedAt?: number; deletedAt?: number }): boolean {
+	/** Set top-level times or the rank (null: none) on the row `id` (core `recipe_row_set`). */
+	private setRow(id: string, set: { lastUsedAt?: number; deletedAt?: number; pinRank?: number | null }): boolean {
 		const idx = this.indexOf(id);
 		if (idx < 0) return false;
 		try {
@@ -794,7 +841,7 @@ export class RecipeStore {
 	}
 
 	/**
-	 * The `recipeMeta` line: hidden built-ins, and each method's default
+	 * The `recipeMeta` line: hidden and favorite built-ins, and each method's default
 	 * when one was used, so a build from before the unified library still
 	 * restores it.
 	 */
@@ -808,7 +855,7 @@ export class RecipeStore {
 			const d = this.defaultFor(m);
 			if (d) defaults[m] = d.id;
 		}
-		return { defaults, hiddenBuiltins: [...this.hidden] };
+		return { defaults, hiddenBuiltins: [...this.hidden], builtinPins: { ...this.builtinPins } };
 	}
 
 	/**
@@ -827,7 +874,8 @@ export class RecipeStore {
 		if (wipe) this.builtinLast = {};
 		this.restore([...added, ...base], {
 			defaults,
-			hidden: wipe ? hidden : [...new Set([...this.hidden, ...hidden])]
+			hidden: wipe ? hidden : [...new Set([...this.hidden, ...hidden])],
+			pins: wipe ? (meta?.builtinPins ?? {}) : { ...meta?.builtinPins, ...this.builtinPins }
 		});
 		return added.length;
 	}
@@ -839,13 +887,13 @@ export class RecipeStore {
 
 	/**
 	 * The rows a restore leaves (either shape: an old-shape row from an older
-	 * backup is migrated by the next load), and its defaults and hidden
-	 * built-ins when the plan applies them. Memory first, then the writes.
+	 * backup is migrated by the next load), and its defaults, hidden built-ins
+	 * and built-in favorites when the plan applies them. Memory first, then the writes.
 	 * Whether all landed.
 	 */
 	restore(
 		recipes: readonly unknown[],
-		meta: { defaults: Record<string, string>; hidden: string[] } | null
+		meta: { defaults: Record<string, string>; hidden: string[]; pins: Record<string, number> } | null
 	): boolean {
 		// Rows without an id this store can't name (opaque, no id) stay.
 		const unnamed = this.rows.filter((r) => typeof r.id !== 'string');
@@ -860,6 +908,8 @@ export class RecipeStore {
 			this.applyDefaults(meta.defaults);
 			this.hidden = meta.hidden.filter((id) => isBuiltinRecipe(id));
 			ok = writeJsonChecked(HIDDEN_KEY, this.hidden) && ok;
+			this.builtinPins = builtinRanks(meta.pins);
+			ok = writeJsonChecked(BUILTIN_PINS_KEY, this.builtinPins) && ok;
 			ok = this.persist() && this.persistBuiltinTimes() && ok;
 		}
 		return ok;

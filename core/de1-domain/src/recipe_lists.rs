@@ -15,6 +15,10 @@
 //! tombstoned row is never listed; an opaque row is listed by the library
 //! (it shows "Needs a newer Crema" and can be deleted) and never by the
 //! picker or the menu, since it can't run.
+//!
+//! A built-in is never stored: the shell passes it as a record with the
+//! `pinRank` and `lastUsedAt` this device keeps for it, and leaves a hidden
+//! one out of the menus' records.
 use std::cmp::{Ordering, Reverse};
 use std::collections::HashSet;
 
@@ -319,6 +323,17 @@ fn machine_rows(records: &[Value], listed: impl Fn(&Row) -> bool) -> Vec<RecipeS
         .collect()
 }
 
+/// The rank a new favorite takes: after every pinned recipe in `records`, the
+/// built-ins included (X108).
+#[must_use]
+pub fn recipe_next_pin_rank(records: &[Value]) -> u32 {
+    live_rows(records)
+        .iter()
+        .filter_map(Row::pin)
+        .max()
+        .map_or(0, |last| last.saturating_add(1))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct LibraryInput {
@@ -377,6 +392,15 @@ pub fn recipe_picker_view_json(input_json: &str) -> Result<String, String> {
 pub fn recipe_menu_json(input_json: &str) -> Result<String, String> {
     let i: MenuInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     serde_json::to_string(&recipe_menu(&i.records)).map_err(|e| e.to_string())
+}
+
+/// [`recipe_next_pin_rank`] over JSON: `{ records }`.
+///
+/// # Errors
+/// The JSON parse error string on a malformed input.
+pub fn recipe_next_pin_rank_json(input_json: &str) -> Result<String, String> {
+    let i: MenuInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    Ok(recipe_next_pin_rank(&i.records).to_string())
 }
 
 #[cfg(test)]
@@ -447,6 +471,43 @@ mod tests {
                 "recipe:z"
             ]
         );
+    }
+
+    /// X108: a built-in is a favorite with the rank kept for it, in the one
+    /// order, the picker and the hub's menus, and the next one goes after it.
+    #[test]
+    fn a_pinned_builtin_takes_its_place_by_rank_everywhere() {
+        let latte = crate::builtin_drinks(&crate::DrinkProfiles::default())
+            .into_iter()
+            .next()
+            .expect("a built-in drink");
+        let mut latte = serde_json::to_value(latte).unwrap();
+        let builtin = latte["id"].as_str().unwrap().to_owned();
+        let own = [
+            drink("recipe:first", Some(0)),
+            drink("recipe:third", Some(2)),
+            drink("recipe:plain", None),
+        ];
+        let with = |b: &Value| own.iter().chain([b]).cloned().collect::<Vec<_>>();
+        assert_eq!(recipe_next_pin_rank(&[]), 0);
+        assert!(recipe_menu(&with(&latte)).iter().all(|r| r.id != builtin));
+
+        latte["pinRank"] = json!(1);
+        let records = with(&latte);
+        let want = ["recipe:first", builtin.as_str(), "recipe:third"];
+        assert_eq!(
+            recipe_library_view(&records, &[], &query()).ids[..3],
+            want,
+            "library"
+        );
+        let picker = recipe_picker_view(&records, &[], PickerLayout::Phone, PickerRole::Local, &[]);
+        assert_eq!(picker.ids, want, "picker");
+        let ids = |menu: Vec<RecipeSummary>| menu.into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(recipe_menu(&records)), want, "Home Assistant");
+        assert_eq!(ids(recipe_hub_menu(&records)), want, "a remote");
+        assert_eq!(recipe_next_pin_rank(&records), 3);
+        latte["pinRank"] = json!(7);
+        assert_eq!(recipe_next_pin_rank(&with(&latte)), 8);
     }
 
     #[test]

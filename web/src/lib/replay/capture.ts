@@ -137,6 +137,11 @@ export interface ReplayMeta {
 	 * from before this key.
 	 */
 	readonly grind?: string;
+	/**
+	 * The shot ran behind the first-step guard: its samples' frames are one
+	 * above the profile's steps. Absent = the frames are the steps.
+	 */
+	readonly firstStepGuard?: boolean;
 }
 
 /**

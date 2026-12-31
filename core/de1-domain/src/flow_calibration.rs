@@ -1508,6 +1508,33 @@ mod tests {
         assert!((batch_update(0.3, 1.0, true, Some(1337)).value - 0.5).abs() < 1e-6);
     }
 
+    /// X102: the 16 built-ins that lost their doubled first step keep their
+    /// id but are another program, so an unfinished batch starts over.
+    #[test]
+    fn a_batch_doesnt_continue_into_the_changed_builtins() {
+        let old: Vec<Profile> = serde_json::from_str(include_str!(
+            "../tests/fixtures/doubled-first-step-profiles.json"
+        ))
+        .unwrap();
+        for old in old {
+            let new = crate::builtin_profiles()
+                .iter()
+                .find(|p| p.id == old.id)
+                .unwrap();
+            let on = |shot: &str, p: &Profile| LedgerRow {
+                profile_fingerprint: Some(flow_cal_fingerprint(p)),
+                ..row(shot, &p.id, Some(1.0), Some(1.1))
+            };
+            let mut state = FlowCalibrationState::default();
+            for i in 0..4 {
+                state.append(1, on(&format!("a{i}"), &old));
+            }
+            assert_eq!(state.pending_batch(1, &old.id).rows, 4);
+            state.append(1, on("b", new));
+            assert_eq!(state.pending_batch(1, &old.id).rows, 1, "{}", old.title);
+        }
+    }
+
     #[test]
     fn a_key_change_empties_the_batch_and_rejections_do_not_count() {
         let mut state = FlowCalibrationState::default();

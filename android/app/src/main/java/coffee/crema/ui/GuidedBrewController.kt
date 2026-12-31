@@ -138,8 +138,15 @@ internal class GuidedBrewController(
      */
     private fun syncLibrary() {
         coffee.crema.brew.CustomMethods.all = recipes.customMethods
+        val records = recipes.viewRecords()
+        val order = recipes.libraryOrder(records)
+        val picker = recipes.phonePicker(records)
+        val favorites = recipes.ownFavorites + recipes.builtinFavorites.keys
         updateUi {
             it.copy(brewLibrary = it.brewLibrary.copy(
+                libraryOrder = order,
+                favoriteRecipes = favorites,
+                builtinPins = recipes.builtinFavorites,
                 brewRecipes = recipes.shown,
                 lastRecipeByMethod = recipes.defaultsByMethod(),
                 hiddenBuiltinRecipes = recipes.hiddenBuiltinIds,
@@ -147,7 +154,7 @@ internal class GuidedBrewController(
                 customMethods = recipes.customMethods,
                 migrationNotice = recipes.migrationNotice,
                 docRecipes = recipes.docOnly().map { docEdits.card(it.id.orEmpty(), it.name.orEmpty(), it.method) } + drinkCards(),
-                phonePicker = recipes.phonePicker(),
+                phonePicker = picker,
                 drinkProfiles = drinkProfiles(it),
                 unusableRecipes = recipes.unusable().map { UnusableRecipe(it.id.orEmpty(), it.name.orEmpty(), it.unusable.orEmpty()) },
             ))
@@ -258,6 +265,11 @@ internal class GuidedBrewController(
     /** Hide (true) or restore (false) a built-in recipe in the library + picker. */
     fun setBuiltinRecipeHidden(id: String, hidden: Boolean) {
         if (recipes.setHidden(id, hidden)) syncLibrary()
+    }
+
+    /** A recipe card's star, and a built-in's switch in the editor (X108). */
+    fun toggleRecipeFavorite(id: String) {
+        if (recipes.setFavorite(id, !recipes.isFavorite(id))) syncLibrary()
     }
 
     /**
@@ -429,7 +441,8 @@ internal class GuidedBrewController(
      * A restore's methods and recipes (restore-safety step 4, recipes-unified
      * §7.2): the rows the plan leaves (either shape: an old-shape row from an
      * older backup is migrated in place), and when the plan applies them, its
-     * defaults (as last-used times) and hidden built-ins. Awaited writes;
+     * defaults (as last-used times), hidden built-ins and built-in
+     * favorites. Awaited writes;
      * whether all landed.
      */
     suspend fun restoreRecipes(
@@ -437,8 +450,9 @@ internal class GuidedBrewController(
         methods: List<coffee.crema.core.CustomBrewMethod>,
         defaults: Map<String, String>?,
         hidden: Set<String>?,
+        pins: Map<String, UInt>? = null,
     ): Boolean {
-        val saved = recipes.restore(rows, methods, defaults, hidden)
+        val saved = recipes.restore(rows, methods, defaults, hidden, pins)
         syncLibrary()
         return saved
     }

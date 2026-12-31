@@ -23,7 +23,7 @@ import { waterTankMl, waterTankPercent } from '#lib/state/ui-state.svelte.js';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { pickProfileForHub } from '#lib/brew/load-verdict.js';
 import { armRecipeForHub } from '#lib/brew/hub-recipe.svelte.js';
-import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
+import { getRecipeStore, isBuiltinRecipe } from '#lib/brew/recipes.svelte.js';
 import { bootedRecipeApp } from '#lib/state/app-boot.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/store.svelte.js';
@@ -289,8 +289,7 @@ export class MqttRuntime {
 				profiles: getProfileStore()
 					.all.filter((p) => p.pinned)
 					.map((p) => ({ id: p.id, name: p.name, custom: p.source === 'custom' })),
-				// The stored recipes are the user's own: no built-in needs the DE1.
-				recipes: bootedRecipeApp() ? getRecipeStore().hubMenu.map((r) => ({ id: r.id, name: r.name, custom: true })) : []
+				recipes: bootedRecipeApp() ? getRecipeStore().hubMenu.map((r) => ({ id: r.id, name: r.name, custom: !isBuiltinRecipe(r.id) })) : []
 			}),
 			hasDe1: () => this.#app !== null && this.#bound(this.#app),
 			takenOver: () => {

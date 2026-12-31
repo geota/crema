@@ -11,12 +11,12 @@
 			}
 		},
 		{
-			"id": "pin",
+			"id": "favorite",
 			"shown": {
-				"webWide": "Pin to favorites",
-				"webPhone": ["Pin 7g basket", "Pin Example Profile", "Pin to favourites"],
-				"androidWide": "star",
-				"androidPhone": ["star", "Pin to favourites"]
+				"webWide": ["Add 7g basket to favorites", "Add Example Profile to favorites"],
+				"webPhone": ["Add 7g basket to favorites", "Add Example Profile to favorites", "Add to favorites"],
+				"androidWide": ["Add 7g basket to favorites", "Add Example Profile to favorites"],
+				"androidPhone": ["Add 7g basket to favorites", "Add Example Profile to favorites", "Add to favorites"]
 			}
 		},
 		{

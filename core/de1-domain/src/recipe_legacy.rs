@@ -163,15 +163,23 @@ struct RowSetInput {
     last_used_at: Option<i64>,
     #[serde(default)]
     deleted_at: Option<i64>,
+    /// `null` takes the pin off; absent leaves it.
+    #[serde(default, deserialize_with = "given")]
+    pin_rank: Option<Option<u32>>,
 }
 
-/// A stored row with `lastUsedAt` (a run, or "Make default") or `deletedAt`
-/// (a tombstone) set, and nothing else changed. A row this build keeps
+/// A key that is there, `null` included.
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
+/// A stored row with `lastUsedAt` (a run, or "Make default"), `pinRank` (its
+/// card's star) or `deletedAt` (a tombstone) set, and nothing else changed. A row this build keeps
 /// opaque can only be tombstoned: `deletedAt` means the same in every
 /// version, and its other keys are written back as they were.
 ///
 /// # Errors
-/// Malformed input, or `lastUsedAt` on an opaque row.
+/// Malformed input, or `lastUsedAt` or `pinRank` on an opaque row.
 pub fn recipe_row_set_json(input_json: &str) -> Result<String, String> {
     let input: RowSetInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
     let out = match RecipeEntry::from_value(input.row) {
@@ -182,10 +190,13 @@ pub fn recipe_row_set_json(input_json: &str) -> Result<String, String> {
             if let Some(t) = input.deleted_at {
                 doc.deleted_at = Some(t);
             }
+            if let Some(rank) = input.pin_rank {
+                doc.pin_rank = rank;
+            }
             RecipeEntry::Doc(doc)
         }
         RecipeEntry::Opaque(mut v) => {
-            if input.last_used_at.is_some() {
+            if input.last_used_at.is_some() || input.pin_rank.is_some() {
                 return Err("row: opaque, only a tombstone can be set".to_owned());
             }
             if let Some(t) = input.deleted_at {
@@ -358,6 +369,22 @@ mod tests {
         let out = call(recipe_row_set_json, json!({"row": out, "deletedAt": 6})).unwrap();
         assert_eq!(out["deletedAt"], 6);
         assert_eq!(out["lastUsedAt"], 5);
+    }
+
+    /// X108: a card's star sets the rank, and takes it off again.
+    #[test]
+    fn row_set_pins_and_unpins_and_keeps_the_rest() {
+        let set = |row: &Value, rank: Value| {
+            call(recipe_row_set_json, json!({"row": row, "pinRank": rank}))
+        };
+        let base = row(&old(), None, Some(5));
+        let on = set(&base, json!(2)).unwrap();
+        assert_eq!(on["pinRank"], 2);
+        assert_eq!(on["updatedAt"], base["updatedAt"]);
+        let touched = call(recipe_row_set_json, json!({"row": on, "lastUsedAt": 6})).unwrap();
+        assert_eq!(touched["pinRank"], 2, "absent leaves it");
+        assert_eq!(set(&on, Value::Null).unwrap(), base);
+        assert!(set(&json!({"id": "recipe:z", "v": 99}), json!(0)).is_err());
     }
 
     #[test]

@@ -297,8 +297,8 @@ fun BrewScreen(
     val hubRun = ui.hubRunShown()
     val hubPage = hubRun?.takeIf { manualRecipe == null && runnerRecipe == null && !running }
     val pickLock = ui.brewPickLock()
-    val pickRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes) {
-        coffee.crema.ui.brewlog.visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes)
+    val pickRecipes = remember(ui.brewRecipes, ui.builtinRecipes, ui.hiddenBuiltinRecipes, ui.brewLibrary.libraryOrder) {
+        coffee.crema.ui.brewlog.visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes, order = ui.brewLibrary.libraryOrder)
     }
     var newRecipe by rememberSaveable { mutableStateOf(false) }
     // Manual's "Duplicate to edit" (a built-in) or "Edit recipe" (the user's
@@ -340,6 +340,7 @@ fun BrewScreen(
                 docRecipe = docPick,
                 brewDose = ui.brewDose()?.takeIf { it.recipeId == (docPick?.id ?: manualRecipe?.id) }?.view,
                 docRecipes = ui.pickerDocRecipes(),
+                recipesInOrder = { rows -> ui.brewLibrary.inLibraryOrder(rows) { (it as? coffee.crema.ui.DocRecipe)?.id ?: (it as coffee.crema.core.BrewRecipe).id } },
                 hub = ui.pickerHub(),
                 hubRun = hubRun,
                 remoteCaption = { coffee.crema.ui.components.RemotePickerCaption(ui, Modifier.padding(start = 10.dp, top = 8.dp)) },
@@ -837,6 +838,8 @@ private fun BrewHeader(
     brewDose: coffee.crema.core.BrewDoseView? = null,
     /** The rows after [recipes]: the recipes only the runner brews. */
     docRecipes: List<coffee.crema.ui.DocRecipe> = emptyList(),
+    /** Both kinds as one list, in the library's order: favorites lead (web's picker). */
+    recipesInOrder: (List<Any>) -> List<Any> = { it },
     /** The hub's name on a remote (#859), whose recipes [docRecipes] then are, and its run Brew shows. */
     hub: String? = null,
     hubRun: coffee.crema.core.RecipeRunView? = null,
@@ -893,6 +896,7 @@ private fun BrewHeader(
             docRecipe = docRecipe,
             brewDose = brewDose,
             docRecipes = docRecipes,
+            recipesInOrder = recipesInOrder,
             hub = hub,
             hubRun = hubRun,
             remoteCaption = remoteCaption,
@@ -966,6 +970,7 @@ private fun ProfileBlock(
     docRecipe: coffee.crema.ui.DocRecipe?,
     brewDose: coffee.crema.core.BrewDoseView?,
     docRecipes: List<coffee.crema.ui.DocRecipe>,
+    recipesInOrder: (List<Any>) -> List<Any>,
     hub: String?,
     hubRun: coffee.crema.core.RecipeRunView?,
     remoteCaption: @Composable () -> Unit,
@@ -1111,17 +1116,17 @@ private fun ProfileBlock(
                         PickerSectionHead(if (hub != null) "Recipes · on $hub" else "Recipes", Modifier.testTag("pick-section-recipes"))
                         if (q.isEmpty() && hub == null) recipeNotice()
                     }
-                    shownRecipes.forEach { r ->
-                        RecipePickRow(
+                    // A remote's are the hub's, in the order it sent them.
+                    val shownRows: List<Any> = shownRecipes + shownDocs
+                    (if (hub != null) shownRows else recipesInOrder(shownRows)).forEach { r ->
+                        if (r is coffee.crema.core.BrewRecipe) RecipePickRow(
                             recipe = r,
                             summary = summaries[r.id],
                             active = r.id == recipe?.id,
                             enabled = pickLock?.recipesLocked != true,
                             onClick = { open = false; onPickRecipe(r.id) },
                         )
-                    }
-                    shownDocs.forEach { r ->
-                        DocRecipePickRow(
+                        if (r is coffee.crema.ui.DocRecipe) DocRecipePickRow(
                             recipe = r,
                             active = r.id == (docRecipe?.id ?: hubRun?.recipeId),
                             enabled = pickLock?.recipesLocked != true,
@@ -1258,7 +1263,7 @@ private fun BeanBlock(
         )
         CremaAnchoredPopup(expanded = open && hasBeans, onDismiss = { open = false }) {
             PopCard {
-                PickerLead("Switch bean · pinned")
+                PickerLead("Switch bean")
                 var query by remember { mutableStateOf("") }
                 CremaSearchPill(
                     query = query,

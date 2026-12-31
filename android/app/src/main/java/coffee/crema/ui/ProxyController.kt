@@ -126,6 +126,9 @@ class ProxyController(
     /** `bridge.setReadOnly` — a secondary's core mirrors but must never drive.
      *  Never invoked during construction: [start] applies the persisted role. */
     private val setCoreReadOnly: (Boolean) -> Unit,
+    /** `bridge.setFirstStepGuard` — a replayed capture's shots (the core
+     *  uploaded no program of theirs). Never invoked during construction. */
+    private val setFirstStepGuard: (Boolean) -> Unit = {},
     /** `bleRecorder.enabled` — a mirror doesn't record (issue 14). Never invoked
      *  during construction (the recorder is built after this controller). */
     private val setRecorderEnabled: (Boolean) -> Unit,
@@ -1359,6 +1362,10 @@ class ProxyController(
             ReplayBleTransport(
                 lines,
                 scope, deviceName = "DE1", deviceAddress = "DE1:REPLAY", route = ::replayRoute,
+                onFirstStepGuard = { on ->
+                    setFirstStepGuard(on)
+                    scope.launch(commandLane) { pushConfigIfChanged() }
+                },
             )
         } else {
             appendLog("Multi-device: PRIMARY (live BLE)")

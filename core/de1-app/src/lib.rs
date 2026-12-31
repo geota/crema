@@ -42,6 +42,9 @@ pub mod error;
 pub mod event;
 pub mod firmware_flash;
 pub mod firmware_info;
+mod first_step;
+#[cfg(test)]
+mod first_step_tests;
 mod flow_cal_copy;
 mod flow_cal_writes;
 #[cfg(test)]
@@ -1429,6 +1432,9 @@ pub struct CremaCore {
     /// gate). Kept here as well as in the capture identity-keeper because
     /// a read-only mirror does not record captures.
     de1_firmware_build: Option<u32>,
+    /// The first-step guard of the program the DE1 holds and of the running
+    /// shot — see [`first_step`].
+    first_step: first_step::FirstStep,
     /// When the current `ErrorNoAc` episode began; `None` outside one.
     no_ac_since: Option<Duration>,
     /// The fault last surfaced via [`Event::MachineErrorChanged`] (`None` =
@@ -1920,6 +1926,7 @@ impl CremaCore {
             pending_cup_warmer_c: None,
             end_of_shot_clear_pending: false,
             step_weight: StepWeightExit::default(),
+            first_step: first_step::FirstStep::default(),
             held_activation: None,
             active_beverage_type: BeverageType::default(),
             last_profile_header: None,
@@ -4626,6 +4633,10 @@ impl CremaCore {
             self.vessel_cup.zero_unwatched();
             self.vessel_dose.zero_unwatched();
         }
+        if !value {
+            // A hub's word, or a replay's, went with the role before this one.
+            self.set_first_step_guard(None);
+        }
         self.read_only = value;
     }
 
@@ -4990,7 +5001,11 @@ impl CremaCore {
     /// line, with an optional `{"src":"META","meta":{…}}` first line. Empty
     /// when the recorder is empty.
     pub fn capture_slice_jsonl(&self, from_ms: u64, to_ms: u64) -> String {
-        slice_to_jsonl(&self.capture, &self.capture.meta_snapshot(), from_ms, to_ms)
+        let meta = capture::MetaSnapshot {
+            first_step_guard: self.first_step.shot,
+            ..self.capture.meta_snapshot()
+        };
+        slice_to_jsonl(&self.capture, &meta, from_ms, to_ms)
     }
 
     /// Drop every captured entry — used by the shell on BLE disconnect, where
@@ -5202,6 +5217,7 @@ impl CremaCore {
         // it would mis-record the next cleaning run as a shot.
         let active_beverage_type = self.active_beverage_type;
         let step_weight = std::mem::take(&mut self.step_weight);
+        let first_step = self.first_step.across_reset();
         // Only its mark is left: a pour the DE1 goes on with is still behind it.
         let water_limit = std::mem::take(&mut self.water_limit);
         let water_follow = self.water_follow.across_reset();
@@ -5283,6 +5299,7 @@ impl CremaCore {
         self.flow_cal = flow_cal;
         self.active_beverage_type = active_beverage_type;
         self.step_weight = step_weight;
+        self.first_step = first_step;
         self.water_limit = water_limit;
         self.water_follow = water_follow;
         self.scale_trail = scale_trail;
@@ -5684,7 +5701,7 @@ impl CremaCore {
 
     /// Decode and process a `ShotSample` telemetry notification.
     fn handle_sample(&mut self, data: &[u8], now: Duration, out: &mut CoreOutput) {
-        let sample = match ShotSample::parse(data) {
+        let mut sample = match ShotSample::parse(data) {
             Ok(sample) => sample,
             Err(e) => {
                 out.events.push(Event::DecodeError {
@@ -5764,9 +5781,14 @@ impl CremaCore {
         // The mixed-frame skip deferral reads the live pressure / flow.
         self.step_weight
             .on_sensors(sample.group_pressure, sample.group_flow);
+        // From here on the frame is the profile's step, not the machine's:
+        // everything above compares the machine's own numbers.
+        let machine_frame = sample.frame_number;
+        sample.frame_number = self.first_step.profile_step(machine_frame);
         for event in self.monitor.on_sample(&sample, now) {
             self.map_shot_event(event, now, out);
         }
+        self.guarded_step_weight(machine_frame);
         // Record steam telemetry while a steam session is in progress.
         self.steam.set_milk_c(self.milk_now_c());
         self.steam.on_sample(&sample, now);
@@ -7257,11 +7279,11 @@ impl CremaCore {
         profile: &CremaProfile,
         qc: &CupChanges,
     ) -> Option<profile_sync::ProfileWrites> {
-        let encoding = frame_encoding_for(self.de1_machine_model?);
+        let model = self.de1_machine_model?;
         let wire = de1_domain::to_wire(&de1_domain::effective_crema_profile(profile, qc));
-        let mut assembled = assemble(&wire, encoding, true).ok()?;
-        disarm_volume_stop(&mut assembled);
-        Some(profile_writes(&wire, &assembled, tank_temp_c(&wire)))
+        let mut program = self.assemble_program(&wire, model, true).ok()?;
+        disarm_volume_stop(&mut program.assembled);
+        Some(profile_writes(&wire, &program, tank_temp_c(&wire)))
     }
 
     /// [`upload_profile`](Self::upload_profile), with `default_flow_limit`
@@ -7280,11 +7302,8 @@ impl CremaCore {
         // Validate first: a rejected profile leaves a running upload alone.
         // With the model known this is the upload's one assembly; parked, only
         // the step count (the same for both encodings) is checked now.
-        let assembled = match self.de1_machine_model {
-            Some(model) => {
-                let encoding = frame_encoding_for(model);
-                Some((assemble(profile, encoding, default_flow_limit)?, encoding))
-            }
+        let program = match self.de1_machine_model {
+            Some(model) => Some(self.assemble_program(profile, model, default_flow_limit)?),
             None => {
                 profile.check_step_count()?;
                 None
@@ -7303,9 +7322,9 @@ impl CremaCore {
         if self.profile_upload.is_some() || self.parked_upload.is_some() {
             self.fail_profile_upload(ProfileUploadFailure::Aborted, &mut out);
         }
-        match assembled {
-            Some((assembled, encoding)) => {
-                let started = self.start_upload(profile, assembled, encoding, now, None);
+        match program {
+            Some(program) => {
+                let started = self.start_upload(profile, program, now, None);
                 out.events.extend(started.events);
                 out.commands.extend(started.commands);
             }
@@ -7331,21 +7350,25 @@ impl CremaCore {
         Ok(out)
     }
 
-    /// Arm `profile`'s upload from its `assembled` packets (built for
-    /// `encoding`) and emit its writes: header, then every `frame_packets()`
+    /// Arm `profile`'s upload from its assembled `program` and emit its
+    /// writes: header, then every `frame_packets()`
     /// entry (frames → extensions → tail). `tank_override` replaces the
     /// profile's own tank value.
     fn start_upload(
         &mut self,
         profile: &Profile,
-        mut assembled: de1_domain::AssembledProfile,
-        encoding: de1_protocol::FrameEncoding,
+        mut program: first_step::MachineProgram,
         now: Duration,
         tank_override: Option<u8>,
     ) -> CoreOutput {
-        disarm_volume_stop(&mut assembled);
+        disarm_volume_stop(&mut program.assembled);
         let tank_temp_c = tank_override.unwrap_or_else(|| tank_temp_c(profile));
-        let writes = profile_writes(profile, &assembled, tank_temp_c);
+        let writes = profile_writes(profile, &program, tank_temp_c);
+        let first_step::MachineProgram {
+            assembled,
+            encoding,
+            ..
+        } = program;
         let mut out = CoreOutput::default();
 
         // Build the expected-ack sequence: the header ack first (tracked by
@@ -7428,18 +7451,11 @@ impl CremaCore {
         let Some(parked) = self.parked_upload.take() else {
             return;
         };
-        let encoding = self
-            .de1_machine_model
-            .map_or(de1_protocol::FrameEncoding::V1, frame_encoding_for);
-        match assemble(&parked.profile, encoding, parked.default_flow_limit) {
-            Ok(assembled) => {
-                let started = self.start_upload(
-                    &parked.profile,
-                    assembled,
-                    encoding,
-                    self.clock,
-                    parked.tank_override,
-                );
+        let model = self.de1_machine_model.unwrap_or_default();
+        match self.assemble_program(&parked.profile, model, parked.default_flow_limit) {
+            Ok(program) => {
+                let started =
+                    self.start_upload(&parked.profile, program, self.clock, parked.tank_override);
                 if let Some(upload) = self.profile_upload.as_mut() {
                     upload.sync = parked.sync;
                 }
@@ -7768,6 +7784,7 @@ impl CremaCore {
             self.active_beverage_type = beverage_type;
             self.held_activation = None;
             self.step_weight.adopt_weights(step_weight);
+            self.first_step.installed = writes.guard == Some(true);
             out.events.push(Event::ProfileUploadCompleted { title });
             // The firmware's profile-download guard window opens.
             self.note_upload_completed(now, out);
@@ -7918,6 +7935,12 @@ impl CremaCore {
                 // The model picks the frame encoding: an upload waiting for
                 // it goes out now.
                 self.release_parked_upload(out);
+            }
+            if matches!(
+                register,
+                MmrRegister::FirmwareVersion | MmrRegister::MachineModel
+            ) {
+                self.first_step_machine_read(out);
             }
         }
     }
@@ -8341,6 +8364,7 @@ impl CremaCore {
                 // is released here: a reconnect mid-shot starts tracking the
                 // shot the DE1 is still pulling on the program it began with.
                 self.step_weight.reset_shot();
+                self.first_step.shot_started();
                 self.scale_timer_stopped_for_drop = false;
                 // Auto-tare the connected scale so the cup starts from zero,
                 // mirroring the legacy app's tare-at-shot-start behaviour —
@@ -8417,7 +8441,10 @@ impl CremaCore {
                 out.events.push(Event::ShotPhaseChanged { phase });
             }
             ShotEvent::FrameChanged(frame) => {
-                self.step_weight.on_frame(frame);
+                // A guarded shot's come from `guarded_step_weight`.
+                if !self.first_step.shot {
+                    self.step_weight.on_frame(frame);
+                }
                 out.events.push(Event::ShotFrameChanged { frame });
             }
             ShotEvent::Completed(record) => {
@@ -8929,12 +8956,13 @@ fn tank_temp_c(profile: &Profile) -> u8 {
         .map_or(0, |t| sweep::whole_degrees(t, MAX_TANK_TEMP_C))
 }
 
-/// All that the upload of `profile`, `assembled`, writes.
+/// All that the upload of `profile`, assembled as `program`, writes.
 fn profile_writes(
     profile: &Profile,
-    assembled: &de1_domain::AssembledProfile,
+    program: &first_step::MachineProgram,
     tank_temp_c: u8,
 ) -> profile_sync::ProfileWrites {
+    let assembled = &program.assembled;
     profile_sync::ProfileWrites {
         header: assembled.header_packet().to_vec(),
         frames: assembled
@@ -8946,6 +8974,7 @@ fn profile_writes(
         title: profile.title.clone(),
         beverage_type: profile.beverage_type,
         step_weight: StepWeightExit::for_profile(profile),
+        guard: program.guard,
     }
 }
 

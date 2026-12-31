@@ -1,0 +1,57 @@
+{
+	"fn": "recipe_next_pin_rank",
+	"cases": [
+		{
+			"name": "The first favorite",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:plain",
+						"name": "recipe:plain",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"steps": []
+					}
+				]
+			},
+			"expected": 0
+		},
+		{
+			"name": "After the last one, a built-in's included, a deleted one's not",
+			"input": {
+				"records": [
+					{
+						"v": 1,
+						"id": "recipe:a",
+						"name": "recipe:a",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"pinRank": 0,
+						"steps": []
+					},
+					{
+						"v": 1,
+						"id": "builtin:b",
+						"name": "builtin:b",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"pinRank": 4,
+						"steps": []
+					},
+					{
+						"v": 1,
+						"id": "recipe:gone",
+						"name": "recipe:gone",
+						"createdAt": 1,
+						"updatedAt": 1,
+						"pinRank": 9,
+						"deletedAt": 2,
+						"steps": []
+					}
+				]
+			},
+			"expected": 5
+		}
+	]
+}

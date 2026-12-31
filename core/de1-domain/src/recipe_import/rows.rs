@@ -91,7 +91,7 @@ pub(super) fn format_label(format: &str) -> &'static str {
         "crema" => "Crema recipe",
         "decaid" => "decaid workflow",
         "decenza" => "Decenza recipe",
-        "dsx2" => "DSx2 favourite",
+        "dsx2" => "DSx2 favorite",
         "xbloom" => "xBloom recipe",
         _ => "Recipe",
     }

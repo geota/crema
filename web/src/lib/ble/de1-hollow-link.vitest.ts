@@ -166,14 +166,15 @@ describe('De1Manager identity reads after a hollow first connect (cohort review 
 		await manager.disconnect();
 	});
 
-	it('a later re-seed on a link that already read its identity does not re-read it', async () => {
+	it('a later re-seed reads only the firmware build again, before ready', async () => {
 		const { timeline, attach, manager } = setup([Exit.void, Exit.void]);
 		const f = fakeDevice(true);
 		await attach(f.transport);
 		timeline.length = 0;
 		f.cbs.reconnected?.();
 		await vi.waitFor(() => expect(timeline).toContain('state ready'));
-		expect(timeline.filter((t) => t.startsWith('read '))).toEqual([]);
+		expect(timeline.filter((t) => t.startsWith('read '))).toEqual(['read FirmwareVersion']);
+		expect(timeline.indexOf('read FirmwareVersion')).toBeLessThan(timeline.indexOf('state ready'));
 		await manager.disconnect();
 	});
 });

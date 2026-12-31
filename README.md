@@ -54,7 +54,7 @@ Everything below ships in the web app and the Android app (tablet and phone) unl
 - **Two Brew modes, one screen**: the profile picker has two sections. Pick a DE1 profile for **Espresso**, or a recipe for **Manual** (filter and more), and Brew switches to match.
 - **Live espresso dashboard**: real-time pressure, flow, temperature, weight and puck resistance against the profile's goal curves, a step-by-step phase list, stop conditions and shot-completion metrics.
 - **Stop-at-weight that learns**: predictive stop-at-weight plus stop-at-volume. Crema learns how much drips in after the stop for each profile and scale pair (a port of Decenza's model) and stops early by that amount.
-- **Profile library**: the 89 built-in de1app profiles (including Adaptive v3), pinning, a multi-step editor with a live curve preview, `.json` / `.tcl` import and community v2 JSON export.
+- **Profile library**: the 89 built-in de1app profiles (including Adaptive v3), favorites, a multi-step editor with a live curve preview, `.json` / `.tcl` import and community v2 JSON export.
 - **Shot quality**: each shot in History gets a verdict with channeling, grind-direction and early-stop hints (ported from Decenza's shot analysis).
 - **Quick Controls**: steam, hot water and flush with configurable targets.
 

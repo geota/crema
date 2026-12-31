@@ -800,7 +800,95 @@
         }
       },
       "expect": {
-        "/recipeMeta/defaults/pourover": "recipe:theirs"
+        "/recipeMeta/defaults/pourover": "recipe:theirs",
+        "/recipeMeta/builtinPins": {}
+      }
+    },
+    {
+      "name": "recipe meta: merge keeps a built-in favorite's rank here and adds the backup's",
+      "store": "recipeMeta",
+      "mode": "merge",
+      "local": {
+        "recipeMeta": {
+          "defaults": {},
+          "builtinPins": {
+            "builtin:hoffmann-ultimate-v60": 3
+          }
+        }
+      },
+      "backup": {
+        "recipeMeta": {
+          "defaults": {},
+          "hiddenBuiltins": [],
+          "builtinPins": {
+            "builtin:hoffmann-ultimate-v60": 0,
+            "builtin:kasuya-4-6": 1
+          }
+        }
+      },
+      "expect": {
+        "/recipeMeta/builtinPins/builtin:hoffmann-ultimate-v60": 3,
+        "/recipeMeta/builtinPins/builtin:kasuya-4-6": 1
+      }
+    },
+    {
+      "name": "recipe meta: replace takes the backup's built-in favorites",
+      "store": "recipeMeta",
+      "mode": "replace",
+      "local": {
+        "beans": [
+          "b1"
+        ],
+        "recipeMeta": {
+          "defaults": {},
+          "builtinPins": {
+            "builtin:hoffmann-ultimate-v60": 3
+          }
+        }
+      },
+      "backup": {
+        "beans": [
+          "b1"
+        ],
+        "recipeMeta": {
+          "defaults": {},
+          "hiddenBuiltins": [],
+          "builtinPins": {
+            "builtin:kasuya-4-6": 1
+          }
+        }
+      },
+      "expect": {
+        "/recipeMeta/builtinPins": {
+          "builtin:kasuya-4-6": 1
+        }
+      }
+    },
+    {
+      "name": "recipe meta: merge of a backup from before built-in favorites keeps them",
+      "store": "recipeMeta",
+      "mode": "merge",
+      "local": {
+        "recipeMeta": {
+          "defaults": {},
+          "builtinPins": {
+            "builtin:hoffmann-ultimate-v60": 3
+          }
+        }
+      },
+      "backup": {
+        "recipeMeta": {
+          "defaults": {},
+          "hiddenBuiltins": [
+            "builtin:kasuya-4-6"
+          ]
+        }
+      },
+      "expect": {
+        "/recipeMeta/hiddenBuiltins": [
+          "builtin:kasuya-4-6"
+        ],
+        "/recipeMeta/builtinPins/builtin:hoffmann-ultimate-v60": 3
       }
     },
     {

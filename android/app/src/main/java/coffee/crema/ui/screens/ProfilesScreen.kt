@@ -88,6 +88,7 @@ import coffee.crema.ui.components.CremaCardSpec
 import coffee.crema.ui.components.CremaNavigationRail
 import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.CremaSearchPill
+import coffee.crema.ui.components.FavoriteStar
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.CremaConfirmDialog
 import coffee.crema.ui.components.CremaOverflowMenu
@@ -166,11 +167,13 @@ fun ProfilesScreen(
         builtins = ui.builtinRecipes,
         hidden = ui.hiddenBuiltinRecipes,
         showHidden = showHiddenRecipes && hiddenRecipeCount > 0,
+        order = ui.brewLibrary.libraryOrder,
     )
     // Recipes only the step editor can show (R11: made there, saved from a
     // shot or imported; no legacy projection to draw a card from), then the
     // built-in drinks (#1488).
     val docRecipes = (if (showHiddenRecipes) ui.brewLibrary.docRecipes else ui.brewLibrary.visibleDocRecipes).filter { it.matches(query) }
+        .let { docs -> ui.brewLibrary.inLibraryOrder(docs) { it.id } }.sortedBy { it.builtin }
     val unusableRecipes = ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
     val recipeRowCount = recipes.size + docRecipes.size + unusableRecipes.size
     val builtinRecipeIds = ui.builtinRecipes.map { it.id }.toSet()
@@ -217,7 +220,7 @@ fun ProfilesScreen(
                         maxLines = 1,
                     )
                     Text(
-                        "${ui.profiles.size} profiles · $pinned pinned to favorites",
+                        "${ui.profiles.size} profiles · $pinned ${if (pinned == 1) "favorite" else "favorites"}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -373,6 +376,8 @@ fun ProfilesScreen(
                             isBuiltin = r.id in builtinRecipeIds,
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
+                            isFavorite = r.id in ui.brewLibrary.favoriteRecipes,
+                            onToggleFavorite = { vm.toggleRecipeFavorite(r.id) },
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                             onShare = { vm.shareRecipe(r.id) },
                         )
@@ -386,6 +391,8 @@ fun ProfilesScreen(
                             onShare = { vm.shareRecipe(r.id) },
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
+                            isFavorite = r.id in ui.brewLibrary.favoriteRecipes,
+                            onToggleFavorite = { vm.toggleRecipeFavorite(r.id) },
                         ) { vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id) }
                     }
                     items(unusableRecipes, key = { "doc:" + it.id }) { r ->
@@ -498,18 +505,8 @@ private fun ProfileCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (isActive) ActiveBadge() else Spacer(Modifier.size(1.dp))
-                // Favorite star — always present, tappable: outline when off,
-                // copper-filled when pinned (to the Quick Controls favorites strip).
-                Box(
-                    Modifier.size(28.dp).clip(CircleShape).clickable(onClick = onTogglePin),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    PhIcon(
-                        if (profile.pinned) "star-fill" else "star",
-                        sizeDp = 18,
-                        tint = if (profile.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                // Always present, so every head row has one height.
+                FavoriteStar(profile.pinned, profile.name, onTogglePin, sizeDp = 28)
             }
             Box(
                 Modifier.fillMaxWidth().height(CremaCardSpec.previewHeight)

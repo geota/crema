@@ -186,7 +186,7 @@ mod tests {
             ("Preinfuse then 45ml of water", 1, 36),
             ("GHC/manual flow control", 0, 0),
             // settings_2c: the TCL's explicit count, 0 included.
-            ("Londonium", 2, 0),
+            ("Londonium", 1, 0),
             ("Cremina lever machine", 0, 0),
             ("Espresso Forge Dark", 0, 0),
             ("Filter 2.1", 0, 0),

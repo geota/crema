@@ -8283,7 +8283,10 @@ data class RecipeMeta (
 	/// way every time: the shell compares a confirmed plan with a fresh one by
 	/// its JSON.
 	val defaults: HashMap<String, String>,
-	val hiddenBuiltins: List<String>
+	val hiddenBuiltins: List<String>,
+	/// Built-in id → `pinRank` of the built-in favorites (X108): a built-in
+	/// has no stored row to hold it. A backup from before has none.
+	val builtinPins: HashMap<String, UInt>
 )
 
 /// What the device holds, from the shell. Built once telemetry has loaded:
@@ -11219,7 +11222,9 @@ data class RecipeMetaPlan (
 	val action: PlanAction,
 	/// Written in order, as [`RecipeMeta::defaults`].
 	val defaults: HashMap<String, String>,
-	val hiddenBuiltins: List<String>
+	val hiddenBuiltins: List<String>,
+	/// As [`RecipeMeta::builtin_pins`].
+	val builtinPins: HashMap<String, UInt>
 )
 
 /// The picker's Recipes section.
@@ -11778,7 +11783,11 @@ data class ReplayMeta (
 	/// with or without a bag (PLAN follow-up 36). Read from the top-level
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
-	val grind: String? = null
+	val grind: String? = null,
+	/// The shot ran behind the first-step guard, so its samples' frames are
+	/// one above the profile's steps: the replay hands it to the core before
+	/// the samples. Absent = the frames are the steps.
+	val firstStepGuard: Boolean? = null
 )
 
 /// One step for this cup.
@@ -12823,7 +12832,12 @@ data class ScaleUuids (
 	/// `skale2_scale.dart:207-211` writes every command without response).
 	/// 
 	/// Every other scale (incl. Pyxis) takes the shells' default write.
-	val command_write_no_response: Boolean
+	val command_write_no_response: Boolean,
+	/// Whether to exchange the MTU after connecting, before subscribing. True
+	/// for every Acaia: one can accept the link and stay silent until then
+	/// (Acaia protocol §2.3). Best effort, whatever size results. Android
+	/// asks; Core Bluetooth does it by itself and a web page can't.
+	val mtu_request: Boolean
 )
 
 /// [`holds_screen`]'s input: what the shell sees now.

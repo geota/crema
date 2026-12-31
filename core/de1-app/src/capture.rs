@@ -118,6 +118,9 @@ pub(crate) struct MetaSnapshot {
     pub de1_machine_model: Option<u32>,
     /// DE1's serial number (MMR `0x803830`, `SerialNumber`).
     pub de1_serial_number: Option<u32>,
+    /// The shot ran behind the first-step guard ([`crate::first_step`]): its
+    /// samples' frames are one above the profile's steps. Written only when so.
+    pub first_step_guard: bool,
 }
 
 impl MetaSnapshot {
@@ -128,6 +131,7 @@ impl MetaSnapshot {
             && self.de1_firmware_version.is_none()
             && self.de1_machine_model.is_none()
             && self.de1_serial_number.is_none()
+            && !self.first_step_guard
     }
 }
 
@@ -256,6 +260,7 @@ impl CaptureRecorder {
             de1_firmware_version: self.read_mmr_word(MmrRegister::FirmwareVersion),
             de1_machine_model: self.read_mmr_word(MmrRegister::MachineModel),
             de1_serial_number: self.read_mmr_word(MmrRegister::SerialNumber),
+            first_step_guard: false,
         }
     }
 
@@ -400,6 +405,10 @@ fn meta_to_jsonl(t_ms: u64, meta: &MetaSnapshot) -> Option<String> {
     if let Some(v) = meta.de1_serial_number {
         sep(&mut out);
         let _ = write!(out, "\"de1SerialNumber\":{v}");
+    }
+    if meta.first_step_guard {
+        sep(&mut out);
+        out.push_str("\"firstStepGuard\":true");
     }
     out.push_str("}}");
     Some(out)
@@ -610,6 +619,7 @@ mod tests {
             de1_firmware_version: Some(1352),
             de1_machine_model: Some(4),
             de1_serial_number: Some(98_765),
+            first_step_guard: false,
         };
         let json = slice_to_jsonl(&rec, &meta, 0, 200);
         let parsed = parse_jsonl(&json);

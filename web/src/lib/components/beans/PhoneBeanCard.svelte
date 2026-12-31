@@ -12,7 +12,7 @@
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import CoffeeBeanIcon from 'phosphor-svelte/lib/CoffeeBeanIcon';
 	import SnowflakeIcon from 'phosphor-svelte/lib/SnowflakeIcon';
-	import StarIcon from 'phosphor-svelte/lib/StarIcon';
+	import FavoriteStar from '#lib/components/shared/FavoriteStar.svelte';
 	import {
 		beanDaysOffRoast,
 		beanFreshness,
@@ -106,15 +106,7 @@
 		{#if isActive}
 			<span class="pbc-badge"><CheckIcon weight="bold" aria-hidden="true" /> Active</span>
 		{/if}
-		<button
-			type="button"
-			class={['pbc-star', { 'is-on': bean.favourite }]}
-			aria-label={bean.favourite ? `Unpin ${name}` : `Pin ${name}`}
-			aria-pressed={bean.favourite}
-			onclick={() => onToggleFavourite(bean.id)}
-		>
-			<StarIcon weight={bean.favourite ? 'fill' : 'regular'} aria-hidden="true" />
-		</button>
+		<FavoriteStar on={bean.favourite} {name} onclick={() => onToggleFavourite(bean.id)} />
 	</div>
 
 	<div class="pbc-pills">
@@ -192,6 +184,7 @@
 		box-shadow: var(--shadow-focus);
 	}
 	.pbc-head {
+		--fav-star-margin: -2px -8px 0 -8px;
 		display: flex;
 		align-items: flex-start;
 		gap: 12px;
@@ -274,30 +267,6 @@
 	}
 	.pbc-badge :global(svg) {
 		font-size: 11px;
-	}
-	.pbc-star {
-		flex: none;
-		position: relative;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 44px;
-		height: 44px;
-		margin: -2px -8px 0 -8px;
-		border: 0;
-		border-radius: 50%;
-		background: transparent;
-		color: var(--fg-3);
-		font-size: 20px;
-		cursor: pointer;
-		pointer-events: auto;
-	}
-	.pbc-star.is-on {
-		color: var(--fg-accent);
-	}
-	.pbc-star:focus-visible {
-		outline: none;
-		box-shadow: var(--shadow-focus);
 	}
 	.pbc-pills {
 		display: flex;

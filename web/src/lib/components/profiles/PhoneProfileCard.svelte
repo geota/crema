@@ -10,7 +10,7 @@
 	import ArrowLineDownIcon from 'phosphor-svelte/lib/ArrowLineDownIcon';
 	import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircleIcon';
 	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
-	import StarIcon from 'phosphor-svelte/lib/StarIcon';
+	import FavoriteStar from '#lib/components/shared/FavoriteStar.svelte';
 	import { preinfusionSeconds, ratioLabel, type CremaProfile } from '#lib/profiles/index.js';
 	import { stepCapNote } from '#lib/profiles/step-cap.js';
 	import { convertTemp, convertWeight, getSettingsStore } from '#lib/settings/index.js';
@@ -58,15 +58,7 @@
 		{#if active}
 			<span class="ppc-badge"><CheckIcon weight="bold" aria-hidden="true" /> Loaded</span>
 		{/if}
-		<button
-			type="button"
-			class={['ppc-star', { 'is-on': profile.pinned }]}
-			aria-label={profile.pinned ? `Unpin ${name}` : `Pin ${name}`}
-			aria-pressed={profile.pinned}
-			onclick={() => onTogglePin(profile.id)}
-		>
-			<StarIcon weight={profile.pinned ? 'fill' : 'regular'} aria-hidden="true" />
-		</button>
+		<FavoriteStar on={profile.pinned} {name} onclick={() => onTogglePin(profile.id)} />
 	</div>
 
 	<div class="ppc-curve">
@@ -160,28 +152,6 @@
 	}
 	.ppc-badge :global(svg) {
 		font-size: 11px;
-	}
-	.ppc-star {
-		flex: none;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 44px;
-		height: 44px;
-		margin: -8px -10px -8px 0;
-		border: 0;
-		border-radius: 50%;
-		background: transparent;
-		color: var(--fg-3);
-		font-size: 20px;
-		cursor: pointer;
-	}
-	.ppc-star.is-on {
-		color: var(--fg-accent);
-	}
-	.ppc-star:focus-visible {
-		outline: none;
-		box-shadow: var(--shadow-focus);
 	}
 	.ppc-curve {
 		height: 64px;
