@@ -76,6 +76,8 @@ pub struct BcExport {
 /// the actual field-shape handling is presence-based, not version-gated.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct BcVersion {
+    #[serde(default)]
+    pub config: BcConfig,
     #[serde(default, rename = "alreadyDisplayedVersions")]
     pub already_displayed_versions: Vec<String>,
 }
@@ -102,10 +104,10 @@ pub struct BcBean {
     pub roaster: String,
     #[serde(default)]
     pub roast: BcRoast,
-    /// Crema's 1..10 roast scale lives in the BC `roast_range` field.
-    /// When present and in range, we prefer it over the named `roast`.
-    #[serde(default, deserialize_with = "de_i32")]
-    pub roast_range: i32,
+    /// BC's roast rating: 0..5 in half steps, 0 when not set. Read by
+    /// [`crema_roast_level`], which prefers it over the named `roast`.
+    #[serde(default, deserialize_with = "de_f64")]
+    pub roast_range: f64,
     #[serde(default)]
     pub note: String,
     /// BC's free-text flavour-descriptor field ("Aromatics / Flavour").
@@ -207,7 +209,7 @@ pub struct BcBeanInformation {
 // (de1app/Tcl and Beanconqueror/JS both quote numbers inconsistently) — see
 // `crate::coerce`. The `deserialize_with = "de_*"` / `"string_or_number"`
 // call-sites below resolve to these imports.
-use crate::coerce::{de_f32, de_f64, de_i32, de_i64, string_or_number};
+use crate::coerce::{de_f32, de_f64, de_i64, string_or_number};
 
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct BcBrew {
@@ -770,7 +772,7 @@ pub fn crema_to_bc_main_json(
         );
         obj.insert(
             "roast_range".to_owned(),
-            serde_json::Value::from(bean.roast_level.unwrap_or(0)),
+            serde_json::Value::from(f64::from(bean.roast_level.unwrap_or(0)) / 2.0),
         );
         obj.insert("note".to_owned(), serde_json::Value::String(note));
         obj.insert("aromatics".to_owned(), serde_json::Value::String(aromatics));
@@ -923,12 +925,34 @@ pub fn crema_to_bc_main_json(
         "MILL": [],
         "PREPARATION": [preparation],
         "VERSION": [{
-            "config": { "uuid": "crema-export", "unix_timestamp": now_unix_ms / 1000 },
+            "config": { "uuid": CREMA_EXPORT_UUID, "unix_timestamp": now_unix_ms / 1000 },
             "alreadyDisplayedVersions": [],
             "updatedDataVersions": []
         }]
     });
     serde_json::to_string(&main).unwrap_or_else(|_| "{}".to_owned())
+}
+
+/// The `VERSION` record id in every Beanconqueror file Crema writes.
+const CREMA_EXPORT_UUID: &str = "crema-export";
+
+/// A BC bean's roast as Crema's 1..10 level: twice the 0..5 rating, rounded
+/// up, or the named roast when there is no usable rating.
+///
+/// Crema used to write its own 1..10 level as the rating. A rating above 5
+/// can only be one of those. Up to 5, `from_crema` (the file is Crema's
+/// export) and a named roast of the same level tell: Crema writes both from
+/// one level, and now halves the rating.
+fn crema_roast_level(bean: &BcBean, from_crema: bool) -> Option<u8> {
+    let named = bean.roast.to_crema_level();
+    let rating = bean.roast_range;
+    if !(rating > 0.0 && rating <= 10.0) {
+        return named;
+    }
+    let unhalved = rating > 5.0 || (from_crema && named.is_some_and(|n| f64::from(n) == rating));
+    let level = if unhalved { rating } else { rating * 2.0 };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    Some(level.ceil() as u8) // 1..=10 by the checks above
 }
 
 /// Crema's 1..10 roast level → the BC wire enum string. Buckets:
@@ -1057,6 +1081,11 @@ where
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
 
+    let from_crema = export
+        .version
+        .iter()
+        .any(|v| v.config.uuid == CREMA_EXPORT_UUID);
+
     // ── Beans + Roasters ──
     // Dedup roasters case-insensitively. Each unique non-empty
     // `bean.roaster` string becomes one Roaster row; subsequent beans
@@ -1096,12 +1125,7 @@ where
         bean.opened_on = iso_date_opt(&bc_bean.open_date);
         bean.frozen_on = iso_date_opt(&bc_bean.frozen_date);
         bean.defrosted_on = iso_date_opt(&bc_bean.unfrozen_date);
-        // `roast_range` (1..10) wins over the named roast when in range.
-        bean.roast_level = if (1..=10).contains(&bc_bean.roast_range) {
-            u8::try_from(bc_bean.roast_range).ok()
-        } else {
-            bc_bean.roast.to_crema_level()
-        };
+        bean.roast_level = crema_roast_level(bc_bean, from_crema);
         bean.mix = bc_bean.bean_mix.to_crema();
         bean.roast_type = bc_bean.bean_roasting_type.to_crema();
         bean.decaf = bc_bean.decaffeinated;
@@ -2140,18 +2164,86 @@ mod tests {
         assert_eq!(plan.beans[0].notes, "");
     }
 
+    /// The roast level a bean with this `roast` and `roast_range` imports as.
+    fn imported_level(roast: &str, rating: &str, version_uuid: &str) -> Option<u8> {
+        let json = format!(
+            r#"{{
+                "BEANS": [{{
+                    "config":{{"uuid":"u1","unix_timestamp":0}},
+                    "name":"x","roaster":"r",
+                    "roast":"{roast}", "roast_range": {rating}
+                }}],
+                "VERSION": [{{"config":{{"uuid":"{version_uuid}","unix_timestamp":0}}}}]
+            }}"#
+        );
+        bc_to_crema(&parse_export(&json).unwrap(), 1, seq_id()).beans[0].roast_level
+    }
+
     #[test]
-    fn roast_range_wins_over_named_roast() {
-        let json = r#"{
-            "BEANS": [{
-                "config":{"uuid":"u1","unix_timestamp":0},
-                "name":"x","roaster":"r",
-                "roast":"CITY_ROAST", "roast_range": 8
-            }]
-        }"#;
-        let plan = bc_to_crema(&parse_export(json).unwrap(), 1, seq_id());
-        // CITY → 4 normally, but roast_range 8 wins.
-        assert_eq!(plan.beans[0].roast_level, Some(8));
+    fn roast_rating_doubles_and_wins_over_the_named_roast() {
+        for (rating, level) in [
+            ("0.5", 1),
+            ("1", 2),
+            ("2.5", 5),
+            ("3.5", 7),
+            ("4", 8),
+            ("5", 10),
+            // Between half steps: up.
+            ("0.1", 1),
+            ("2.25", 5),
+            ("4.75", 10),
+            // Quoted.
+            ("\"1.5\"", 3),
+        ] {
+            assert_eq!(
+                imported_level("CITY_ROAST", rating, "v"),
+                Some(level),
+                "{rating}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_usable_roast_rating_falls_back_to_the_named_roast() {
+        for rating in ["0", "null", "\"\"", "-1", "11", "\"NaN\""] {
+            assert_eq!(
+                imported_level("CITY_ROAST", rating, "v"),
+                Some(4),
+                "{rating}"
+            );
+            assert_eq!(imported_level("UNKNOWN", rating, "v"), None, "{rating}");
+        }
+    }
+
+    #[test]
+    fn an_old_crema_export_keeps_its_ten_step_level() {
+        for level in 1..=10_u8 {
+            let named = crema_roast_level_to_bc(Some(level));
+            assert_eq!(
+                imported_level(&named, &level.to_string(), CREMA_EXPORT_UUID),
+                Some(level)
+            );
+        }
+        // Above 5 it is Crema's, even once Beanconqueror saved the file.
+        assert_eq!(imported_level("UNKNOWN", "8", "v"), Some(8));
+        // Beanconqueror's own bean whose name and rating happen to agree.
+        assert_eq!(imported_level("CITY_ROAST", "4", "v"), Some(8));
+    }
+
+    #[test]
+    fn every_roast_level_survives_export_and_import() {
+        for level in (1..=10_u8).map(Some).chain([None]) {
+            let mut bean = crate::Bean::new("bean:b1".to_owned(), "x".to_owned(), 1);
+            bean.roast_level = level;
+            let json = crema_to_bc_main_json(&[bean], &[], &[], &[], 1);
+            let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                v["BEANS"][0]["roast_range"].as_f64(),
+                Some(f64::from(level.unwrap_or(0)) / 2.0)
+            );
+            let plan = bc_to_crema(&parse_export(&json).unwrap(), 1, seq_id());
+            assert_eq!(plan.beans[0].roast_level, level);
+        }
     }
 
     #[test]
