@@ -107,6 +107,7 @@ pub mod error;
 pub mod filter;
 pub mod firmware_builds;
 pub mod firmware_image;
+pub mod first_step_guard;
 pub mod flow;
 pub mod flow_cal_control;
 pub mod flow_calibration;
@@ -479,6 +480,7 @@ pub use firmware_image::{
     offered_firmware, offered_firmware_json, parse_firmware_header, preselected_firmware,
     sha256_hex, validate_firmware_image, validate_firmware_image_json,
 };
+pub use first_step_guard::{FIRST_STEP_FIX_BUILD, runs_first_step, with_first_step_guard};
 pub use flow::{Estimate, FlowAlgorithm, FlowEstimator};
 pub use grind_value::{
     BrewGrindInput, BrewGrindView, GrindChip, MAX_GRIND_NUMBER, MAX_GRIND_NUMBER_LEN,

@@ -11310,6 +11310,12 @@ export interface ReplayMeta {
 	 * bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
 	 */
 	grind?: string;
+	/**
+	 * The shot ran behind the first-step guard, so its samples' frames are
+	 * one above the profile's steps: the replay hands it to the core before
+	 * the samples. Absent = the frames are the steps.
+	 */
+	firstStepGuard?: boolean;
 }
 
 /** One step for this cup. */

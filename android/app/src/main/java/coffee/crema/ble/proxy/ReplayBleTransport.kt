@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -45,6 +48,10 @@ class ReplayBleTransport(
     /** Replay speed multiplier: `1.0` = real-time, higher = faster (tests use a
      *  large value to run instantly). */
     private val speedup: Double = 1.0,
+    /** Whether the shots to come ran behind the first-step guard, as the
+     *  capture's `META` lines say, false until one does: before the samples it
+     *  is about. The core maps their frames to the profile's steps by it. */
+    private val onFirstStepGuard: (Boolean) -> Unit = {},
 ) : BleTransport {
 
     private val handle = ReplayHandle(deviceName, deviceAddress)
@@ -112,8 +119,10 @@ class ReplayBleTransport(
         replayJob?.cancel()
         replayJob = scope.launch {
             var prevT: Long? = null
+            onFirstStepGuard(false)
             for (line in lines) {
                 if (line.dir != DIR_IN) continue
+                line.firstStepGuard?.let(onFirstStepGuard)
                 val (_, char) = route(line.src) ?: continue
                 val gap = prevT?.let { ((line.t - it) / speedup).toLong().coerceAtLeast(0L) } ?: 0L
                 if (gap > 0L) delay(gap)
@@ -138,7 +147,10 @@ class ReplayBleTransport(
 
     /** One line of a `session-*.jsonl` capture (see [coffee.crema.ble.BleSessionRecorder]). */
     @Serializable
-    data class CaptureLine(val t: Long, val dir: String, val src: String, val hex: String)
+    data class CaptureLine(val t: Long, val dir: String, val src: String, val hex: String, val meta: JsonObject? = null) {
+        /** A `META` line's `firstStepGuard`; null on any other line. */
+        val firstStepGuard: Boolean? get() = (meta?.get("firstStepGuard") as? JsonPrimitive)?.booleanOrNull
+    }
 
     companion object {
         private const val DIR_IN = "in"

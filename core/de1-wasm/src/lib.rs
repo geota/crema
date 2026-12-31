@@ -6295,6 +6295,14 @@ impl CremaBridge {
         self.state().core.set_auto_tare(enabled);
     }
 
+    /// Say whether the shots to come ran behind the first-step guard: a
+    /// replay's capture's `firstStepGuard`, false when it has none. Call it
+    /// after `begin_replay`, before the samples. See
+    /// [`CremaCore::set_first_step_guard`](de1_app::CremaCore::set_first_step_guard).
+    pub fn set_first_step_guard(&self, on: bool) {
+        self.state().core.set_first_step_guard(Some(on));
+    }
+
     /// Enable or disable stop-at-weight (SAW).
     pub fn set_stop_on_weight(&self, enabled: bool) {
         self.state().core.set_stop_on_weight(enabled);

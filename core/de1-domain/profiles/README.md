@@ -45,5 +45,11 @@ cargo run -p de1-domain --bin gen-builtin-profiles -- \
     ../../crema-design/de1app/de1plus/profiles /tmp/best_practice-v2.tcl
 ```
 
+The profiles come from two de1app revisions: all of them from `3f50a8bf`, with
+the 16 files de1app `913c72d5` changed taken from that commit (it removed their
+doubled first step; `../src/first_step_guard.rs` puts it back for the firmware
+that needs it). Later de1app trees hold fewer files, so regenerate from those
+two revisions, not from the checkout.
+
 Never hand-edit `builtin.json`: fix the importer (or the upstream source) and
 regenerate, so the file always equals what the importer makes of de1app.

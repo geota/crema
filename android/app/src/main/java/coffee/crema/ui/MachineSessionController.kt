@@ -102,6 +102,10 @@ internal class MachineSessionController(
     private val setHotWaterTarget: (HotWaterTarget?) -> Unit,
     /** Push the hub's config snapshot to its remotes (a no-op elsewhere). */
     private val pushConfig: () -> Unit,
+    /** The same, when the snapshot says something new. */
+    private val pushConfigIfChanged: () -> Unit = {},
+    /** Note the starting shot's first-step guard in the session capture. */
+    private val recordFirstStepGuard: (Boolean, Long) -> Unit = { _, _ -> },
     /** Arm the core's one-shot wake tick (`WakeAt`). */
     private val armWake: (Long) -> Unit,
     /** A scale is remembered (so a missing one is reconnecting). */
@@ -301,7 +305,9 @@ internal class MachineSessionController(
         lane.on<Event.ShotStarted> {
             // The capture's span starts here (the notification clock), 15 s
             // early, as web's capture lead (#645).
-            shotStartedAtElapsed = SystemClock.elapsedRealtime()
+            val startedAt = SystemClock.elapsedRealtime()
+            shotStartedAtElapsed = startedAt
+            recordFirstStepGuard(bridge.firstStepGuard(), startedAt)
             // What the capture's context line needs that the stored shot
             // doesn't carry: the profile and the brew params as the shot
             // starts (#872, web's `brewParamsAtShotStart`).
@@ -832,6 +838,9 @@ internal class MachineSessionController(
         lane.on<Event.ProfileUploadCompleted> { event ->
             updateUi { it.copy(profileUploading = false, profileUploadProgress = null) }
             appendLog("Profile uploaded: ${event.content.title}")
+            // Whether the new program has the first-step guard: a remote's
+            // steps go by it.
+            pushConfigIfChanged()
             val (id, dose, yieldG) = uploadedProfile()
             fireWebhook("profileUploaded", coffee.crema.net.profileUploadedPayload(event.content.title, id, dose, yieldG))
         }

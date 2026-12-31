@@ -129,9 +129,9 @@ mod tests {
         for (title, seconds) in [
             ("Default", 51),
             ("E61 espresso machine", 37),
-            ("Blooming Espresso", 76),
+            ("Blooming Espresso", 74),
             ("Flow profile for straight espresso", 33),
-            ("Rao Allongé", 35),
+            ("Rao Allongé", 33),
             // No yield of its own: the 36 g it reaches the shells with must
             // not cut its pours.
             ("Pour over basket/V60 20g in, 340g out", 150),

@@ -38,7 +38,9 @@ use serde_json::Value;
 /// - 1: the original key (implicit, not serialized).
 /// - 2: the default 8 ml/s limiter on Cleaning and Calibrate profiles and
 ///   the forced-rise limiter (round-3 clean check C3 #6).
-const ASSEMBLY_VERSION: u32 = 2;
+/// - 3: 16 built-ins lost their doubled first step, which goes back in front
+///   only on firmware that needs it (`first_step_guard`, X102).
+const ASSEMBLY_VERSION: u32 = 3;
 
 /// The fingerprint-relevant subset of a shell `CremaProfile`. Mirrors the
 /// camelCase JSON shape the web shell ships.
@@ -253,10 +255,10 @@ mod tests {
         // signal, not a rewrite-target — the cache invalidation note
         // in the module docstring covers the one-shot consequence.
         let got = profile_fingerprint(minimal_profile_json(), None).unwrap();
-        // Recorded 2026-10-29 (ASSEMBLY_VERSION 2; was "1xwseiv"). A
+        // Recorded 2026-12-31 (ASSEMBLY_VERSION 3; was "1e2qpgj"). A
         // change here means the canonical form drifted; intentional change
         // → bump this string + note the cache-invalidation impact in the PR.
-        assert_eq!(got, "1e2qpgj");
+        assert_eq!(got, "1e2qphg");
     }
 
     #[test]

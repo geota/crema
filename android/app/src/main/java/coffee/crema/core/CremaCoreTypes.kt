@@ -11724,7 +11724,11 @@ data class ReplayMeta (
 	/// with or without a bag (PLAN follow-up 36). Read from the top-level
 	/// `grind` key; a capture from before it carries the grind only in the
 	/// bag block, so the fold falls back to [`ReplayMetaBean::grinder_setting`].
-	val grind: String? = null
+	val grind: String? = null,
+	/// The shot ran behind the first-step guard, so its samples' frames are
+	/// one above the profile's steps: the replay hands it to the core before
+	/// the samples. Absent = the frames are the steps.
+	val firstStepGuard: Boolean? = null
 )
 
 /// One step for this cup.
