@@ -867,7 +867,7 @@ class ScaleBleManager(
      * core's (`CremaCore::on_scale_write_result`, shared with web): three
      * failures in a row with no reading in between emit `ScaleLinkDead`, which
      * the VM answers with [presumeDead] while the link is READY. The scale
-     * keep-alives (Decent 2 s / Acaia 3 s / Timemore 10 s) write on a steady
+     * keep-alives (Decent 2 s / Acaia 3 s / Timemore 30 s) write on a steady
      * cadence, so a wedged link trips it within seconds; reaprime runs the
      * same detector on GATT op timeouts.
      */

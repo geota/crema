@@ -1,14 +1,14 @@
 //! Timemore Dot BLE codec (`scale_type` `timemore`).
 //!
-//! Protocol reverse-engineered from an HCI snoop of the official Timemore
-//! app; two independent implementations agree byte-for-byte — Decenza
-//! `timemorescale.cpp` (shipped) and de1app PR #345 (open at port time,
-//! 2026-07-07). Commands are 9–10 bytes framed `A5 5A` with a trailing
-//! checksum; the weight notification is opcode `0x01`, command `0x01`, with
-//! a signed 16-bit big-endian value in tenths of a gram at bytes 8–9, framed
-//! by a payload length at bytes 4–5 (see [`parse_weight`]).
+//! Timemore's published protocol ("Black Mirror SCALE BLE Protocol" v1.0.3,
+//! <https://github.com/TIMEMORE-COFFEE/open-scale-protocol>), in which the Dot
+//! is device type `01`. A frame is `A5 5A <opcode> <cmd> <len u16 BE>
+//! <payload[len]> <crc u16>`; the CRC is CRC-16/IBM (init `0xFFFF`, reflected
+//! polynomial `0xA001`), high byte first. The commands are the ones Decenza
+//! sends (26497932), byte for byte those Sofronio/decaid-timemore-dot verified
+//! on a real Dot; Beanconqueror `timemoreDotScale.ts` builds the same.
 //!
-//! NOT the Timemore Black Mirror — that scale speaks the standard Weight
+//! NOT the older Black Mirror Basic — that scale speaks the standard Weight
 //! Scale service (`181D`/`2A9D`, see Beanconqueror `timemoreScale.ts`) and
 //! is a separate codec if ever wanted.
 
@@ -21,188 +21,294 @@ pub const STATUS_UUID: &str = "0000fff1-0000-1000-8000-00805f9b34fb";
 /// Decenza `timemorescale.cpp:165` `WriteType::WithoutResponse`).
 pub const COMMAND_UUID: &str = "0000fff2-0000-1000-8000-00805f9b34fb";
 
-/// The six-command init sequence that unlocks the hardware tare / timer
-/// surface — without it the scale streams weight but ignores commands.
-/// The official app (and Decenza `timemorescale.cpp:170-186`) sends the
-/// whole sequence twice after enabling notifications.
-pub const INIT_SEQUENCE: [[u8; 9]; 6] = [
-    [0xA5, 0x5A, 0x02, 0x13, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0xA5, 0x5A, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0xA5, 0x5A, 0x02, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0xA5, 0x5A, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0xA5, 0x5A, 0x02, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00],
-    [0xA5, 0x5A, 0x02, 0x0C, 0x00, 0x00, 0x00, 0x00, 0x00],
-];
+/// Command: weigh in grams. A Dot set to ounces sends ounces.
+pub const SET_UNIT_GRAMS: [u8; 9] = [0xA5, 0x5A, 0x03, 0x06, 0x00, 0x01, 0x00, 0xE8, 0xA7];
+/// Command: the standard weighing mode. Command `0x08` isn't in the published
+/// table; Timemore's own app sends it and a real Dot accepts it.
+pub const SET_MODE_STANDARD: [u8; 10] =
+    [0xA5, 0x5A, 0x03, 0x08, 0x00, 0x02, 0x01, 0x00, 0xEB, 0x31];
+/// Command: ask for the battery level.
+pub const READ_BATTERY: [u8; 8] = [0xA5, 0x5A, 0x02, 0x05, 0x00, 0x00, 0x5A, 0x51];
 
-/// Command: tare (HCI-snoop confirmed; Decenza `timemorescale.cpp:26`).
-pub const TARE: [u8; 10] = [0xA5, 0x5A, 0x03, 0x0D, 0x00, 0x02, 0x00, 0x00, 0x00, 0x71];
+/// Command: tare.
+pub const TARE: [u8; 8] = [0xA5, 0x5A, 0x03, 0x0D, 0x00, 0x00, 0x64, 0xD1];
 /// Command: start the on-scale timer.
-pub const TIMER_START: [u8; 9] = [0xA5, 0x5A, 0x03, 0x02, 0x00, 0x01, 0x01, 0x00, 0x20];
-/// Command: stop the on-scale timer.
-pub const TIMER_STOP: [u8; 10] = [0xA5, 0x5A, 0x03, 0x02, 0x00, 0x01, 0x02, 0x00, 0xFF, 0xD0];
+pub const TIMER_START: [u8; 9] = [0xA5, 0x5A, 0x03, 0x02, 0x00, 0x01, 0x01, 0x18, 0x67];
+/// Command: stop (pause) the on-scale timer.
+pub const TIMER_STOP: [u8; 9] = [0xA5, 0x5A, 0x03, 0x02, 0x00, 0x01, 0x02, 0x19, 0x27];
 /// Command: reset the on-scale timer.
-pub const TIMER_RESET: [u8; 10] = [0xA5, 0x5A, 0x03, 0x02, 0x00, 0x01, 0x03, 0x00, 0xFF, 0x81];
+pub const TIMER_RESET: [u8; 9] = [0xA5, 0x5A, 0x03, 0x02, 0x00, 0x01, 0x03, 0xD9, 0xE6];
 
-/// Keep-alive poll pair — the official app sends both every ~10-15 s; the
-/// connection goes quiet without them (Decenza `timemorescale.cpp:193-199`
-/// `sendKeepAlive`: `POLL_1`, then `POLL_2` right after).
-pub const POLL_1: [u8; 9] = [0xA5, 0x5A, 0x02, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00];
-/// Second half of the keep-alive pair.
-pub const POLL_2: [u8; 10] = [0xA5, 0x5A, 0x03, 0x08, 0x00, 0x02, 0x01, 0x00, 0x00, 0x25];
-/// Keep-alive cadence (Decenza polls every 10 s).
-pub const HEARTBEAT_INTERVAL_MS: u64 = 10_000;
+/// How often the shell sends [`READ_BATTERY`], which only refreshes the level:
+/// the weight streams without it (Decenza's keep-alive runs every 30 s).
+pub const HEARTBEAT_INTERVAL_MS: u64 = 30_000;
 
 /// Frame header.
 const HEADER: [u8; 2] = [0xA5, 0x5A];
 /// Bytes before the payload: header, opcode, command id, payload length.
 const FRAME_HEAD_LEN: usize = 6;
-/// Shortest frame: the head plus a two-byte trailer.
-const MIN_FRAME_LEN: usize = 8;
-/// Opcode of a frame the scale reports.
-const OPCODE_REPORT: u8 = 0x01;
-/// Command id of a weight / flow / time report (`0x05` is battery).
+/// Bytes after it: the CRC.
+const CRC_LEN: usize = 2;
+/// Longest payload accepted; the longest documented one is 16 bytes. A longer
+/// length is not a frame.
+const MAX_PAYLOAD_LEN: usize = 64;
+/// Opcode of a write's reply. A reading comes as a report (`0x01`) or as the
+/// answer to a read (`0x02`).
+const OPCODE_WRITE: u8 = 0x03;
+/// Command ids.
 const CMD_WEIGHT: u8 = 0x01;
+const CMD_BATTERY: u8 = 0x05;
+const CMD_UNIT: u8 = 0x06;
 
-/// Decode a weight notification into grams.
+/// Stateful decoder for the Dot's notifications.
 ///
-/// A frame is `A5 5A <opcode> <cmd> <len u16 BE> <payload[len]> <crc u16>`
-/// (Beanconqueror `timemoreDotScale.ts` `parseStatusUpdate`). A weight frame
-/// is opcode `0x01`, command `0x01`, with a signed 16-bit big-endian value in
-/// tenths of a gram at bytes 8–9 (Decenza `timemorescale.cpp:140-159`,
-/// de1app PR #345 `bluetooth.tcl:1660`).
-///
-/// One notification can carry several frames back to back, so every frame
-/// is walked by its declared length (Beanconqueror 6ce29ae0) and the last
-/// weight wins; a frame of any other command — battery (`0x05`) included —
-/// is skipped rather than read as weight. The decoder used to parse only the
-/// first frame and never checked the command byte.
-pub fn parse_weight(data: &[u8]) -> Option<f32> {
-    let mut weight = None;
-    let mut offset = 0;
-    while offset + MIN_FRAME_LEN <= data.len() {
-        if data[offset..offset + 2] != HEADER {
-            offset += 1;
-            continue;
-        }
-        let frame = &data[offset..];
-        let payload_len = usize::from(u16::from_be_bytes([frame[4], frame[5]]));
-        if payload_len > frame.len() - FRAME_HEAD_LEN {
-            // Truncated: the declared payload runs past the notification.
-            break;
-        }
-        // The weight (bytes 8-9) must lie inside this frame's payload — a
-        // short frame never borrows the next frame's bytes.
-        if frame[2] == OPCODE_REPORT && frame[3] == CMD_WEIGHT && payload_len >= 4 {
-            let raw = i16::from_be_bytes([frame[8], frame[9]]);
-            weight = Some(f32::from(raw) / 10.0);
-        }
-        offset += (FRAME_HEAD_LEN + payload_len + 2).max(MIN_FRAME_LEN);
+/// The link is a UART pass-through, so a notification is not a frame: one can
+/// hold several, or a part of one that the next completes. The CRC isn't
+/// checked, since the Dot leaves it `00 00` on what it reports (seen on a real
+/// one by Sofronio/decaid-timemore-dot).
+#[derive(Debug, Default)]
+pub struct TimemoreDecoder {
+    buffer: Vec<u8>,
+    battery_percent: Option<u8>,
+    /// The scale's unit button set it to ounces.
+    ounces: bool,
+}
+
+impl TimemoreDecoder {
+    /// The last battery level reported, percent.
+    #[must_use]
+    pub fn battery_percent(&self) -> Option<u8> {
+        self.battery_percent
     }
-    weight
+
+    /// Whether the scale weighs in ounces, as it last said. Its weights are
+    /// dropped until it confirms grams.
+    #[must_use]
+    pub fn in_ounces(&self) -> bool {
+        self.ounces
+    }
+
+    /// The link dropped: a frame half received is lost, and the connect
+    /// commands set grams again.
+    pub fn link_lost(&mut self) {
+        self.buffer.clear();
+        self.ounces = false;
+    }
+
+    /// Feed one notification. Returns the last weight in it, grams, if it
+    /// completed one.
+    pub fn push(&mut self, data: &[u8]) -> Option<f32> {
+        self.buffer.extend_from_slice(data);
+        let mut weight = None;
+        let mut at = 0;
+        while let Some(head) = self.buffer.get(at..at + FRAME_HEAD_LEN) {
+            let payload_len = usize::from(u16::from_be_bytes([head[4], head[5]]));
+            if head[..2] != HEADER || payload_len > MAX_PAYLOAD_LEN {
+                // Not a frame: look for the next header.
+                at += 1;
+                continue;
+            }
+            let (opcode, cmd) = (head[2], head[3]);
+            let payload_at = at + FRAME_HEAD_LEN;
+            let end = payload_at + payload_len + CRC_LEN;
+            if self.buffer.len() < end {
+                break;
+            }
+            let payload = &self.buffer[payload_at..payload_at + payload_len];
+            match (cmd, payload) {
+                (CMD_WEIGHT, &[a, b, c, d, ..]) if opcode != OPCODE_WRITE => {
+                    if !self.ounces {
+                        weight = Some(grams(i32::from_be_bytes([a, b, c, d])));
+                    }
+                }
+                // The number of bars, then the percentage.
+                (CMD_BATTERY, &[_, percent, ..]) if opcode != OPCODE_WRITE && percent <= 100 => {
+                    self.battery_percent = Some(percent);
+                }
+                // A write is answered with 1 for done, and the only unit Crema
+                // writes is grams.
+                (CMD_UNIT, &[done, ..]) if opcode == OPCODE_WRITE => self.ounces &= done != 1,
+                (CMD_UNIT, &[unit, ..]) => self.ounces = unit != 0,
+                _ => {}
+            }
+            at = end;
+        }
+        self.buffer.drain(..at);
+        weight
+    }
+}
+
+/// Tenths of a gram to grams.
+#[allow(clippy::cast_precision_loss)] // a scale's weight fits an `f32`
+fn grams(tenths: i32) -> f32 {
+    tenths as f32 / 10.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A weight report as Beanconqueror frames it: `A5 5A 01 01 00 0C`, a
-    /// 12-byte payload (weight i32 BE in tenths, flow, time) and a 2-byte
-    /// CRC (not verified — Beanconqueror 6ce29ae0 dropped the check too).
-    fn weight_frame(tenths: i16) -> Vec<u8> {
-        let w = i32::from(tenths).to_be_bytes();
-        let mut f = vec![0xA5, 0x5A, 0x01, 0x01, 0x00, 0x0C];
-        f.extend_from_slice(&w);
-        f.extend_from_slice(&[0; 8]);
-        f.extend_from_slice(&[0xAB, 0xCD]);
+    /// CRC-16/IBM as the protocol gives it, so the commands are checked
+    /// against the algorithm and not against themselves.
+    fn crc16(bytes: &[u8]) -> u16 {
+        bytes.iter().fold(0xFFFF, |crc, b| {
+            (0..8).fold(crc ^ u16::from(*b), |crc, _| {
+                if crc & 1 == 1 {
+                    (crc >> 1) ^ 0xA001
+                } else {
+                    crc >> 1
+                }
+            })
+        })
+    }
+
+    /// A frame as the Dot reports it, with `00 00` for the CRC.
+    fn frame(opcode: u8, cmd: u8, payload: &[u8]) -> Vec<u8> {
+        let mut f = vec![
+            0xA5,
+            0x5A,
+            opcode,
+            cmd,
+            0,
+            u8::try_from(payload.len()).unwrap(),
+        ];
+        f.extend_from_slice(payload);
+        f.extend_from_slice(&[0, 0]);
         f
     }
 
-    /// A battery report: command `0x05`, payload `[?, level]`.
-    fn battery_frame(level: u8) -> Vec<u8> {
-        vec![0xA5, 0x5A, 0x01, 0x05, 0x00, 0x02, 0x00, level, 0x12, 0x34]
+    /// A weight report: weight, flow, timer, overload.
+    fn weight_frame(tenths: i32) -> Vec<u8> {
+        let mut payload = tenths.to_be_bytes().to_vec();
+        payload.extend_from_slice(&[0; 5]);
+        frame(1, 1, &payload)
+    }
+
+    fn weigh(data: &[u8]) -> Option<f32> {
+        TimemoreDecoder::default().push(data)
+    }
+
+    /// Every command: its opcode, command id and payload, and a CRC and a
+    /// length that hold. The bytes are the ones a real Dot took.
+    #[test]
+    fn every_command_is_a_well_formed_frame() {
+        let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02X}")).collect() };
+        let commands = [
+            (&SET_UNIT_GRAMS[..], 3, 0x06, &[0][..], "A55A0306000100E8A7"),
+            (&SET_MODE_STANDARD, 3, 0x08, &[1, 0], "A55A030800020100EB31"),
+            (&READ_BATTERY, 2, 0x05, &[], "A55A020500005A51"),
+            (&TARE, 3, 0x0D, &[], "A55A030D000064D1"),
+            (&TIMER_START, 3, 0x02, &[1], "A55A03020001011867"),
+            (&TIMER_STOP, 3, 0x02, &[2], "A55A03020001021927"),
+            (&TIMER_RESET, 3, 0x02, &[3], "A55A0302000103D9E6"),
+        ];
+        for (bytes, opcode, cmd, payload, wire) in commands {
+            let mut want = frame(opcode, cmd, payload);
+            want.truncate(want.len() - CRC_LEN);
+            want.extend_from_slice(&crc16(&want).to_be_bytes());
+            assert_eq!(hex(bytes), hex(&want));
+            assert_eq!(hex(bytes), wire);
+        }
     }
 
     #[test]
     fn decodes_big_endian_tenths_to_grams() {
-        // Bytes 8-9 = 0x00 0xB4 -> 180 -> 18.0 g.
-        assert_eq!(parse_weight(&weight_frame(180)), Some(18.0));
+        assert_eq!(weigh(&weight_frame(180)), Some(18.0));
+        assert_eq!(weigh(&weight_frame(0)), Some(0.0));
+        // A lifted cup after a tare.
+        assert_eq!(weigh(&weight_frame(-180)), Some(-18.0));
+        // Past 16 bits, which used to read as -3053.6 g.
+        assert_eq!(weigh(&weight_frame(35_000)), Some(3500.0));
+    }
+
+    /// Decenza, Beanconqueror and the plugin tried on a real Dot take a weight
+    /// under opcode 2 too.
+    #[test]
+    fn reads_a_weight_under_either_reading_opcode() {
+        let mut f = weight_frame(180);
+        f[2] = 2;
+        assert_eq!(weigh(&f), Some(18.0));
+        f[2] = 3;
+        assert_eq!(weigh(&f), None);
     }
 
     #[test]
-    fn decodes_a_negative_weight() {
-        // 0xFF 0x4C = -180 as i16 -> -18.0 g (a lifted cup after tare).
-        assert_eq!(parse_weight(&weight_frame(-180)), Some(-18.0));
-    }
-
-    #[test]
-    fn decodes_a_zero_weight() {
-        assert_eq!(parse_weight(&weight_frame(0)), Some(0.0));
-    }
-
-    #[test]
-    fn rejects_a_wrong_header_a_wrong_type_and_a_short_frame() {
+    fn rejects_what_is_no_weight() {
         let mut bad_header = weight_frame(180);
         bad_header[..2].copy_from_slice(&[0x5A, 0xA5]);
-        assert_eq!(parse_weight(&bad_header), None);
-        // Opcode 0x02 frames are settings echoes, not weight.
-        let mut wrong_type = weight_frame(180);
-        wrong_type[2] = 0x02;
-        assert_eq!(parse_weight(&wrong_type), None);
-        // The payload runs past the notification.
-        assert_eq!(parse_weight(&weight_frame(180)[..12]), None);
+        assert_eq!(weigh(&bad_header), None);
+        // A timer report, a tare's reply, and a weight too short to be one.
+        assert_eq!(weigh(&frame(1, 2, &[1, 0, 0, 0])), None);
+        assert_eq!(weigh(&frame(3, 0x0D, &[1])), None);
+        let mut short = frame(1, 1, &[]);
+        short.extend(frame(1, 5, &[3, 80]));
+        assert_eq!(weigh(&short), None);
     }
 
     #[test]
-    fn checks_the_command_byte() {
-        // A battery report (cmd 0x05) has bytes at 8-9 too; they are not
-        // weight.
-        assert_eq!(parse_weight(&battery_frame(80)), None);
-        let mut other = weight_frame(180);
-        other[3] = 0x02;
-        assert_eq!(parse_weight(&other), None);
+    fn battery_is_the_percentage_and_not_the_bars() {
+        let mut d = TimemoreDecoder::default();
+        assert_eq!(d.battery_percent(), None);
+        assert_eq!(d.push(&frame(2, 5, &[3, 64])), None);
+        assert_eq!(d.battery_percent(), Some(64));
+        d.push(&frame(1, 5, &[4, 88]));
+        assert_eq!(d.battery_percent(), Some(88));
+        d.push(&frame(1, 5, &[4, 120]));
+        assert_eq!(d.battery_percent(), Some(88), "120 is no percentage");
     }
 
     #[test]
-    fn splits_coalesced_frames_and_keeps_the_last_weight() {
-        // Beanconqueror 6ce29ae0: battery | weight 18.0 | weight 18.5 in one
-        // notification (a larger MTU coalesces them).
-        let mut combined = battery_frame(80);
+    fn ounces_are_dropped_until_the_scale_confirms_grams() {
+        let mut d = TimemoreDecoder::default();
+        assert_eq!(d.push(&weight_frame(360)), Some(36.0));
+        d.push(&frame(1, 6, &[1]));
+        assert!(d.in_ounces());
+        assert_eq!(d.push(&weight_frame(13)), None);
+        // The write for grams failed, then worked.
+        d.push(&frame(3, 6, &[0]));
+        assert_eq!(d.push(&weight_frame(13)), None);
+        d.push(&frame(3, 6, &[1]));
+        assert!(!d.in_ounces());
+        assert_eq!(d.push(&weight_frame(364)), Some(36.4));
+        // Or the button put it back.
+        d.push(&frame(1, 6, &[1]));
+        d.push(&frame(1, 6, &[0]));
+        assert_eq!(d.push(&weight_frame(364)), Some(36.4));
+    }
+
+    #[test]
+    fn frames_are_found_across_notifications() {
+        // Several in one: the last weight counts.
+        let mut combined = frame(1, 5, &[3, 80]);
         combined.extend(weight_frame(180));
         combined.extend(weight_frame(185));
-        assert_eq!(parse_weight(&combined), Some(18.5));
-        // Noise before a header is skipped.
-        let mut noisy = vec![0x00, 0x11];
-        noisy.extend(weight_frame(180));
-        assert_eq!(parse_weight(&noisy), Some(18.0));
-        // A weight frame then a truncated one: the complete one decodes.
-        let mut truncated = weight_frame(180);
-        truncated.extend(&weight_frame(185)[..9]);
-        assert_eq!(parse_weight(&truncated), Some(18.0));
-    }
-
-    #[test]
-    fn a_frame_too_short_for_the_weight_does_not_borrow_the_next_frame() {
-        // A weight-typed frame with a 0-byte payload, followed by a battery
-        // frame whose bytes would otherwise sit at 8-9.
-        let mut stream = vec![0xA5, 0x5A, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00];
-        stream.extend(battery_frame(80));
-        assert_eq!(parse_weight(&stream), None);
-    }
-
-    #[test]
-    fn command_bytes_match_the_hci_snoop_hex() {
-        // Pin the wire bytes against the published hex strings
-        // (de1app PR #345's table / Decenza's fromHex literals).
-        fn hex(bytes: &[u8]) -> String {
-            bytes.iter().map(|b| format!("{b:02X}")).collect()
+        assert_eq!(weigh(&combined), Some(18.5));
+        // One in every two parts it can be cut in, after a stray byte.
+        let whole = weight_frame(213);
+        for cut in 1..whole.len() {
+            let mut d = TimemoreDecoder::default();
+            let mut first = vec![0x5A];
+            first.extend_from_slice(&whole[..cut]);
+            assert_eq!(d.push(&first), None, "cut at {cut}");
+            assert_eq!(d.push(&whole[cut..]), Some(21.3), "cut at {cut}");
+            assert!(d.buffer.is_empty());
         }
-        assert_eq!(hex(&TARE), "A55A030D000200000071");
-        assert_eq!(hex(&TIMER_START), "A55A03020001010020");
-        assert_eq!(hex(&TIMER_STOP), "A55A030200010200FFD0");
-        assert_eq!(hex(&TIMER_RESET), "A55A030200010300FF81");
-        assert_eq!(hex(&POLL_1), "A55A02080000000000");
-        assert_eq!(hex(&POLL_2), "A55A0308000201000025");
-        assert_eq!(hex(&INIT_SEQUENCE[0]), "A55A02130000000000");
-        assert_eq!(hex(&INIT_SEQUENCE[5]), "A55A020C0000000000");
+        // Half a frame doesn't outlive its link.
+        let mut d = TimemoreDecoder::default();
+        d.push(&whole[..9]);
+        d.link_lost();
+        assert_eq!(d.push(&whole), Some(21.3));
+    }
+
+    #[test]
+    fn noise_is_dropped_not_kept() {
+        let mut d = TimemoreDecoder::default();
+        for _ in 0..50 {
+            // A header with an impossible length, and noise.
+            assert_eq!(d.push(&[0xA5, 0x5A, 1, 1, 0xFF, 0xFF, 7, 7, 7]), None);
+            assert!(d.buffer.len() < FRAME_HEAD_LEN + MAX_PAYLOAD_LEN + CRC_LEN);
+        }
+        d.push(&[0; 80]);
+        assert_eq!(d.push(&weight_frame(180)), Some(18.0));
     }
 }
