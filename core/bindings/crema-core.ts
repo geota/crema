@@ -5593,6 +5593,11 @@ export interface DetectorResults {
 	/** Yield ran past target by more than [`YIELD_OVERSHOOT_RATIO_MIN`]. */
 	grindYieldOvershoot: boolean;
 	/**
+	 * Flow stayed under goal with pressure at the flow step's limit for at
+	 * least half the samples: the puck, not the pump, set the flow.
+	 */
+	grindLimiterPinned: boolean;
+	/**
 	 * The puck behaved through a sustained pressurized pour — positive
 	 * verification, not just absence of signal.
 	 */
@@ -9529,13 +9534,16 @@ export interface PullTally {
  * `channeling` fires only on *sustained* severity (transients stay a prose
  * caution); `grind_issue` mirrors `detectGrindIssue`
  * (`shotanalysis.cpp:610-625`): not skipped, has data, and choked /
- * overshoot / |delta| beyond [`FLOW_DEVIATION_THRESHOLD`];
+ * overshoot / held at the pressure limit / |delta| beyond [`FLOW_DEVIATION_THRESHOLD`];
  * `pour_truncated` and `skip_first_frame` are 1:1 with their detectors.
  */
 export interface QualityBadges {
 	/** Sustained channeling detected. */
 	channeling: boolean;
-	/** Grind flagged: choked, gusher, or |flow-vs-goal delta| > threshold. */
+	/**
+	 * Grind flagged: choked, gusher, held under the flow goal at the
+	 * pressure limit, or |flow-vs-goal delta| > threshold.
+	 */
 	grindIssue: boolean;
 	/** The pour never pressurized (peak < [`PRESSURE_FLOOR_BAR`]). */
 	pourTruncated: boolean;
@@ -13194,6 +13202,13 @@ export interface ShotQualityInput {
 	 * `serde(default)` — additive, absent on inputs built before it.
 	 */
 	frameExits?: FrameExitSpec[];
+	/**
+	 * Each flow step's pressure limit (bar) from the profile snapshot,
+	 * indexed by frame number; 0 for a pressure step or a step with no
+	 * limit, empty when no profile was stored. The recorded pressure goal
+	 * doesn't carry it. `serde(default)`, as for `frame_exits`.
+	 */
+	flowStepPressureLimitsBar?: number[];
 }
 
 /**
