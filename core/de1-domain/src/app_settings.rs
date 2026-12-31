@@ -262,6 +262,13 @@ pub struct CommonSettings {
     /// with no entry is left in its mode. `None` = never set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scale_timer_modes: Option<Vec<ScaleTimerMode>>,
+    /// "Turn the scale off when the DE1 sleeps", for the brew scale. `None` =
+    /// never set, read as off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scale_off_on_sleep: Option<bool>,
+    /// The same for the dose scale. `None` = never set, read as off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dose_scale_off_on_sleep: Option<bool>,
     /// "Show what a press did": the pill a scale-button press drops from
     /// the top. `None` = never set, read as on. The activity log and the
     /// chart mark stay either way.
@@ -347,6 +354,8 @@ impl Default for CommonSettings {
             qc_flush_temp_c: 95.0,
             scale_buttons: Vec::new(),
             scale_timer_modes: None,
+            scale_off_on_sleep: None,
+            dose_scale_off_on_sleep: None,
             show_button_feedback: None,
             smooth_pressure: None,
             webhook_enabled: None,
@@ -851,6 +860,28 @@ mod tests {
         assert!(json.contains(r#"{"scale":"Bookoo Mini","mode":1}"#));
         let back: CommonSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.scale_timer_modes, Some(modes));
+    }
+
+    #[test]
+    fn turning_the_scales_off_is_unset_until_chosen_and_travels_per_role() {
+        let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
+        assert_eq!(
+            (c.scale_off_on_sleep, c.dose_scale_off_on_sleep),
+            (None, None)
+        );
+        let json = serde_json::to_string(&c.sanitized()).unwrap();
+        assert!(!json.contains("OffOnSleep"), "{json}");
+        let c = CommonSettings {
+            scale_off_on_sleep: Some(true),
+            dose_scale_off_on_sleep: Some(false),
+            ..CommonSettings::default()
+        };
+        let json = serde_json::to_string(&c.clone().sanitized()).unwrap();
+        assert!(json.contains(r#""scaleOffOnSleep":true"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<CommonSettings>(&json).unwrap(),
+            c.sanitized()
+        );
     }
 
     #[test]

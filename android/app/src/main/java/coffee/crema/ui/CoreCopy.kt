@@ -32,4 +32,7 @@ internal object CoreCopy {
 
     /** "Add a flow" with one flow calibrated (#848): `{flow}` stands for it. */
     val steamOneFlow: SettingCopy by lazy { load("steamOneFlow") }
+
+    /** "Turn the scale off when the DE1 sleeps", for either scale. */
+    val scaleOffOnSleep: SettingCopy by lazy { load("scaleOffOnSleep") }
 }

@@ -88,6 +88,7 @@ function render(snap: Snap = {}) {
 		resetScalePeaks: vi.fn(async () => {}),
 		scaleBeep: vi.fn(async () => {}),
 		powerOffScale: vi.fn(async () => {}),
+		applyScaleOffOnSleep: vi.fn(async () => {}),
 		setDoseFillBrew: vi.fn(async () => {}),
 		setDoseCupTare: vi.fn(async () => {}),
 		setDoseAvoidAuto: vi.fn(async () => {}),
@@ -262,6 +263,35 @@ describe('Devices › Scale (direction C)', () => {
 		}
 	});
 
+	it('each scale that can be turned off has its own switch to go off with the DE1', () => {
+		const settings = getSettingsStore();
+		const capabilities = { modes: [], can_power_off: true } as unknown as DoseScaleView['capabilities'];
+		const off = () => [settings.current.scaleOffOnSleep, settings.current.doseScaleOffOnSleep];
+		for (const [title, role, on] of [
+			['Dose scale settings', ScaleRole.Dose, [false, true]],
+			['Brew scale settings', ScaleRole.Cup, [true, false]]
+		] as const) {
+			settings.reset();
+			const p = render({
+				scaleState: 'ready', scaleWeight: 0, scaleCapabilities: capabilities as unknown as Record<string, unknown>,
+				doseScale: { ...DOSE, capabilities }
+			});
+			p.button(p.target, title)!.click();
+			flushSync();
+			const toggle = p.target.querySelector<HTMLButtonElement>('.sc-panel [aria-labelledby="sset-off-on-sleep"]')!;
+			expect(toggle.getAttribute('aria-checked')).toBe('false');
+			toggle.click();
+			flushSync();
+			expect(toggle.getAttribute('aria-checked')).toBe('true');
+			expect(off()).toEqual(on);
+			expect(p.calls.applyScaleOffOnSleep).toHaveBeenCalledExactlyOnceWith(role, true);
+			unmount(component!);
+			component = null;
+			document.body.innerHTML = '';
+		}
+		settings.reset();
+	});
+
 	it('a dose scale with no such settings has no empty group', () => {
 		const p = render({ scaleState: 'ready', scaleWeight: 0, doseScale: DOSE });
 		p.button(p.rows()[0], 'Dose scale settings')!.click();
@@ -269,7 +299,7 @@ describe('Devices › Scale (direction C)', () => {
 		const text = p.text(p.target.querySelector('.sc-panel'));
 		expect(text).not.toContain('On the scale');
 		expect(text).not.toContain('Avoid Auto');
-		expect(text).not.toMatch(/Beep|Power off/);
+		expect(text).not.toMatch(/Beep|Power off|when the DE1 sleeps/);
 	});
 
 	it('wide: the cog opens that scale\'s settings beside the table, and Back closes them', () => {

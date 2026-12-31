@@ -209,6 +209,11 @@ data class AppPrefs(
      *  ([CommonSettings.scaleTimerModes], unset when empty); pushed to the
      *  core with `setScaleTimerModes`. */
     val scaleTimerModes: List<coffee.crema.core.ScaleTimerMode> = emptyList(),
+    /** "Turn the scale off when the DE1 sleeps", for the brew scale and for
+     *  the dose scale (shared, unset when off); pushed to the core with
+     *  `setScaleOffOnSleep`. */
+    val scaleOffOnSleep: Boolean = false,
+    val doseScaleOffOnSleep: Boolean = false,
     /** "Show what a press did" (the pill). Null = never set, read as on.
      *  Shared ([CommonSettings.showButtonFeedback]). */
     val showButtonFeedback: Boolean? = null,
@@ -496,6 +501,8 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     grinderApplySettings = grinderApplySettings.takeIf { !it },
     scaleButtons = scaleButtons,
     scaleTimerModes = scaleTimerModes.takeIf { it.isNotEmpty() },
+    scaleOffOnSleep = scaleOffOnSleep.takeIf { it },
+    doseScaleOffOnSleep = doseScaleOffOnSleep.takeIf { it },
     showButtonFeedback = showButtonFeedback,
     // Unset when on, like a setting never chosen.
     smoothPressure = smoothPressure?.takeIf { !it },
@@ -561,6 +568,8 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     grinderApplySettings = c.grinderApplySettings != false,
     scaleButtons = c.scaleButtons,
     scaleTimerModes = c.scaleTimerModes.orEmpty(),
+    scaleOffOnSleep = c.scaleOffOnSleep == true,
+    doseScaleOffOnSleep = c.doseScaleOffOnSleep == true,
     showButtonFeedback = c.showButtonFeedback,
     smoothPressure = c.smoothPressure,
     showDebugPanel = c.showDebugPanel,

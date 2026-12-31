@@ -88,6 +88,8 @@ mod scale_dose_tests;
 #[cfg(test)]
 mod scale_estimate_tests;
 #[cfg(test)]
+mod scale_off_tests;
+#[cfg(test)]
 mod scale_robustness_tests;
 mod scale_slot;
 mod scale_trail;
@@ -754,6 +756,11 @@ struct UserSession {
     /// Empty = none is switched. Set via
     /// [`set_scale_timer_modes`](CremaCore::set_scale_timer_modes).
     scale_timer_modes: Vec<ScaleTimerMode>,
+    /// "Turn the scale off when the DE1 sleeps", for the brew scale and for
+    /// the dose scale. Off by default. Set via
+    /// [`set_scale_off_on_sleep`](CremaCore::set_scale_off_on_sleep).
+    scale_off_on_sleep: bool,
+    dose_scale_off_on_sleep: bool,
     /// The global maximum shot duration, seconds. `None` = no max. Set
     /// via [`set_max_shot_duration`](CremaCore::set_max_shot_duration); the
     /// shell binds this to a user-tunable Settings field (legacy default
@@ -811,6 +818,8 @@ impl Default for UserSession {
             volume_stop_with_scale: false,
             flow_estimate_stop: false,
             scale_timer_modes: Vec::new(),
+            scale_off_on_sleep: false,
+            dose_scale_off_on_sleep: false,
             max_shot_duration: None,
             saw_model: SawLearningModel::default(),
             cup: de1_domain::CupState::default(),
@@ -1371,15 +1380,6 @@ pub struct CremaCore {
     /// Defaults to [`WeightUnit::Grams`] (matches the legacy app default
     /// and the canonical storage unit).
     weight_unit_pref: WeightUnit,
-    /// Whether the connected scale should be powered off when the DE1
-    /// enters [`MachineState::Sleep`]. Off by default; toggled by the
-    /// shell via [`set_auto_off_scale_on_sleep`](Self::set_auto_off_scale_on_sleep).
-    ///
-    /// Capability-gated by the scale's [`Scale::power_off_command`] — the
-    /// reactive auto-policy in [`handle_state`](Self::handle_state) asks
-    /// the scale for its power-off bytes and silently no-ops when the
-    /// scale lacks one. Today that covers Decent / Eureka / Solo.
-    auto_off_scale_on_sleep: bool,
     /// Whether this core is a **read-only mirror** — a secondary device
     /// mirroring a primary's DE1 over the LAN (the multi-device M2 feature).
     /// When `true`, the autonomous machine/scale writes the core produces
@@ -1945,7 +1945,6 @@ impl CremaCore {
             recipe_shot_mint: de1_domain::new_shot_id,
             capture: CaptureRecorder::default(),
             weight_unit_pref: WeightUnit::default(),
-            auto_off_scale_on_sleep: false,
             read_only: false,
             #[cfg(test)]
             firmware_lock_override: false,
@@ -2518,7 +2517,8 @@ impl CremaCore {
         self.scale.link(self.clock, self.scale_dormant())
     }
 
-    /// A Half Decent Scale in SoftSleep: silent by design. Not while water
+    /// A Half Decent Scale in SoftSleep, or a scale turned off with the DE1:
+    /// silent by design. Not while water
     /// flows: a wake is due at state entry, and a lost one must reach the
     /// dead timeout and the backstop like any silent scale.
     fn scale_dormant(&self) -> bool {
@@ -3665,6 +3665,11 @@ impl CremaCore {
         self.set_volume_stop_with_scale(settings.volume_stop_with_scale.unwrap_or(false));
         self.set_flow_estimate_stop(settings.flow_estimate_stop.unwrap_or(false));
         self.set_scale_timer_modes(settings.scale_timer_modes.clone().unwrap_or_default());
+        self.set_scale_off_on_sleep(ScaleRole::Cup, settings.scale_off_on_sleep.unwrap_or(false));
+        self.set_scale_off_on_sleep(
+            ScaleRole::Dose,
+            settings.dose_scale_off_on_sleep.unwrap_or(false),
+        );
         self.set_water_follow(settings.water_after_shot.unwrap_or(false));
         self.set_max_shot_duration(Some(settings.max_shot_duration_s));
         self.set_weight_unit_pref(if settings.weight_unit == "oz" {
@@ -4100,7 +4105,8 @@ impl CremaCore {
     ///
     /// While a Half Decent Scale is in SoftSleep the heartbeat is withheld
     /// (an empty output): the scale sleeps with its link kept and must not be
-    /// poked awake (decaid sends no keep-alive in SoftSleep).
+    /// poked awake (decaid sends no keep-alive in SoftSleep). So is one for a
+    /// scale turned off with the DE1.
     ///
     /// An Acaia's heartbeat also carries the ident + config handshake until
     /// its first weight frame (scales appendix F-04), hence `&mut self`.
@@ -4113,12 +4119,7 @@ impl CremaCore {
     /// holding it awake all night.
     pub fn scale_heartbeat(&mut self) -> Result<CoreOutput, AppError> {
         let scale = Self::scale_for("scale_heartbeat", self.scale.codec.as_ref())?;
-        if self
-            .scale
-            .hds
-            .as_ref()
-            .is_some_and(HdsNegotiation::is_soft_sleeping)
-        {
+        if self.scale.dormant() {
             return Ok(CoreOutput::default());
         }
         if scale.heartbeat_command().is_none() {
@@ -4221,25 +4222,66 @@ impl CremaCore {
         Ok(out)
     }
 
-    /// Toggle whether the connected scale should be powered off on
-    /// [`MachineState::Sleep`] entry. Off by default. Behaviour-driven by
-    /// the scale's [`Scale::power_off_command`] capability — scales
-    /// without a power-off command silently skip this on Sleep even
-    /// when the pref is on.
-    ///
-    /// Replaces the previous Eureka-specific
-    /// `set_eureka_precisa_auto_off_on_sleep`; the pref now generalises
-    /// to any scale that exposes a power-off command (Decent / Eureka /
-    /// Solo today).
-    pub fn set_auto_off_scale_on_sleep(&mut self, enabled: bool) {
-        self.auto_off_scale_on_sleep = enabled;
+    /// "Turn the scale off when the DE1 sleeps" for `role`'s scale. Off by
+    /// default. See [`scales_off_with_de1`](Self::scales_off_with_de1).
+    pub fn set_scale_off_on_sleep(&mut self, role: ScaleRole, enabled: bool) {
+        let (setting, slot) = match role {
+            ScaleRole::Dose => (
+                &mut self.user_session.dose_scale_off_on_sleep,
+                &mut self.dose_scale,
+            ),
+            _ => (&mut self.user_session.scale_off_on_sleep, &mut self.scale),
+        };
+        *setting = enabled;
+        slot.off_due &= enabled;
     }
 
-    /// Whether the connected scale is configured to power off on machine
-    /// Sleep entry. See
-    /// [`set_auto_off_scale_on_sleep`](Self::set_auto_off_scale_on_sleep).
-    pub fn auto_off_scale_on_sleep(&self) -> bool {
-        self.auto_off_scale_on_sleep
+    /// The DE1 was seen going to sleep, from the app, the machine or a
+    /// schedule: with the setting on, `role`'s scale is to be turned off, if
+    /// it can be. Never on a link's first report (a DE1 already asleep), and
+    /// never on a mirror or while a firmware flash holds the link, whose
+    /// writes go nowhere.
+    fn scales_off_with_de1(&mut self) {
+        if self.read_only || self.firmware_locks_writes() {
+            return;
+        }
+        let can = |slot: &scale_slot::ScaleSlot| {
+            !slot.link_down
+                && slot
+                    .codec
+                    .as_ref()
+                    .is_some_and(|scale| scale.power_off_command().is_some())
+        };
+        self.scale.off_due = self.user_session.scale_off_on_sleep && can(&self.scale);
+        self.dose_scale.off_due =
+            self.user_session.dose_scale_off_on_sleep && can(&self.dose_scale);
+    }
+
+    /// Send a power-off that is due, once no shot is open (its drip settle
+    /// still reads the scale) and no recipe is being brewed.
+    fn send_scales_off(&mut self, now: Duration, out: &mut CoreOutput) {
+        if !(self.scale.off_due || self.dose_scale.off_due)
+            || self.shot_metrics_open()
+            || self.recipe_brewing()
+        {
+            return;
+        }
+        for data in self.scale.take_power_off(now) {
+            Self::push_scale_write(out, data);
+        }
+        for data in self.dose_scale.take_power_off(now) {
+            out.commands.push(Command::WriteDoseScale { data });
+        }
+    }
+
+    /// A guided brew is running or paused: its pours may be on either scale.
+    fn recipe_brewing(&self) -> bool {
+        self.user_session.recipe_run.as_ref().is_some_and(|run| {
+            matches!(
+                run.phase(),
+                de1_domain::RunPhase::Running | de1_domain::RunPhase::Paused
+            )
+        })
     }
 
     /// Resolve `&self.scale.codec` for a capability-named feature, returning a
@@ -4727,6 +4769,16 @@ impl CremaCore {
             Source::ThermometerBattery => self.handle_thermometer_battery(data),
             Source::DoseScaleWeight => self.handle_dose_scale_weight(data, now, &mut out),
             Source::DoseScaleCommand => self.handle_dose_scale_command(data, &mut out),
+            Source::ScaleBattery => {
+                if let Some(scale) = &mut self.scale.codec {
+                    scale.absorb_battery_read(data);
+                }
+            }
+            Source::DoseScaleBattery => {
+                if let Some(scale) = &mut self.dose_scale.codec {
+                    scale.absorb_battery_read(data);
+                }
+            }
             Source::DoseScaleButton => {
                 if let Some(press) = self
                     .dose_scale
@@ -4831,7 +4883,8 @@ impl CremaCore {
     /// not ready reports nothing for them). A no-op with no scale.
     pub fn on_scale_write_result(&mut self, ok: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if self.scale.codec.is_none() {
+        // One turned off with the DE1 takes no more writes.
+        if self.scale.codec.is_none() || self.scale.turned_off.is_some() {
             return out;
         }
         if self.scale.watch.write_result(ok) {
@@ -4957,6 +5010,7 @@ impl CremaCore {
         // completion finalizes on the [`POST_SHOT_SETTLE_MAX`] deadline even if
         // the scale stream stalls (the tick is the shells' periodic watchdog).
         self.maybe_finalize_post_shot_settle(now, &mut out);
+        self.send_scales_off(now, &mut out);
         self.drive_water_follow(&mut out);
         self.emit_wake(&mut out);
         self.tell_wake_pending(&mut out);
@@ -5515,6 +5569,18 @@ impl CremaCore {
             // state unknown) goes out once it is idle — after the flow that
             // cut an upload short, never during it (Decenza `aa8232e6`).
             self.drive_profile_sync(out);
+            // "Turn the scale off when the DE1 sleeps" (X109): only a move to
+            // sleep seen on this link, as decaid acts only on a known
+            // idle-to-sleeping (`de1_state_manager.dart`). The writes go out
+            // below, once a shot this ends is recorded.
+            if info.state == MachineState::Sleep {
+                if !first_on_link && prev_state.is_some_and(|s| s != MachineState::Sleep) {
+                    self.scales_off_with_de1();
+                }
+            } else if info.state != MachineState::GoingToSleep {
+                self.scale.de1_awake(now);
+                self.dose_scale.de1_awake(now);
+            }
             // Reactive scale auto-policy on state-entry. Capability-driven:
             // for each transition we ask the connected scale for the bytes
             // (via `lcd_enable_command` / `lcd_disable_command` /
@@ -5560,13 +5626,15 @@ impl CremaCore {
                     // An HDS on firmware >= 3 goes to SoftSleep instead of
                     // LCD-off / power-off: the link and subscription stay up,
                     // so the DE1's wake needs no reconnect (decaid
-                    // `sleepDisplay`, `46e8c224`).
+                    // `sleepDisplay`, `46e8c224`). Not one about to be turned
+                    // off.
                     MachineState::Sleep
-                        if let Some(writes) = self
-                            .scale
-                            .hds
-                            .as_mut()
-                            .and_then(HdsNegotiation::enter_sleep) =>
+                        if !self.scale.off_due
+                            && let Some(writes) = self
+                                .scale
+                                .hds
+                                .as_mut()
+                                .and_then(HdsNegotiation::enter_sleep) =>
                     {
                         for write in writes {
                             Self::push_scale_write(out, write.to_vec());
@@ -5576,23 +5644,9 @@ impl CremaCore {
                         if let Some(writes) = scale.lcd_disable_command() {
                             Self::push_scale_writes(out, writes);
                         }
-                        // Power-off-on-sleep is opt-in (default off).
-                        // Fires for any scale whose `power_off_command`
-                        // returns `Some` — generalised from the
-                        // previous Eureka-only path.
-                        if self.auto_off_scale_on_sleep
-                            && let Some(writes) = scale.power_off_command()
-                        {
-                            Self::push_scale_writes(out, writes);
-                        }
                     }
                     _ => {}
                 }
-            }
-            // "Turn the scale off when the DE1 sleeps" covers the dose scale
-            // too (#664).
-            if info.state == MachineState::Sleep {
-                self.dose_scale_sleep(out);
             }
             self.steam_off_for_maintenance(prev_state, info.state, out);
             // Espresso ends a requested start, or tells of a group-head one.
@@ -5670,6 +5724,7 @@ impl CremaCore {
         }
         self.follow_shot_ending(info, now, out);
         self.follow_on_state(info.state, now, out);
+        self.send_scales_off(now, out);
     }
 
     /// Decode and process a `ShotSample` telemetry notification.
@@ -6044,6 +6099,7 @@ impl CremaCore {
         self.pre_gate_gap |= de1_domain::scale_trust::shows_pre_gate_gap(link, now);
         // A fresh reading re-arms the lost-scale watchdog.
         self.scale.watch.reading(now);
+        self.scale.heard(now);
         // With no dose scale, a steady realistic dose on the cup scale is
         // offered as the dose (#665); a reading after a gap is no evidence.
         self.cup_offer_reading(reading.weight_g, link.is_fresh(), now, out);
@@ -8980,9 +9036,12 @@ mod tests {
             max_shot_duration_s: 50.0,
             weight_unit: "oz".into(),
             water_warn_ml: Some(200.0),
+            scale_off_on_sleep: Some(true),
+            dose_scale_off_on_sleep: Some(true),
             ..de1_domain::app_settings::default_common_settings()
         };
         core.apply_common_settings(&settings);
+        assert!(core.user_session.scale_off_on_sleep && core.user_session.dose_scale_off_on_sleep);
         assert!(!core.user_session.auto_tare);
         assert!(!core.user_session.stop_on_weight);
         assert!(core.user_session.volume_stop_with_scale);
@@ -9913,13 +9972,13 @@ mod tests {
     #[test]
     fn entering_sleep_powers_off_a_bookoo_that_takes_the_shutdown_command() {
         let mut core = bookoo_core_on(400);
-        core.set_auto_off_scale_on_sleep(true);
+        core.set_scale_off_on_sleep(ScaleRole::Cup, true);
         core.on_notification(Source::De1State, &[MachineState::Idle as u8, 0], 1_000);
         let out = core.on_notification(Source::De1State, &[MachineState::Sleep as u8, 0], 2_000);
         assert!(scale_writes(&out).contains(&bookoo::SHUTDOWN.as_slice()));
         // Firmware without one (Ultra V3) gets nothing.
         let mut core = bookoo_core_on(312);
-        core.set_auto_off_scale_on_sleep(true);
+        core.set_scale_off_on_sleep(ScaleRole::Cup, true);
         core.on_notification(Source::De1State, &[MachineState::Idle as u8, 0], 1_000);
         let out = core.on_notification(Source::De1State, &[MachineState::Sleep as u8, 0], 2_000);
         let writes = scale_writes(&out);
@@ -10774,16 +10833,10 @@ mod tests {
     }
 
     #[test]
-    fn auto_off_scale_on_sleep_default_is_false() {
-        let core = CremaCore::new();
-        assert!(!core.auto_off_scale_on_sleep());
-    }
-
-    #[test]
     fn entering_sleep_fires_scale_power_off_when_the_opt_in_is_on() {
         let mut core = CremaCore::new();
         core.connect_scale("CFS-9002", &[]);
-        core.set_auto_off_scale_on_sleep(true);
+        core.set_scale_off_on_sleep(ScaleRole::Cup, true);
         core.on_notification(Source::De1State, &[MachineState::Idle as u8, 0], 1_000);
         let out = core.on_notification(Source::De1State, &[MachineState::Sleep as u8, 0], 2_000);
         let writes = scale_writes(&out);

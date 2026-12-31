@@ -48,6 +48,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coffee.crema.core.VesselReadout
+import coffee.crema.settings.Setting
+import coffee.crema.ui.gate
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.TARE_THEN_WEIGH
 import coffee.crema.ui.cupScaleBusy
@@ -713,6 +715,18 @@ internal fun ScaleSettingsBody(
                 }
             }.joinToString(" · ")
             Text(stat, style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMono), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (settingCaps?.can_power_off == true) {
+            CompositionLocalProvider(LocalSettingsRowDense provides phone) {
+                val copy = coffee.crema.ui.CoreCopy.scaleOffOnSleep
+                val setting = if (brew) Setting.SCALE_OFF_ON_SLEEP else Setting.DOSE_SCALE_OFF_ON_SLEEP
+                CremaSettingsRow(copy.title, copy.sub, gate = ui.gate(setting)) {
+                    CremaSwitch(
+                        if (brew) ui.scaleOffOnSleep else ui.doseScaleOffOnSleep,
+                        if (brew) vm::setScaleOffOnSleep else vm::setDoseScaleOffOnSleep,
+                    )
+                }
+            }
         }
         // Wraps: three buttons don't fit the tablet's 380 dp column on one line.
         androidx.compose.foundation.layout.FlowRow(

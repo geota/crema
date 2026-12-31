@@ -2800,6 +2800,11 @@ data class CommonSettings (
 	/// when it is in one without a timer, one entry per kind of scale. A kind
 	/// with no entry is left in its mode. `None` = never set.
 	val scaleTimerModes: List<ScaleTimerMode>? = null,
+	/// "Turn the scale off when the DE1 sleeps", for the brew scale. `None` =
+	/// never set, read as off.
+	val scaleOffOnSleep: Boolean? = null,
+	/// The same for the dose scale. `None` = never set, read as off.
+	val doseScaleOffOnSleep: Boolean? = null,
 	/// "Show what a press did": the pill a scale-button press drops from
 	/// the top. `None` = never set, read as on. The activity log and the
 	/// chart mark stay either way.
@@ -12588,6 +12593,23 @@ data class SaverWeatherLine (
 	val credit: String
 )
 
+/// A battery level the shell reads from its own characteristic (the Skale II
+/// and the Eureka Precisa, as decaid) and forwards as `Source::ScaleBattery`.
+/// 
+/// Best effort: the shell reads once the weight stream runs, only when the
+/// scale has the service, with a time limit, and never makes the connect or
+/// the weight wait for it. No answer means no battery is shown.
+@Serializable
+data class ScaleBatteryRead (
+	/// GATT service UUID.
+	val service: String,
+	/// Characteristic to read.
+	val characteristic: String,
+	/// How long after a read that was answered to read again, in
+	/// milliseconds. `None`: once a link.
+	val refresh_ms: UInt? = null
+)
+
 /// A setting of the scale's own that only some firmware has: the words for
 /// its row, and its options. The shell draws it as one row.
 @Serializable
@@ -12822,7 +12844,10 @@ data class ScaleUuids (
 	/// `skale2_scale.dart:207-211` writes every command without response).
 	/// 
 	/// Every other scale (incl. Pyxis) takes the shells' default write.
-	val command_write_no_response: Boolean
+	val command_write_no_response: Boolean,
+	/// The scale's battery, for the models that serve it in the standard
+	/// battery service. `None` for every other scale: it gets no such read.
+	val battery_read: ScaleBatteryRead? = null
 )
 
 /// [`holds_screen`]'s input: what the shell sees now.

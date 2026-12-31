@@ -105,13 +105,14 @@ internal class ScaleController(
             // notification. Project them into the config controls so they
             // show the scale's real current state — `device_*` is null for
             // scales that do not report a setting, in which case the
-            // control keeps its last value.
+            // control keeps its last value. The battery doesn't: the core
+            // keeps it between reports, and null is a scale on USB power.
             updateUi { it.copy(
                 scales = it.scales.copy(
                     scaleVolume = r.device_volume?.toInt() ?: it.scaleVolume,
                     scaleStandbyMinutes = r.device_standby?.toInt()
                         ?: it.scaleStandbyMinutes,
-                    cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt() ?: it.scaleBatteryPercent),
+                    cupScale = it.cupScale.copy(batteryPercent = r.device_battery?.toInt()),
                     scaleFlowSmoothing = r.device_flow_smoothing
                         ?: it.scaleFlowSmoothing,
                     scaleAutoStop = r.device_auto_stop?.toInt()

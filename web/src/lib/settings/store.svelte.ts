@@ -450,6 +450,14 @@ export interface Settings {
 	 */
 	scaleTimerModes: ScaleTimerMode[];
 	/**
+	 * Devices → Scale → "Turn the scale off when the DE1 sleeps", for the brew
+	 * scale and for the dose scale. Off by default. Shared with Android
+	 * (`CommonSettings.scaleOffOnSleep` / `doseScaleOffOnSleep`, unset when
+	 * off) and handed to the core via `setScaleOffOnSleep`.
+	 */
+	scaleOffOnSleep: boolean;
+	doseScaleOffOnSleep: boolean;
+	/**
 	 * "Show what a press did": the pill a scale-button press drops from the
 	 * top. On by default (`CommonSettings.showButtonFeedback`, unset when
 	 * on). The activity log and the chart mark stay either way.
@@ -518,6 +526,8 @@ const COMMON_KEYS = [
 	'grinderApplySettings',
 	'scaleButtons',
 	'scaleTimerModes',
+	'scaleOffOnSleep',
+	'doseScaleOffOnSleep',
 	'showButtonFeedback',
 	'smoothPressure',
 	'brewCueHaptics',
@@ -649,6 +659,8 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		scaleButtons: Array.isArray(s.scaleButtons) ? s.scaleButtons : [],
 		// Unset when empty, like a setting never chosen.
 		scaleTimerModes: s.scaleTimerModes?.length ? s.scaleTimerModes : undefined,
+		scaleOffOnSleep: s.scaleOffOnSleep ? true : undefined,
+		doseScaleOffOnSleep: s.doseScaleOffOnSleep ? true : undefined,
 		// Unset when on, like a setting never chosen.
 		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
 		smoothPressure: s.smoothPressure === false ? false : undefined,
@@ -795,6 +807,8 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		grinderApplySettings: c.grinderApplySettings !== false,
 		scaleButtons: c.scaleButtons ?? [],
 		scaleTimerModes: c.scaleTimerModes ?? [],
+		scaleOffOnSleep: c.scaleOffOnSleep === true,
+		doseScaleOffOnSleep: c.doseScaleOffOnSleep === true,
 		showButtonFeedback: c.showButtonFeedback !== false,
 		smoothPressure: c.smoothPressure !== false,
 		brewCueHaptics: c.brewCueHaptics ?? null,

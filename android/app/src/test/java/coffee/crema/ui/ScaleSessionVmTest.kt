@@ -273,6 +273,31 @@ class ScaleSessionVmTest {
         assertEquals(coffee.crema.core.ButtonKind.OSquare, vm.ui.value.doseScale.caps?.buttons?.kind)
     }
 
+    /** X109: each scale's switch reaches the core, for its own role only. */
+    @Test
+    fun `each scale goes off with the DE1 by its own switch`() {
+        val vm = build()
+        val bridge = VmHarness.bridge(vm)
+        bridge.connectScale("Decent Scale", emptyList())
+        bridge.connectDoseScale("Decent Scale", emptyList())
+        val state = coffee.crema.core.NotificationSource.DE1_STATE
+        val off = "[3,10,2,0,0,0,11]"
+        var t = 2_000uL
+        fun asleep(): Pair<Boolean, Boolean> {
+            bridge.onNotification(state, byteArrayOf(2, 0), t)
+            val out = bridge.onNotification(state, byteArrayOf(0, 0), t + 1_000uL).replace(" ", "")
+            t += 10_000uL
+            return ("\"WriteScale\",\"content\":{\"data\":$off" in out) to ("\"WriteDoseScale\",\"content\":{\"data\":$off" in out)
+        }
+        assertEquals(false to false, asleep())
+        vm.setDoseScaleOffOnSleep(true)
+        assertEquals(false to true, asleep())
+        vm.setScaleOffOnSleep(true)
+        vm.setDoseScaleOffOnSleep(false)
+        assertEquals(true to false, asleep())
+        assertEquals(true to false, vm.ui.value.scaleOffOnSleep to vm.ui.value.doseScaleOffOnSleep)
+    }
+
     /** #1513: the row's choice is kept per kind of scale and reaches the core
      *  that runs the shot. */
     @Test

@@ -712,21 +712,6 @@ fn role_setters_write_the_role_scale() {
     assert_eq!(cup, core.set_scale_volume(2));
 }
 
-#[test]
-fn sleep_powers_off_both_scales_with_the_pref() {
-    let mut core = CremaCore::new();
-    core.connect_dose_scale("Decent Scale", &[]);
-    core.set_auto_off_scale_on_sleep(true);
-    core.on_notification(Source::De1State, &[2, 0], 10);
-    let out = core.on_notification(Source::De1State, &[0, 0], 1_000);
-    assert!(
-        out.commands
-            .iter()
-            .any(|c| matches!(c, Command::WriteDoseScale { .. })),
-        "{out:?}"
-    );
-}
-
 // ---- Buttons -----------------------------------------------------------
 
 /// A Decent Scale button frame: `03 AA <button> ...` (de1app).

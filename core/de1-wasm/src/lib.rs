@@ -175,6 +175,12 @@ pub enum NotificationSource {
     /// The milk thermometer's battery characteristic — mirrors
     /// `de1_app::Source::ThermometerBattery`.
     ThermometerBattery,
+    /// The scale's battery level, read — mirrors
+    /// `de1_app::Source::ScaleBattery`.
+    ScaleBattery,
+    /// The dose scale's battery level, read — mirrors
+    /// `de1_app::Source::DoseScaleBattery`.
+    DoseScaleBattery,
 }
 
 impl From<NotificationSource> for Source {
@@ -200,6 +206,8 @@ impl From<NotificationSource> for Source {
             NotificationSource::De1BengleSample => Source::De1BengleSample,
             NotificationSource::ThermometerNotify => Source::ThermometerNotify,
             NotificationSource::ThermometerBattery => Source::ThermometerBattery,
+            NotificationSource::ScaleBattery => Source::ScaleBattery,
+            NotificationSource::DoseScaleBattery => Source::DoseScaleBattery,
         }
     }
 }
@@ -7113,19 +7121,13 @@ impl CremaBridge {
             .map_err(|e| e.to_string())
     }
 
-    /// Toggle whether the connected scale should be powered off on
-    /// machine Sleep entry. Off by default. Capability-driven — the
-    /// reactive auto-policy fires `power_off_command` on Sleep when this
-    /// is true and the scale exposes a power-off (Decent / Eureka /
-    /// Solo today).
-    pub fn set_auto_off_scale_on_sleep(&self, enabled: bool) {
-        self.state().core.set_auto_off_scale_on_sleep(enabled);
-    }
-
-    /// Whether the connected scale is configured to power off on machine
-    /// Sleep entry.
-    pub fn auto_off_scale_on_sleep(&self) -> bool {
-        self.state().core.auto_off_scale_on_sleep()
+    /// "Turn the scale off when the DE1 sleeps" for `role` (`"cup"` /
+    /// `"dose"`), on an edit; `apply_common_settings` carries it with the
+    /// shared settings.
+    pub fn set_scale_off_on_sleep(&self, role: String, enabled: bool) -> Result<(), String> {
+        let role = scale_role(&role)?;
+        self.state().core.set_scale_off_on_sleep(role, enabled);
+        Ok(())
     }
 
     /// What the currently-connected scale can do beyond reporting a bare

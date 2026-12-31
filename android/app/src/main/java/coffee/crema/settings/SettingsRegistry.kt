@@ -128,6 +128,10 @@ enum class Setting(
     /** The hub's shot switches the scale (#1513), and the snapshot doesn't
      *  carry the choice, so a remote can't show it. */
     SCALE_TIMER_MODES(B, RO, AP, "scaleTimerModes", UNKNOWN, null, false, listOf("$VM.setScaleTimerMode(String, Int)")),
+    /** The device holding the scales turns them off with the DE1 (X109); the
+     *  snapshot doesn't carry the choice, so a remote can't show it. */
+    SCALE_OFF_ON_SLEEP(B, RO, AP, "scaleOffOnSleep", UNKNOWN, null, false, listOf("$VM.setScaleOffOnSleep(Boolean)")),
+    DOSE_SCALE_OFF_ON_SLEEP(B, RO, AP, "doseScaleOffOnSleep", UNKNOWN, null, false, listOf("$VM.setDoseScaleOffOnSleep(Boolean)")),
     /** Hot water after the shot (#864): the device holding the DE1 sets it. */
     WATER_AFTER_SHOT(B, RO, AP, "waterAfterShot", UNKNOWN, null, false, listOf("$VM.setWaterAfterShot(Boolean)")),
     PRE_FLUSH(B, RO, AP, "preFlush", SNAP, "preFlush", true, listOf("$VM.setPreFlush(Boolean)")),

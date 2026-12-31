@@ -310,6 +310,8 @@ fn source_name(source: Source) -> &'static str {
         Source::DoseScaleWeight => "DOSE_SCALE_WEIGHT",
         Source::DoseScaleCommand => "DOSE_SCALE_COMMAND",
         Source::DoseScaleButton => "DOSE_SCALE_BUTTON",
+        Source::ScaleBattery => "SCALE_BATTERY",
+        Source::DoseScaleBattery => "DOSE_SCALE_BATTERY",
     }
 }
 

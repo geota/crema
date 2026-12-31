@@ -232,6 +232,19 @@ class ScaleBleManager(
     @Volatile
     private var commandWriteNoResponse: Boolean = false
 
+    /** This link's battery read ([CoreScaleUuids.battery_read]), until the
+     *  first weight starts it. */
+    @Volatile
+    private var batteryDue: BatteryRead? = null
+    @Volatile
+    private var batteryJob: Job? = null
+
+    /** Scales (addresses) whose link ended on a battery read: not asked again
+     *  while the app runs, so the read can't be what keeps dropping them. */
+    private val batterySilent = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private class BatteryRead(val device: BleTransport.DeviceHandle, val service: UUID, val level: UUID, val refreshMs: Long?)
+
     /** The advertised name of the connected scale, kept so a reconnect can
      *  re-identify the codec via [CremaBridge.connectScale]. */
     private var advertisedName: String? = null
@@ -670,6 +683,10 @@ class ScaleBleManager(
         if (button != null) {
             notifications = merge(notifications, transport.observe(device, service, button))
         }
+        batteryJob?.cancel()
+        batteryDue = coreUuids.battery_read?.let {
+            BatteryRead(device, UUID.fromString(it.service), UUID.fromString(it.characteristic), it.refresh_ms?.toLong())
+        }
         val streams = setOfNotNull(weight, command.takeIf { coreUuids.command_notifies }, button)
         synchronized(ownerLock) {
             requireOwner(gen)
@@ -740,6 +757,9 @@ class ScaleBleManager(
         }
         observeJob?.cancel()
         observeJob = null
+        batteryDue = null
+        batteryJob?.cancel()
+        batteryJob = null
         device = null
         serviceUuid = null
         weightNotifyUuid = null
@@ -982,6 +1002,64 @@ class ScaleBleManager(
         if (faults.dropWeightFrame(tMs)) return
         recorder.recordInbound(slot.weightSource, notification.data, tMs)
         feedCore(slot.weightSource, notification.data, tMs, "Scale weight")
+        val battery = batteryDue ?: return
+        if (_state.value != State.READY) return
+        batteryDue = null
+        followBattery(battery)
+    }
+
+    /**
+     * Read the battery of a scale that serves it apart from its weight, now
+     * that the weight streams, and again as often as the core says. Best
+     * effort, on a job of its own: a scale without the service, a refusal or
+     * no answer just shows no battery.
+     */
+    private fun followBattery(read: BatteryRead) {
+        if (read.device.address in batterySilent) return
+        val services = runCatching { transport.discoveredServices(read.device) }.getOrDefault(emptyList())
+        if (services.none { it.equals(read.service.toString(), ignoreCase = true) }) return
+        val link = transport.currentLink(read.device)
+        batteryJob = scope.launch(link) {
+            while (readBattery(read, link)) delay(read.refreshMs ?: break)
+        }
+    }
+
+    /** One battery read on [link]. False: don't ask again on it. */
+    private suspend fun readBattery(read: BatteryRead, link: BleLink): Boolean {
+        repeat(BATTERY_READ_TRIES) {
+            if (link.ended) return false
+            val level = try {
+                withTimeoutOrNull(BATTERY_READ_TIMEOUT_MS) {
+                    // A DE1 stop never waits behind it, like a scale write.
+                    UrgentWriteGate.preemptible(coroutineContext[Job], "scale battery read") {
+                        transport.read(read.device, read.service, read.level)
+                    }
+                }
+            } catch (_: UrgentWriteGate.WritePreempted) {
+                return true
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                Log.w(TAG, "Scale battery not read", e)
+                if (link.ended) batterySilent += read.device.address
+                return false
+            }
+            if (link.ended) return false
+            if (level != null) {
+                val tMs = SystemClock.elapsedRealtime()
+                recorder.recordInbound(slot.batterySource, level, tMs)
+                feedCore(slot.batterySource, level, tMs, "Scale battery")
+                return true
+            }
+            // It waited its turn behind other traffic, or the scale left it
+            // unanswered, which ends the link.
+            if (withTimeoutOrNull(ATT_TIMEOUT_MS) { link.over.join() } != null) {
+                Log.w(TAG, "The link ended on an unanswered battery read")
+                batterySilent += read.device.address
+                return false
+            }
+        }
+        return false
     }
 
     /**
@@ -1044,6 +1122,13 @@ class ScaleBleManager(
 
         /** Consecutive write failures before the link is presumed dead and
          *  torn down for the reconnect supervisor (reaprime uses 3). */
+
+        /** Ceiling on one battery read, the wait for the radio included. */
+        private const val BATTERY_READ_TIMEOUT_MS = 3_000L
+        private const val BATTERY_READ_TRIES = 2
+
+        /** Android drops a link whose request went unanswered for 30 s. */
+        private const val ATT_TIMEOUT_MS = 35_000L
 
         /** Spacing before the single write retry (Decenza's retry delay). */
         private const val WRITE_RETRY_DELAY_MS = 500L

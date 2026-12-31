@@ -184,6 +184,10 @@ export function sourceFromName(name: string): NotificationSource | undefined {
 			return 'ThermometerNotify';
 		case 'THERMOMETER_BATTERY':
 			return 'ThermometerBattery';
+		case 'SCALE_BATTERY':
+			return 'ScaleBattery';
+		case 'DOSE_SCALE_BATTERY':
+			return 'DoseScaleBattery';
 		default:
 			return undefined;
 	}

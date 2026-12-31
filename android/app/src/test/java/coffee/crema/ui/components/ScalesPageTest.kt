@@ -252,11 +252,12 @@ class ScalesPageTest {
                 )
             }
         }
-        fun shown() = listOf("Beep", "Power off", "Display unit").filter { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
-        assertEquals(listOf("Beep", "Power off"), shown())
+        val offOnSleep = "Turn the scale off when the DE1 sleeps"
+        fun shown() = listOf("Beep", "Power off", offOnSleep, "Display unit").filter { compose.onAllNodesWithText(it).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("Beep", "Power off", offOnSleep), shown())
         role = ScaleRowRole.BREW
         compose.waitForIdle()
-        assertEquals(listOf("Beep", "Power off"), shown())
+        assertEquals(listOf("Beep", "Power off", offOnSleep), shown())
         caps = doseCaps.copy(can_choose_unit = true)
         compose.waitForIdle()
         assertEquals(listOf("Display unit"), shown())

@@ -209,6 +209,17 @@ describe('common-settings mapping', () => {
 			expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), picked).scaleTimerModes).toEqual([]);
 		});
 
+		it('turning each scale off with the DE1 is shared: unset when off, and off restores off', () => {
+			for (const key of ['scaleOffOnSleep', 'doseScaleOffOnSleep'] as const) {
+				expect(DEFAULT_SETTINGS[key]).toBe(false);
+				expect(settingsToCommon(DEFAULT_SETTINGS)[key]).toBeUndefined();
+				const on: Settings = { ...DEFAULT_SETTINGS, [key]: true };
+				const back = applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS);
+				expect([back.scaleOffOnSleep, back.doseScaleOffOnSleep]).toEqual([key === 'scaleOffOnSleep', key === 'doseScaleOffOnSleep']);
+				expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on)[key]).toBe(false);
+			}
+		});
+
 		it('the flow-estimate stop is shared: unset when off, and off restores off', () => {
 			expect(DEFAULT_SETTINGS.flowEstimateStop).toBe(false);
 			expect(JSON.stringify(settingsToCommon(DEFAULT_SETTINGS))).not.toContain('flowEstimateStop');

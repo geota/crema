@@ -622,6 +622,30 @@ pub const SETTINGS: &[SettingSpec] = &[
     )
     .common("scaleTimerModes")
     .web(Real),
+    // The device holding the scales turns them off (X109), and the snapshot
+    // doesn't carry the choice, so a remote can't show it.
+    row(
+        "SCALE_OFF_ON_SLEEP",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("scaleOffOnSleep")
+    .web(Real),
+    row(
+        "DOSE_SCALE_OFF_ON_SLEEP",
+        Session,
+        ReadOnly,
+        AppPrefs,
+        NoneAvailable,
+        None,
+        &[],
+    )
+    .common("doseScaleOffOnSleep")
+    .web(Real),
     row(
         "WATER_AFTER_SHOT",
         Session,

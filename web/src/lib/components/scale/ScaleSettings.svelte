@@ -19,6 +19,8 @@
 	import { railStatus } from '#lib/components/rail-status.js';
 	import { shortScaleId } from '#lib/scale/dose-scale.js';
 	import { ScaleRole as CoreScaleRole } from '#lib/core/crema-core.js';
+	import { settingCopy } from '#lib/core/setting-copy.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
 	import { hasCapabilityRows, type ScaleRole } from '#lib/scale/scale-rows.js';
 	import ScaleButtonsSection from './ScaleButtonsSection.svelte';
 	import ScaleCapabilityRows from './ScaleCapabilityRows.svelte';
@@ -45,6 +47,15 @@
 	);
 	const firmware = $derived(brew ? snap?.scaleFirmware : dose.settings.firmware);
 	const battery = $derived(brew ? snap?.scaleBattery : dose.battery);
+	const settings = getSettingsStore();
+	const offCopy = settingCopy('scaleOffOnSleep');
+	const offKey = $derived(brew ? 'scaleOffOnSleep' : 'doseScaleOffOnSleep');
+	const offOnSleep = $derived(settings.current[offKey]);
+	function toggleOffOnSleep(): void {
+		const on = !offOnSleep;
+		settings.set(offKey, on);
+		void app?.applyScaleOffOnSleep(coreRole, on);
+	}
 	const connection = $derived(
 		[
 			linkWord,
@@ -138,6 +149,22 @@
 			<div class="sset-sub sset-mono">{connection}</div>
 		</div>
 	</div>
+	{#if caps?.can_power_off}
+		<div class="sset-row">
+			<div>
+				<div class="sset-title" id="sset-off-on-sleep">{offCopy.title}</div>
+				<div class="sset-sub">{offCopy.sub}</div>
+			</div>
+			<button
+				type="button"
+				class={['qmini-tog', { on: offOnSleep }]}
+				role="switch"
+				aria-checked={offOnSleep}
+				aria-labelledby="sset-off-on-sleep"
+				onclick={toggleOffOnSleep}
+			></button>
+		</div>
+	{/if}
 
 	<div class="sset-actions">
 		{#if caps?.can_beep}

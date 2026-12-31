@@ -24,6 +24,9 @@ use de1_scale::decent_hds::HdsNegotiation;
 /// (scales appendix F-14).
 const DECENT_TARE_COUNTER_SEED: u8 = 253;
 
+/// How long readings may still arrive from a scale told to turn off.
+pub(crate) const TURN_OFF_GRACE: Duration = Duration::from_secs(5);
+
 /// One scale link's state (see the module docs).
 #[derive(Debug)]
 pub(crate) struct ScaleSlot {
@@ -70,6 +73,14 @@ pub(crate) struct ScaleSlot {
     /// What is sent meanwhile goes nowhere, so its silence is no reason to
     /// send anything more (X82).
     pub(crate) link_down: bool,
+    /// The DE1 went to sleep with "Turn the scale off when the DE1 sleeps"
+    /// on, and the power-off still has to go out: it waits for a shot to be
+    /// recorded.
+    pub(crate) off_due: bool,
+    /// When Crema turned this scale off for the DE1's sleep: its silence, its
+    /// failed writes and its dropped link are what was asked for. Cleared by
+    /// a new link, the DE1 waking, or a reading after [`TURN_OFF_GRACE`].
+    pub(crate) turned_off: Option<Duration>,
 }
 
 impl Default for ScaleSlot {
@@ -86,6 +97,8 @@ impl Default for ScaleSlot {
             battery_percent: None,
             link: 0,
             link_down: false,
+            off_due: false,
+            turned_off: None,
         }
     }
 }
@@ -96,6 +109,7 @@ impl ScaleSlot {
         if let Some(scale) = &mut self.codec {
             scale.link_lost();
             self.link_down = true;
+            self.off_due = false;
             self.extras_queried = false;
         }
     }
@@ -109,6 +123,8 @@ impl ScaleSlot {
     pub(crate) fn connect(&mut self, advertised_name: &str, services: &[String], now: Duration) {
         self.link = self.link.wrapping_add(1);
         self.link_down = false;
+        self.off_due = false;
+        self.turned_off = None;
         self.codec = Scale::identify(advertised_name, services);
         if let Some(scale) = &mut self.codec {
             scale.seed_decent_tare_counter(self.decent_tare_counter);
@@ -142,6 +158,8 @@ impl ScaleSlot {
         self.battery_percent = None;
         self.hds = None;
         self.link_down = false;
+        self.off_due = false;
+        self.turned_off = None;
         self.watch.disconnect();
         self.config_queried = false;
         self.extras_queried = false;
@@ -162,6 +180,7 @@ impl ScaleSlot {
             extras_queried: self.extras_queried,
             link: self.link,
             link_down: self.link_down,
+            turned_off: self.turned_off,
             ..ScaleSlot::default()
         }
     }
@@ -199,12 +218,48 @@ impl ScaleSlot {
         self.watch.link(now, dormant)
     }
 
-    /// A Half Decent Scale in SoftSleep: silent by design. The caller adds
-    /// whether water flows (a wake is due then).
+    /// A Half Decent Scale in SoftSleep, or a scale Crema turned off with the
+    /// DE1: silent by design. The caller adds whether water flows (a wake is
+    /// due then).
     pub(crate) fn dormant(&self) -> bool {
-        self.hds
-            .as_ref()
-            .is_some_and(HdsNegotiation::is_soft_sleeping)
+        self.turned_off.is_some()
+            || self
+                .hds
+                .as_ref()
+                .is_some_and(HdsNegotiation::is_soft_sleeping)
+    }
+
+    /// The bytes that turn the scale off, when they are due and it has a
+    /// power-off command. Recorded as sent.
+    pub(crate) fn take_power_off(&mut self, now: Duration) -> Vec<Vec<u8>> {
+        if !std::mem::take(&mut self.off_due) {
+            return Vec::new();
+        }
+        let writes = self.codec.as_ref().and_then(Scale::power_off_command);
+        if writes.is_some() {
+            self.turned_off = Some(now);
+        }
+        writes.into_iter().flatten().map(<[u8]>::to_vec).collect()
+    }
+
+    /// A reading at `now`. One well after the power-off is from a scale that
+    /// is on: turned on again, or it never took the command.
+    pub(crate) fn heard(&mut self, now: Duration) {
+        if self
+            .turned_off
+            .is_some_and(|at| now.saturating_sub(at) >= TURN_OFF_GRACE)
+        {
+            self.turned_off = None;
+        }
+    }
+
+    /// The DE1 is awake: a power-off not sent yet is off, and a scale that
+    /// was turned off is waited for like any other from `now`.
+    pub(crate) fn de1_awake(&mut self, now: Duration) {
+        self.off_due = false;
+        if self.turned_off.take().is_some() {
+            self.watch.woken(now);
+        }
     }
 }
 

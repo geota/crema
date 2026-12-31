@@ -4391,22 +4391,9 @@ export class CremaApp {
 		await this.refreshScaleLcd();
 	}
 
-	/**
-	 * Toggle whether the connected scale should be powered off when the
-	 * DE1 enters Sleep. Off by default; the user opts in via the Machine
-	 * settings page. Capability-driven — applies to any scale with a
-	 * host-driven power-off (Decent / Eureka / Solo today).
-	 */
-	async setAutoOffScaleOnSleep(enabled: boolean): Promise<void> {
-		await this.core.setAutoOffScaleOnSleep(enabled);
-	}
-
-	/**
-	 * Whether the connected scale is configured to power off on Sleep
-	 * entry. Read by the Machine settings page to populate the toggle.
-	 */
-	async autoOffScaleOnSleep(): Promise<boolean> {
-		return this.core.autoOffScaleOnSleep();
+	/** Hand the core an edit of "Turn the scale off when the DE1 sleeps" for `role`. */
+	async applyScaleOffOnSleep(role: ScaleRole, enabled: boolean): Promise<void> {
+		await this.core.setScaleOffOnSleep(role, enabled);
 	}
 
 	/** Power off `role`'s scale. Rejects for a scale without the command
