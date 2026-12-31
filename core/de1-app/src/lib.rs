@@ -8080,7 +8080,7 @@ impl CremaCore {
             stop_target_g: self.shot_stop_target_g.take(),
             // A remote sends no skips and doesn't see the hub's.
             step_skips: (!self.read_only).then_some(std::mem::take(&mut self.shot_step_skips)),
-            first_step_guard: false,
+            first_step_guard: self.first_step.shot,
             final_weight,
             estimated_weight,
             stop_on_weight: self.user_session.stop_on_weight,
@@ -8788,7 +8788,7 @@ impl CremaCore {
             duration: None,
             stop: ShotStop::Unknown,
             skips: (!self.read_only).then_some(&self.shot_step_skips),
-            first_step_guard: false,
+            first_step_guard: self.first_step.shot,
         })
         .iter()
         .map(|step| step.view(units))

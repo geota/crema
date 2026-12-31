@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::first_step_guard::GUARD_STEP_SECONDS;
 use crate::history::StoredShot;
 use crate::profile::{BeverageType, Compare, ExitCondition, ExitMetric, Profile};
 use crate::shot::TimedSample;
@@ -22,9 +23,6 @@ use crate::units::{bar_to_psi, grams_to_oz};
 
 /// A step that ran to within this of its set time ended on time, seconds.
 const TIME_EXIT_TOLERANCE_S: f64 = 0.25;
-
-/// What the first-step guard adds to the first step's time, seconds.
-const FIRST_STEP_GUARD_S: f64 = 2.0;
 
 // ── The rule ────────────────────────────────────────────────────────────
 
@@ -305,7 +303,7 @@ fn ended(shot: &StepShot, index: u8, (start_s, end_s): (f64, f64), last: bool) -
         return skip.grams.map_or(StepEnded::Unknown, StepEnded::Weight);
     }
     let guard_s = if shot.first_step_guard && index == 0 {
-        FIRST_STEP_GUARD_S
+        f64::from(GUARD_STEP_SECONDS)
     } else {
         0.0
     };

@@ -425,6 +425,43 @@ fn the_guard_and_the_first_step_read_as_one_step() {
     assert_eq!(seen, [0, 1, 2]);
 }
 
+/// The guard's 2 s are in the first step's time and not in its limit, live
+/// and in the stored shot (step endings).
+#[test]
+fn the_guards_seconds_are_not_the_first_steps_own() {
+    let mut p = titled("80's Espresso");
+    p.segments[0].exit = None; // 6 s
+    let first = |fw, frames: [u8; 3], ends: u64| {
+        let mut core = holding(Some(fw), &p);
+        let _ = state(&mut core, 4, 5, 1_000);
+        for at in (1_100..=1_100 + ends + 1_000).step_by(100) {
+            let ran = at - 1_100;
+            let frame = frames[usize::from(ran >= 2_000) + usize::from(ran >= ends)];
+            let _ = flow(&mut core, frame, at);
+        }
+        let live = core
+            .running_shot_steps(&de1_domain::step_endings::StepUnits::default())
+            .swap_remove(0);
+        let _ = state(&mut core, 2, 0, 1_200 + ends + 1_000);
+        for at in (0..15).map(|s| 10_500 + s * 1_000) {
+            let _ = core.on_tick(at);
+        }
+        let stored = core
+            .take_stored_shot(ShotCaptureContext::default())
+            .expect("a shot");
+        let kept = de1_domain::step_endings::stored_shot_steps(
+            &stored,
+            &de1_domain::step_endings::StepUnits::default(),
+        );
+        assert_eq!(kept[0], live);
+        (stored.first_step_guard, live.time, live.long)
+    };
+    let up = || Some("Time was up".to_owned());
+    assert_eq!(first(1333, [0, 1, 2], 8_000), (true, "8 s".into(), up()));
+    assert_eq!(first(1333, [0, 1, 2], 6_000), (true, "6 s".into(), None));
+    assert_eq!(first(1358, [0, 0, 1], 6_000), (false, "6 s".into(), up()));
+}
+
 /// The machine going from its frame 1 to 0 is a new shot, though both are the
 /// profile's first step: after an outage, and with the states lost.
 #[test]
