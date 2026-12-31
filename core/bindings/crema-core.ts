@@ -12427,6 +12427,13 @@ export interface ScaleUuids {
 	 * Every other scale (incl. Pyxis) takes the shells' default write.
 	 */
 	command_write_no_response: boolean;
+	/**
+	 * Whether to exchange the MTU after connecting, before subscribing. True
+	 * for every Acaia: one can accept the link and stay silent until then
+	 * (Acaia protocol §2.3). Best effort, whatever size results. Android
+	 * asks; Core Bluetooth does it by itself and a web page can't.
+	 */
+	mtu_request: boolean;
 }
 
 /** [`holds_screen`]'s input: what the shell sees now. */

@@ -1,0 +1,1 @@
+- Android: Crema now asks an Acaia scale for a larger Bluetooth packet size when it connects. Acaia says a scale can connect and stay silent until an app does this.

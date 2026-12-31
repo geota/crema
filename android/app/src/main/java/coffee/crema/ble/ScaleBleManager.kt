@@ -508,13 +508,34 @@ class ScaleBleManager(
     private suspend fun establish(
         device: BleTransport.DeviceHandle,
         advertisedName: String,
+        gen: Int,
+        cleanup: Cleanup,
+        firstConnect: Boolean,
+        pending: Boolean = false,
+    ) {
+        val uuids = connectAndIdentify(device, advertisedName, gen, cleanup, firstConnect, pending)
+        // An Acaia can stay silent until the MTU has been exchanged, and that
+        // must come before the subscription (Acaia protocol §2.3). After the
+        // attempt, so an answer that never comes can't use up its time cap.
+        if (uuids.mtu_request) {
+            val mtu = transport.requestLargeMtu(device)
+            requireOwner(gen) // it may have taken seconds
+            onStatus(if (mtu != null) "Scale MTU $mtu" else "Scale MTU unchanged")
+        }
+        subscribe(device, uuids, gen)
+    }
+
+    /** The part of [establish] that holds the radio alone. */
+    private suspend fun connectAndIdentify(
+        device: BleTransport.DeviceHandle,
+        advertisedName: String,
         /** The session's ownership token (see [publish]). */
         gen: Int,
         cleanup: Cleanup,
         firstConnect: Boolean,
         /** A long-lived pending (autoConnect) connect instead of a direct one. */
-        pending: Boolean = false,
-    ) {
+        pending: Boolean,
+    ): CoreScaleUuids {
         if (!publish(gen, State.CONNECTING)) requireOwner(gen)
         onStatus(if (firstConnect) "Connecting to scale…" else "Reconnecting to scale…")
         val userRetry = directNext
@@ -525,21 +546,19 @@ class ScaleBleManager(
         // handed on (so the next one starts from a clean GATT); one that only
         // waited leaves the link alone.
         val release: suspend () -> Unit = { releaseLink(device, cleanup) }
-        val attempt: suspend () -> Unit = {
+        val attempt: suspend () -> CoreScaleUuids = {
             // The Retry's direct connect has started: done with it.
             if (userRetry && !pending) directNext = false
             link(device, pending, gen)
             if (!publish(gen, State.DISCOVERING)) requireOwner(gen)
-            setUp(device, advertisedName, gen)
-            advertMisses = 0
+            identify(device, advertisedName, gen).also { advertMisses = 0 }
         }
         if (request.admission !is Admission.Sighted) {
-            transport.admit(request, release, attempt)
-            return
+            return transport.admit(request, release, attempt)
         }
         timeline?.mark(slot.timelineDevice, ReconnectPhase.SCAN)
         onStatus("Looking for the scale…")
-        try {
+        return try {
             transport.admit(request, release) {
                 advertMisses = 0
                 attempt()
@@ -582,9 +601,9 @@ class ScaleBleManager(
         return LinkRequest(slot.linkRole, device, admission, urgent = urgent || userRetry)
     }
 
-    /** Linked and discovered: identify the scale with the core and subscribe,
-     *  awaiting the notification setup. */
-    private suspend fun setUp(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int) {
+    /** Linked and discovered: identify the scale with the core, which knows
+     *  its characteristics. */
+    private fun identify(device: BleTransport.DeviceHandle, advertisedName: String, gen: Int): CoreScaleUuids {
         onStatus("Scale connected — discovering services…")
 
         // Join the shared session recording ONCE per session (not per reconnect),
@@ -620,22 +639,24 @@ class ScaleBleManager(
             CoreScaleUuids.serializer(),
             slot.uuids(bridge) ?: error("Core reported no UUIDs for '$label'"),
         )
-        // Build the UUIDs into locals, then publish them to the fields. The
-        // observe below subscribes with the LOCALS, so a concurrent disconnect()
-        // nulling the fields can't NPE this in-flight establish — the old
-        // `serviceUuid!!` re-reads raced disconnect()'s field clears.
-        val service = UUID.fromString(coreUuids.service)
-        val weight = UUID.fromString(coreUuids.weight_notify)
-        val command = UUID.fromString(coreUuids.command_write)
-        serviceUuid = service
-        weightNotifyUuid = weight
-        commandUuid = command
+        // For the writes. The subscription reads [coreUuids] instead, which a
+        // concurrent disconnect() can't null.
+        serviceUuid = UUID.fromString(coreUuids.service)
+        weightNotifyUuid = UUID.fromString(coreUuids.weight_notify)
+        commandUuid = UUID.fromString(coreUuids.command_write)
         commandWriteNoResponse = coreUuids.command_write_no_response
 
         // The core now knows the scale's codec; let the owner read its
         // capabilities and render capability-gated config UI.
         onScaleIdentified(advertisedName, label)
+        return coreUuids
+    }
 
+    /** Subscribe to the identified scale. */
+    private fun subscribe(device: BleTransport.DeviceHandle, coreUuids: CoreScaleUuids, gen: Int) {
+        val service = UUID.fromString(coreUuids.service)
+        val weight = UUID.fromString(coreUuids.weight_notify)
+        val command = UUID.fromString(coreUuids.command_write)
         if (!publish(gen, State.SUBSCRIBING)) requireOwner(gen)
         onStatus("Subscribing to scale weight…")
         timeline?.mark(slot.timelineDevice, ReconnectPhase.SUBSCRIBE)

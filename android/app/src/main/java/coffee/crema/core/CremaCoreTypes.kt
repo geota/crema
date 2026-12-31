@@ -12787,7 +12787,12 @@ data class ScaleUuids (
 	/// `skale2_scale.dart:207-211` writes every command without response).
 	/// 
 	/// Every other scale (incl. Pyxis) takes the shells' default write.
-	val command_write_no_response: Boolean
+	val command_write_no_response: Boolean,
+	/// Whether to exchange the MTU after connecting, before subscribing. True
+	/// for every Acaia: one can accept the link and stay silent until then
+	/// (Acaia protocol §2.3). Best effort, whatever size results. Android
+	/// asks; Core Bluetooth does it by itself and a web page can't.
+	val mtu_request: Boolean
 )
 
 /// [`holds_screen`]'s input: what the shell sees now.

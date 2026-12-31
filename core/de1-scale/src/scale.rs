@@ -71,6 +71,12 @@ pub struct ScaleUuids {
     /// Every other scale (incl. Pyxis) takes the shells' default write.
     #[cfg_attr(feature = "serde", serde(default))]
     pub command_write_no_response: bool,
+    /// Whether to exchange the MTU after connecting, before subscribing. True
+    /// for every Acaia: one can accept the link and stay silent until then
+    /// (Acaia protocol §2.3). Best effort, whatever size results. Android
+    /// asks; Core Bluetooth does it by itself and a web page can't.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mtu_request: bool,
 }
 
 /// The **pre-connect** BLE scan filter set, shared across shells: the union of
@@ -1058,6 +1064,7 @@ impl Scale {
             command_notify_optional,
             button_notify,
             command_write_no_response,
+            mtu_request: matches!(&self.inner, Inner::AcaiaGen1(_) | Inner::AcaiaPyxis(_)),
         }
     }
 
@@ -2438,6 +2445,20 @@ mod tests {
             assert_eq!(
                 scale.uuids().command_write_no_response,
                 no_response.contains(&entry.label),
+                "{}",
+                entry.label
+            );
+        }
+    }
+
+    /// Acaia protocol §2.3; the other scales connect as before.
+    #[test]
+    fn only_an_acaia_needs_an_mtu_request() {
+        for entry in SCALE_SCAN {
+            let scale = Scale::from_label(entry.label).unwrap();
+            assert_eq!(
+                scale.uuids().mtu_request,
+                ["Acaia", "Acaia Pyxis"].contains(&entry.label),
                 "{}",
                 entry.label
             );
