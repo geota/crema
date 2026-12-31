@@ -32,6 +32,7 @@ mod dose_cup_tare_tests;
 pub mod dose_follow;
 #[cfg(test)]
 mod dose_follow_tests;
+mod dose_trail;
 #[cfg(test)]
 mod drip_learning_tests;
 pub mod error;
@@ -2210,6 +2211,7 @@ impl CremaCore {
     /// has no fallback tare or timer check.
     pub fn dose_scale_link_lost(&mut self) {
         self.dose_scale.link_lost();
+        self.dose_follow.trail.link_lost();
     }
 
     /// A command belongs to the link it was sent on (X82): drop what waited
@@ -4692,7 +4694,7 @@ impl CremaCore {
             Source::ThermometerNotify => self.handle_thermometer_notify(data, now, &mut out),
             Source::ThermometerBattery => self.handle_thermometer_battery(data),
             Source::DoseScaleWeight => self.handle_dose_scale_weight(data, now, &mut out),
-            Source::DoseScaleCommand => self.handle_dose_scale_command(data),
+            Source::DoseScaleCommand => self.handle_dose_scale_command(data, &mut out),
             Source::DoseScaleButton => {
                 if let Some(press) = self
                     .dose_scale
@@ -4850,6 +4852,7 @@ impl CremaCore {
         self.report_left_start(&mut out);
         self.poll_scale_watch(now, &mut out);
         self.trail_tick(&mut out.events);
+        self.dose_trail_tick(&mut out);
         // The dose scale's watch, and its capture window, connected or not
         // (#664).
         self.poll_dose_scale_watch(now, &mut out);

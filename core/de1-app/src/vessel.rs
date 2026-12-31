@@ -1471,9 +1471,10 @@ impl crate::CremaCore {
         let after = self.vessel_dose.active_id().map(str::to_owned);
         self.note_used(before, after.as_deref(), now);
         let tare = raw.abs() > AT_ZERO_G && self.dose_cup_to_tare(&events);
+        self.dose_trail_vessel(&events, raw, tare, &mut out.events);
         out.events.extend(events);
         if tare {
-            let o = self.tare_dose_scale();
+            let o = self.send_dose_tare(crate::scale_trail::TareReason::DosingCup);
             out.events.extend(o.events);
             out.commands.extend(o.commands);
         }
