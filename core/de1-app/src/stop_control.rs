@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use de1_domain::scale_trust::WeightAuthority;
 use de1_domain::session::{
-    ActiveMode, Baseline, Blocked, Observed, Session, is_pre_flow, is_wind_down,
+    ActiveMode, Baseline, Blocked, Observed, Session, is_wind_down, may_flow,
 };
 use de1_domain::stop::EstimatedLeg;
 use de1_domain::stop::{
@@ -429,7 +429,7 @@ impl CremaCore {
             return;
         };
         let wind_down = is_wind_down(info.substate);
-        let flowing = !wind_down && !is_pre_flow(info.substate);
+        let flowing = !wind_down && may_flow(info.substate);
         let steam = session.mode == ActiveMode::Steam;
         match session.stop {
             StopState::Armed if wind_down => {
@@ -467,7 +467,7 @@ impl CremaCore {
         let Some(session) = self.session else {
             return;
         };
-        if is_wind_down(info.substate) || is_pre_flow(info.substate) {
+        if is_wind_down(info.substate) || !may_flow(info.substate) {
             return;
         }
         let outage = self.link.lost_at.map(|at| now.saturating_sub(at));

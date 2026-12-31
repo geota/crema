@@ -4,6 +4,7 @@
 		resolveModeTargets as wasmResolveModeTargets,
 		steam_at_temperature as wasmSteamAtTemperature,
 		group_at_temperature as wasmGroupAtTemperature,
+		machine_not_ready as wasmMachineNotReady,
 		coffeeTapJson,
 		modeTapJson,
 	} from '#lib/wasm/de1_wasm.js';
@@ -2433,7 +2434,8 @@
 	);
 	const stripBeans = $derived(allStripBeans.slice(0, 3));
 
-	const readiness = $derived(brewReadiness(modeReady, ui.machineStateName, ui.machineSubstate));
+	const notReady = $derived(wasmMachineNotReady(ui.machineSubstate ?? undefined));
+	const readiness = $derived(brewReadiness(modeReady, ui.machineStateName, ui.machineSubstate, notReady));
 	/**
 	 * The time to ready (#671) at rest, while the DE1 heats after a wake and
 	 * for a while after Ready: the core's view, which the card words and
@@ -3234,6 +3236,7 @@
 	{#if shot || recipeAmount}
 		<PhoneReadyCard
 			{readiness}
+			{notReady}
 			ttr={ttrView}
 			ttrFromWallMs={ui.timeToReadyFromWallMs}
 			tempUnit={prefs.tempUnit}
@@ -3259,7 +3262,7 @@
 	{#if ttrView}
 		<TimeToReadyTimer view={ttrView} fromWallMs={ui.timeToReadyFromWallMs} tempUnit={prefs.tempUnit} />
 	{:else}
-		<ExtractionTimer seconds={0} step={readinessLabel(readiness)} />
+		<ExtractionTimer seconds={0} step={readinessLabel(readiness, notReady)} />
 	{/if}
 	{#if recipePreview}
 		{#if !shotCup}
@@ -3604,6 +3607,7 @@
 				{:else}
 					<PhoneReadyCard
 						{readiness}
+						{notReady}
 						ttr={ttrView}
 						ttrFromWallMs={ui.timeToReadyFromWallMs}
 						tempUnit={prefs.tempUnit}

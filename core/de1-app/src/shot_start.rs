@@ -1765,7 +1765,7 @@ mod tests {
         let _ = ack(&mut core, &r.output, 2_100);
         let _ = core.on_tick(2_600);
         let _ = report(&mut core, FLUSH, 3_000);
-        core.last_state = StateInfo::parse(&STEAM).ok();
+        core.last_state = StateInfo::parse(&STEAM, None).ok();
         let out = core.on_tick(32_100);
         assert_eq!(
             ends(&out),

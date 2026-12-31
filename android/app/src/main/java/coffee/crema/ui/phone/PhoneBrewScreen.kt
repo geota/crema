@@ -93,6 +93,7 @@ import coffee.crema.ui.modeRunningSub
 import coffee.crema.ui.modeTargetSeconds
 import coffee.crema.core.steamAtTemperature
 import coffee.crema.core.groupAtTemperature
+import coffee.crema.core.machineNotReady
 import coffee.crema.ui.hotWaterCompactAmount
 import coffee.crema.ui.rememberModeTargets
 import coffee.crema.profiles.CremaProfile
@@ -1522,7 +1523,8 @@ internal fun ReadyHero(
         ) {
             // Badge + group temp. "Ready" needs a state the DE1 actually
             // reported — a link with none yet is syncing (BrewReadiness).
-            val readiness = brewReadiness(connected, ui.machineStateName, ui.machineSubstate)
+            val notReady = machineNotReady(ui.machineSubstate)
+            val readiness = brewReadiness(connected, ui.machineStateName, ui.machineSubstate, notReady)
             // #671: the time to ready (the hub's on a remote), in the core's words.
             val ttr = ui.timeToReady?.takeIf { connected }
             val (badge, badgeColor) = when (readiness) {
@@ -1530,6 +1532,7 @@ internal fun ReadyHero(
                 BrewReadiness.SYNCING -> "Syncing with the DE1…" to MaterialTheme.colorScheme.onSurfaceVariant
                 BrewReadiness.ASLEEP -> (if (ui.wakePending) "Waking…" else if (wakeWith == "Coffee") "Asleep — tap Coffee to wake" else "Asleep — tap $wakeWith") to MaterialTheme.colorScheme.onSurfaceVariant
                 BrewReadiness.HEATING -> "" to HeatingAmber // counts down below
+                BrewReadiness.NOT_READY -> notReady.orEmpty() to HeatingAmber
                 BrewReadiness.READY -> "Ready to brew" to tel.success
             }
             Row(

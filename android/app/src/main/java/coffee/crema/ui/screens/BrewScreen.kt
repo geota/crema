@@ -172,6 +172,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import coffee.crema.core.steamAtTemperature
 import coffee.crema.core.groupAtTemperature
+import coffee.crema.core.machineNotReady
 import coffee.crema.ui.MainViewModel
 import coffee.crema.ui.brewPickLock
 import coffee.crema.ui.hubLinkDown
@@ -1735,6 +1736,7 @@ private fun TimerCard(
     val step = when {
         modeLabel != null -> modeLabel
         !running && !stateKnown -> "Syncing…"
+        !running && machineNotReady(substate) != null -> machineNotReady(substate).orEmpty()
         !running -> if (informativeSub != null) "Ready · $informativeSub" else "Ready"
         else -> phaseStepLabel(phase)
     }
