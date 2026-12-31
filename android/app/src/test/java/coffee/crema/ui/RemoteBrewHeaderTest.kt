@@ -60,6 +60,8 @@ class RemoteBrewHeaderTest {
     @Test
     fun `the group reading keeps one line on a remote`() {
         val vm = fixture.start()
+        // Attached first: a link still on its way would write its state over the edits below.
+        VmHarness.idleUntil("the hub's DE1") { vm.ui.value.bleState == De1BleManager.State.READY }
         compose.setContent { CremaTheme { PhoneBrewScreen(vm, onNav = {}, onConnect = {}) } }
 
         edit(vm) { it.on(De1BleManager.State.READY, MachineState.Idle) }
