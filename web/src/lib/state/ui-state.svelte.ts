@@ -27,6 +27,7 @@ import type {
 	CalTarget
 } from '#lib/core/index.js';
 import type {
+	DescaleBoiler,
 	GrindSession,
 	GrinderCapabilities,
 	GrinderApplyView,
@@ -509,6 +510,8 @@ export interface UiSnapshot {
 	 * progress line + Cancel on Settings → Water.
 	 */
 	readonly maintenance: MaintenanceView | null;
+	/** Whether the steam boiler is cool enough to descale (`DescaleBoilerChanged`), for the descale confirm. */
+	readonly descaleBoiler: DescaleBoiler;
 
 	// ---- Idle / session timers — READ side of doc 11 (R6) ----------------
 	//
@@ -752,11 +755,11 @@ export type MaintenanceView = Extract<Event, { type: 'MaintenanceProgress' }>['c
 
 /**
  * Whether a `MaintenanceProgress` phase ends the cycle: it finished, was
- * cancelled, or (old firmware) never started because the cold-start profile
+ * cancelled, ended without the core knowing how, or (old firmware) never started because the cold-start profile
  * did not load (`Failed`).
  */
 export function isMaintenanceTerminal(phase: string): boolean {
-	return phase === 'Finished' || phase === 'Cancelled' || phase === 'Failed';
+	return phase === 'Finished' || phase === 'Cancelled' || phase === 'Ended' || phase === 'Failed';
 }
 
 /**
@@ -956,6 +959,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	timeToReadyFromWallMs: null,
 	machineError: null,
 	maintenance: null,
+	descaleBoiler: { type: 'unknown' },
 	idleSince: null,
 	runEndedAt: null,
 	replay: null,
@@ -2106,6 +2110,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		// #864: the app reads the run's view and the setting's row again.
 		case 'WaterFollowChanged':
 			return snapshot;
+		case 'DescaleBoilerChanged':
+			return { ...snapshot, descaleBoiler: event.content.boiler };
 		case 'WakePending':
 			return { ...snapshot, wakePending: event.content.pending };
 		case 'WakeExpired':

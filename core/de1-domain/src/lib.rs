@@ -98,6 +98,7 @@ pub mod decent_applog;
 pub mod decent_shot_record;
 pub mod decent_wire;
 pub mod deleted_shots;
+pub mod descale_boiler;
 pub mod dial_in;
 pub mod dose_steady;
 pub mod duration;
@@ -381,10 +382,11 @@ pub use chart_transform::{
     PRESSURE_SMOOTH_WINDOW, SmoothPressureInput, smooth_pressure, smooth_pressure_json,
 };
 pub use cold_maintenance::{
-    COLD_MAINTENANCE_MIN_FIRMWARE_BUILD, DESCALE_SCHEDULE, DESCALE_TOTAL_SECONDS, DescaleProgress,
-    DescaleTracker, MaintenanceFailure, MaintenancePhase, cold_maintenance_profile,
-    firmware_drops_cold_requests, is_machine_heating, is_maintenance_state, is_run_now_state,
-    maintenance_request_allowed, maintenance_request_allowed_by_name, needs_cold_workaround,
+    COLD_MAINTENANCE_MIN_FIRMWARE_BUILD, DESCALE_SCHEDULE, DESCALE_TOTAL_SECONDS, DescaleEnding,
+    DescaleProgress, DescaleTracker, MaintenanceFailure, MaintenancePhase,
+    cold_maintenance_profile, firmware_drops_cold_requests, is_machine_heating,
+    is_maintenance_state, is_run_now_state, maintenance_request_allowed,
+    maintenance_request_allowed_by_name, needs_cold_workaround,
 };
 pub use confirm::{
     BackupDestination, ConfirmAction, ConfirmGate, ConfirmLevel, ConfirmQuestion, ConfirmText,
@@ -443,6 +445,7 @@ pub use deleted_shots::{
     DELETED_SHOTS_CAP, DeletedShot, DeletingShot, RecordDeletedInput, record_deleted_shots,
     record_deleted_shots_json,
 };
+pub use descale_boiler::{DESCALE_MAX_STEAM_C, DescaleBoiler, DescaleBoilerTracker};
 pub use dial_in::{
     DialInContext, DialInPlan, DialInProfile, DialInShot, DialInTarget, dial_in_from_shot,
     dial_in_from_shot_json,

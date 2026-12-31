@@ -244,17 +244,86 @@ pub struct DescaleTracker {
     step_started: Duration,
     /// Pass counter, from 1.
     cycle: u8,
+    /// The descale was already under way when first seen, and no step has
+    /// begun since: how far into its step it was isn't known.
+    joined: bool,
+    /// Seconds of the schedule done when the machine last left a step: at
+    /// least, at most. They differ only for a `joined` step.
+    reached: (f32, f32),
 }
 
+/// How a descale ended ([`DescaleTracker::ending`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescaleEnding {
+    /// It ran its schedule.
+    Complete,
+    /// It ended well short of the schedule: someone stopped it.
+    StoppedEarly,
+    /// It was joined too late to tell.
+    Unknown,
+}
+
+/// The share of the schedule a descale must have run to count as complete.
+/// Every descale takes the same time, so one that ends well short of it was
+/// stopped (Decenza `755c72da`). The margin (72 s) only allows for a step
+/// running a little short.
+const COMPLETE_FRACTION: f32 = 0.9;
+
 impl DescaleTracker {
-    /// Fold one state transition (`prev` → `next`) observed at `now`.
+    /// How the descale that just ended did. Only a machine seen leaving
+    /// Descale says so; a dropped link doesn't.
+    #[must_use]
+    pub fn ending(&self) -> DescaleEnding {
+        let enough = f32::from(DESCALE_TOTAL_SECONDS) * COMPLETE_FRACTION;
+        let (least, most) = self.reached;
+        if least >= enough {
+            DescaleEnding::Complete
+        } else if most < enough {
+            DescaleEnding::StoppedEarly
+        } else {
+            DescaleEnding::Unknown
+        }
+    }
+
+    /// The machine left `substate` at `now`: note how far the schedule got.
+    fn leave_step(&mut self, substate: SubState, now: Duration) {
+        let Some(position) = step_position(substate) else {
+            return;
+        };
+        let before = f32::from(seconds_before(position));
+        let step_seconds = f32::from(DESCALE_SCHEDULE[position].1);
+        let elapsed = now
+            .saturating_sub(self.step_started)
+            .as_secs_f32()
+            .min(step_seconds);
+        let most = if self.joined { step_seconds } else { elapsed };
+        self.reached = (before + elapsed, before + most);
+    }
+
+    /// Fold one state transition (`prev` → `next`) observed at `now`. `prev`
+    /// is `None` for a link's first state: a descale then is one already
+    /// under way.
     pub fn on_state(&mut self, prev: Option<StateInfo>, next: StateInfo, now: Duration) {
         let prev_state = prev.map(|p| p.state);
+        if self.started.is_some()
+            && let Some(prev) = prev
+            && prev.state == MachineState::Descale
+            && prev != next
+        {
+            self.leave_step(prev.substate, now);
+        }
         if next.state == MachineState::Descale {
             if prev_state != Some(MachineState::Descale) {
                 self.started = Some(now);
                 self.step_started = now;
                 self.cycle = 1;
+                self.joined = prev.is_none();
+                let most = if self.joined {
+                    DESCALE_TOTAL_SECONDS
+                } else {
+                    0
+                };
+                self.reached = (0.0, f32::from(most));
             } else if let Some(prev) = prev
                 && prev.substate != next.substate
                 && self.started.is_some()
@@ -269,6 +338,7 @@ impl DescaleTracker {
                     self.cycle = self.cycle.saturating_add(1);
                 }
                 self.step_started = now;
+                self.joined &= step_position(next.substate).is_none();
             }
         } else {
             self.started = None;
@@ -327,10 +397,16 @@ pub enum MaintenancePhase {
     Requested,
     /// The machine is in the maintenance state.
     Running,
-    /// The machine left the maintenance state.
+    /// The machine left the maintenance state: a descale after its full
+    /// schedule, any other cycle whenever it did (only a descale has a known
+    /// length).
     Finished,
-    /// Cancelled by the user, by another state request, or by a DE1 link drop.
+    /// Cancelled by the user or by another state request, dropped by a DE1
+    /// link drop before it began, or a descale stopped early at the machine.
     Cancelled,
+    /// It was running, and the core can't tell whether it finished: the DE1
+    /// link dropped, or Crema connected too late in a descale to know.
+    Ended,
     /// The 1 °C cold-maintenance profile did not load (its upload failed,
     /// was cancelled, or another upload replaced it), so the held request
     /// was never sent: running the cycle on the brew profile is what the
@@ -547,5 +623,74 @@ mod tests {
         // Leaving Descale ends tracking.
         t.on_state(Some(s2), idle, secs(10_002));
         assert!(t.progress(idle, secs(10_002)).is_none());
+    }
+
+    const STEPS: [SubState; 5] = [
+        SubState::DescaleInit,
+        SubState::DescaleFillGroup,
+        SubState::DescaleReturn,
+        SubState::DescaleGroup,
+        SubState::DescaleSteam,
+    ];
+
+    /// A descale first seen in step `from` (`prev` before it), following the
+    /// schedule from second 0 there and leaving `left` seconds into the last
+    /// step it reaches, `to`.
+    fn ending(prev: Option<StateInfo>, from: usize, to: usize, left: u64) -> DescaleEnding {
+        let mut t = DescaleTracker::default();
+        let mut now = 100;
+        let mut prev = prev;
+        for (i, &substate) in STEPS.iter().enumerate().take(to + 1).skip(from) {
+            let next = info(MachineState::Descale, substate);
+            t.on_state(prev, next, secs(now));
+            prev = Some(next);
+            now += if i == to {
+                left
+            } else {
+                u64::from(DESCALE_SCHEDULE[i].1)
+            };
+        }
+        // The DE1 shows Ready before it leaves Descale.
+        let ready = info(MachineState::Descale, SubState::Ready);
+        t.on_state(prev, ready, secs(now));
+        t.on_state(
+            Some(ready),
+            info(MachineState::Idle, SubState::Ready),
+            secs(now + 1),
+        );
+        t.ending()
+    }
+
+    #[test]
+    fn a_descale_well_short_of_its_schedule_was_stopped() {
+        let idle = Some(info(MachineState::Idle, SubState::Ready));
+        assert_eq!(ending(idle, 0, 4, 420), DescaleEnding::Complete);
+        // 90 % of 720 s is 648 s: 348 s into the last step.
+        assert_eq!(ending(idle, 0, 4, 348), DescaleEnding::Complete);
+        assert_eq!(ending(idle, 0, 4, 347), DescaleEnding::StoppedEarly);
+        assert_eq!(ending(idle, 0, 0, 5), DescaleEnding::StoppedEarly);
+        assert_eq!(ending(idle, 0, 3, 9_000), DescaleEnding::StoppedEarly);
+    }
+
+    #[test]
+    fn a_descale_joined_under_way_is_only_judged_when_it_can_be() {
+        // Joined in the last step: it may have just begun or be nearly done.
+        assert_eq!(ending(None, 4, 4, 5), DescaleEnding::Unknown);
+        assert_eq!(ending(None, 4, 4, 348), DescaleEnding::Complete);
+        // Any earlier step leaves it short, however far in it was.
+        assert_eq!(ending(None, 3, 3, 5), DescaleEnding::StoppedEarly);
+        // A step seen to begin puts it back on the schedule.
+        assert_eq!(ending(None, 3, 4, 420), DescaleEnding::Complete);
+        assert_eq!(ending(None, 3, 4, 20), DescaleEnding::StoppedEarly);
+        // Joined between steps, as it ends.
+        let mut t = DescaleTracker::default();
+        let ready = info(MachineState::Descale, SubState::Ready);
+        t.on_state(None, ready, secs(1));
+        t.on_state(
+            Some(ready),
+            info(MachineState::Idle, SubState::Ready),
+            secs(2),
+        );
+        assert_eq!(t.ending(), DescaleEnding::Unknown);
     }
 }
