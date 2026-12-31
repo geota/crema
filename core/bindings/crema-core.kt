@@ -5707,6 +5707,9 @@ data class DetectorResults (
 	val grindChokedPuck: Boolean,
 	/// Yield ran past target by more than [`YIELD_OVERSHOOT_RATIO_MIN`].
 	val grindYieldOvershoot: Boolean,
+	/// Flow stayed under goal with pressure at the flow step's limit for at
+	/// least half the samples: the puck, not the pump, set the flow.
+	val grindLimiterPinned: Boolean,
 	/// The puck behaved through a sustained pressurized pour — positive
 	/// verification, not just absence of signal.
 	val grindVerifiedClean: Boolean,
@@ -8827,7 +8830,8 @@ data class MqttSettings (
 )
 
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
-/// `0..=20` are operational substates, `200..=217` are error codes.
+/// `0..=21` are operational substates, `200..=222` are error codes. 21 and
+/// 218–222 are a Bengle's alone ([`SubState::is_bengle_only`]).
 @Serializable
 enum class SubState(val string: String) {
 	@SerialName("Ready")
@@ -8876,6 +8880,11 @@ enum class SubState(val string: String) {
 	UserNotPresent("UserNotPresent"),
 	@SerialName("Puffing")
 	Puffing("Puffing"),
+	/// Bengle: the pump boards are zeroing, for about 16 s after the front
+	/// switch comes back on (decaid `f7c967c5`, firmware 1186). Not the
+	/// `SchedIdle` machine state, which shares the value.
+	@SerialName("PumpZeroing")
+	PumpZeroing("PumpZeroing"),
 	/// Died with a NaN.
 	@SerialName("ErrorNaN")
 	ErrorNaN("ErrorNaN"),
@@ -8930,6 +8939,22 @@ enum class SubState(val string: String) {
 	/// Front power switch is off.
 	@SerialName("ErrorNoAc")
 	ErrorNoAc("ErrorNoAc"),
+	/// Bengle: zeroing the pumps failed (this and the four below: decaid
+	/// `65e9b0a9`).
+	@SerialName("ErrorPumpZero")
+	ErrorPumpZero("ErrorPumpZero"),
+	/// Bengle: a pump needs calibration.
+	@SerialName("ErrorPumpNeedsCalibration")
+	ErrorPumpNeedsCalibration("ErrorPumpNeedsCalibration"),
+	/// Bengle: the front switch is off. A DE1 reports [`Self::ErrorNoAc`].
+	@SerialName("ErrorFrontSwitchOff")
+	ErrorFrontSwitchOff("ErrorFrontSwitchOff"),
+	/// Bengle: a pump board reported a fault.
+	@SerialName("ErrorPumpFault")
+	ErrorPumpFault("ErrorPumpFault"),
+	/// Bengle: a pump board doesn't respond.
+	@SerialName("ErrorPumpSilent")
+	ErrorPumpSilent("ErrorPumpSilent"),
 	/// A byte this build doesn't know, from [`StateInfo::parse`]. The
 	/// discriminant is outside the firmware's ranges and is never a decoded
 	/// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
@@ -8960,6 +8985,10 @@ enum class MqttReadiness(val string: String) {
 	Water("water"),
 	@SerialName("flushing")
 	Flushing("flushing"),
+	/// A Bengle zeroing its pumps or reporting one of its own errors. The
+	/// core says it in place of the shell's `Ready` or `Heating`.
+	@SerialName("not-ready")
+	NotReady("not-ready"),
 }
 
 /// The last run that closed.
@@ -9852,13 +9881,14 @@ data class PullTally (
 /// `channeling` fires only on *sustained* severity (transients stay a prose
 /// caution); `grind_issue` mirrors `detectGrindIssue`
 /// (`shotanalysis.cpp:610-625`): not skipped, has data, and choked /
-/// overshoot / |delta| beyond [`FLOW_DEVIATION_THRESHOLD`];
+/// overshoot / held at the pressure limit / |delta| beyond [`FLOW_DEVIATION_THRESHOLD`];
 /// `pour_truncated` and `skip_first_frame` are 1:1 with their detectors.
 @Serializable
 data class QualityBadges (
 	/// Sustained channeling detected.
 	val channeling: Boolean,
-	/// Grind flagged: choked, gusher, or |flow-vs-goal delta| > threshold.
+	/// Grind flagged: choked, gusher, held under the flow goal at the
+	/// pressure limit, or |flow-vs-goal delta| > threshold.
 	val grindIssue: Boolean,
 	/// The pour never pressurized (peak < [`PRESSURE_FLOOR_BAR`]).
 	val pourTruncated: Boolean,
@@ -13440,7 +13470,12 @@ data class ShotQualityInput (
 	/// number; empty when no profile was stored. Lets the analysis infer
 	/// the `transition_reason` shells can't supply (see [`FrameExitSpec`]).
 	/// `serde(default)` — additive, absent on inputs built before it.
-	val frameExits: List<FrameExitSpec>? = null
+	val frameExits: List<FrameExitSpec>? = null,
+	/// Each flow step's pressure limit (bar) from the profile snapshot,
+	/// indexed by frame number; 0 for a pressure step or a step with no
+	/// limit, empty when no profile was stored. The recorded pressure goal
+	/// doesn't carry it. `serde(default)`, as for `frame_exits`.
+	val flowStepPressureLimitsBar: List<Double>? = null
 )
 
 /// Combined output of [`analyze_shot`]: the prose lines (ending in one

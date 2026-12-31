@@ -5,6 +5,7 @@ import {
 	estimatedShotSeconds,
 	modeChipSubs,
 	peakPressureBar,
+	readinessLabel,
 	relativeAgo,
 	type ModeChipSubInputs
 } from './phone-brew';
@@ -77,6 +78,9 @@ describe('brewReadiness', () => {
 		expect(brewReadiness(true, MachineState.Sleep, 'Ready')).toBe('asleep');
 		expect(brewReadiness(true, MachineState.Idle, 'Heating')).toBe('heating');
 		expect(brewReadiness(true, MachineState.Idle, 'Ready')).toBe('ready');
+		// A Bengle, in the core's words (`machine_not_ready`).
+		expect(brewReadiness(true, MachineState.Busy, 'PumpZeroing', 'Zeroing the pumps…')).toBe('not-ready');
+		expect(readinessLabel('not-ready', 'Zeroing the pumps…')).toBe('Zeroing the pumps…');
 	});
 });
 

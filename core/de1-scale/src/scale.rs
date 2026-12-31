@@ -1437,15 +1437,20 @@ impl Scale {
     /// preceded for an Acaia by the ident + config handshake until the scale
     /// streams its first weight (at most
     /// [`acaia::MAX_HANDSHAKE_RESENDS`] times — see
-    /// [`acaia::AcaiaDecoder::take_handshake_resend`]). `None` when the
-    /// scale has no heartbeat.
+    /// [`acaia::AcaiaDecoder::take_handshake_resend`]), and followed by the
+    /// status request on a model that needs it for the unit
+    /// ([`acaia::AcaiaDecoder::take_status_request`]). `None` when the scale
+    /// has no heartbeat.
     #[must_use]
     pub fn heartbeat_writes(&mut self) -> Option<Vec<&'static [u8]>> {
         let mut writes = self.heartbeat_command()?;
-        if let Inner::AcaiaGen1(decoder) | Inner::AcaiaPyxis(decoder) = &mut self.inner
-            && decoder.take_handshake_resend()
-        {
-            writes.splice(0..0, [&acaia::IDENT[..], &acaia::CONFIG[..]]);
+        if let Inner::AcaiaGen1(decoder) | Inner::AcaiaPyxis(decoder) = &mut self.inner {
+            if decoder.take_handshake_resend() {
+                writes.splice(0..0, [&acaia::IDENT[..], &acaia::CONFIG[..]]);
+            }
+            if decoder.take_status_request() {
+                writes.push(&acaia::STATUS_REQUEST);
+            }
         }
         Some(writes)
     }

@@ -53,7 +53,7 @@ impl Default for De1Params {
 }
 
 /// A substate byte no firmware this app knows sends.
-pub const UNNAMED_SUBSTATE: u8 = 21;
+pub const UNNAMED_SUBSTATE: u8 = 99;
 
 /// The espresso profile's frame length and count.
 const FRAME_MS: u64 = 20_000;

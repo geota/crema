@@ -110,6 +110,14 @@ pub fn is_pre_flow(substate: SubState) -> bool {
     )
 }
 
+/// The substates in which water or steam may flow, or did. An unknown
+/// substate counts; a Bengle zeroing its pumps or reporting its own errors
+/// doesn't.
+#[must_use]
+pub fn may_flow(substate: SubState) -> bool {
+    !is_pre_flow(substate) && !substate.is_bengle_only()
+}
+
 /// Whether the app saw a flow begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Observed {
@@ -355,7 +363,7 @@ impl Session {
     #[must_use]
     pub fn open_on(mode: ActiveMode, first_on_link: bool, substate: SubState) -> Session {
         let mut session = Session::open(mode, Observed::on_open(first_on_link, substate));
-        session.flowed = !is_pre_flow(substate);
+        session.flowed = may_flow(substate);
         if is_wind_down(substate) {
             session.stop = StopState::Honoured { cause: None };
         }
@@ -420,7 +428,7 @@ impl Session {
                 )
             }
             Some(mut session) if session.mode == mode => {
-                session.flowed |= !is_pre_flow(info.substate);
+                session.flowed |= may_flow(info.substate);
                 (Some(session), SessionChange::Kept)
             }
             Some(_) => (

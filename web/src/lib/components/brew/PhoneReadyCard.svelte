@@ -19,6 +19,7 @@
 
 	let {
 		readiness,
+		notReady,
 		group,
 		dose,
 		yieldOut,
@@ -37,6 +38,8 @@
 		shotLine
 	}: {
 		readiness: BrewReadiness;
+		/** The status line for `not-ready`. */
+		notReady?: string;
 		/**
 		 * The core's time to ready (#671) while the DE1 heats after a wake, or
 		 * for a minute after Ready; `null` otherwise.
@@ -75,6 +78,7 @@
 		syncing: 'var(--fg-3)',
 		asleep: 'var(--fg-3)',
 		heating: 'var(--warning)',
+		'not-ready': 'var(--warning)',
 		ready: 'var(--success)'
 	};
 	const ticker = ttrTicker(
@@ -84,7 +88,7 @@
 	const copy = $derived(ticker.current?.copy);
 	const heatingCopy = $derived(readiness === 'heating' && isHeating(ttr) ? copy : undefined);
 	const badge = $derived(
-		heatingCopy?.phone ? { text: heatingCopy.phone, tone: TONE.heating } : { text: readinessLabel(readiness), tone: TONE[readiness] }
+		heatingCopy?.phone ? { text: heatingCopy.phone, tone: TONE.heating } : { text: readinessLabel(readiness, notReady), tone: TONE[readiness] }
 	);
 	const warmed = $derived(ttr && copy ? ttrWarmed(ttr, copy, tempUnit) : '');
 	const bar = $derived(readiness === 'heating' ? ttrBar(ttr) : null);

@@ -64,6 +64,9 @@ pub enum MqttReadiness {
     Steaming,
     Water,
     Flushing,
+    /// A Bengle zeroing its pumps or reporting one of its own errors. The
+    /// core says it in place of the shell's `Ready` or `Heating`.
+    NotReady,
 }
 
 impl MqttReadiness {
@@ -80,11 +83,12 @@ impl MqttReadiness {
             MqttReadiness::Steaming => "steaming",
             MqttReadiness::Water => "water",
             MqttReadiness::Flushing => "flushing",
+            MqttReadiness::NotReady => "not-ready",
         }
     }
 
     /// Every value, for the readiness sensor's options.
-    pub const ALL: [MqttReadiness; 9] = [
+    pub const ALL: [MqttReadiness; 10] = [
         MqttReadiness::NotConnected,
         MqttReadiness::Syncing,
         MqttReadiness::Asleep,
@@ -94,6 +98,7 @@ impl MqttReadiness {
         MqttReadiness::Steaming,
         MqttReadiness::Water,
         MqttReadiness::Flushing,
+        MqttReadiness::NotReady,
     ];
 
     /// The machine is making something: a shot, steam, water or a flush.
@@ -307,7 +312,15 @@ pub fn state_payload(settings: &MqttSettings, now: &MqttInputs) -> String {
         now.substate
             .map_or(Value::Null, |s| snake(&format!("{s:?}")).into()),
     );
-    state.insert("readiness".into(), now.readiness.as_str().into());
+    let readiness = match now.readiness {
+        MqttReadiness::Ready | MqttReadiness::Heating
+            if now.substate.is_some_and(SubState::is_bengle_only) =>
+        {
+            MqttReadiness::NotReady
+        }
+        readiness => readiness,
+    };
+    state.insert("readiness".into(), readiness.as_str().into());
     state.insert("group_c".into(), opt(now.group_c.map(half)));
     state.insert("steam_c".into(), opt(now.steam_c.map(half)));
     state.insert("tank_ml".into(), opt(now.tank_ml.map(whole)));
