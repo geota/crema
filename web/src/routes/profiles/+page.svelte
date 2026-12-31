@@ -88,6 +88,8 @@
 	import ArrowCounterClockwiseIcon from 'phosphor-svelte/lib/ArrowCounterClockwiseIcon';
 	import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 	import StarIcon from 'phosphor-svelte/lib/StarIcon';
+	import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircleIcon';
+	import FavoriteStar from '#lib/components/shared/FavoriteStar.svelte';
 	import PhoneProfileCard from '#lib/components/profiles/PhoneProfileCard.svelte';
 	import { recallView } from '#lib/state/view-memory.js';
 	import { persistView, useScrollMemory } from '#lib/state/use-view-memory.svelte.js';
@@ -228,7 +230,7 @@
 			},
 			{
 				id: 'pinned',
-				label: 'Pinned',
+				label: 'Favorites',
 				icon: 'ph-fill ph-star',
 				iconStyle: 'font-size:11px;color:var(--fg-accent)',
 				count: statusCounts.pinned,
@@ -475,7 +477,7 @@
 			{
 				id: 'pin',
 				icon: StarIcon,
-				label: p.pinned ? 'Unpin from favourites' : 'Pin to favourites',
+				label: p.pinned ? 'Remove from favorites' : 'Add to favorites',
 				onclick: () => togglePin(p.id)
 			},
 			{ id: 'duplicate', icon: CopyIcon, label: 'Duplicate', onclick: () => duplicate(p.id) },
@@ -625,7 +627,7 @@
 	/**
 	 * The library — the user's recipes plus the credited built-ins (hidden
 	 * ones only when revealed), grouped by method in label order: within a
-	 * group the core's library order (§5.1: pinned in the user's order, then
+	 * group the core's library order (§5.1: favorites in the user's order, then
 	 * by last made, then by name). Honors the page search.
 	 */
 	const recipeGroups = $derived.by(() => {
@@ -654,10 +656,10 @@
 		const query = q.trim().toLowerCase();
 		return query === '' || [r.name, r.notes, r.credit, docRecipeLine(r)].some((s) => s?.toLowerCase().includes(query));
 	}
-	const ownDocs = $derived(recipeStore.docOnlyRows.filter(docMatches));
+	const ownDocs = $derived(recipeStore.inLibraryOrder(recipeStore.docOnlyRows.filter(docMatches)));
 	const unusableDocs = $derived(recipeStore.unusableRows.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())));
 	/** The built-in drinks (#1488), last: the person's own recipes stay on top. */
-	const drinks = $derived(recipeStore.drinkRows.filter((r) => (showHiddenRecipes || !recipeStore.isHidden(r.id)) && docMatches(r)));
+	const drinks = $derived(recipeStore.inLibraryOrder(recipeStore.drinkRows.filter((r) => (showHiddenRecipes || !recipeStore.isHidden(r.id)) && docMatches(r))));
 
 	// ── The one editor, New recipe and recipe import (R11, recipe boot) ──
 	let docEditing = $state<{ doc: RecipeDocJson; isNew: boolean } | null>(null);
@@ -771,7 +773,7 @@
 		if (!isDefaultRecipe(r)) {
 			items.push({
 				id: 'default',
-				icon: StarIcon,
+				icon: CheckCircleIcon,
 				label: 'Make default',
 				sub: `The Scale page opens it for ${methodLabel(r.method)}`,
 				onclick: () => recipeStore.touch(r)
@@ -851,7 +853,7 @@
 			<h1 class="t-page-title pp-title phone-bar-title">Library</h1>
 			<div class="pp-sub">
 				{#if store.loaded}
-					{profiles.length} saved · {pinnedCount} pinned to favorites
+					{profiles.length} profiles · {pinnedCount} {pinnedCount === 1 ? 'favorite' : 'favorites'}
 				{:else}
 					Loading built-in profiles…
 				{/if}
@@ -1076,6 +1078,7 @@
 											</div>
 											<div class="pp-recipe-name">{r.name}</div>
 										</div>
+										{@render star(r.id, r.name)}
 									</div>
 									<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
 									<div class="pp-recipe-meta">
@@ -1215,6 +1218,13 @@
 <!-- A click anywhere else closes a recipe card's menu (the menu stops its own clicks). -->
 <svelte:window onclick={() => (recipeMenu = null)} />
 
+{#snippet star(id: string, name: string)}
+	<!-- The profile and bean cards' star, top right (X108). -->
+	<div class="pp-recipe-star">
+		<FavoriteStar on={recipeStore.isFavorite(id)} {name} onclick={() => recipeStore.setFavorite(id, !recipeStore.isFavorite(id))} />
+	</div>
+{/snippet}
+
 {#snippet docCard(r: DocRecipe)}
 	<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
 	{@const line = docRecipeLine(r)}
@@ -1239,6 +1249,7 @@
 				{/if}
 				<div class="pp-recipe-name">{name}</div>
 			</div>
+			{@render star(r.id, name)}
 		</div>
 		<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
 		{#if line && !r.method}<div class="pp-recipe-steps">{line}</div>{/if}
@@ -1601,6 +1612,10 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
+	}
+	.pp-recipe-star {
+		display: flex;
+		align-self: flex-start;
 	}
 	.pp-recipe-titles {
 		flex: 1;

@@ -717,7 +717,7 @@ private fun SwapDropdown(
                             recipeNotice()
                             val rows = ui.phoneRecipeRows(recipes, docRecipes, selectedRecipeId)
                             rows.forEach { anyRecipeRow(it) }
-                            if (rows.isEmpty()) DdEmpty("None pinned or made yet — see All recipes.")
+                            if (rows.isEmpty()) DdEmpty("No favorites and none made yet — see All recipes.")
                         }
                         if (hub == null || docRecipes.isNotEmpty()) DdDivider()
                         DdSectionHead("Profiles", "All profiles →", onAllProfiles)

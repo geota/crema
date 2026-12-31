@@ -20,6 +20,15 @@
 			}
 		},
 		{
+			"id": "favorite",
+			"shown": {
+				"webWide": ["Add Example Recipe to favorites", "Add Ultimate V60 to favorites"],
+				"webPhone": ["Add Example Recipe to favorites", "Add Ultimate V60 to favorites"],
+				"androidWide": ["Add Example Recipe to favorites", "Add Ultimate V60 to favorites"],
+				"androidPhone": ["Add Example Recipe to favorites", "Add Ultimate V60 to favorites"]
+			}
+		},
+		{
 			"id": "edit",
 			"shown": {
 				"webWide": "Edit",

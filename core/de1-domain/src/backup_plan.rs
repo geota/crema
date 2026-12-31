@@ -1259,6 +1259,10 @@ pub struct RecipeMeta {
     #[serde(serialize_with = "ordered")]
     pub defaults: HashMap<String, String>,
     pub hidden_builtins: Vec<String>,
+    /// Built-in id → `pinRank` of the built-in favorites (X108): a built-in
+    /// has no stored row to hold it. A backup from before has none.
+    #[serde(serialize_with = "ordered")]
+    pub builtin_pins: HashMap<String, u32>,
 }
 
 /// What the device holds, from the shell. Built once telemetry has loaded:
@@ -1595,6 +1599,9 @@ pub struct RecipeMetaPlan {
     #[serde(serialize_with = "ordered")]
     pub defaults: HashMap<String, String>,
     pub hidden_builtins: Vec<String>,
+    /// As [`RecipeMeta::builtin_pins`].
+    #[serde(serialize_with = "ordered")]
+    pub builtin_pins: HashMap<String, u32>,
 }
 
 /// The rows a report counts: a [`StorePlan`] without tombstones, the
@@ -2367,7 +2374,10 @@ fn profile_meta_plan(
 
 /// A map written in key order: a hash map's own order differs from one map to
 /// the next.
-fn ordered<S: serde::Serializer>(map: &HashMap<String, String>, s: S) -> Result<S::Ok, S::Error> {
+fn ordered<S: serde::Serializer, V: Serialize>(
+    map: &HashMap<String, V>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
     s.collect_map(map.iter().collect::<BTreeMap<_, _>>())
 }
 
@@ -2389,18 +2399,31 @@ fn recipe_meta_plan(
         })
         .unwrap_or_default();
     let hidden = string_list(Some(backup), "hiddenBuiltins");
-    let (defaults, hidden_builtins) = match mode {
-        RestoreMode::Replace => (theirs, hidden),
+    let their_pins: HashMap<String, u32> = backup
+        .get("builtinPins")
+        .and_then(serde_json::Value::as_object)
+        .map(|o| {
+            o.iter()
+                .filter_map(|(k, v)| Some((k.clone(), u32::try_from(v.as_u64()?).ok()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (defaults, hidden_builtins, builtin_pins) = match mode {
+        RestoreMode::Replace => (theirs, hidden, their_pins),
         RestoreMode::Merge => {
             // A pointer here wins; the backup fills the gaps.
             let mut defaults = theirs;
             defaults.extend(local.defaults.iter().map(|(k, v)| (k.clone(), v.clone())));
-            (defaults, union(&local.hidden_builtins, &hidden))
+            // So does a favorite's rank here.
+            let mut pins = their_pins;
+            pins.extend(local.builtin_pins.iter().map(|(k, v)| (k.clone(), *v)));
+            (defaults, union(&local.hidden_builtins, &hidden), pins)
         }
     };
     if mode == RestoreMode::Merge
         && defaults == local.defaults
         && hidden_builtins == local.hidden_builtins
+        && builtin_pins == local.builtin_pins
     {
         return RecipeMetaPlan::default();
     }
@@ -2408,6 +2431,7 @@ fn recipe_meta_plan(
         action: PlanAction::Apply,
         defaults,
         hidden_builtins,
+        builtin_pins,
     }
 }
 
@@ -2492,7 +2516,7 @@ mod tests {
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v.to_owned()))
                 .collect(),
-            hidden_builtins: Vec::new(),
+            ..RecipeMeta::default()
         };
         let backup = serde_json::json!({
             "defaults": {

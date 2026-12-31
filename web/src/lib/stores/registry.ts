@@ -170,7 +170,7 @@ export const STORES: readonly StoreEntry[] = [
 	{
 		kind: 'localStorage',
 		name: 'crema.profiles.builtinOverrides.v1',
-		what: 'pins and last-used of the built-in profiles',
+		what: 'favorites and last-used of the built-in profiles',
 		backup: { sections: ['profileMeta'] },
 		restore: { health: 'profileMeta', from: 'key' },
 		reset: 'removed',
@@ -207,6 +207,15 @@ export const STORES: readonly StoreEntry[] = [
 		kind: 'localStorage',
 		name: 'crema.recipes.builtinLastUsed.v1',
 		what: "the built-in recipes' last-used times",
+		backup: { sections: ['recipeMeta'] },
+		restore: { health: 'recipeMeta', from: 'key' },
+		reset: 'removed',
+		health: true
+	},
+	{
+		kind: 'localStorage',
+		name: 'crema.recipes.builtinPins.v1',
+		what: 'the built-in recipes that are favorites, with their order',
 		backup: { sections: ['recipeMeta'] },
 		restore: { health: 'recipeMeta', from: 'key' },
 		reset: 'removed',

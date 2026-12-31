@@ -470,6 +470,50 @@ class RecipeLibraryStoreTest {
         }
     }
 
+    // ── The star on a card (X108) ────────────────────────────────────
+
+    @Test
+    fun `built-ins and own recipes are favorites in one order, each new one last, across a restart`() {
+        val own = "recipe:own"
+        fun rank(s: RecipeLibraryStore, id: String) = Json.parseToJsonElement(s.docJson(id)!!).jsonObject["pinRank"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.long
+        withStore { s ->
+            s.load()
+            s.upsert(sample(own))
+            val updated = s.get(own)!!.updatedAt
+            for (id in listOf(V60_1_CUP, own, AMERICANO)) assertTrue(s.setFavorite(id, true))
+            assertFalse(s.setFavorite(own, true), "it already is one")
+            assertEquals(listOf<Long?>(0, 1, 2), listOf(V60_1_CUP, own, AMERICANO).map { rank(s, it) })
+            assertEquals(updated, s.get(own)!!.updatedAt, "a star isn't an edit")
+            assertEquals(3u, s.nextPinRank())
+        }
+        assertEquals(listOf(own), ids(rows()), "a built-in is never stored")
+        withStore { s ->
+            s.load()
+            assertEquals(listOf(V60_1_CUP, own, AMERICANO), s.libraryOrder()?.take(3))
+            assertEquals(listOf(V60_1_CUP, own, AMERICANO), s.phonePicker())
+            // The hub's menu: the ones that need the DE1, the same list until something changes.
+            assertEquals(listOf(AMERICANO), coffee.crema.ui.hubRecipeMenu(s.hubRecords()).map { it.id })
+            assertTrue(s.hubRecords() === s.hubRecords())
+            s.hide(AMERICANO)
+            assertTrue(coffee.crema.ui.hubRecipeMenu(s.hubRecords()).isEmpty(), "hidden: not offered")
+            assertTrue(s.isFavorite(AMERICANO), "but it keeps its star")
+            assertTrue(s.setFavorite(V60_1_CUP, false) && s.setFavorite(own, false))
+        }
+        withStore { s ->
+            s.load()
+            assertEquals(listOf(false, false, true), listOf(V60_1_CUP, own, AMERICANO).map(s::isFavorite))
+        }
+    }
+
+    @Test
+    fun `a copy of a favorite built-in is not one`() = withStore { s ->
+        s.load()
+        s.setFavorite(V60_1_CUP, true)
+        val copy = assertNotNull(s.duplicate(V60_1_CUP))
+        assertFalse(s.isFavorite(copy.id))
+        assertTrue(s.isFavorite(V60_1_CUP))
+    }
+
     // ── Restore (§7.2) ───────────────────────────────────────────────
 
     @Test
@@ -511,6 +555,7 @@ class RecipeLibraryStoreTest {
 
     private companion object {
         const val NOW = 1_800_000_000_000
+        const val AMERICANO = "builtin:drink-americano"
         const val OLD = "brew-recipes.json"
         const val A1 = "recipe:0193a1b2-0000-7000-8000-00000000a001"
         const val A2 = "recipe:0193a1b2-0000-7000-8000-00000000a002"

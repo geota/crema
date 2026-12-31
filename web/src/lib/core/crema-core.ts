@@ -8003,6 +8003,11 @@ export interface RecipeMeta {
 	 */
 	defaults: Record<string, string>;
 	hiddenBuiltins: string[];
+	/**
+	 * Built-in id → `pinRank` of the built-in favorites (X108): a built-in
+	 * has no stored row to hold it. A backup from before has none.
+	 */
+	builtinPins: Record<string, number>;
 }
 
 /**
@@ -10880,6 +10885,8 @@ export interface RecipeMetaPlan {
 	/** Written in order, as [`RecipeMeta::defaults`]. */
 	defaults: Record<string, string>;
 	hiddenBuiltins: string[];
+	/** As [`RecipeMeta::builtin_pins`]. */
+	builtinPins: Record<string, number>;
 }
 
 /** The picker's Recipes section. */
@@ -12499,6 +12506,13 @@ export interface ScaleUuids {
 	 * battery service. `None` for every other scale: it gets no such read.
 	 */
 	battery_read?: ScaleBatteryRead;
+	/**
+	 * Whether to exchange the MTU after connecting, before subscribing. True
+	 * for every Acaia: one can accept the link and stay silent until then
+	 * (Acaia protocol §2.3). Best effort, whatever size results. Android
+	 * asks; Core Bluetooth does it by itself and a web page can't.
+	 */
+	mtu_request: boolean;
 }
 
 /** [`holds_screen`]'s input: what the shell sees now. */

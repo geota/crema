@@ -293,7 +293,7 @@ pub fn profile_library_view(
         .collect();
     let mut statuses = vec![
         (ProfileStatus::All, "all", "All"),
-        (ProfileStatus::Pinned, "pinned", "Pinned"),
+        (ProfileStatus::Pinned, "pinned", "Favorites"),
     ];
     if any_hidden {
         statuses.push((ProfileStatus::Hidden, "hidden", "Hidden"));
@@ -623,7 +623,7 @@ pub fn profile_chooser_view(
         },
         ProfileChip {
             id: "pinned".to_owned(),
-            label: "Pinned".to_owned(),
+            label: "Favorites".to_owned(),
             count: status_count("pinned"),
             selected: chip == Some("pinned"),
         },

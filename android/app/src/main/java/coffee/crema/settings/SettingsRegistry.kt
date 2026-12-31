@@ -342,6 +342,7 @@ val NOT_SETTINGS: Map<String, String> = mapOf(
     "$VM.togglePinProfile(String)" to "library data",
     "$VM.setBeanImageFromUri(String, Uri)" to "library data",
     "$VM.toggleBeanFavourite(String)" to "library data",
+    "$VM.toggleRecipeFavorite(String)" to "library data",
     "$VM.setSteamStep(CupSteam, RelaySteamStepSet?)" to "this cup's Steam step (#1207), in the core's run",
     "$VM.setBrewDose(BrewDose, Double?, Boolean?)" to "this cup's hand brew dose (#1215), in the core's cup",
     "$VM.setRecipeShot(CupShot, RelayShotStepSet)" to "this cup's dose and yield of a recipe's shot (#1494), in the core's cup",

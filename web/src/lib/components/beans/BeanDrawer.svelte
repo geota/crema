@@ -250,8 +250,8 @@
 			<button
 				class="bn-drawer-icon"
 				onclick={() => onToggleFavourite(bean.id)}
-				title={bean.favourite ? 'Unpin from brew picker' : 'Pin to brew picker'}
-				aria-label={bean.favourite ? 'Unpin' : 'Pin'}
+				title={bean.favourite ? 'Remove from favorites' : 'Add to favorites'}
+				aria-label={bean.favourite ? 'Remove from favorites' : 'Add to favorites'}
 			>
 				<Icon
 					cls={bean.favourite ? 'ph-fill ph-star' : 'ph ph-star'}

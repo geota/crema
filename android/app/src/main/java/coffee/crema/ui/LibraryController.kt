@@ -3292,6 +3292,8 @@ class LibraryController internal constructor(
             methods: List<coffee.crema.core.CustomBrewMethod>,
             defaults: Map<String, String>?,
             hidden: Set<String>?,
+            /** Built-in favorites, id → rank. */
+            pins: Map<String, UInt>?,
         ) -> Boolean,
         val restoreSettings: suspend (AppPrefs) -> Boolean,
         val restoreMaintenance: suspend (MaintenanceState) -> Boolean,
@@ -3450,7 +3452,7 @@ class LibraryController internal constructor(
                 photos = s.beans.filter { BeanImageStore.exists(app, it.id) }.map { it.id },
                 beansMissingPhoto = s.beans.filter { it.imageRef != null && !BeanImageStore.exists(app, it.id) }.map { it.id },
                 profileMeta = coffee.crema.core.ProfileMeta(pinnedIds.toList(), hiddenIds.toList()),
-                recipeMeta = coffee.crema.core.RecipeMeta(HashMap(s.lastRecipeByMethod), s.hiddenBuiltinRecipes.toList()),
+                recipeMeta = coffee.crema.core.RecipeMeta(HashMap(s.lastRecipeByMethod), s.hiddenBuiltinRecipes.toList(), HashMap(s.brewLibrary.builtinPins)),
                 common = currentPrefs().toCommonSettings(),
                 visualizerPrefs = visualizer.backupPrefs(),
                 totalLitres = deps.totalLitres(),
@@ -3485,6 +3487,7 @@ class LibraryController internal constructor(
                 coffee.crema.restore.nextRows(s.customMethods, records.parsed.customMethods, plan.customMethods) { it.id },
                 meta?.defaults,
                 meta?.hiddenBuiltins?.toSet(),
+                meta?.builtinPins,
             )
         }
 

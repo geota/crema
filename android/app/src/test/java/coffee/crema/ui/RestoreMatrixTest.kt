@@ -372,6 +372,11 @@ class RestoreMatrixTest(private val name: String) {
                     RecipeFileStore.Envelope(recipes, defaults, recipeMeta?.ids("hiddenBuiltins").orEmpty().toSet(), methods),
                     json,
                 )
+                // The built-in favorites (X108) are in the file beside the library, which that build never had.
+                (recipeMeta?.get("builtinPins") as? JsonObject)?.let {
+                    File(app.filesDir, coffee.crema.brew.RecipeLibraryStore.META_FILE)
+                        .writeText(JsonObject(mapOf("hiddenBuiltins" to (recipeMeta["hiddenBuiltins"] ?: JsonArray(emptyList())), "builtinPins" to it)).toString())
+                }
             }
 
             (local["common"] as? JsonObject)?.let { common ->
@@ -420,7 +425,7 @@ class RestoreMatrixTest(private val name: String) {
             LibraryController.RestoreDeps(
                 machineBusy = { false },
                 totalLitres = { vm.ui.value.maintenance.totalLitres },
-                restoreRecipes = { _, _, _, _ -> error("read only") },
+                restoreRecipes = { _, _, _, _, _ -> error("read only") },
                 restoreSettings = { _: AppPrefs -> error("read only") },
                 restoreMaintenance = { _: MaintenanceState -> error("read only") },
             ),
@@ -550,9 +555,11 @@ class RestoreMatrixTest(private val name: String) {
         if (plan.recipeMeta.action == PlanAction.Apply) {
             assertEquals(plan.recipeMeta.defaults.toMap(), after.recipeMeta.defaults.toMap(), "$name: recipe defaults")
             assertEquals(plan.recipeMeta.hiddenBuiltins.toSet(), after.recipeMeta.hiddenBuiltins.toSet(), "$name: hidden recipes")
+            assertEquals(plan.recipeMeta.builtinPins.toMap(), after.recipeMeta.builtinPins.toMap(), "$name: built-in favorites")
         } else {
             assertEquals(before.recipeMeta.defaults.toMap(), after.recipeMeta.defaults.toMap(), "$name: recipe defaults kept")
             assertEquals(before.recipeMeta.hiddenBuiltins.toSet(), after.recipeMeta.hiddenBuiltins.toSet(), "$name: hidden recipes kept")
+            assertEquals(before.recipeMeta.builtinPins.toMap(), after.recipeMeta.builtinPins.toMap(), "$name: built-in favorites kept")
         }
 
         // Settings: the backup's shared settings land, or this device's stay.

@@ -11,8 +11,8 @@ What one layout has and another doesn't. Generated: change the files in `core/co
 | Bag | freeze | In the bag's editor: Frozen storage | In the bag's editor: Frozen storage | Yes | Yes |
 | Bag | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |
 | Quick Controls | tabs | One panel shows everything | Yes | One panel shows everything | Yes |
-| Quick Controls | pick favourite | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
-| Quick Controls | search favourites | Yes | The phone's sheet has no favourites: Brew's own picker is above it | Yes | The phone's sheet has no favourites: Brew's own picker is above it |
+| Quick Controls | pick favorite | Yes | The phone's sheet has no favorites: Brew's own picker is above it | Yes | The phone's sheet has no favorites: Brew's own picker is above it |
+| Quick Controls | search favorites | Yes | The phone's sheet has no favorites: Brew's own picker is above it | Yes | The phone's sheet has no favorites: Brew's own picker is above it |
 | Roaster | delete everywhere | Yes | The delete dialog asks | The delete dialog asks | The delete dialog asks |
 | Shot | delete everywhere | Yes | Yes | The delete dialog asks | The delete dialog asks |
 | Recipe (machine steps) | delete | In the recipe's editor | In the recipe's editor | Yes | Yes |

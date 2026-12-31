@@ -24,7 +24,8 @@ enum class LinkRole(
     val rank: Int,
     /** Waits while a shot runs, so the stop path has the radio to itself. */
     val waitsDuringShot: Boolean,
-    /** A scale: its 20-byte frames need no larger MTU. */
+    /** A scale: its 20-byte frames need no larger MTU. An Acaia asks once it
+     *  is identified (the core's `mtu_request`). */
     val isScale: Boolean,
 ) {
     DE1(0, waitsDuringShot = false, isScale = false),

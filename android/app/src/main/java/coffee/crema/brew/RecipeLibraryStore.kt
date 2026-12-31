@@ -5,6 +5,8 @@ import coffee.crema.core.CustomBrewMethod
 import coffee.crema.core.DrinkProfiles
 import coffee.crema.core.PickerLayout
 import coffee.crema.core.PickerRole
+import coffee.crema.core.RecipeLibraryQuery
+import coffee.crema.core.RecipeLibraryView
 import coffee.crema.core.RecipePickerView
 import coffee.crema.core.defaultBuiltinRecipeId
 import coffee.crema.core.newRecipeId
@@ -52,8 +54,9 @@ import java.io.File
  * - `recipes.json` ([LIBRARY_FILE]): the library, a list of opaque rows only
  *   the core reads. The commit point of the migration.
  * - `recipe-meta.json` ([META_FILE]): `builtinLastUsedAt` (built-in id →
- *   when it was last used here; built-ins are never stored, #930) and the
- *   hidden built-in ids. Device-local organisation.
+ *   when it was last used here; built-ins are never stored, #930),
+ *   `builtinPins` (built-in id → `pinRank`, the favorites among them, X108)
+ *   and the hidden built-in ids. Device-local organisation.
  * - `brew-methods.json` ([METHODS_FILE]): the user's own brewing methods.
  *   They rode in the old envelope; they move to their own file because the
  *   old file is never written again. Absent, it is seeded once from the old
@@ -81,7 +84,7 @@ import java.io.File
  * **Today's screens** keep `BrewRecipe` through core projections:
  * `recipe_legacy_views` (a row as `BrewRecipe` only when it can be shown
  * whole), `recipe_from_legacy` (refuses to save over a row holding more),
- * `recipe_row_set` (`lastUsedAt` / `deletedAt` only). A row they can't show
+ * `recipe_row_set` (`lastUsedAt` / `deletedAt` / `pinRank` only). A row they can't show
  * whole is kept, never offered, and written back unchanged.
  *
  * **Defaults**: a method's default is its most recently used recipe (a row's
@@ -139,6 +142,7 @@ class RecipeLibraryStore(
     @Volatile private var lib = Lib(emptyList(), emptyList())
     @Volatile private var builtinLast: Map<String, Long> = emptyMap()
     @Volatile private var hidden: Set<String> = emptySet()
+    @Volatile private var builtinPins: Map<String, UInt> = emptyMap()
     @Volatile private var methods: List<CustomBrewMethod> = emptyList()
 
     /** How many guided brews the migration notice names, until it is dismissed. */
@@ -185,6 +189,7 @@ class RecipeLibraryStore(
             val library: List<JsonElement>,
             val builtinLastUsedAt: Map<String, Long>,
             val hidden: Set<String>,
+            val builtinPins: Map<String, UInt>,
             val migratedCount: Int,
             val droppedIds: List<String>,
             val migrated: Boolean,
@@ -240,6 +245,7 @@ class RecipeLibraryStore(
         setRows(r.library)
         builtinLast = r.builtinLastUsedAt
         hidden = r.hidden
+        builtinPins = r.builtinPins
         if (r.migrated && r.migratedCount > 0) {
             // The guided brews a person sees: live and their own.
             val count = liveUserCount()
@@ -301,14 +307,15 @@ class RecipeLibraryStore(
             stored?.builtinLastUsedAt.orEmpty()
         }
         val hiddenIds = stored?.hiddenBuiltins ?: oldStore?.hiddenBuiltins.orEmpty()
-        fun ready(wrote: Boolean) = Read.Ready(out.library, times, hiddenIds, out.migrated, out.droppedIds, migrated, wrote)
+        val pins = stored?.builtinPins.orEmpty()
+        fun ready(wrote: Boolean) = Read.Ready(out.library, times, hiddenIds, pins, out.migrated, out.droppedIds, migrated, wrote)
 
         if (!out.writeNew || !persist) return ready(wrote = false)
         if (!verified(input, out, now)) return Read.Refused(Refusal.UNVERIFIED)
         val prior = (fresh as? SafeLoad.Loaded)?.value?.text
         if (migrated) {
             // Before the commit point: an attempt cut off here is redone in full.
-            if (!writeExact(metaFile, META_WHAT, encodeMeta(times, hiddenIds))) return Read.Refused(Refusal.WRITE_FAILED)
+            if (!writeExact(metaFile, META_WHAT, encodeMeta(times, hiddenIds, pins))) return Read.Refused(Refusal.WRITE_FAILED)
         }
         // The commit point.
         if (!writeExact(libraryFile, WHAT, encodeRows(out.library), prior)) return Read.Refused(Refusal.WRITE_FAILED)
@@ -394,7 +401,7 @@ class RecipeLibraryStore(
     /** Every row today's screens can show whole, tombstones included, in stored order. */
     val shown: List<BrewRecipe> get() = lib.views.mapNotNull { it.recipe }
 
-    /** Live user recipes today's screens can show, favourites first, then most recent. */
+    /** Live user recipes today's screens can show, favorites first, then most recent. */
     val all: List<BrewRecipe>
         get() = lib.views.filter { it.deletedAt == null }.mapNotNull { it.recipe }
             .sortedWith(compareByDescending<BrewRecipe> { it.favourite == true }.thenByDescending { it.updatedAt })
@@ -406,6 +413,9 @@ class RecipeLibraryStore(
     val hiddenBuiltinIds: Set<String> get() = hidden
 
     fun isHidden(id: String): Boolean = id in hidden
+
+    /** Built-in id → `pinRank`: the built-ins that are favorites. */
+    val builtinFavorites: Map<String, UInt> get() = builtinPins
 
     /** Built-in id → when it was last used on this device. */
     val builtinLastUsedAt: Map<String, Long> get() = builtinLast
@@ -435,17 +445,55 @@ class RecipeLibraryStore(
     }.onFailure { log("builtin_drinks failed: ${it.message}") }.getOrDefault(emptyList())
 
     /**
+     * What the core's list views read (the web's `viewRecords`): the stored
+     * rows, then each built-in in the stored shape, with its rank and last
+     * use on this device.
+     */
+    fun viewRecords(): List<JsonElement> {
+        val made = builtins.mapNotNull { docJson(it.id) }.map { CoreJson.parseToJsonElement(it).jsonObject } + drinks().map(::ranked)
+        return lib.rows + made.map { d -> builtinLast[idOf(d)]?.let { at -> JsonObject(d + ("lastUsedAt" to JsonPrimitive(at))) } ?: d }
+    }
+
+    /** Built-in [doc] with the rank this device keeps for it. */
+    private fun ranked(doc: JsonObject): JsonObject =
+        builtinPins[idOf(doc)]?.let { JsonObject(doc + ("pinRank" to JsonPrimitive(it.toLong()))) } ?: doc
+
+    /**
+     * What a home automation hub's menu is read from: the stored rows and the
+     * drinks that are favorites (no built-in hand brew needs the DE1). A
+     * hidden one keeps its star but isn't offered, as with profiles. The same
+     * list until one of them changes.
+     */
+    fun hubRecords(): List<JsonElement> {
+        val rows = lib.rows
+        val made = if (builtinPins.isEmpty()) emptyList() else drinks().filter { idOf(it) in builtinPins && idOf(it) !in hidden }.map(::ranked)
+        if (made.isEmpty()) return rows
+        lastHub?.let { if (it.rows === rows && it.made == made) return it.all }
+        return (rows + made).also { lastHub = Hub(rows, made, it) }
+    }
+
+    private class Hub(val rows: List<JsonElement>, val made: List<JsonObject>, val all: List<JsonElement>)
+
+    @Volatile private var lastHub: Hub? = null
+
+    /** Every live recipe's id in the core's library order (§5.1): favorites, then last made, then by name. Null when it can't say. */
+    fun libraryOrder(records: List<JsonElement> = viewRecords()): List<String>? = runCatching {
+        val request = buildJsonObject {
+            put("records", JsonArray(records))
+            putJsonArray("hidden") { hidden.forEach { add(JsonPrimitive(it)) } }
+            put("query", CoreJson.encodeToJsonElement(RecipeLibraryQuery.serializer(), RecipeLibraryQuery(text = "", showBuiltins = true, showHidden = true)))
+        }
+        CoreJson.decodeFromString(RecipeLibraryView.serializer(), core("recipe_library_view", request.toString())).ids
+    }.onFailure { log("recipe_library_view failed: ${it.message}") }.getOrNull()
+
+    /**
      * Brew's phone picker as the core ranks it (recipes-unified §5.2, the
-     * web's `pickerView`): the pinned recipes, then those made last, hand
+     * web's `pickerView`): the favorites, then those made last, hand
      * brews and drinks as one list, at most three. Null when the core can't say.
      */
-    fun phonePicker(): List<String>? = runCatching {
-        val made = builtins.mapNotNull { docJson(it.id) }.map { CoreJson.parseToJsonElement(it).jsonObject } + drinks()
+    fun phonePicker(records: List<JsonElement> = viewRecords()): List<String>? = runCatching {
         val request = buildJsonObject {
-            putJsonArray("records") {
-                lib.rows.forEach { add(it) }
-                made.forEach { d -> add(builtinLast[idOf(d)]?.let { at -> JsonObject(d + ("lastUsedAt" to JsonPrimitive(at))) } ?: d) }
-            }
+            put("records", JsonArray(records))
             putJsonArray("hidden") { hidden.forEach { add(JsonPrimitive(it)) } }
             put("layout", PickerLayout.Phone.string)
             put("role", PickerRole.Local.string)
@@ -512,9 +560,10 @@ class RecipeLibraryStore(
             if (v.opaque || v.deletedAt != null) return null
             return lib.rows[idx].toString()
         }
-        val builtin = builtins.firstOrNull { it.id == id } ?: return drinks().firstOrNull { idOf(it) == id }?.toString()
+        val builtin = builtins.firstOrNull { it.id == id } ?: return drinks().firstOrNull { idOf(it) == id }?.let(::ranked)?.toString()
         return runCatching {
-            core("recipe_from_legacy", buildJsonObject { put("recipe", recipeJson(builtin)); put("nextPinRank", 0) }.toString())
+            val doc = core("recipe_from_legacy", buildJsonObject { put("recipe", recipeJson(builtin)); put("nextPinRank", 0) }.toString())
+            if (id in builtinPins) ranked(CoreJson.parseToJsonElement(doc).jsonObject).toString() else doc
         }.getOrNull()
     }
 
@@ -577,7 +626,7 @@ class RecipeLibraryStore(
     /** Tombstone a user recipe (an opaque row too) and persist. Built-ins can't be deleted. */
     fun remove(id: String): Boolean {
         if (isBuiltin(id)) return false
-        if (!setRow(id, deletedAt = clock())) return false
+        if (!setRow(id, "deletedAt", JsonPrimitive(clock()))) return false
         persistLibrary()
         return true
     }
@@ -589,6 +638,35 @@ class RecipeLibraryStore(
         persistMeta()
         return true
     }
+
+    /** Whether recipe [id], a built-in or the person's own, is a favorite. */
+    fun isFavorite(id: String): Boolean = if (isBuiltin(id)) id in builtinPins else id in ownFavorites
+
+    /** The person's own recipes that are favorites. */
+    val ownFavorites: Set<String> get() = lib.views.filter { it.pinRank != null && it.deletedAt == null }.mapNotNullTo(HashSet()) { it.id }
+
+    /**
+     * Add recipe [id] to the favorites, after the others, or take it out: its
+     * card's star (X108). The same `pinRank` as the editor's switch; a
+     * built-in's is kept beside the library, so it needs no copy.
+     */
+    fun setFavorite(id: String, on: Boolean): Boolean {
+        if (isFavorite(id) == on) return false
+        val rank = if (on) nextPinRank() else null
+        if (isBuiltin(id)) {
+            builtinPins = if (rank == null) builtinPins - id else builtinPins + (id to rank)
+            persistMeta()
+            return true
+        }
+        if (!setRow(id, "pinRank", rank?.let { JsonPrimitive(it.toLong()) } ?: JsonNull)) return false
+        persistLibrary()
+        return true
+    }
+
+    /** The rank a new favorite takes: after the last one, built-ins included (core `recipe_next_pin_rank`). */
+    fun nextPinRank(): UInt = runCatching {
+        core("recipe_next_pin_rank", buildJsonObject { put("records", JsonArray(viewRecords())) }.toString()).trim().toUInt()
+    }.onFailure { log("recipe_next_pin_rank failed: ${it.message}") }.getOrDefault(0u)
 
     fun hide(id: String) = setHidden(id, true)
 
@@ -610,7 +688,7 @@ class RecipeLibraryStore(
         if (isBuiltin(id)) {
             builtinLast = builtinLast + (id to now)
             persistMeta()
-        } else if (setRow(id, lastUsedAt = now)) persistLibrary()
+        } else if (setRow(id, "lastUsedAt", JsonPrimitive(now))) persistLibrary()
     }
 
     /** Replace the user's brewing methods and persist them. */
@@ -637,14 +715,15 @@ class RecipeLibraryStore(
     /**
      * A restore's rows (either shape: an old-shape row from an older backup
      * is migrated in place, verified as a load is), its methods, and when the
-     * plan applies them, its defaults (as last-used times) and hidden
-     * built-ins. Memory first, then the writes. Whether all landed.
+     * plan applies them, its defaults (as last-used times), hidden
+     * built-ins and built-in favorites. Memory first, then the writes. Whether all landed.
      */
     suspend fun restore(
         rows: List<JsonElement>,
         methods: List<CustomBrewMethod>,
         defaults: Map<String, String>?,
         hiddenIds: Set<String>?,
+        pins: Map<String, UInt>? = null,
     ): Boolean = writes.withLock {
         if (frozen) return@withLock false
         val now = clock()
@@ -657,6 +736,7 @@ class RecipeLibraryStore(
         this.methods = methods
         defaults?.let { applyDefaults(it, now) }
         hiddenIds?.let { ids -> hidden = ids.filterTo(HashSet()) { isBuiltin(it) } }
+        pins?.let { ids -> builtinPins = ids.filterKeys(::isBuiltin) }
         var ok = good
         ok = writeMethods() && ok
         ok = writeMeta() && ok
@@ -669,7 +749,7 @@ class RecipeLibraryStore(
         var rank = 0L
         for (id in defaults.values) {
             val at = now - rank++
-            if (isBuiltin(id)) builtinLast = builtinLast + (id to at) else setRow(id, lastUsedAt = at)
+            if (isBuiltin(id)) builtinLast = builtinLast + (id to at) else setRow(id, "lastUsedAt", JsonPrimitive(at))
         }
     }
 
@@ -678,6 +758,7 @@ class RecipeLibraryStore(
         setRows(emptyList())
         builtinLast = emptyMap()
         hidden = emptySet()
+        builtinPins = emptyMap()
         methods = emptyList()
         migrationNotice = null
         owedNotice = null
@@ -728,10 +809,10 @@ class RecipeLibraryStore(
         return ok
     }
 
-    /** Write the built-in times and hidden built-ins; whether they landed. */
+    /** Write the built-in times, the hidden built-ins and the favorite ones; whether they landed. */
     private suspend fun writeMeta(): Boolean {
         if (frozen) return false
-        return saveStore(metaFile, META_WHAT) { encodeMeta(builtinLast, hidden) }
+        return saveStore(metaFile, META_WHAT) { encodeMeta(builtinLast, hidden, builtinPins) }
     }
 
     private suspend fun writeMethods(): Boolean {
@@ -770,8 +851,6 @@ class RecipeLibraryStore(
     /** The index of the row with [id], read from the row itself. */
     private fun indexOf(id: String): Int = lib.rows.indexOfFirst { idOf(it) == id }
 
-    private fun nextPinRank(): Long = lib.views.mapNotNull { it.pinRank }.maxOrNull()?.plus(1) ?: 0
-
     private fun liveUserCount(): Int =
         lib.rows.count { row -> idOf(row)?.let { !isBuiltin(it) } == true && (row as? JsonObject)?.get("deletedAt").let { it == null || it is JsonNull } }
 
@@ -781,21 +860,20 @@ class RecipeLibraryStore(
         val input = buildJsonObject {
             put("recipe", recipeJson(recipe))
             if (idx >= 0) put("base", lib.rows[idx])
-            put("nextPinRank", nextPinRank())
+            put("nextPinRank", if (recipe.favourite == true) nextPinRank().toLong() else 0)
         }
         return runCatching { CoreJson.parseToJsonElement(core("recipe_from_legacy", input.toString())) }
             .onFailure { log("recipe ${recipe.id} not saved: ${it.message}") }
             .getOrNull()
     }
 
-    /** Set `lastUsedAt` or `deletedAt` on the row [id] (core `recipe_row_set`). */
-    private fun setRow(id: String, lastUsedAt: Long? = null, deletedAt: Long? = null): Boolean {
+    /** Set `lastUsedAt`, `deletedAt` or `pinRank` (null: none) on the row [id] (core `recipe_row_set`). */
+    private fun setRow(id: String, field: String, value: JsonPrimitive): Boolean {
         val idx = indexOf(id)
         if (idx < 0) return false
         val input = buildJsonObject {
             put("row", lib.rows[idx])
-            lastUsedAt?.let { put("lastUsedAt", it) }
-            deletedAt?.let { put("deletedAt", it) }
+            put(field, value)
         }
         val row = runCatching { CoreJson.parseToJsonElement(core("recipe_row_set", input.toString())) }.getOrNull() ?: return false
         setRows(lib.rows.toMutableList().also { it[idx] = row })
@@ -823,12 +901,12 @@ class RecipeLibraryStore(
     private class Rows(val rows: List<JsonElement>, val text: String)
 
     /** A stored meta file. */
-    private class Meta(val builtinLastUsedAt: Map<String, Long>, val hiddenBuiltins: Set<String>)
+    private class Meta(val builtinLastUsedAt: Map<String, Long>, val hiddenBuiltins: Set<String>, val builtinPins: Map<String, UInt>)
 
     companion object {
         /** The unified library (spec §8's `filesDir/recipes.json`). */
         const val LIBRARY_FILE = "recipes.json"
-        /** `builtinLastUsedAt` and the hidden built-ins. */
+        /** `builtinLastUsedAt`, the hidden built-ins and the favorite ones. */
         const val META_FILE = "recipe-meta.json"
         /** The user's own brewing methods. */
         const val METHODS_FILE = "brew-methods.json"
@@ -871,12 +949,15 @@ class RecipeLibraryStore(
                 .mapNotNull { (id, t) -> (t as? JsonPrimitive)?.longOrNull?.let { id to it } }.toMap()
             val hidden = (o["hiddenBuiltins"] as? JsonArray).orEmpty()
                 .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.toSet()
-            return Meta(times, hidden)
+            val pins = (o["builtinPins"] as? JsonObject).orEmpty()
+                .mapNotNull { (id, r) -> (r as? JsonPrimitive)?.content?.toUIntOrNull()?.let { id to it } }.toMap()
+            return Meta(times, hidden, pins)
         }
 
-        private fun encodeMeta(times: Map<String, Long>, hidden: Set<String>): String = buildJsonObject {
+        private fun encodeMeta(times: Map<String, Long>, hidden: Set<String>, pins: Map<String, UInt>): String = buildJsonObject {
             put("builtinLastUsedAt", JsonObject(times.toSortedMap().mapValues { JsonPrimitive(it.value) }))
             put("hiddenBuiltins", JsonArray(hidden.sorted().map(::JsonPrimitive)))
+            if (pins.isNotEmpty()) put("builtinPins", JsonObject(pins.toSortedMap().mapValues { JsonPrimitive(it.value.toLong()) }))
         }.toString()
 
         private fun encodeRows(rows: List<JsonElement>): String = JsonArray(rows).toString()

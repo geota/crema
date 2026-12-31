@@ -1,5 +1,5 @@
 <script lang="ts">
-	import Icon from '#lib/icons/Icon.svelte';
+	import FavoriteStar from './FavoriteStar.svelte';
 	/**
 	 * `LibraryCardShell` — shared chrome for the `/beans` library cards.
 	 *
@@ -7,7 +7,7 @@
 	 * `RoasterCard` markup in `/beans` were both reinventing:
 	 *
 	 *   ┌──────────────────────────────────┐
-	 *   │ [avatar]  ┊ head slot         ★  │   row 1: avatar | head + pin
+	 *   │ [avatar]  ┊ head slot         ★  │   row 1: avatar | head + star
 	 *   │   metrics slot (spans both)      │   row 2: full-width metrics
 	 *   │   actions slot (spans both)      │   row 3: full-width actions
 	 *   └──────────────────────────────────┘
@@ -21,7 +21,7 @@
 	 *    structurally here (the grid template guarantees actions occupy the
 	 *    bottom-most row and span the full card width) keeps the two cards
 	 *    in lockstep.
-	 *  - The top-right pin star is bean-only — `favourite={null}` skips it
+	 *  - The top-right favorite star is bean-only — `favourite={null}` skips it
 	 *    so roaster cards omit the slot entirely.
 	 *
 	 * Snippets:
@@ -37,7 +37,7 @@
 	 * Callers own the contents of each slot — including its CSS — so a
 	 * bean tile keeps its `.bn-tile-stats` / `.bn-tile-burn` styling and
 	 * the roaster card keeps its `.bn-roaster-*` styling. The shell only
-	 * owns the outer grid, the pin button, and the action-row gap.
+	 * owns the outer grid, the star, and the action-row gap.
 	 */
 	import type { Snippet } from 'svelte';
 
@@ -47,6 +47,7 @@
 		metrics,
 		actions,
 		favourite = null,
+		name = '',
 		onFavouriteClick,
 		onCardClick,
 		ariaLabel,
@@ -63,10 +64,12 @@
 		metrics?: Snippet;
 		actions: Snippet;
 		/**
-		 * `true` / `false` toggles the pin star fill; `null` omits the
+		 * `true` / `false` fills or outlines the favorite star; `null` omits the
 		 * star entirely (roaster cards don't have a favourite concept).
 		 */
 		favourite?: boolean | null;
+		/** What the star adds or removes, for its label. */
+		name?: string;
 		/** Required when `favourite != null`. */
 		onFavouriteClick?: (e: MouseEvent) => void;
 		onCardClick: () => void;
@@ -85,14 +88,14 @@
 		scrollKey?: string;
 	} = $props();
 
-	function onPinClick(e: MouseEvent): void {
+	function onStarClick(e: MouseEvent): void {
 		e.stopPropagation();
 		onFavouriteClick?.(e);
 	}
 </script>
 
 <!-- The card is a plain container. Its "open" action is a real <button>
-     stretched over the whole card (`.lcs-open`), and the pin / action
+     stretched over the whole card (`.lcs-open`), and the star / action
      buttons are its siblings layered above it. The old design made the card
      itself a `role="button"` that nested six buttons: invalid ARIA (a
      button's children are presentational) and its Enter / Space handler
@@ -109,23 +112,11 @@
 >
 	<button type="button" class="lcs-open" aria-label={ariaLabel} onclick={onCardClick}></button>
 	{#if favourite !== null}
-		<button
-			type="button"
-			class="lcs-pin"
-			class:lcs-pin-off={!favourite}
-			onclick={onPinClick}
-			aria-label={favourite ? 'Unpin' : 'Pin'}
-			title={favourite ? 'Pinned' : 'Pin'}
-		>
-			<Icon
-				cls={favourite ? 'ph-fill ph-star' : 'ph ph-star'}
-				aria-hidden="true"
-			 />
-		</button>
+		<div class="lcs-star"><FavoriteStar on={favourite} {name} onclick={onStarClick} /></div>
 	{/if}
 
 	<div class="lcs-avatar">{@render avatar()}</div>
-	<div class="lcs-head" class:lcs-head-no-pin={favourite === null}>
+	<div class="lcs-head" class:lcs-head-no-star={favourite === null}>
 		{@render head()}
 	</div>
 	{#if metrics}
@@ -211,31 +202,14 @@
 		);
 	}
 
-	/* Pin star — top-right (matches `/profiles` `.pp-card-pin`). Only
+	/* Favorite star — top-right. Only
 	   rendered when `favourite != null`, so roaster cards skip it. */
-	.lcs-pin {
+	.lcs-star {
 		position: absolute;
 		top: 8px;
 		right: 8px;
 		z-index: 2;
-		background: transparent;
-		border: 0;
-		color: var(--fg-accent);
-		font-size: 18px;
-		cursor: pointer;
-		padding: 4px;
-		border-radius: 6px;
-		display: inline-flex;
-		transition: all var(--dur-1) var(--ease);
-	}
-	.lcs-pin:hover {
-		background: rgba(var(--tint-rgb), 0.05);
-	}
-	.lcs-pin.lcs-pin-off {
-		color: var(--fg-muted);
-	}
-	.lcs-pin.lcs-pin-off:hover {
-		color: var(--fg-3);
+		display: flex;
 	}
 
 	/* Slot wrappers — purely structural; the snippet contents own their
@@ -256,7 +230,7 @@
 		   so the header text uses the full width. */
 		padding-right: 28px;
 	}
-	.lcs-head.lcs-head-no-pin {
+	.lcs-head.lcs-head-no-star {
 		padding-right: 0;
 	}
 	.lcs-metrics {

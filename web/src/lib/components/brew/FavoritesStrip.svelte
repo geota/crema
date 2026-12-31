@@ -230,11 +230,11 @@
 		{#if !hasAny}
 			<div class="qfstrip-empty">
 				{#if !hasAnyPinned}
-					{pinned ? 'No pinned profiles or beans — pin one from Profiles or Beans' : 'No pinned beans — pin one from Beans'}
+					{pinned ? 'No favorites yet. Tap the star on a profile or bean in the Library or Beans.' : 'No favorite beans yet. Tap the star on one in Beans.'}
 				{:else if query}
 					No matches for "{query}"
 				{:else}
-					No pinned favourites
+					No favorites
 				{/if}
 			</div>
 		{/if}

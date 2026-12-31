@@ -32,6 +32,7 @@ import coffee.crema.ui.components.BeanPhotoViewer
 import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaConfirmDialog
+import coffee.crema.ui.components.FavoriteStar
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.phone.components.CremaEdge
 import coffee.crema.ui.phone.components.CremaPhoneBackBar
@@ -89,17 +90,7 @@ fun PhoneBeanDetailScreen(
                 subtitle = roasterName,
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { vm.toggleBeanFavourite(bean.id) }, modifier = Modifier.size(40.dp)) {
-                        PhIcon(
-                            if (bean.favourite == true) "star-fill" else "star",
-                            sizeDp = 19,
-                            tint = if (bean.favourite == true) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
+                    FavoriteStar(bean.favourite == true, bean.name.ifBlank { "Untitled bag" }, { vm.toggleBeanFavourite(bean.id) }, sizeDp = 40, iconDp = 19)
                     IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
                         PhIcon("pencil-simple", sizeDp = 19)
                     }

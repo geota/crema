@@ -192,6 +192,7 @@ describe('backup round-trip (review #07)', () => {
 		const copy = recipes.saveEdit({ ...dup, notes: 'Cafec Abaca filter\nTWW light roast' });
 		recipes.hide('builtin:kasuya-4-6');
 		recipes.touch(copy);
+		recipes.setFavorite('builtin:kasuya-4-6', true);
 		const built = (await buildBackupJsonl())!;
 		expect(built.jsonl).toContain('"kind":"recipe"');
 		expect(built.jsonl).toContain('"kind":"recipeMeta"');
@@ -210,9 +211,10 @@ describe('backup round-trip (review #07)', () => {
 		);
 		expect(restored.sourceUrl).toBe('https://www.youtube.com/watch?v=AI4ynXzkSQo');
 		expect(restored.notes).toBe('Cafec Abaca filter\nTWW light roast');
-		// recipeMeta: the default pointer + the hidden built-in come back too.
+		// recipeMeta: the default pointer, the hidden built-in and the favorite come back too.
 		expect(getRecipeStore().defaultFor('pourover')?.id).toBe(copy.id);
 		expect(getRecipeStore().isHidden('builtin:kasuya-4-6')).toBe(true);
+		expect(getRecipeStore().isFavorite('builtin:kasuya-4-6')).toBe(true);
 	});
 
 	it('round-trips custom methods (tombstones too) and the brew label snapshot', async () => {

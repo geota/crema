@@ -73,6 +73,7 @@ import coffee.crema.ui.components.CremaStepperStyle
 import coffee.crema.ui.components.CremaIconButton
 import coffee.crema.ui.components.CremaOptionalHeader
 import coffee.crema.ui.components.CremaSplitLabel
+import coffee.crema.ui.components.FavoriteStar
 import coffee.crema.ui.components.SplitOption
 import coffee.crema.ui.components.fieldName
 import androidx.compose.ui.draw.alpha
@@ -247,12 +248,7 @@ fun ProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                                     }
                                 },
                             )
-                            Box(
-                                Modifier.size(40.dp).clip(CircleShape).clickable { pinned = !pinned },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                PhIcon(if (pinned) "star-fill" else "star", sizeDp = 24, tint = if (pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            FavoriteStar(pinned, name.ifBlank { "this profile" }, { pinned = !pinned }, sizeDp = 40, iconDp = 24)
                         }
                         // Notes — full width, compact height.
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

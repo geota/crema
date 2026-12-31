@@ -613,7 +613,7 @@
 						onclick={() => patch({ pinned: !draft.pinned })}
 					>
 						<span class="qmini-tog" class:on={draft.pinned}></span>
-						<span>Pin to favorites strip in Quick Controls</span>
+						<span>Favorite: shows in Quick Controls</span>
 					</button>
 				</div>
 
