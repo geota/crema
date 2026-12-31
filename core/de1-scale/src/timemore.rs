@@ -116,10 +116,8 @@ impl TimemoreDecoder {
             }
             let payload = &self.buffer[payload_at..payload_at + payload_len];
             match (cmd, payload) {
-                (CMD_WEIGHT, &[a, b, c, d, ..]) if opcode != OPCODE_WRITE => {
-                    if !self.ounces {
-                        weight = Some(grams(i32::from_be_bytes([a, b, c, d])));
-                    }
+                (CMD_WEIGHT, &[a, b, c, d, ..]) if opcode != OPCODE_WRITE && !self.ounces => {
+                    weight = Some(grams(i32::from_be_bytes([a, b, c, d])));
                 }
                 // The number of bars, then the percentage.
                 (CMD_BATTERY, &[_, percent, ..]) if opcode != OPCODE_WRITE && percent <= 100 => {
