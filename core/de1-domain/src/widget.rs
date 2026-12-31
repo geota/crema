@@ -654,6 +654,11 @@ fn run_word(state: MachineState, substate: Option<SubState>) -> Option<&'static 
     })
 }
 
+/// A Bengle's pumps are zeroing.
+fn zeroing(s: &WidgetSnapshot) -> bool {
+    s.substate == Some(SubState::PumpZeroing)
+}
+
 /// The machine is heating to brew: the firmware's word, or a warm-up the
 /// core is timing (the saver's rule).
 fn heating(s: &WidgetSnapshot) -> bool {
@@ -699,6 +704,7 @@ pub fn widget_view(
             // A recipe in progress says what is next instead.
             && !s.recipe.as_ref().is_some_and(WidgetRecipe::live)
             && !s.substate.is_some_and(SubState::is_error)
+            && !zeroing(s)
             && (0..WIDGET_LAST_SHOT_MS).contains(&(now_ms - shot.ended_at_ms))
     });
 
@@ -714,6 +720,8 @@ pub fn widget_view(
     {
         let why = s.machine_error.as_deref().unwrap_or_default();
         simple("Machine error", why, WidgetTone::Warning)
+    } else if zeroing(s) {
+        simple("Please wait", "zeroing the pumps", WidgetTone::Warm)
     } else if let Some(shot) = shot {
         last_shot(s, shot, now_ms)
     } else if let Some((recipe, step)) = by_hand(s) {
@@ -876,6 +884,8 @@ fn out_of_date(s: &WidgetSnapshot, age: i64) -> WidgetView {
         "Updating firmware"
     } else if s.machine_error.is_some() || s.substate.is_some_and(SubState::is_error) {
         "Machine error"
+    } else if zeroing(s) {
+        "Busy"
     } else {
         match s.state {
             None => "Connecting…",
@@ -1432,6 +1442,17 @@ mod tests {
 
     fn labels(p: &WidgetPanel) -> Vec<&str> {
         p.buttons.iter().map(|b| b.label.as_str()).collect()
+    }
+
+    /// decaid's capture has it with Busy; Idle must not read as ready either.
+    #[test]
+    fn a_bengle_zeroing_its_pumps_is_not_ready() {
+        for state in [MachineState::Busy, MachineState::Idle] {
+            let mut s = idle();
+            s.state = Some(state);
+            s.substate = Some(SubState::PumpZeroing);
+            assert_eq!(view(&s, NOW).small.title, "Please wait");
+        }
     }
 
     #[test]

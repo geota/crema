@@ -263,6 +263,23 @@ pub fn group_at_temperature(substate: Option<&str>) -> bool {
     !matches!(substate, Some("Heating" | "FinalHeating" | "Stabilising"))
 }
 
+/// What the ready line says instead of "Ready" while a Bengle zeroes its
+/// pumps or reports one of its own errors, or `None`. The error itself shows
+/// as every machine error does. Takes the substate's wire name, as
+/// [`group_at_temperature`] does.
+#[must_use]
+pub fn machine_not_ready(substate: Option<&str>) -> Option<&'static str> {
+    match substate? {
+        "PumpZeroing" => Some("Zeroing the pumps…"),
+        "ErrorPumpZero"
+        | "ErrorPumpNeedsCalibration"
+        | "ErrorFrontSwitchOff"
+        | "ErrorPumpFault"
+        | "ErrorPumpSilent" => Some("Machine error"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod ready_tests {
     use super::*;
@@ -304,6 +321,23 @@ mod ready_tests {
         assert!(group_at_temperature(Some("Pouring")));
         // Nothing reported yet — don't dim every chip on connect.
         assert!(group_at_temperature(None));
+    }
+
+    /// Exactly the substates only a Bengle reports: a DE1's line is as before.
+    #[test]
+    fn a_bengles_own_substates_are_not_ready() {
+        for byte in 0u8..=255 {
+            let Ok(sub) = de1_protocol::SubState::try_from(byte) else {
+                continue;
+            };
+            assert_eq!(
+                machine_not_ready(Some(sub.variant_name())).is_some(),
+                sub.is_bengle_only(),
+                "{sub:?}"
+            );
+        }
+        assert_eq!(machine_not_ready(Some("Unknown")), None);
+        assert_eq!(machine_not_ready(None), None);
     }
 
     #[test]

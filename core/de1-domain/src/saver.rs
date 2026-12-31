@@ -78,6 +78,8 @@ pub fn saver_status_lines(
         || snapshot.substate.is_some_and(SubState::is_error)
     {
         SaverLine::new("Machine error", Warning)
+    } else if snapshot.substate == Some(SubState::PumpZeroing) {
+        SaverLine::new("Zeroing the pumps", Warm)
     } else {
         match snapshot.state {
             None => SaverLine::new("Connecting…", Normal),

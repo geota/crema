@@ -8582,7 +8582,8 @@ export interface MqttSettings {
 
 /**
  * DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
- * `0..=20` are operational substates, `200..=217` are error codes.
+ * `0..=21` are operational substates, `200..=222` are error codes. 21 and
+ * 218–222 are a Bengle's alone ([`SubState::is_bengle_only`]).
  */
 export enum SubState {
 	Ready = "Ready",
@@ -8612,6 +8613,12 @@ export enum SubState {
 	PausedSteam = "PausedSteam",
 	UserNotPresent = "UserNotPresent",
 	Puffing = "Puffing",
+	/**
+	 * Bengle: the pump boards are zeroing, for about 16 s after the front
+	 * switch comes back on (decaid `f7c967c5`, firmware 1186). Not the
+	 * `SchedIdle` machine state, which shares the value.
+	 */
+	PumpZeroing = "PumpZeroing",
 	/** Died with a NaN. */
 	ErrorNaN = "ErrorNaN",
 	/** Died with an infinity. */
@@ -8649,6 +8656,19 @@ export enum SubState {
 	/** Front power switch is off. */
 	ErrorNoAc = "ErrorNoAc",
 	/**
+	 * Bengle: zeroing the pumps failed (this and the four below: decaid
+	 * `65e9b0a9`).
+	 */
+	ErrorPumpZero = "ErrorPumpZero",
+	/** Bengle: a pump needs calibration. */
+	ErrorPumpNeedsCalibration = "ErrorPumpNeedsCalibration",
+	/** Bengle: the front switch is off. A DE1 reports [`Self::ErrorNoAc`]. */
+	ErrorFrontSwitchOff = "ErrorFrontSwitchOff",
+	/** Bengle: a pump board reported a fault. */
+	ErrorPumpFault = "ErrorPumpFault",
+	/** Bengle: a pump board doesn't respond. */
+	ErrorPumpSilent = "ErrorPumpSilent",
+	/**
 	 * A byte this build doesn't know, from [`StateInfo::parse`]. The
 	 * discriminant is outside the firmware's ranges and is never a decoded
 	 * value: [`TryFrom`] still rejects unknown bytes for strict callers. It
@@ -8671,6 +8691,11 @@ export enum MqttReadiness {
 	Steaming = "steaming",
 	Water = "water",
 	Flushing = "flushing",
+	/**
+	 * A Bengle zeroing its pumps or reporting one of its own errors. The
+	 * core says it in place of the shell's `Ready` or `Heating`.
+	 */
+	NotReady = "not-ready",
 }
 
 /** The last run that closed. */

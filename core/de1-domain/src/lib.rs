@@ -561,8 +561,8 @@ pub use mode_tap::{
     coffee_tap_json, mode_tap, mode_tap_json,
 };
 pub use mode_targets::{
-    ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, resolve_mode_targets,
-    steam_at_temperature,
+    ModeTargetInputs, ModeTargets, READY_TOLERANCE_C, group_at_temperature, machine_not_ready,
+    resolve_mode_targets, steam_at_temperature,
 };
 pub use oauth_callback::{CallbackOutcome, callback_outcome};
 pub use profile::{
