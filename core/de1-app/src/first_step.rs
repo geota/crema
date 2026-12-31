@@ -108,10 +108,13 @@ impl CremaCore {
     }
 
     /// The build or the model was read: a profile sent the other way goes
-    /// out again.
+    /// out again, ahead of a start that still waits out the guard window
+    /// after it.
     pub(crate) fn first_step_machine_read(&mut self, out: &mut CoreOutput) {
         if self.refresh_first_step() {
+            self.start_back_to_sync(out);
             self.drive_profile_sync(out);
+            self.emit_wake(out);
         }
     }
 

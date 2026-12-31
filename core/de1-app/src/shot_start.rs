@@ -895,6 +895,29 @@ impl CremaCore {
             .is_some_and(|s| !matches!(s.phase, Phase::Syncing { .. }))
     }
 
+    /// The program the DE1 holds turned out to be the wrong one for this
+    /// machine ([`crate::first_step`]). A start whose first request (the
+    /// pre-flush or Espresso) still waits out the profile-download guard takes
+    /// it back and waits for the right upload, which sends it anew. Once
+    /// written, or with the machine gone from where it was tapped, it goes on.
+    pub(crate) fn start_back_to_sync(&mut self, out: &mut CoreOutput) {
+        let status = self.profile_sync_status();
+        if status.holds_desired() || !self.start_past_sync() || !self.start_request_held() {
+            return;
+        }
+        let Some(fingerprint) = status.desired else {
+            return;
+        };
+        self.withdraw_start_request();
+        self.set_start_phase(
+            Phase::Syncing {
+                fingerprint,
+                until: self.clock + START_UPLOAD_TIMEOUT,
+            },
+            out,
+        );
+    }
+
     /// The profile sync reports the DE1 holds `fingerprint`. Too late for a
     /// start whose wait is over: the next tick ends it.
     pub(crate) fn start_on_sync_holds(&mut self, fingerprint: &str, out: &mut CoreOutput) {

@@ -173,14 +173,12 @@ class ProfileFileCrossShellTest {
     @Test
     fun `f12b a re-import skips what the library has, hidden built-ins included`() {
         val vm = build()
-        // "Export all" holds "My 7g" and three built-ins, one from before X102:
-        // its Blooming Allongé still has the doubled first step, so it isn't
-        // the library's and comes in as a copy.
+        // "Export all" holds "My 7g" and three built-ins.
         assertEquals(
-            "Imported 2 profiles; 2 already in your library",
+            "Imported 1 profile; 3 already in your library",
             pickAndImport(vm, "android-profiles.json", fixture("profiles/android-profiles.json")),
         )
-        assertEquals(setOf("My 7g", "Blooming Allongé"), customs(vm).map { it.name }.toSet())
+        assertEquals(listOf("My 7g"), customs(vm).map { it.name })
         assertEquals(
             "Imported 0 profiles; 1 already in your library",
             pickAndImport(vm, "android-profile.json", fixture("profiles/android-profile.json")),
@@ -192,7 +190,7 @@ class ProfileFileCrossShellTest {
         VmHarness.idle()
         val shouty = fixture("profiles/web-profile.json").replace("\"7g basket\"", "\"  7G BASKET \"")
         assertEquals("Imported 0 profiles; 1 already in your library", pickAndImport(vm, "web-profile.json", shouty))
-        assertEquals(setOf("My 7g", "Blooming Allongé"), customs(vm).map { it.name }.toSet())
+        assertEquals(listOf("My 7g"), customs(vm).map { it.name })
     }
 
     @Test

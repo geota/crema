@@ -718,6 +718,21 @@ impl CremaCore {
         self.request_guard.held.is_some()
     }
 
+    /// A start's own request is held, and the machine is still where it was
+    /// tapped (else [`drive_held_request`](Self::drive_held_request) drops it).
+    pub(crate) fn start_request_held(&self) -> bool {
+        self.request_guard.held.is_some_and(|held| {
+            held.initiator == Initiator::Start
+                && held.from == self.last_state.map(|info| info.state)
+        })
+    }
+
+    /// Take back a start's held request: the start itself, and what it is
+    /// bound to, stand.
+    pub(crate) fn withdraw_start_request(&mut self) {
+        self.clear_held_request();
+    }
+
     /// The state the held request asks for.
     pub(crate) fn held_state(&self) -> Option<MachineState> {
         self.request_guard.held.map(|held| held.state)

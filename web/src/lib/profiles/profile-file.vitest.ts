@@ -121,19 +121,18 @@ function filesWith(needle: RegExp): string[] {
 describe('re-import skips what the library has (F12b, web)', () => {
 	it("f12b Android's exports: the built-ins and the repeated profile are skipped", async () => {
 		// "Export all" holds "My 7g" and three built-ins; the single export is
-		// "My 7g" again. Its Blooming Allongé is from before X102, with the
-		// doubled first step: not the library's any more, so it comes in as a copy.
+		// "My 7g" again.
 		const result = await pageImport(file('android-profiles.json'), file('android-profile.json'));
-		expect(result).toEqual({ imported: 2, skipped: 3, errors: [] });
+		expect(result).toEqual({ imported: 1, skipped: 4, errors: [] });
 		expect(importSummary(result)).toEqual({
 			kind: 'success',
-			message: 'Imported 2 profiles; 3 already in your library.'
+			message: 'Imported 1 profile; 4 already in your library.'
 		});
 		const custom = getProfileStore().all.filter((p) => p.source === 'custom');
-		expect(custom.map((p) => p.name).sort()).toEqual(['Blooming Allongé', 'My 7g']);
+		expect(custom.map((p) => p.name)).toEqual(['My 7g']);
 		const again = await pageImport(file('android-profiles.json'));
 		expect(again).toEqual({ imported: 0, skipped: 4, errors: [] });
-		expect(getProfileStore().all.filter((p) => p.source === 'custom')).toHaveLength(2);
+		expect(getProfileStore().all.filter((p) => p.source === 'custom')).toHaveLength(1);
 	});
 
 	it('f12b built-ins count, hidden ones too; titles match trimmed and case-insensitive', async () => {

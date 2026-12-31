@@ -37,19 +37,21 @@ stable `id` by matching titles against the current file:
 
 ```sh
 cd core
+app=../../crema-design/de1app
+src=$(mktemp -d)
+# All 88 files as of 3f50a8bf ...
+git -C "$app" archive 3f50a8bf de1plus/profiles | tar -x -C "$src"
+# ... with the 16 that 913c72d5 changed taken from it: it removed their
+# doubled first step, which `../src/first_step_guard.rs` puts back for the
+# firmware that needs it. Its own tree holds only 41 files.
+git -C "$app" diff-tree -r -z --name-only --no-commit-id 913c72d5 -- de1plus/profiles |
+    xargs -0 git -C "$app" archive 913c72d5 | tar -x -C "$src"
 # de1app main replaced "Adaptive v2" with "Adaptive v3" in best_practice.tcl
 # (de1app 1a61f9b4); Crema ships both, so pass the v2 revision alongside.
-git -C ../../crema-design/de1app show 1a61f9b4^:de1plus/profiles/best_practice.tcl \
-    > /tmp/best_practice-v2.tcl
+git -C "$app" show 1a61f9b4^:de1plus/profiles/best_practice.tcl > "$src/best_practice-v2.tcl"
 cargo run -p de1-domain --bin gen-builtin-profiles -- \
-    ../../crema-design/de1app/de1plus/profiles /tmp/best_practice-v2.tcl
+    "$src/de1plus/profiles" "$src/best_practice-v2.tcl"
 ```
-
-The profiles come from two de1app revisions: all of them from `3f50a8bf`, with
-the 16 files de1app `913c72d5` changed taken from that commit (it removed their
-doubled first step; `../src/first_step_guard.rs` puts it back for the firmware
-that needs it). Later de1app trees hold fewer files, so regenerate from those
-two revisions, not from the checkout.
 
 Never hand-edit `builtin.json`: fix the importer (or the upstream source) and
 regenerate, so the file always equals what the importer makes of de1app.
