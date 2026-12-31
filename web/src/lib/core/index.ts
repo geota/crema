@@ -35,7 +35,8 @@ import type {
 	WeightChipView
 } from './crema-core';
 import type { CalTarget, MmrRegister } from './crema-core';
-import type { Container, ScaleRole } from './crema-core';
+import type { Container } from './crema-core';
+import { ScaleRole } from './crema-core';
 import type { CalibrationPoint, SteamCalibration, SteamCalibrationSummary, SteamMilkView, SteamStepTime } from './crema-core';
 import type { ShotQualityInput, ShotQualityReport, SawModelLoad, FlowCalView, FlowCalShotLine, RetentionView } from './crema-core';
 import type { FlashBlocker, FlashShellConditions, FlashStep } from './crema-core';
@@ -571,6 +572,8 @@ export interface CremaCore {
 	scaleLinkReady(): Promise<void>;
 	/** {@link scaleLinkLost} for the dose scale. */
 	doseScaleLinkLost(): Promise<void>;
+	/** {@link scaleLinkReady} for the dose scale: it is asked for its settings again. */
+	doseScaleLinkReady(): Promise<void>;
 	/**
 	 * Whether a user Disconnect of the DE1 should ask first: the machine is
 	 * pouring and Crema's stops need the link (#320). The core owns the rule.
@@ -609,6 +612,8 @@ export interface CremaCore {
 	setDoseFillEnabled(enabled: boolean): Promise<CoreOutput>;
 	/** "Tare a dosing cup" on or off (device-local, re-applied at launch). */
 	setDoseCupTareEnabled(enabled: boolean): Promise<void>;
+	/** "Avoid Auto when dosing" on or off (device-local, re-applied at launch). */
+	setDoseAvoidAutoEnabled(enabled: boolean): Promise<CoreOutput>;
 	/**
 	 * The recipe picked on Brew (a `RecipeDoc` JSON), or null for a profile: its hand brew sets how much the dose
 	 * scale takes (#1216), and its one shot takes this cup's changes (#1494). `shotProfilesJson` is what an arm
@@ -1162,16 +1167,20 @@ export interface CremaCore {
 	 * Sleep entry.
 	 */
 	autoOffScaleOnSleep(): Promise<boolean>;
-	/** Build a `CoreOutput` whose command sets the scale beeper volume. */
-	setScaleVolume(level: number): Promise<CoreOutput>;
+	/**
+	 * Build a `CoreOutput` whose command sets the scale beeper volume. This and
+	 * the setters below with a `role` set that scale's: the cup scale's unless
+	 * told otherwise.
+	 */
+	setScaleVolume(level: number, role?: ScaleRole): Promise<CoreOutput>;
 	/** Build a `CoreOutput` whose command sets the scale auto-standby timeout. */
-	setScaleStandby(minutes: number): Promise<CoreOutput>;
+	setScaleStandby(minutes: number, role?: ScaleRole): Promise<CoreOutput>;
 	/** Build a `CoreOutput` whose command toggles scale flow smoothing. */
 	setScaleFlowSmoothing(enabled: boolean): Promise<CoreOutput>;
 	/** Build a `CoreOutput` whose command toggles scale anti-mistouch. */
-	setScaleAntiMistouch(enabled: boolean): Promise<CoreOutput>;
+	setScaleAntiMistouch(enabled: boolean, role?: ScaleRole): Promise<CoreOutput>;
 	/** Build a `CoreOutput` whose commands switch the scale display mode. */
-	setScaleMode(modeId: number): Promise<CoreOutput>;
+	setScaleMode(modeId: number, role?: ScaleRole): Promise<CoreOutput>;
 	/** Build a `CoreOutput` whose command selects the scale auto-stop mode. */
 	setScaleAutoStop(modeId: number): Promise<CoreOutput>;
 	/**
@@ -1181,12 +1190,12 @@ export interface CremaCore {
 	 */
 	setScaleAutoStopFor(targetId: number, modeId: number): Promise<CoreOutput>;
 	/** Build a `CoreOutput` whose command sets how the scale powers on (an id of its `power_on` options). */
-	setScalePowerOn(id: number): Promise<CoreOutput>;
+	setScalePowerOn(id: number, role?: ScaleRole): Promise<CoreOutput>;
 	/**
 	 * Build a `CoreOutput` whose command has the scale offer one of its
 	 * `offered_modes` or not. Empty when it would be left with none.
 	 */
-	setScaleModeOffered(id: number, offered: boolean): Promise<CoreOutput>;
+	setScaleModeOffered(id: number, offered: boolean, role?: ScaleRole): Promise<CoreOutput>;
 	/**
 	 * Build a `CoreOutput` whose command writes the DE1's water-tank refill
 	 * threshold (`cuuid_11`). `thresholdMm` is the level at or below which the
@@ -1772,6 +1781,9 @@ async function createCore(): Promise<CremaCore> {
 		async doseScaleLinkLost() {
 			bridge.dose_scale_link_lost();
 		},
+		async doseScaleLinkReady() {
+			bridge.dose_scale_link_ready();
+		},
 		async disconnectNeedsConfirm() {
 			return bridge.disconnect_needs_confirm();
 		},
@@ -1811,6 +1823,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		async setDoseCupTareEnabled(enabled) {
 			bridge.set_dose_cup_tare_enabled(enabled);
+		},
+		async setDoseAvoidAutoEnabled(enabled) {
+			return parseOutput(bridge.set_dose_avoid_auto_enabled(enabled));
 		},
 		async setPickedRecipe(docJson, shotProfilesJson) {
 			return parseOutput(bridge.set_picked_recipe(docJson ?? undefined, shotProfilesJson ?? undefined, performance.now()));
@@ -2177,20 +2192,20 @@ async function createCore(): Promise<CremaCore> {
 		async autoOffScaleOnSleep() {
 			return bridge.auto_off_scale_on_sleep();
 		},
-		async setScaleVolume(level) {
-			return parseOutput(bridge.set_scale_volume(level));
+		async setScaleVolume(level, role = ScaleRole.Cup) {
+			return parseOutput(bridge.set_scale_volume_for(role, level));
 		},
-		async setScaleStandby(minutes) {
-			return parseOutput(bridge.set_scale_standby(minutes));
+		async setScaleStandby(minutes, role = ScaleRole.Cup) {
+			return parseOutput(bridge.set_scale_standby_for(role, minutes));
 		},
 		async setScaleFlowSmoothing(enabled) {
 			return parseOutput(bridge.set_scale_flow_smoothing(enabled));
 		},
-		async setScaleAntiMistouch(enabled) {
-			return parseOutput(bridge.set_scale_anti_mistouch(enabled));
+		async setScaleAntiMistouch(enabled, role = ScaleRole.Cup) {
+			return parseOutput(bridge.set_scale_anti_mistouch_for(role, enabled));
 		},
-		async setScaleMode(modeId) {
-			return parseOutput(bridge.set_scale_mode(modeId));
+		async setScaleMode(modeId, role = ScaleRole.Cup) {
+			return parseOutput(bridge.set_scale_mode_for(role, modeId));
 		},
 		async setScaleAutoStop(modeId) {
 			return parseOutput(bridge.set_scale_auto_stop(modeId));
@@ -2198,11 +2213,11 @@ async function createCore(): Promise<CremaCore> {
 		async setScaleAutoStopFor(targetId, modeId) {
 			return parseOutput(bridge.set_scale_auto_stop_for(targetId, modeId));
 		},
-		async setScalePowerOn(id) {
-			return parseOutput(bridge.set_scale_power_on(id));
+		async setScalePowerOn(id, role = ScaleRole.Cup) {
+			return parseOutput(bridge.set_scale_power_on_for(role, id));
 		},
-		async setScaleModeOffered(id, offered) {
-			return parseOutput(bridge.set_scale_mode_offered(id, offered));
+		async setScaleModeOffered(id, offered, role = ScaleRole.Cup) {
+			return parseOutput(bridge.set_scale_mode_offered_for(role, id, offered));
 		},
 		async setRefillThreshold(thresholdMm) {
 			return parseOutput(bridge.set_refill_threshold(thresholdMm));

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use de1_domain::{Container, ContainerShape, Contents, ScaleRole};
 
+use crate::dose_scale_settings_tests::is_connect_query;
 use crate::scale_trust_tests::{bookoo, sample, stop_reasons};
 use crate::vessel::VesselSource;
 use crate::*;
@@ -62,7 +63,7 @@ struct Bench {
     taring: Option<(u64, f32)>,
     shows: f32,
     tares: usize,
-    /// Every command, of any kind.
+    /// Every command but the dose scale's settings queries.
     writes: usize,
     events: Vec<Event>,
 }
@@ -131,7 +132,7 @@ impl Bench {
     }
 
     fn took(&mut self, out: CoreOutput) {
-        self.writes += out.commands.len();
+        self.writes += out.commands.iter().filter(|c| !is_connect_query(c)).count();
         for c in &out.commands {
             let Command::WriteDoseScale { data } = c else {
                 continue;
@@ -429,6 +430,7 @@ fn the_brew_scale_and_the_stop_by_weight_are_untouched() {
             }
             for c in out.commands {
                 match c {
+                    c if is_connect_query(&c) => {}
                     Command::WriteDoseScale { .. } => dose_writes += 1,
                     c => writes.push((t, format!("{c:?}"))),
                 }
@@ -462,7 +464,7 @@ fn the_brew_scale_and_the_stop_by_weight_are_untouched() {
             let dose = [0.0, on_it, on_it + 18.1, 0.0][(t / 2_000 % 4) as usize];
             let out =
                 core.on_notification(Source::DoseScaleWeight, &bookoo(dose - dose_zero), t + 2);
-            if !out.commands.is_empty() {
+            if !out.commands.iter().all(is_connect_query) {
                 dose_zero = dose;
             }
             took(out, t);

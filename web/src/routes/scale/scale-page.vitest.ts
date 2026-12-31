@@ -88,6 +88,7 @@ function render(snap: Snap = {}) {
 		resetScalePeaks: vi.fn(async () => {}),
 		setDoseFillBrew: vi.fn(async () => {}),
 		setDoseCupTare: vi.fn(async () => {}),
+		setDoseAvoidAuto: vi.fn(async () => {}),
 		pickContainer: vi.fn(async () => {}),
 		sayTareRefused: vi.fn(),
 		steadyWeightG: () => null
@@ -221,6 +222,30 @@ describe('Devices › Scale (direction C)', () => {
 		flushSync();
 		expect(p.target.querySelector('.sc-panel')).not.toBeNull();
 		expect(p.text()).not.toContain('Tare a dosing cup');
+	});
+
+	it('the dose scale shows its own settings, and Avoid Auto when dosing where it can', () => {
+		const capabilities = { modes: [], auto_stop_targets: [], auto_stop_modes: [], anti_mistouch: true, avoid_auto: 'Switches it to another mode.' } as unknown as DoseScaleView['capabilities'];
+		const p = render({ scaleState: 'ready', scaleWeight: 0, doseScale: { ...DOSE, capabilities } });
+		p.button(p.rows()[0], 'Dose scale settings')!.click();
+		flushSync();
+		const panel = p.target.querySelector('.sc-panel');
+		expect(p.text(panel)).toContain('On the scale');
+		expect(p.text(panel)).toContain('Anti-mistouch');
+		expect(p.text(panel)).toContain('Switches it to another mode.');
+		const toggle = panel!.querySelector<HTMLButtonElement>('[aria-labelledby="sset-avoid-auto"]')!;
+		expect(toggle.getAttribute('aria-checked')).toBe('false');
+		toggle.click();
+		expect(p.calls.setDoseAvoidAuto).toHaveBeenCalledWith(true);
+	});
+
+	it('a dose scale with no such settings has no empty group', () => {
+		const p = render({ scaleState: 'ready', scaleWeight: 0, doseScale: DOSE });
+		p.button(p.rows()[0], 'Dose scale settings')!.click();
+		flushSync();
+		const text = p.text(p.target.querySelector('.sc-panel'));
+		expect(text).not.toContain('On the scale');
+		expect(text).not.toContain('Avoid Auto');
 	});
 
 	it('wide: the cog opens that scale\'s settings beside the table, and Back closes them', () => {

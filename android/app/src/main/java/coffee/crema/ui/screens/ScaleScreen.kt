@@ -4,7 +4,9 @@ import coffee.crema.ui.grinderRailDot
 import coffee.crema.ui.probe
 import coffee.crema.ui.probeRailDot
 import coffee.crema.ui.LiveReadouts
+import coffee.crema.core.ScaleRole
 import coffee.crema.settings.Setting
+import coffee.crema.ui.DoseScaleSettings
 import coffee.crema.ui.gate
 import coffee.crema.ui.fmt
 import androidx.compose.foundation.background
@@ -145,15 +147,30 @@ fun ScaleCapabilityRows(
     ui: MainUiState,
     caps: coffee.crema.core.ScaleCapabilities,
     showDisplayMode: Boolean = true,
+    role: ScaleRole = ScaleRole.Cup,
 ) {
+    // The values of this role's scale. The dose scale's are null until it says
+    // them, and the row shows no value; the brew scale's rows start from the
+    // usual ones.
+    val dose = ui.doseScale.settings.takeIf { role == ScaleRole.Dose }
+    val shown = dose ?: DoseScaleSettings(
+        volume = ui.scaleVolume,
+        standbyMinutes = ui.scaleStandbyMinutes,
+        antiMistouch = ui.scaleAntiMistouch,
+        activeMode = ui.scaleActiveMode ?: caps.modes.firstOrNull()?.id?.toInt(),
+        powerOn = ui.scalePowerOn,
+        offeredModes = ui.scaleOfferedModes,
+    )
+    fun gate(setting: Setting, known: Boolean) = ui.gate(setting).let { it.copy(unknown = it.unknown || !known) }
+
     // The remembered scale and Forget — the scale-side twin of the DE1's
     // (Settings → Machine → Connection). Not capability-gated.
 
     if (caps.flow_smoothing) CremaSettingsRow("Flow smoothing", "Smooths the live mass-flow readout.", gate = ui.gate(Setting.SCALE_FLOW_SMOOTHING)) {
         CremaSwitch(ui.scaleFlowSmoothing, vm::setScaleFlowSmoothing)
     }
-    if (caps.anti_mistouch) CremaSettingsRow("Anti-mistouch", "Ignore accidental taps on the scale.", gate = ui.gate(Setting.SCALE_ANTI_MISTOUCH)) {
-        CremaSwitch(ui.scaleAntiMistouch, vm::setScaleAntiMistouch)
+    if (caps.anti_mistouch) CremaSettingsRow("Anti-mistouch", "Ignore accidental taps on the scale.", gate = gate(Setting.SCALE_ANTI_MISTOUCH, shown.antiMistouch != null)) {
+        CremaSwitch(shown.antiMistouch == true, { vm.setScaleAntiMistouch(it, role) })
     }
     // A scale that sets auto-stop per mode (a Bookoo Ultra on firmware 4+:
     // flow rate and ratio) gets one row per mode; before 4.0.5 it doesn't say
@@ -183,20 +200,21 @@ fun ScaleCapabilityRows(
         "Display mode",
         if (manyModes) "What the on-scale display reads out. Single is single weight." else "What the on-scale display reads out.",
         stacked = manyModes,
-        gate = ui.gate(Setting.SCALE_MODE),
+        gate = gate(Setting.SCALE_MODE, shown.activeMode != null),
     ) {
         CremaSegmentedButton(
             options = caps.modes.map { SegOption(it.id.toInt().toString(), if (manyModes) shortModeLabel(it) else it.name) },
             fillWidth = manyModes,
-            value = (ui.scaleActiveMode ?: caps.modes.first().id.toInt()).toString(),
-            onChange = { vm.setScaleMode(it.toInt()) },
+            value = shown.activeMode?.toString() ?: "",
+            onChange = { vm.setScaleMode(it.toInt(), role) },
         )
     }
+    // The dose scale is in a mode that may zero the beans, in the core's words.
+    caps.mode_warning?.takeIf { dose != null && it.mode.toInt() == dose.activeMode }?.let { CremaSettingsRow("", it.text) }
     caps.offered_modes?.let { offered ->
         // Nothing to flip until the scale has said which are on.
-        val on = ui.scaleOfferedModes
-        val gate = ui.gate(Setting.SCALE_MODES_OFFERED)
-        CremaSettingsRow(offered.title, offered.sub, stacked = true, gate = gate.copy(unknown = gate.unknown || on == null)) {
+        val on = shown.offeredModes
+        CremaSettingsRow(offered.title, offered.sub, stacked = true, gate = gate(Setting.SCALE_MODES_OFFERED, on != null)) {
             Column {
                 for (mode in offered.options) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     val id = mode.id.toInt()
@@ -204,7 +222,7 @@ fun ScaleCapabilityRows(
                     Text(mode.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                     CremaSwitch(
                         checked = checked,
-                        onCheckedChange = { vm.setScaleModeOffered(id, it) },
+                        onCheckedChange = { vm.setScaleModeOffered(id, it, role) },
                         modifier = Modifier.semantics { contentDescription = "${offered.title}: ${mode.name}" },
                         // The last one stays on.
                         enabled = !(checked && on?.size == 1),
@@ -214,11 +232,11 @@ fun ScaleCapabilityRows(
         }
     }
     caps.standby?.let { standby ->
-        CremaSettingsRow("Auto-sleep", "Minutes of inactivity before the scale sleeps.", gate = ui.gate(Setting.SCALE_STANDBY)) {
+        CremaSettingsRow("Auto-sleep", "Minutes of inactivity before the scale sleeps.", gate = gate(Setting.SCALE_STANDBY, shown.standbyMinutes != null)) {
             CremaStepper(
-                value = ui.scaleStandbyMinutes.toDouble(),
+                value = (shown.standbyMinutes ?: standby.min.toInt()).toDouble(),
                 unit = "min",
-                onChange = { vm.setScaleStandbyMinutes(it.toInt()) },
+                onChange = { vm.setScaleStandbyMinutes(it.toInt(), role) },
                 step = 1.0,
                 min = standby.min.toDouble(),
                 max = standby.max.toDouble(),
@@ -227,11 +245,11 @@ fun ScaleCapabilityRows(
         }
     }
     caps.volume?.let { vol ->
-        CremaSettingsRow("Beeper volume", "Button & target tone loudness.", gate = ui.gate(Setting.SCALE_VOLUME)) {
+        CremaSettingsRow("Beeper volume", "Button & target tone loudness.", gate = gate(Setting.SCALE_VOLUME, shown.volume != null)) {
             CremaSegmentedButton(
                 options = (vol.min.toInt()..vol.max.toInt()).map { SegOption(it.toString(), it.toString()) },
-                value = ui.scaleVolume.toString(),
-                onChange = { vm.setScaleVolume(it.toInt()) },
+                value = shown.volume?.toString() ?: "",
+                onChange = { vm.setScaleVolume(it.toInt(), role) },
             )
         }
     }
@@ -240,8 +258,8 @@ fun ScaleCapabilityRows(
             CremaSegmentedButton(
                 options = powerOn.options.map { SegOption(it.id.toString(), it.name) },
                 fillWidth = true,
-                value = ui.scalePowerOn?.toString() ?: "",
-                onChange = { vm.setScalePowerOn(it.toInt()) },
+                value = shown.powerOn?.toString() ?: "",
+                onChange = { vm.setScalePowerOn(it.toInt(), role) },
             )
         }
     }

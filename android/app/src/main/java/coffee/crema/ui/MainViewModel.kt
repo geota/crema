@@ -2123,7 +2123,11 @@ class MainViewModel @JvmOverloads constructor(
         recorder = bleRecorder,
         onCoreOutput = lane::deliver,
         onStatus = { line -> appendLog("Dose scale: $line") },
-        onScaleIdentified = { _, label -> refreshDoseScaleCapabilities(label) },
+        onScaleIdentified = { _, label ->
+            // A new link: what it has not said yet is unknown.
+            _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(model = label, settings = DoseScaleSettings()))) }
+            refreshDoseScaleCapabilities()
+        },
         timeline = coffee.crema.diag.ReconnectTimelines.recorder,
         faults = faults,
         slot = coffee.crema.ble.ScaleSlot.DOSE,
@@ -2132,14 +2136,15 @@ class MainViewModel @JvmOverloads constructor(
     /** The dose scale's keep-alive cadence, ms, from its capabilities. */
     @Volatile private var doseScaleHeartbeatMs: Long? = null
 
-    /** Read the dose scale's capabilities: its keep-alive cadence, and
-     *  whether its buttons reach Crema (the Dose card's Buttons row). */
-    private fun refreshDoseScaleCapabilities(model: String?) {
+    /** Read the dose scale's capabilities: its keep-alive cadence, the
+     *  settings it has, and whether its buttons reach Crema (the Dose card's
+     *  Buttons row). On connect, and when it says its firmware. */
+    private fun refreshDoseScaleCapabilities() {
         val caps = runCatching {
             bridge.doseScaleCapabilities()?.let { json.decodeFromString(coffee.crema.core.ScaleCapabilities.serializer(), it) }
         }.getOrNull()
         doseScaleHeartbeatMs = caps?.heartbeat_interval_ms?.toLong()
-        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = caps, model = model))) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = caps))) }
     }
 
     /** The dose scale's link (#665): the same [ScaleRoleLink] as the cup
@@ -2236,6 +2241,7 @@ class MainViewModel @JvmOverloads constructor(
         refreshStopTargets = { session.refreshStopTargetProjection() },
         presumeDead = { reason -> scale.presumeDead(reason) },
         presumeDoseDead = { reason -> doseScale.presumeDead(reason) },
+        refreshDoseCapabilities = { refreshDoseScaleCapabilities() },
         markAppSleepRequest = { presence.markAppSleepRequest() },
         onCupReading = { refreshWeightChip() },
         broadcastEvent = { proxy.broadcastEvent(it) },
@@ -6280,9 +6286,10 @@ class MainViewModel @JvmOverloads constructor(
         window.check()
         widgetWriter.start()
         // The dose scale (#665): its settings to the core, then its link.
-        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew, tareCup = p.doseScaleTareCup))) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(fillBrew = p.doseScaleFillBrew, tareCup = p.doseScaleTareCup, avoidAuto = p.doseScaleAvoidAuto))) }
         lane.route("Dose fill") { bridge.setDoseFillEnabled(p.doseScaleFillBrew) }
         bridge.setDoseCupTareEnabled(p.doseScaleTareCup)
+        lane.route("Avoid Auto") { bridge.setDoseAvoidAutoEnabled(p.doseScaleAvoidAuto) }
         doseConnection.hydrate(p.doseScaleAddress, p.doseScaleName)
         settings.devicesRestored()
         grinderController.hydrate()
@@ -6792,6 +6799,7 @@ class MainViewModel @JvmOverloads constructor(
         settings.eraseDeviceValues()
         lane.route("Dose fill") { bridge.setDoseFillEnabled(_ui.value.doseScale.fillBrew) }
         bridge.setDoseCupTareEnabled(_ui.value.doseScale.tareCup)
+        lane.route("Avoid Auto") { bridge.setDoseAvoidAutoEnabled(_ui.value.doseScale.avoidAuto) }
         scalePairing.cancel()
         connection.forgetScale()
         doseConnection.disconnect(forget = true)
@@ -6972,28 +6980,29 @@ class MainViewModel @JvmOverloads constructor(
     fun forgetThermometer() = thermometerController.forget()
 
     // ── Scale — see [ScaleController] ───────────────────────────────────────
+    // A setter with a [ScaleRole] sets that scale's; the brew scale's by default.
 
     /** Set the connected scale's beeper volume (clamped to its range). */
-    fun setScaleVolume(level: Int) = scaleController.setScaleVolume(level)
+    fun setScaleVolume(level: Int, role: ScaleRole = ScaleRole.Cup) = scaleController.setScaleVolume(level, role)
 
     /** Set the connected scale's auto-standby timeout, minutes. */
-    fun setScaleStandbyMinutes(minutes: Int) = scaleController.setScaleStandbyMinutes(minutes)
+    fun setScaleStandbyMinutes(minutes: Int, role: ScaleRole = ScaleRole.Cup) = scaleController.setScaleStandbyMinutes(minutes, role)
 
     /** Enable or disable the connected scale's flow smoothing. */
     fun setScaleFlowSmoothing(enabled: Boolean) = scaleController.setScaleFlowSmoothing(enabled)
 
     /** Enable or disable the connected scale's anti-mistouch. */
-    fun setScaleAntiMistouch(enabled: Boolean) = scaleController.setScaleAntiMistouch(enabled)
+    fun setScaleAntiMistouch(enabled: Boolean, role: ScaleRole = ScaleRole.Cup) = scaleController.setScaleAntiMistouch(enabled, role)
 
     /** Switch the connected scale to display mode [modeId]. */
-    fun setScaleMode(modeId: Int) = scaleController.setScaleMode(modeId)
+    fun setScaleMode(modeId: Int, role: ScaleRole = ScaleRole.Cup) = scaleController.setScaleMode(modeId, role)
 
     /** Select the connected scale's auto-stop mode (0 = flow-stop, 1 = cup-removal). */
     fun setScaleAutoStop(modeId: Int) = scaleController.setScaleAutoStop(modeId)
     fun setScaleAutoStopFor(targetId: Int, modeId: Int) = scaleController.setScaleAutoStopFor(targetId, modeId)
 
     /** Set how the connected scale powers on (an id of its `power_on` options). */
-    fun setScalePowerOn(id: Int) = scaleController.setScalePowerOn(id)
+    fun setScalePowerOn(id: Int, role: ScaleRole = ScaleRole.Cup) = scaleController.setScalePowerOn(id, role)
 
     /** "Shot timer on the scale" (#1513): the mode a shot switches a [scale]
      *  (`ShotTimerInfo.scale`) to, an id of its options. */
@@ -7005,7 +7014,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     /** Have the connected scale offer one of its `offered_modes` or not. */
-    fun setScaleModeOffered(id: Int, offered: Boolean) = scaleController.setScaleModeOffered(id, offered)
+    fun setScaleModeOffered(id: Int, offered: Boolean, role: ScaleRole = ScaleRole.Cup) = scaleController.setScaleModeOffered(id, offered, role)
 
     /**
      * Tare the connected scale. Asks the core for the tare bytes, then routes
@@ -7103,7 +7112,7 @@ class MainViewModel @JvmOverloads constructor(
     fun disconnectDoseScale() {
         if (_ui.value.multiDevice.proxyRole == "secondary") return
         scalePairing.cancelRole(ScaleRole.Dose)
-        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = null, battery = null, model = null, lastPress = null))) }
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(caps = null, settings = DoseScaleSettings(), battery = null, model = null, lastPress = null))) }
         doseConnection.disconnect(forget = false)
     }
 
@@ -7118,6 +7127,14 @@ class MainViewModel @JvmOverloads constructor(
     fun setDoseScaleTareCup(on: Boolean) {
         _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(tareCup = on))) }
         bridge.setDoseCupTareEnabled(on)
+        persistPrefs()
+    }
+
+    /** "Avoid Auto when dosing": the core switches the dose scale out of its
+     *  automatic mode when it connects, and now if it is connected. */
+    fun setDoseScaleAvoidAuto(on: Boolean) {
+        _ui.update { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(avoidAuto = on))) }
+        lane.route("Avoid Auto") { bridge.setDoseAvoidAutoEnabled(on) }
         persistPrefs()
     }
 

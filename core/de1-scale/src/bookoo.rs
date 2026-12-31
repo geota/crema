@@ -1106,9 +1106,25 @@ pub struct BookooScale {
     offered_modes: Option<u8>,
     /// The `0x0D` powder weight (tenths of a gram) sent on this link.
     powder_weight_sent: Option<u16>,
+    /// This is the dose scale ([`for_dose`](Self::for_dose)).
+    dose: bool,
 }
 
 impl BookooScale {
+    /// This is the dose scale: its firmware says which settings it has, and
+    /// changes nothing else Crema sends it. It gets the plain tare in every
+    /// mode, no keep-awake (so its auto-sleep runs) and no shutdown, as while
+    /// the firmware is unknown.
+    pub fn for_dose(&mut self) {
+        self.dose = true;
+    }
+
+    /// The firmware, for the commands Crema sends by itself or for a tare:
+    /// unknown on the dose scale.
+    fn command_firmware(&self) -> Option<BookooFirmware> {
+        self.firmware.filter(|_| !self.dose)
+    }
+
     /// Fold a decoded `ff12` reply into what the scale has told us.
     ///
     /// A settings reply whose mode index differs from the last one means the
@@ -1178,6 +1194,58 @@ impl BookooScale {
             .iter()
             .any(|(id, _)| *id == target)
             .then(|| TimerSwitch::new(firmware, target))
+    }
+
+    /// Whether Crema can switch the dose scale out of its automatic mode
+    /// ([`leave_auto`](Self::leave_auto)): a Mini, and an Ultra from V4.0.5,
+    /// the first whose modes Crema can set. `false` on the cup scale and until
+    /// the firmware is known.
+    #[must_use]
+    pub fn can_leave_auto(&self) -> bool {
+        self.self_zeroing_mode().is_some()
+            && !(self.modes().is_empty() && self.offered_mode_choices().is_empty())
+    }
+
+    /// The switch out of the automatic mode for a dose scale that says it has
+    /// the modes `set` on. It goes to the first of these that is on, or else
+    /// has the first turned on:
+    ///
+    /// - **Mini:** single weight (from V1.5.1), timer, flow rate.
+    /// - **Ultra:** weight, flow rate, ratio.
+    ///
+    /// `None` where it [can't](Self::can_leave_auto).
+    #[must_use]
+    pub fn leave_auto(&self, set: u8) -> Option<TimerSwitch> {
+        const MINI: [BookooMode; 3] = [
+            BookooMode::SingleWeight,
+            BookooMode::Timer,
+            BookooMode::FlowRate,
+        ];
+        const ULTRA: [UltraMode; 3] = [UltraMode::Weight, UltraMode::FlowRate, UltraMode::Ratio];
+        let (auto, _) = self.self_zeroing_mode()?;
+        let mini = MINI.iter().filter(|m| self.modes().contains(m));
+        let ultra = ULTRA
+            .iter()
+            .filter(|m| self.offered_mode_choices().contains(m));
+        let choices: Vec<(u8, u8)> = mini
+            .map(|m| (m.index(), m.bit()))
+            .chain(ultra.map(|m| (m.id(), m.bit())))
+            .collect();
+        let on = choices.iter().find(|(_, bit)| set & bit != 0);
+        let (target, _) = on.or(choices.first())?;
+        Some(TimerSwitch::leaving(self.firmware?, auto, *target))
+    }
+
+    /// The mode in which the dose scale may zero the beans by itself, with
+    /// its name: a Mini in Auto zeroes what stands still on it (seen on
+    /// V1.5.1); an Ultra's ESP auto is taken to do the same (not tested).
+    /// `None` on the cup scale and until the firmware is known.
+    #[must_use]
+    pub fn self_zeroing_mode(&self) -> Option<(u8, &'static str)> {
+        match self.model().filter(|_| self.dose)? {
+            BookooModel::Mini => Some((BookooMode::Auto.index(), BookooMode::Auto.name())),
+            BookooModel::Ultra => Some((UltraMode::EspAuto.id(), UltraMode::EspAuto.name())),
+        }
     }
 
     /// A [`TimerSwitch`]'s writes go out: the replies until the shot's end
@@ -1311,17 +1379,26 @@ impl BookooScale {
 
     /// The query for the settings only newer firmware has — see
     /// [`BookooFirmware::extra_settings_query`]. `None` until the firmware is
-    /// known.
+    /// known, and for auto-stop on the dose scale, which doesn't show it.
     #[must_use]
     pub fn extra_settings_query(&self) -> Option<&'static [u8; 6]> {
-        self.firmware.and_then(BookooFirmware::extra_settings_query)
+        self.firmware
+            .filter(|fw| !(self.dose && fw.answers_auto_stop()))
+            .and_then(BookooFirmware::extra_settings_query)
     }
 
     /// What a newer firmware adds — see [`BookooFirmware::update_hint`].
-    /// `None` until the firmware is known.
+    /// `None` until the firmware is known. The dose scale shows no auto-stop,
+    /// so an Ultra's line leaves it out there.
     #[must_use]
     pub fn update_hint(&self) -> Option<&'static str> {
-        self.firmware.and_then(BookooFirmware::update_hint)
+        let hint = self.firmware.and_then(BookooFirmware::update_hint)?;
+        Some(if self.dose && self.model() == Some(BookooModel::Ultra) {
+            "With firmware 4.0.5 you can choose the scale's modes here. Update the scale in the \
+             BOOKOO N app."
+        } else {
+            hint
+        })
     }
 
     /// The modes whose auto-stop is set separately — see
@@ -1381,7 +1458,7 @@ impl BookooScale {
     pub(crate) fn tare_plan(&self) -> &'static [[u8; 6]] {
         const PLAIN: [[u8; 6]; 1] = [TARE];
         const ULTRA_DONE: [[u8; 6]; 2] = [TARE_AND_START, TARE];
-        match self.firmware {
+        match self.command_firmware() {
             Some(fw)
                 if fw.model() == Some(BookooModel::Ultra)
                     && fw.0 >= ULTRA_V4_0_0
@@ -1402,7 +1479,7 @@ impl BookooScale {
     /// modes tare with `0x01`.
     #[must_use]
     pub fn tare_fallback_frame(&self) -> Option<[u8; 6]> {
-        let fw = self.firmware?;
+        let fw = self.command_firmware()?;
         (fw.model() == Some(BookooModel::Mini)
             && fw.0 >= MINI_V1_4_2
             && self.active_mode == Some(BookooMode::Auto.index()))
@@ -1430,13 +1507,15 @@ impl BookooScale {
     /// The keep-awake command, once the firmware is known to take one.
     #[must_use]
     pub fn keep_awake_command(&self) -> Option<&'static [u8; 6]> {
-        self.firmware.and_then(BookooFirmware::keep_awake_command)
+        self.command_firmware()
+            .and_then(BookooFirmware::keep_awake_command)
     }
 
     /// The shutdown command, once the firmware is known to take one.
     #[must_use]
     pub fn shutdown_command(&self) -> Option<&'static [u8; 6]> {
-        self.firmware.and_then(BookooFirmware::shutdown_command)
+        self.command_firmware()
+            .and_then(BookooFirmware::shutdown_command)
     }
 
     /// The auto-stop conditions the scale takes — see

@@ -181,6 +181,79 @@ class ScalesPageTest {
         assertEquals(0, rows())
     }
 
+    private val doseCaps = coffee.crema.core.ScaleCapabilities(
+        reports_flow = true, reports_timer = true, flow_smoothing = false, anti_mistouch = true,
+        volume = coffee.crema.core.RangeCapability(0u, 3u), standby = coffee.crema.core.RangeCapability(5u, 30u),
+        auto_stop = false, auto_stop_targets = emptyList(), auto_stop_modes = emptyList(),
+        modes = listOf(coffee.crema.core.ModeInfo(1u, "Timer"), coffee.crema.core.ModeInfo(2u, "Auto")),
+        mode_warning = coffee.crema.core.ScaleModeWarning(2u, "In Auto, the scale may zero your beans."),
+        avoid_auto = "Crema switches it to another mode.",
+        can_lcd = false, can_power_off = false, can_beep = false, can_set_unit_grams = false, can_toggle_unit = false,
+        buttons = null,
+    )
+
+    /** A connected dose scale shows its own settings, a dash for one it hasn't
+     *  said, and the line on Auto while it is in it. */
+    @Test
+    fun `the dose scale shows its own settings`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        val base = DoseScaleUi(link = ScaleBleManager.State.READY, caps = doseCaps)
+        var dose by mutableStateOf(base)
+        var proxyRole by mutableStateOf("off")
+        compose.setContent {
+            CremaTheme {
+                ScaleSettingsBody(
+                    vm, MainUiState(scales = ScalesUi(doseScale = dose)).let { it.copy(multiDevice = it.multiDevice.copy(proxyRole = proxyRole)) },
+                    ScaleRowRole.DOSE, phone = true, onConnect = {},
+                )
+            }
+        }
+        fun count(text: String) = compose.onAllNodesWithText(text).fetchSemanticsNodes().size
+        val rows = listOf("On the scale", "Anti-mistouch", "Display mode", "Auto-sleep", "Beeper volume", "Avoid Auto when dosing")
+        for (row in rows) assertEquals(1, count(row), row)
+        assertEquals(4, count("—"), "nothing said yet")
+        assertEquals(0, count(doseCaps.mode_warning!!.text))
+        dose = base.copy(settings = coffee.crema.ui.DoseScaleSettings(volume = 1, standbyMinutes = 10, antiMistouch = true, activeMode = 2))
+        compose.waitForIdle()
+        assertEquals(0, count("—"))
+        compose.onNodeWithText("Auto").assertIsSelected()
+        assertEquals(1, count(doseCaps.mode_warning!!.text))
+        dose = dose.copy(settings = dose.settings.copy(activeMode = 1))
+        compose.waitForIdle()
+        assertEquals(0, count(doseCaps.mode_warning!!.text))
+        // On a remote, and with the scale away, none of them.
+        proxyRole = "secondary"
+        compose.waitForIdle()
+        for (row in rows) assertEquals(0, count(row), row)
+        proxyRole = "off"
+        dose = dose.copy(link = ScaleBleManager.State.IDLE)
+        compose.waitForIdle()
+        for (row in rows) assertEquals(0, count(row), row)
+    }
+
+    @Test
+    fun `Avoid Auto when dosing is off by default and only for a scale it can switch`() {
+        val vm = VmHarness.build(store)
+        VmHarness.idle()
+        assertFalse(vm.ui.value.doseScale.avoidAuto)
+        var caps by mutableStateOf(doseCaps)
+        compose.setContent {
+            CremaTheme {
+                ScaleSettingsBody(
+                    vm, MainUiState(scales = ScalesUi(doseScale = DoseScaleUi(link = ScaleBleManager.State.READY, caps = caps))),
+                    ScaleRowRole.DOSE, phone = true, onConnect = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Avoid Auto when dosing").assertExists()
+        vm.setDoseScaleAvoidAuto(true)
+        assertTrue(vm.ui.value.doseScale.avoidAuto)
+        caps = doseCaps.copy(avoid_auto = null)
+        compose.waitForIdle()
+        compose.onNodeWithText("Avoid Auto when dosing").assertDoesNotExist()
+    }
+
     @Test
     fun `Pair in the Scales sheet shows the chooser inside its row`() {
         val picker = ScalePairing.State(

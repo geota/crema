@@ -5,6 +5,7 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.Event
 import coffee.crema.core.ScaleCapabilities
+import coffee.crema.core.ScaleRole
 import coffee.crema.settings.Setting
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -38,6 +39,8 @@ internal class ScaleController(
     private val presumeDead: suspend (String) -> Unit,
     /** The dose scale's twin of [presumeDead]. */
     private val presumeDoseDead: suspend (String) -> Unit = {},
+    /** The dose scale said its firmware, which says what settings it has. */
+    private val refreshDoseCapabilities: () -> Unit = {},
     /** A press put the DE1 to sleep: not idleness, so no screensaver (as the
      *  power button marks it). */
     private val markAppSleepRequest: () -> Unit = {},
@@ -74,6 +77,15 @@ internal class ScaleController(
             // Its battery for the Devices card (#665 a4): only on a change.
             val battery = event.content.battery?.toInt()
             if (uiState().doseScale.battery != battery) updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(battery = battery))) }
+            val said = uiState().doseScale.settings.let {
+                it.copy(
+                    volume = event.content.device_volume?.toInt() ?: it.volume,
+                    standbyMinutes = event.content.device_standby?.toInt() ?: it.standbyMinutes,
+                )
+            }
+            if (uiState().doseScale.settings != said) {
+                updateDoseSettings { it.copy(volume = said.volume, standbyMinutes = said.standbyMinutes) }
+            }
         }
         lane.on<Event.ScaleReading> { event ->
             val r = event.content
@@ -197,6 +209,10 @@ internal class ScaleController(
         }
         lane.on<Event.ScaleConfig> { event ->
             val c = event.content
+            if (c.role == ScaleRole.Dose) {
+                onDoseScaleConfig(c)
+                return@on
+            }
             // The Bookoo's `ff12` command channel reports its dynamic
             // config: a `03 0c` serial response carries anti_mistouch (plus
             // serial / firmware), a `03 0e` settings response carries
@@ -246,6 +262,44 @@ internal class ScaleController(
             }
         }
     }
+
+    /** What the dose scale said of its own settings, folded in as the brew
+     *  scale's are, into its own state. */
+    private fun onDoseScaleConfig(c: coffee.crema.core.EventScaleConfigInner) {
+        updateDoseSettings {
+            it.copy(
+                antiMistouch = c.anti_mistouch ?: it.antiMistouch,
+                activeMode = c.active_mode?.toInt() ?: it.activeMode,
+                powerOn = c.power_on?.toInt() ?: it.powerOn,
+                offeredModes = c.offered_modes?.map { id -> id.toInt() }?.toSet() ?: it.offeredModes,
+                firmware = c.firmware ?: it.firmware,
+            )
+        }
+        if (c.firmware != null) refreshDoseCapabilities()
+        when {
+            c.anti_mistouch != null ->
+                appendLog("Dose scale config: anti-mistouch=${c.anti_mistouch}" + (c.firmware?.let { ", fw=$it" } ?: ""))
+            c.active_mode != null ->
+                appendLog("Dose scale config: active mode=${c.active_mode}, enabled modes=${c.enabled_modes}")
+            c.power_on != null -> appendLog("Dose scale config: power on=${c.power_on}")
+        }
+    }
+
+    private fun updateDoseSettings(change: (DoseScaleSettings) -> DoseScaleSettings) =
+        updateUi { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(settings = change(it.doseScale.settings)))) }
+
+    /** Show a setting of [role]'s scale as the user just set it: on the brew
+     *  scale by [cup], on the dose scale by [dose]. */
+    private fun showSetting(role: ScaleRole, cup: (ScalesUi) -> ScalesUi, dose: (DoseScaleSettings) -> DoseScaleSettings) =
+        if (role == ScaleRole.Dose) updateDoseSettings(dose) else updateUi { it.copy(scales = cup(it.scales)) }
+
+    /** [role]'s scale's capabilities. */
+    private fun capsOf(role: ScaleRole): ScaleCapabilities? =
+        if (role == ScaleRole.Dose) uiState().doseScale.caps else uiState().scaleCapabilities
+
+    /** "the scale\u2019s [what]", for a refusal's words. */
+    private fun of(role: ScaleRole, what: String): String =
+        if (role == ScaleRole.Dose) "the dose scale\u2019s $what" else "the scale\u2019s $what"
 
     /**
      * What a press did: the activity log, the sleep mark, the chart's mark,
@@ -413,22 +467,22 @@ internal class ScaleController(
      * optimistically; the live `Event.ScaleReading.device_volume` stream then
      * catches up and confirms the scale's real value.
      */
-    fun setScaleVolume(level: Int) {
+    fun setScaleVolume(level: Int, role: ScaleRole = ScaleRole.Cup) {
         editOwn(Setting.SCALE_VOLUME) {
-            val range = uiState().scaleCapabilities?.volume
+            val range = capsOf(role)?.volume
             val clamped = if (range != null) {
                 level.coerceIn(range.min.toInt(), range.max.toInt())
             } else {
                 level
             }
-            updateUi { it.copy(scales = it.scales.copy(scaleVolume = clamped)) }
+            showSetting(role, { it.copy(scaleVolume = clamped) }, { it.copy(volume = clamped) })
             val raw = runCatching {
-                bridge.setScaleVolume(clamped.toUByte())
+                bridge.setScaleVolumeFor(role.string, clamped.toUByte())
             }.getOrElse {
                 appendLog("Set volume failed: ${it.message}")
                 return
             }
-            lane.deliver(raw, asked = Asked("the scale\u2019s volume", onlyHere = true))
+            lane.deliver(raw, asked = Asked(of(role, "volume"), onlyHere = true))
         }
     }
 
@@ -444,22 +498,22 @@ internal class ScaleController(
      * auto-standby. The UI's shown value is updated optimistically; the live
      * `Event.ScaleReading.device_standby` stream then catches up.
      */
-    fun setScaleStandbyMinutes(minutes: Int) {
+    fun setScaleStandbyMinutes(minutes: Int, role: ScaleRole = ScaleRole.Cup) {
         editOwn(Setting.SCALE_STANDBY) {
-            val range = uiState().scaleCapabilities?.standby
+            val range = capsOf(role)?.standby
             val clamped = if (range != null) {
                 minutes.coerceIn(range.min.toInt(), range.max.toInt())
             } else {
                 minutes
             }
-            updateUi { it.copy(scales = it.scales.copy(scaleStandbyMinutes = clamped)) }
+            showSetting(role, { it.copy(scaleStandbyMinutes = clamped) }, { it.copy(standbyMinutes = clamped) })
             val raw = runCatching {
-                bridge.setScaleStandby(clamped.toUByte())
+                bridge.setScaleStandbyFor(role.string, clamped.toUByte())
             }.getOrElse {
                 appendLog("Set standby failed: ${it.message}")
                 return
             }
-            lane.deliver(raw, asked = Asked("the scale\u2019s standby time", onlyHere = true))
+            lane.deliver(raw, asked = Asked(of(role, "standby time"), onlyHere = true))
         }
     }
 
@@ -491,16 +545,16 @@ internal class ScaleController(
      * for a scale that supports anti-mistouch. The UI's shown toggle is updated
      * optimistically (the value is not read back).
      */
-    fun setScaleAntiMistouch(enabled: Boolean) {
+    fun setScaleAntiMistouch(enabled: Boolean, role: ScaleRole = ScaleRole.Cup) {
         editOwn(Setting.SCALE_ANTI_MISTOUCH) {
-            updateUi { it.copy(scales = it.scales.copy(scaleAntiMistouch = enabled)) }
+            showSetting(role, { it.copy(scaleAntiMistouch = enabled) }, { it.copy(antiMistouch = enabled) })
             val raw = runCatching {
-                bridge.setScaleAntiMistouch(enabled)
+                bridge.setScaleAntiMistouchFor(role.string, enabled)
             }.getOrElse {
                 appendLog("Set anti-mistouch failed: ${it.message}")
                 return
             }
-            lane.deliver(raw, asked = Asked("the scale\u2019s anti-mistouch setting", onlyHere = true))
+            lane.deliver(raw, asked = Asked(of(role, "anti-mistouch setting"), onlyHere = true))
         }
     }
 
@@ -517,16 +571,16 @@ internal class ScaleController(
      * `Event.ScaleConfig.active_mode` stream (the scale's `03 0e` settings
      * response) then catches up and confirms the scale's real mode.
      */
-    fun setScaleMode(modeId: Int) {
+    fun setScaleMode(modeId: Int, role: ScaleRole = ScaleRole.Cup) {
         editOwn(Setting.SCALE_MODE) {
-            updateUi { it.copy(scales = it.scales.copy(scaleActiveMode = modeId)) }
+            showSetting(role, { it.copy(scaleActiveMode = modeId) }, { it.copy(activeMode = modeId) })
             val raw = runCatching {
-                bridge.setScaleMode(modeId.toUByte())
+                bridge.setScaleModeFor(role.string, modeId.toUByte())
             }.getOrElse {
                 appendLog("Set mode failed: ${it.message}")
                 return
             }
-            lane.deliver(raw, asked = Asked("the scale\u2019s mode", onlyHere = true))
+            lane.deliver(raw, asked = Asked(of(role, "mode"), onlyHere = true))
         }
     }
 
@@ -574,30 +628,30 @@ internal class ScaleController(
 
     /** Set how the scale powers on ([id]: one of its `power_on` options). The
      *  scale's answer is what the row shows. */
-    fun setScalePowerOn(id: Int) {
+    fun setScalePowerOn(id: Int, role: ScaleRole = ScaleRole.Cup) {
         editOwn(Setting.SCALE_POWER_ON) {
             val raw = runCatching {
-                bridge.setScalePowerOn(id.toUByte())
+                bridge.setScalePowerOnFor(role.string, id.toUByte())
             }.getOrElse {
                 appendLog("Set power on failed: ${it.message}")
                 return
             }
-            lane.deliver(raw, asked = Asked("the scale\u2019s power-on setting", onlyHere = true))
+            lane.deliver(raw, asked = Asked(of(role, "power-on setting"), onlyHere = true))
         }
     }
 
     /** Have the scale offer one of its `offered_modes` ([id]) or not. The core
      *  writes the whole set and asks for it back; the answer is what the rows
      *  show. */
-    fun setScaleModeOffered(id: Int, offered: Boolean) {
+    fun setScaleModeOffered(id: Int, offered: Boolean, role: ScaleRole = ScaleRole.Cup) {
         editOwn(Setting.SCALE_MODES_OFFERED) {
             val raw = runCatching {
-                bridge.setScaleModeOffered(id.toUByte(), offered)
+                bridge.setScaleModeOfferedFor(role.string, id.toUByte(), offered)
             }.getOrElse {
                 appendLog("Set offered modes failed: ${it.message}")
                 return
             }
-            lane.deliver(raw, asked = Asked("the scale\u2019s modes", onlyHere = true))
+            lane.deliver(raw, asked = Asked(of(role, "modes"), onlyHere = true))
         }
     }
 

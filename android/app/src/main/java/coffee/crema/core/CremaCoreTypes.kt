@@ -3465,7 +3465,11 @@ data class EventDoseScaleReadingInner (
 	/// Grams per second, while a recipe run under way weighs on this
 	/// scale (#877); `None` otherwise. The runner's flow, as
 	/// `ScaleReading`'s is on the cup scale.
-	val flow: Float? = null
+	val flow: Float? = null,
+	/// The scale's live beeper volume, as `ScaleReading`'s.
+	val device_volume: UByte? = null,
+	/// The scale's live auto-standby, minutes, as `ScaleReading`'s.
+	val device_standby: UByte? = null
 )
 
 /// Generated type representing the anonymous struct variant `VesselChanged` of the `Event` Rust enum
@@ -3672,6 +3676,9 @@ data class EventScaleButtonActionInner (
 /// Generated type representing the anonymous struct variant `ScaleConfig` of the `Event` Rust enum
 @Serializable
 data class EventScaleConfigInner (
+	/// Which scale said it. One scale's reply never says anything about
+	/// the other.
+	val role: ScaleRole,
 	/// The scale's live anti-mistouch state — `Some` only for a `03 0c`
 	/// serial response, `None` for a `03 0e` settings response.
 	val anti_mistouch: Boolean? = null,
@@ -12538,6 +12545,15 @@ data class ShotTimerInfo (
 	val setting: ScaleSettingInfo
 )
 
+/// A mode the dose scale shouldn't be in, and why.
+@Serializable
+data class ScaleModeWarning (
+	/// The mode's id, as the `ScaleConfig` event's `active_mode`.
+	val mode: UByte,
+	/// One plain line to show while the scale is in it.
+	val text: String
+)
+
 /// What a connected scale can do, beyond reporting a bare weight.
 /// 
 /// Crema is **capability-driven, never device-driven**: the app reads this
@@ -12615,6 +12631,13 @@ data class ScaleCapabilities (
 	/// One plain line on what a newer firmware adds to these settings and
 	/// where to update, for a scale that hasn't got it.
 	val update_hint: String? = null,
+	/// The dose scale's: the line to show while it is in a mode that may zero
+	/// the beans by itself. `None` on the cup scale.
+	val mode_warning: ScaleModeWarning? = null,
+	/// The dose scale's: the line under the "Avoid Auto when dosing" setting,
+	/// for a scale Crema can switch out of its automatic mode. `None` for any
+	/// other, and on the cup scale.
+	val avoid_auto: String? = null,
 	/// True when the scale's on-scale LCD is settable — drives the
 	/// shell's "Enable on-scale LCD" toggle UI. Mirrors
 	/// [`Scale::lcd_enable_command`] returning `Some`.

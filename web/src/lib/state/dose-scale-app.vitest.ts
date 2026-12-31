@@ -10,9 +10,9 @@ import { Effect } from 'effect';
 import { flushSync } from 'svelte';
 import type { AppRuntime } from '#lib/effect/runtime.js';
 import { readLastDevices, rememberDevice } from '#lib/ble/launch-reconnect.js';
-import { getCremaUiState, INITIAL_SNAPSHOT } from '#lib/state/ui-state.svelte.js';
+import { getCremaUiState, INITIAL_SNAPSHOT, NO_DOSE_SCALE_SETTINGS } from '#lib/state/ui-state.svelte.js';
 import { getActiveDialog, resolveActive } from '#lib/components/shared/confirm-dialog.svelte.js';
-import { ScaleLinkDeadReason } from '#lib/core/crema-core.js';
+import { ScaleLinkDeadReason, ScaleRole } from '#lib/core/crema-core.js';
 
 interface Internals {
 	applyCoreOutput(output: unknown): void;
@@ -341,6 +341,58 @@ describe('Independent scale assignments', () => {
 		const next = await makeApp({ setDoseCupTareEnabled });
 		expect(next.app.state.current.doseScale.tareCup).toBe(true);
 		expect(sent).toEqual([false, true, true]);
+	});
+
+	it('Avoid Auto when dosing is off, device-local, and reaches the core at launch', async () => {
+		const sent: boolean[] = [];
+		const setDoseAvoidAutoEnabled = async (on: boolean) => {
+			sent.push(on);
+			return { events: [], commands: on ? [{ type: 'WriteDoseScale', content: { data: [9] } }] : [] };
+		};
+		const first = await makeApp({ setDoseAvoidAutoEnabled });
+		expect(first.app.state.current.doseScale.avoidAuto).toBe(false);
+		await first.app.setDoseAvoidAuto(true);
+		await vi.waitFor(() => expect(first.writes).toEqual([{ role: 'dose', data: [9] }]));
+		vi.restoreAllMocks();
+		const next = await makeApp({ setDoseAvoidAutoEnabled });
+		expect(next.app.state.current.doseScale.avoidAuto).toBe(true);
+		expect(sent).toEqual([false, true, true]);
+	});
+
+	it("a dose scale setting goes to that scale, and shows there until its link goes", async () => {
+		const calls: unknown[][] = [];
+		const set = (name: string) => async (...args: unknown[]) => {
+			calls.push([name, ...args]);
+			return { events: [], commands: [] };
+		};
+		const { app, internals } = await makeApp({
+			setScaleVolume: set('volume'), setScaleStandby: set('standby'), setScaleAntiMistouch: set('anti'),
+			setScaleMode: set('mode'), setScalePowerOn: set('power'), setScaleModeOffered: set('offered'),
+			doseScaleCapabilities: async () => ({ volume: { min: 0, max: 3 }, standby: { min: 5, max: 30 }, modes: [] })
+		});
+		internals.doseScale.callbacks.onState('ready');
+		// Its firmware re-reads its own capabilities.
+		internals.applyCoreOutput({ events: [{ type: 'ScaleConfig', content: { role: 'dose', firmware: '1.5.1' } }], commands: [] });
+		await vi.waitFor(() => expect(app.state.current.doseScale.capabilities).not.toBeNull());
+		expect(app.state.current.scaleCapabilities).toBeNull();
+		const cup = app.state.current;
+		const dose = ScaleRole.Dose;
+		await app.setScaleVolume(9, dose);
+		await app.setScaleStandby(1, dose);
+		await app.setScaleAntiMistouch(true, dose);
+		await app.setScaleMode(2, dose);
+		await app.setScalePowerOn(1, dose);
+		await app.setScaleModeOffered(3, true, dose);
+		expect(calls).toEqual([
+			['volume', 3, dose], ['standby', 5, dose], ['anti', true, dose],
+			['mode', 2, dose], ['power', 1, dose], ['offered', 3, true, dose]
+		]);
+		const now = app.state.current;
+		expect(now.doseScale.settings).toMatchObject({ volume: 3, standby: 5, antiMistouch: true, activeMode: 2 });
+		expect(now.scaleVolume).toBe(cup.scaleVolume);
+		expect(now.scaleActiveMode).toBe(cup.scaleActiveMode);
+		internals.doseScale.callbacks.onState('reconnecting');
+		expect(app.state.current.doseScale.settings).toEqual(NO_DOSE_SCALE_SETTINGS);
 	});
 
 	it('remembered reconnect uses exactly that browser device, not the chooser', async () => {

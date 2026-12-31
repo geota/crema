@@ -595,6 +595,31 @@ function vesselAfter(view: VesselView, e: Extract<Event, { type: 'VesselChanged'
 }
 
 /**
+ * The dose scale's own settings as it last said them, or as the user just set
+ * them. Null: not said yet on this link.
+ */
+export interface DoseScaleSettings {
+	readonly volume: number | null;
+	readonly standby: number | null;
+	readonly antiMistouch: boolean | null;
+	readonly activeMode: number | null;
+	readonly powerOn: number | null;
+	readonly offeredModes: readonly number[] | null;
+	readonly firmware: string | null;
+}
+
+/** Nothing said yet. */
+export const NO_DOSE_SCALE_SETTINGS: DoseScaleSettings = {
+	volume: null,
+	standby: null,
+	antiMistouch: null,
+	activeMode: null,
+	powerOn: null,
+	offeredModes: null,
+	firmware: null
+};
+
+/**
  * The dose scale (#664, #666): a second scale whose steady weight fills
  * Brew's dose. It never touches the shot. Its identity is device-local.
  */
@@ -617,8 +642,10 @@ export interface DoseScaleView {
 	readonly net: number | null;
 	/** The dose follow as the core last reported it, or null before any. */
 	readonly follow: DoseFollowView | null;
-	/** What the connected dose scale can do (its buttons), or null. */
+	/** What the connected dose scale can do (its settings and buttons), or null. */
 	readonly capabilities: ScaleCapabilities | null;
+	/** What it said of its own settings. */
+	readonly settings: DoseScaleSettings;
 	/**
 	 * "Fill Brew's dose" (device-local, default on): off, the dose scale only
 	 * shows a weight.
@@ -626,6 +653,11 @@ export interface DoseScaleView {
 	readonly fillBrew: boolean;
 	/** "Tare a dosing cup" (device-local, default off): the core tares one it recognizes. */
 	readonly tareCup: boolean;
+	/**
+	 * "Avoid Auto when dosing" (device-local, default off): the core switches a
+	 * scale in its automatic mode to another when it connects.
+	 */
+	readonly avoidAuto: boolean;
 }
 
 /** No dose scale. */
@@ -640,8 +672,10 @@ export const NO_DOSE_SCALE: DoseScaleView = {
 	net: null,
 	follow: null,
 	capabilities: null,
+	settings: NO_DOSE_SCALE_SETTINGS,
 	fillBrew: true,
-	tareCup: false
+	tareCup: false,
+	avoidAuto: false
 };
 
 /**
@@ -1040,6 +1074,33 @@ export function machineErrorText(substate: string | null | undefined): string | 
  * each line carries a monotonic {@link LogLine.id} so a prepended-list UI can
  * key on a stable id rather than the shifting array index.
  */
+/** What the dose scale said of its own settings, folded in as the cup scale's
+ *  are, into its own state. */
+function doseScaleConfig(snapshot: UiSnapshot, c: Extract<Event, { type: 'ScaleConfig' }>['content']): UiSnapshot {
+	const was = snapshot.doseScale.settings;
+	const settings: DoseScaleSettings = {
+		...was,
+		antiMistouch: c.anti_mistouch ?? was.antiMistouch,
+		activeMode: c.active_mode ?? was.activeMode,
+		powerOn: c.power_on ?? was.powerOn,
+		offeredModes: c.offered_modes ?? was.offeredModes,
+		firmware: c.firmware ?? was.firmware
+	};
+	const said =
+		c.anti_mistouch != null
+			? `anti-mistouch=${c.anti_mistouch}${c.firmware != null ? `, fw=${c.firmware}` : ''}`
+			: c.active_mode != null
+				? `active mode=${c.active_mode}, enabled modes=${c.enabled_modes}`
+				: c.power_on != null
+					? `power on=${c.power_on}`
+					: null;
+	return {
+		...snapshot,
+		doseScale: { ...snapshot.doseScale, settings },
+		eventLog: said === null ? snapshot.eventLog : appendLog(snapshot.eventLog, `Dose scale config: ${said}`)
+	};
+}
+
 function appendLog(log: readonly LogLine[], text: string): readonly LogLine[] {
 	const now = new Date();
 	const time = now.toLocaleTimeString('en-GB', { hour12: false });
@@ -1540,6 +1601,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 		}
 		case 'ScaleConfig': {
 			const c = event.content;
+			if (c.role === ScaleRole.Dose) return doseScaleConfig(snapshot, c);
 			// The Bookoo's `ff12` channel reports its dynamic config: a `03 0c`
 			// serial response carries anti_mistouch (plus serial / firmware), a
 			// `03 0e` settings response carries active_mode (and an Ultra's
@@ -1894,8 +1956,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 			return { ...snapshot, vessels: { ...snapshot.vessels, [measure.scale]: { ...view, measure } } };
 		}
 		case 'DoseScaleReading': {
-			const { weight, net = null, flow = null } = event.content;
-			const { follow } = snapshot.doseScale;
+			const { weight, net = null, flow = null, device_volume, device_standby } = event.content;
+			const { follow, settings } = snapshot.doseScale;
 			return {
 				...snapshot,
 				doseScale: {
@@ -1903,6 +1965,11 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 					weight,
 					flow,
 					net,
+					settings: {
+						...settings,
+						volume: device_volume ?? settings.volume,
+						standby: device_standby ?? settings.standby
+					},
 					// `DoseFollowChanged` comes only when the status moves: the live
 					// weight it carries moves here, less the container (as the core reads it).
 					follow: follow && { ...follow, liveG: net ?? weight }

@@ -374,6 +374,9 @@ data class AppPrefs(
     /** "Tare a dosing cup" (default off): the core tares one it recognises on
      *  the dose scale (#1526). */
     val doseScaleTareCup: Boolean = false,
+    /** "Avoid Auto when dosing" (default off): the core switches the dose
+     *  scale out of its automatic mode when it connects. */
+    val doseScaleAvoidAuto: Boolean = false,
     /** Remembered grinder Bluetooth address and advertised name: the same
      *  per-device auto-connect rule as the scale's (grinder-ble decision 7:
      *  a grinder's identity is stored like a scale's and the DE1's). */
@@ -673,6 +676,7 @@ private data class PersistedPrefs(
     val doseScaleName: String? = null,
     val doseScaleFillBrew: Boolean = true,
     val doseScaleTareCup: Boolean = false,
+    val doseScaleAvoidAuto: Boolean = false,
     val grinderAddress: String? = null,
     val grinderName: String? = null,
     val thermometerAddress: String? = null,
@@ -718,6 +722,7 @@ private fun AppPrefs.toPersisted(): PersistedPrefs = PersistedPrefs(
     doseScaleName = doseScaleName,
     doseScaleFillBrew = doseScaleFillBrew,
     doseScaleTareCup = doseScaleTareCup,
+    doseScaleAvoidAuto = doseScaleAvoidAuto,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
     thermometerAddress = thermometerAddress,
@@ -761,6 +766,7 @@ private fun PersistedPrefs.toAppPrefs(): AppPrefs = AppPrefs().withCommonSetting
     doseScaleName = doseScaleName,
     doseScaleFillBrew = doseScaleFillBrew,
     doseScaleTareCup = doseScaleTareCup,
+    doseScaleAvoidAuto = doseScaleAvoidAuto,
     grinderAddress = grinderAddress,
     grinderName = grinderName,
     thermometerAddress = thermometerAddress,

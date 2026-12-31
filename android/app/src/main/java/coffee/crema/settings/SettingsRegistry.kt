@@ -107,14 +107,14 @@ enum class Setting(
         uiField = "lineFreqOverride", snapshotExtras = listOf("lineFrequencyHz"),
     ),
     CUP_WARMER_TEMP(A, RO, SettingStore.MACHINE, null, SNAP, "cupWarmerTempC", false, listOf("$VM.setCupWarmerTemp(Int)"), uiField = "de1MachineInfo"),
-    SCALE_VOLUME(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleVolume(Int)"), uiField = "scaleVolume"),
-    SCALE_STANDBY(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleStandbyMinutes(Int)"), uiField = "scaleStandbyMinutes"),
+    SCALE_VOLUME(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleVolume(Int, ScaleRole)"), uiField = "scaleVolume"),
+    SCALE_STANDBY(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleStandbyMinutes(Int, ScaleRole)"), uiField = "scaleStandbyMinutes"),
     SCALE_FLOW_SMOOTHING(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleFlowSmoothing(Boolean)"), uiField = "scaleFlowSmoothing"),
-    SCALE_ANTI_MISTOUCH(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleAntiMistouch(Boolean)"), uiField = "scaleAntiMistouch"),
-    SCALE_MODE(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleMode(Int)"), uiField = "scaleActiveMode"),
+    SCALE_ANTI_MISTOUCH(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleAntiMistouch(Boolean, ScaleRole)"), uiField = "scaleAntiMistouch"),
+    SCALE_MODE(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleMode(Int, ScaleRole)"), uiField = "scaleActiveMode"),
     SCALE_AUTO_STOP(A, RO, SettingStore.SCALE, null, MirrorSource.SCALE_ECHO, null, false, listOf("$VM.setScaleAutoStop(Int)", "$VM.setScaleAutoStopFor(Int, Int)"), uiField = "scaleAutoStop"),
-    SCALE_POWER_ON(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScalePowerOn(Int)"), uiField = "scalePowerOn"),
-    SCALE_MODES_OFFERED(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleModeOffered(Int, Boolean)"), uiField = "scaleOfferedModes"),
+    SCALE_POWER_ON(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScalePowerOn(Int, ScaleRole)"), uiField = "scalePowerOn"),
+    SCALE_MODES_OFFERED(A, RO, SettingStore.SCALE, null, MirrorSource.NONE_AVAILABLE, null, false, listOf("$VM.setScaleModeOffered(Int, Boolean, ScaleRole)"), uiField = "scaleOfferedModes"),
 
     // ── B: session (22) ──────────────────────────────────────────────────────
     STOP_ON_WEIGHT(B, REL, AP, "stopOnWeight", SNAP, "stopOnWeight", true, listOf("$VM.setStopOnWeight(Boolean)")),
@@ -164,7 +164,7 @@ enum class Setting(
         uiField = "brewParams",
     ),
 
-    // ── C: personal (60) ─────────────────────────────────────────────────────
+    // ── C: personal (61) ─────────────────────────────────────────────────────
     /** The pre-#488 Settings grinder: read once, by the grinder library's
      *  migration. No shot, upload or export falls back to it, and a remote
      *  neither shows nor adopts the hub's (REVIEW-FINAL S3, N8). */
@@ -228,6 +228,8 @@ enum class Setting(
     DOSE_SCALE_FILL_BREW(C, LOC, AP, "doseScaleFillBrew", NONE, null, false, listOf("$VM.setDoseScaleFillBrew(Boolean)"), uiField = "doseScale"),
     /** "Tare a dosing cup" (#1526). */
     DOSE_SCALE_TARE_CUP(C, LOC, AP, "doseScaleTareCup", NONE, null, false, listOf("$VM.setDoseScaleTareCup(Boolean)"), uiField = "doseScale"),
+    /** "Avoid Auto when dosing". */
+    DOSE_SCALE_AVOID_AUTO(C, LOC, AP, "doseScaleAvoidAuto", NONE, null, false, listOf("$VM.setDoseScaleAvoidAuto(Boolean)"), uiField = "doseScale"),
     GRINDER_ADDRESS(C, LOC, AP, "grinderAddress", NONE, null, false, listOf("GrinderController.forget()"), uiField = "rememberedGrinderAddress"),
     GRINDER_NAME(C, LOC, AP, "grinderName", NONE, null, false, emptyList(), uiField = "rememberedGrinderName"),
     /** The remembered milk thermometer (#853). */

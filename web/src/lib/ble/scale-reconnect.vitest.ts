@@ -279,6 +279,7 @@ describe('capabilities that depend on the scale firmware', () => {
 				{
 					type: 'ScaleConfig',
 					content: {
+						role: 'cup',
 						anti_mistouch: false,
 						active_mode: null,
 						enabled_modes: null,

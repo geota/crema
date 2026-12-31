@@ -27,11 +27,14 @@ mod cup_trust;
 pub mod de1_uuids;
 #[cfg(test)]
 mod desired_targets_tests;
+mod dose_avoid_auto;
 #[cfg(test)]
 mod dose_cup_tare_tests;
 pub mod dose_follow;
 #[cfg(test)]
 mod dose_follow_tests;
+#[cfg(test)]
+mod dose_scale_settings_tests;
 mod dose_trail;
 #[cfg(test)]
 mod drip_learning_tests;
@@ -2208,10 +2211,19 @@ impl CremaCore {
     }
 
     /// [`scale_link_lost`](Self::scale_link_lost) for the dose scale, which
-    /// has no fallback tare or timer check.
+    /// has no fallback tare or timer check. Its settings are asked for again
+    /// on the next link, once [`dose_scale_link_ready`](Self::dose_scale_link_ready).
     pub fn dose_scale_link_lost(&mut self) {
         self.dose_scale.link_lost();
         self.dose_follow.trail.link_lost();
+        self.dose_scale.config_queried = false;
+        self.dose_follow.avoid_auto.new_link();
+    }
+
+    /// The shell can write to the dose scale (again) after
+    /// [`dose_scale_link_lost`](Self::dose_scale_link_lost).
+    pub fn dose_scale_link_ready(&mut self) {
+        self.dose_scale.link_down = false;
     }
 
     /// A command belongs to the link it was sent on (X82): drop what waited
@@ -4306,33 +4318,14 @@ impl CremaCore {
     /// first weight after the serial reply has told the firmware. Those wait
     /// while a shot or a water pour is on: nothing there needs them.
     fn push_connect_queries_once(&mut self, out: &mut CoreOutput) {
-        if self.scale.config_queried {
-            if !self.scale.extras_queried
-                && !self.scale.link_down
-                && !self.scale_busy_brewing()
-                && let Some(scale) = &self.scale.codec
-                && let Some(bytes) = scale.query_extra_settings_command()
-            {
-                Self::push_scale_write(out, bytes);
-                self.scale.extras_queried = true;
-            }
-            return;
+        let busy = self.scale_busy_brewing();
+        for bytes in self.scale.connect_queries(busy) {
+            Self::push_scale_write(out, bytes);
         }
-        if let Some(scale) = &self.scale.codec {
-            if let Some(bytes) = scale.query_serial_command() {
-                Self::push_scale_write(out, bytes);
-            }
-            if let Some(bytes) = scale.query_settings_command() {
-                Self::push_scale_write(out, bytes);
-            }
-        }
-        // Mark the one-shot done even for a weight-only scale, so the
-        // capability check is not repeated on every weight notification.
-        self.scale.config_queried = true;
     }
 
     /// A shot or a hot-water pour or flush is on, or a shot is about to start.
-    fn scale_busy_brewing(&self) -> bool {
+    pub(crate) fn scale_busy_brewing(&self) -> bool {
         self.session.is_some()
             || self.shot_started.is_some()
             || self.shot_starting()
@@ -4467,15 +4460,20 @@ impl CremaCore {
     /// Build a [`Command`] that toggles the connected scale's
     /// anti-mistouch — empty when the capability is absent. Routed
     /// through [`Scale::set_anti_mistouch_command`].
-    pub fn set_scale_anti_mistouch(&self, enabled: bool) -> CoreOutput {
+    pub fn set_scale_anti_mistouch_for(&self, role: ScaleRole, enabled: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale.codec
+        if let Some(scale) = &self.scale_slot_for(role).codec
             && let Some(bytes) = scale.set_anti_mistouch_command(enabled)
         {
             Self::push_scale_write(&mut out, bytes);
             Self::push_query_settings_command(scale, &mut out);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_anti_mistouch_for`](Self::set_scale_anti_mistouch_for) on the cup scale.
+    pub fn set_scale_anti_mistouch(&self, enabled: bool) -> CoreOutput {
+        self.set_scale_anti_mistouch_for(ScaleRole::Cup, enabled)
     }
 
     /// Build the [`Command`]s that switch the connected scale to display
@@ -4542,29 +4540,49 @@ impl CremaCore {
     /// Build the [`Command`] that sets how the connected scale powers on (an
     /// id of [`ScaleCapabilities::power_on`]). The scale answers with its
     /// setting. Empty when it has none or the id is unknown.
-    pub fn set_scale_power_on(&self, id: u8) -> CoreOutput {
+    pub fn set_scale_power_on_for(&self, role: ScaleRole, id: u8) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &self.scale.codec
+        if let Some(scale) = &self.scale_slot_for(role).codec
             && let Some(bytes) = scale.set_power_on_command(id)
         {
             Self::push_scale_write(&mut out, bytes);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_power_on_for`](Self::set_scale_power_on_for) on the cup scale.
+    pub fn set_scale_power_on(&self, id: u8) -> CoreOutput {
+        self.set_scale_power_on_for(ScaleRole::Cup, id)
     }
 
     /// Build the [`Command`] that has the connected scale offer one of its
     /// [`ScaleCapabilities::offered_modes`] or not, then the settings query.
     /// It selects no mode. Empty when the scale has no such setting, hasn't
     /// said which modes it offers, or would be left with none.
-    pub fn set_scale_mode_offered(&mut self, id: u8, offered: bool) -> CoreOutput {
+    pub fn set_scale_mode_offered_for(
+        &mut self,
+        role: ScaleRole,
+        id: u8,
+        offered: bool,
+    ) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if let Some(scale) = &mut self.scale.codec
+        let slot = match role {
+            ScaleRole::Dose => &mut self.dose_scale,
+            _ => &mut self.scale,
+        };
+        if let Some(scale) = &mut slot.codec
             && let Some(bytes) = scale.set_mode_offered_command(id, offered)
         {
             Self::push_scale_write(&mut out, bytes);
             Self::push_query_settings_command(scale, &mut out);
         }
-        out
+        self.for_role(role, out)
+    }
+
+    /// [`set_scale_mode_offered_for`](Self::set_scale_mode_offered_for) on the
+    /// cup scale.
+    pub fn set_scale_mode_offered(&mut self, id: u8, offered: bool) -> CoreOutput {
+        self.set_scale_mode_offered_for(ScaleRole::Cup, id, offered)
     }
 
     /// Feed a raw GATT notification: `data` is the characteristic's bytes and
@@ -6657,7 +6675,8 @@ impl CremaCore {
         {
             self.shot_timer_mode_reported(active_mode, enabled_modes, now, out);
         }
-        out.events.push(scale_config_event(response));
+        out.events
+            .push(scale_config_event(ScaleRole::Cup, response));
     }
 
     /// Decode and process a `WaterLevels` notification: the raw level is
@@ -8843,7 +8862,7 @@ fn mmr_write_command(register: MmrRegister, value: u32, byte_len: u8) -> CoreOut
 
 /// The shells' event for a scale's config reply: only what the reply says is
 /// `Some`.
-fn scale_config_event(response: ScaleConfigUpdate) -> Event {
+fn scale_config_event(role: ScaleRole, response: ScaleConfigUpdate) -> Event {
     let (mut serial, mut firmware, mut anti_mistouch) = (None, None, None);
     let (mut active_mode, mut enabled_modes, mut offered_modes) = (None, None, None);
     let (mut power_on, mut auto_stop_for) = (None, None);
@@ -8864,6 +8883,7 @@ fn scale_config_event(response: ScaleConfigUpdate) -> Event {
         ScaleConfigUpdate::AutoStop { settings } => auto_stop_for = Some(settings),
     }
     Event::ScaleConfig {
+        role,
         anti_mistouch,
         active_mode,
         enabled_modes,
@@ -9701,6 +9721,7 @@ mod tests {
         let frame = hex("030c008d534e32343030643636613839653701ce");
         let out = core.on_notification(Source::ScaleCommand, &frame, 1_000);
         assert!(out.events.contains(&Event::ScaleConfig {
+            role: ScaleRole::Cup,
             anti_mistouch: Some(true),
             active_mode: None,
             enabled_modes: None,
@@ -9720,6 +9741,7 @@ mod tests {
         let frame = hex("030e02040000000000000000000000000000000b");
         let out = core.on_notification(Source::ScaleCommand, &frame, 1_000);
         assert!(out.events.contains(&Event::ScaleConfig {
+            role: ScaleRole::Cup,
             anti_mistouch: None,
             active_mode: Some(2),
             enabled_modes: Some(0b100),

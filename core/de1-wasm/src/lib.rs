@@ -5610,6 +5610,12 @@ impl CremaBridge {
         self.state().core.dose_scale_link_lost();
     }
 
+    /// The dose scale can be written to (again) after
+    /// [`dose_scale_link_lost`](Self::dose_scale_link_lost).
+    pub fn dose_scale_link_ready(&self) {
+        self.state().core.dose_scale_link_ready();
+    }
+
     /// Identify and connect a grinder from its BLE `advertised_name` and
     /// discovered GATT `service_uuids`. Returns its model id, or `undefined`
     /// if nothing matched. A second connect replaces the first. See
@@ -6126,6 +6132,11 @@ impl CremaBridge {
         json(self.state().core.set_dose_fill_enabled(enabled))
     }
 
+    /// "Avoid Auto when dosing" on or off. A JSON [`CoreOutput`].
+    pub fn set_dose_avoid_auto_enabled(&self, enabled: bool) -> String {
+        json(self.state().core.set_dose_avoid_auto_enabled(enabled))
+    }
+
     /// "Tare a dosing cup" on or off.
     pub fn set_dose_cup_tare_enabled(&self, enabled: bool) {
         self.state().core.set_dose_cup_tare_enabled(enabled);
@@ -6214,6 +6225,39 @@ impl CremaBridge {
     pub fn set_scale_mode_for(&self, role: String, mode_id: u8) -> Result<String, String> {
         let role = scale_role(&role)?;
         Ok(json(self.state().core.set_scale_mode_for(role, mode_id)))
+    }
+
+    /// A scale's anti-mistouch for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_anti_mistouch_for(
+        &self,
+        role: String,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(
+            self.state().core.set_scale_anti_mistouch_for(role, enabled),
+        ))
+    }
+
+    /// A scale's power-on press for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_power_on_for(&self, role: String, id: u8) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(self.state().core.set_scale_power_on_for(role, id)))
+    }
+
+    /// A scale's offered mode `id`, on or off, for `role`. A JSON [`CoreOutput`].
+    pub fn set_scale_mode_offered_for(
+        &self,
+        role: String,
+        id: u8,
+        offered: bool,
+    ) -> Result<String, String> {
+        let role = scale_role(&role)?;
+        Ok(json(
+            self.state()
+                .core
+                .set_scale_mode_offered_for(role, id, offered),
+        ))
     }
 
     /// The last 20 completed grinds and purges, oldest first, as a

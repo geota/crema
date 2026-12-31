@@ -228,6 +228,8 @@ pub(crate) struct DoseFollow {
     pub(crate) fill: bool,
     /// "Tare a dosing cup" (default off): a recognised one is tared.
     pub(crate) tare_cup: bool,
+    /// "Avoid Auto when dosing" (default off).
+    pub(crate) avoid_auto: crate::dose_avoid_auto::AvoidAuto,
     /// The last capture that became the cup's reading.
     capture: Option<Capture>,
     /// The core time of the weigh the cup holds for the next shot
@@ -283,6 +285,7 @@ impl Default for DoseFollow {
             paused: false,
             fill: true,
             tare_cup: false,
+            avoid_auto: crate::dose_avoid_auto::AvoidAuto::default(),
             capture: None,
             held: None,
             claimed_seq: None,
@@ -344,7 +347,7 @@ fn to_dose(mut out: CoreOutput) -> CoreOutput {
     out
 }
 
-fn push_dose_writes(out: &mut CoreOutput, writes: impl IntoIterator<Item = Vec<u8>>) {
+pub(crate) fn push_dose_writes(out: &mut CoreOutput, writes: impl IntoIterator<Item = Vec<u8>>) {
     for data in writes {
         out.commands.push(Command::WriteDoseScale { data });
     }
@@ -364,12 +367,16 @@ impl CremaCore {
     ) -> Option<String> {
         self.dose_scale
             .connect(advertised_name, discovered_services, self.clock);
+        if let Some(scale) = &mut self.dose_scale.codec {
+            scale.for_dose();
+        }
         let follow = &mut self.dose_follow;
         follow.detector.clear();
         follow.flow.reset();
         follow.live = None;
         follow.episode_captured = false;
         follow.load_seq = None;
+        follow.avoid_auto.new_link();
         if self.dose_scale.codec.is_some() {
             follow.dropped = false;
             follow.quiet = false;
@@ -401,10 +408,14 @@ impl CremaCore {
     }
 
     /// The dose scale's capabilities, as
-    /// [`scale_capabilities`](Self::scale_capabilities).
+    /// [`scale_capabilities`](Self::scale_capabilities), less the settings
+    /// that are about a shot ([`ScaleCapabilities::on_dose_scale`]).
     #[must_use]
     pub fn dose_scale_capabilities(&self) -> Option<ScaleCapabilities> {
-        self.dose_scale.codec.as_ref().map(Scale::capabilities)
+        self.dose_scale
+            .codec
+            .as_ref()
+            .map(|scale| scale.capabilities().on_dose_scale())
     }
 
     /// The dose scale's GATT UUIDs, as [`scale_uuids`](Self::scale_uuids).
@@ -885,6 +896,8 @@ impl CremaCore {
             self.dose_scale.battery_percent = reading.battery_percent;
         }
         self.dose_follow.quiet = false;
+        self.push_dose_connect_queries(out);
+        self.avoid_auto_step(out);
         // The vessel on the dose scale first (#669): dose follow reads its net.
         let raw = reading.weight_g;
         self.run_scale_reading(raw, now);
@@ -893,20 +906,46 @@ impl CremaCore {
         self.on_dose_reading(g, now, out);
         let net = self.dose_vessel_net(raw);
         for e in &mut out.events[first..] {
-            if let Event::DoseScaleReading { weight, net: n, .. } = e {
+            if let Event::DoseScaleReading {
+                weight,
+                net: n,
+                device_volume,
+                device_standby,
+                ..
+            } = e
+            {
                 *weight = raw;
                 *n = net;
+                *device_volume = reading.volume;
+                *device_standby = reading.standby_minutes;
             }
         }
         // A milk jug on the dose scale sets the steam time too (#847).
         self.steam_milk_update(out);
     }
 
-    /// A dose-scale command notification: state only (the Bookoo's serial
-    /// reply).
+    /// Ask the dose scale for its settings, once a link, as the cup scale is
+    /// asked. Not while the shell can't write to it, or writes are held (a
+    /// mirror, a firmware flash): they would count as asked.
+    fn push_dose_connect_queries(&mut self, out: &mut CoreOutput) {
+        if !self.dose_scale_takes_writes() {
+            return;
+        }
+        let busy = self.scale_busy_brewing();
+        push_dose_writes(out, self.dose_scale.connect_queries(busy));
+    }
+
+    /// A dose-scale command notification: what the scale says of its settings
+    /// (the Bookoo's serial and settings replies).
     pub(crate) fn handle_dose_scale_command(&mut self, data: &[u8], out: &mut CoreOutput) {
-        if let Some(scale) = &mut self.dose_scale.codec {
-            scale.absorb_command_notification(data);
+        let Some(scale) = &mut self.dose_scale.codec else {
+            return;
+        };
+        scale.absorb_command_notification(data);
+        if let Some(response) = scale.parse_command_response(data) {
+            self.avoid_auto_reported(&response, out);
+            out.events
+                .push(crate::scale_config_event(ScaleRole::Dose, response));
         }
         self.dose_trail_command(data, &mut out.events);
     }
@@ -1003,6 +1042,8 @@ impl CremaCore {
                 battery: self.dose_scale.battery_percent,
                 net: None,
                 flow,
+                device_volume: None,
+                device_standby: None,
             });
         }
         if self.dose_weigh_now(g) == DoseWeigh::Under {

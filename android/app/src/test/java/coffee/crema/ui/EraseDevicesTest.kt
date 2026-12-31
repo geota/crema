@@ -41,7 +41,7 @@ class EraseDevicesTest {
         baristaName = "Alex Placeholder",
         de1Address = DE1,
         scaleAddress = CUP, scaleName = "BOOKOO_SC 0001",
-        doseScaleAddress = DOSE, doseScaleName = "BOOKOO_SC 0002", doseScaleFillBrew = false, doseScaleTareCup = true,
+        doseScaleAddress = DOSE, doseScaleName = "BOOKOO_SC 0002", doseScaleFillBrew = false, doseScaleTareCup = true, doseScaleAvoidAuto = true,
         grinderAddress = GRINDER, grinderName = "Test grinder",
         grinderLinkedAddress = GRINDER, grinderLinkedId = "grinder-1",
         thermometerAddress = THERMOMETER, thermometerName = "Test thermometer",
@@ -122,6 +122,7 @@ class EraseDevicesTest {
         assertNull(saved.doseScaleName)
         assertTrue(saved.doseScaleFillBrew, "back to its default")
         assertFalse(saved.doseScaleTareCup, "back to its default")
+        assertFalse(saved.doseScaleAvoidAuto, "back to its default")
         assertNull(saved.grinderAddress)
         assertNull(saved.grinderName)
         assertNull(saved.grinderLinkedAddress)
@@ -170,7 +171,7 @@ class EraseDevicesTest {
     }
 
     private fun AppPrefs.devices() = listOf(
-        de1Address, scaleAddress, scaleName, doseScaleAddress, doseScaleName, doseScaleFillBrew, doseScaleTareCup,
+        de1Address, scaleAddress, scaleName, doseScaleAddress, doseScaleName, doseScaleFillBrew, doseScaleTareCup, doseScaleAvoidAuto,
         grinderAddress, grinderName, grinderLinkedAddress, grinderLinkedId,
         thermometerAddress, thermometerName, scaleButtonsNudged, companionDeclined,
     )

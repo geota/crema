@@ -274,7 +274,7 @@ internal class SettingsController(
         updateUi {
             it.copy(
                 scales = it.scales.copy(
-                    doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew, tareCup = fresh.doseScaleTareCup),
+                    doseScale = it.doseScale.copy(fillBrew = fresh.doseScaleFillBrew, tareCup = fresh.doseScaleTareCup, avoidAuto = fresh.doseScaleAvoidAuto),
                     scaleButtonsNudged = fresh.scaleButtonsNudged,
                 ),
                 grinderDevice = it.grinderDevice.copy(
@@ -367,6 +367,7 @@ internal class SettingsController(
         doseScaleName = doseScaleState().rememberedName,
         doseScaleFillBrew = uiState().doseScale.fillBrew,
         doseScaleTareCup = uiState().doseScale.tareCup,
+        doseScaleAvoidAuto = uiState().doseScale.avoidAuto,
         // The grinder's identity lives in the UI state (GrinderController).
         grinderAddress = uiState().rememberedGrinderAddress,
         grinderName = uiState().rememberedGrinderName,
@@ -404,6 +405,7 @@ internal class SettingsController(
             doseScaleName = held.doseScaleName,
             doseScaleFillBrew = held.doseScaleFillBrew,
             doseScaleTareCup = held.doseScaleTareCup,
+            doseScaleAvoidAuto = held.doseScaleAvoidAuto,
             de1CompanionId = held.de1CompanionId,
             scaleCompanionId = held.scaleCompanionId,
         )
