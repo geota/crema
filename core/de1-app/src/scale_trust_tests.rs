@@ -526,3 +526,35 @@ fn a_pyxis_unit_switch_in_the_pour_is_no_weight() {
         }
     }
 }
+
+/// X106: a Pyxis is asked for its status with the heartbeat, as the brew
+/// scale and as the dose scale; a Lunar never is.
+#[test]
+fn a_pyxis_is_asked_for_its_unit_on_either_scale() {
+    let request = de1_scale::acaia::STATUS_REQUEST.to_vec();
+    for (name, asked) in [("PYXIS-1", true), ("LUNAR-1", false)] {
+        let mut core = CremaCore::new();
+        core.connect_scale(name, &[]);
+        core.connect_dose_scale(name, &[]);
+        core.on_notification(Source::ScaleWeight, &acaia(18.0, 1), 0);
+        core.on_notification(Source::DoseScaleWeight, &acaia(18.0, 1), 0);
+        let brew = core.scale_heartbeat().unwrap();
+        assert_eq!(
+            brew.commands
+                .iter()
+                .any(|c| matches!(c, Command::WriteScale { data, .. } if *data == request)),
+            asked,
+            "{name}: {:?}",
+            brew.commands
+        );
+        let dose = core.dose_scale_heartbeat().unwrap();
+        assert_eq!(
+            dose.commands
+                .iter()
+                .any(|c| matches!(c, Command::WriteDoseScale { data, .. } if *data == request)),
+            asked,
+            "{name}: {:?}",
+            dose.commands
+        );
+    }
+}
