@@ -41,6 +41,7 @@ import coffee.crema.ui.components.CremaButton
 import coffee.crema.ui.components.CremaButtonVariant
 import coffee.crema.ui.components.CremaConfirmDialog
 import coffee.crema.ui.components.Eyebrow
+import coffee.crema.ui.components.FavoriteStar
 import coffee.crema.ui.components.PhIcon
 
 /*
@@ -135,17 +136,7 @@ fun BeanDetailSheet(
                             }
                             Spacer(Modifier.width(4.dp))
                         }
-                        IconButton(onClick = onToggleFavourite, modifier = Modifier.size(38.dp)) {
-                            PhIcon(
-                                if (bean.favourite == true) "star-fill" else "star",
-                                sizeDp = 18,
-                                tint = if (bean.favourite == true) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
+                        FavoriteStar(bean.favourite == true, bean.name, onToggleFavourite, sizeDp = 38)
                         IconButton(onClick = onEdit, modifier = Modifier.size(38.dp)) {
                             PhIcon("pencil-simple", sizeDp = 18)
                         }

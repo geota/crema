@@ -7991,6 +7991,11 @@ export interface RecipeMeta {
 	 */
 	defaults: Record<string, string>;
 	hiddenBuiltins: string[];
+	/**
+	 * Built-in id → `pinRank` of the built-in favorites (X108): a built-in
+	 * has no stored row to hold it. A backup from before has none.
+	 */
+	builtinPins: Record<string, number>;
 }
 
 /**
@@ -10840,6 +10845,8 @@ export interface RecipeMetaPlan {
 	/** Written in order, as [`RecipeMeta::defaults`]. */
 	defaults: Record<string, string>;
 	hiddenBuiltins: string[];
+	/** As [`RecipeMeta::builtin_pins`]. */
+	builtinPins: Record<string, number>;
 }
 
 /** The picker's Recipes section. */

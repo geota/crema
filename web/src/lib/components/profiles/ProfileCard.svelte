@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { stepCapNote } from '#lib/profiles/step-cap.js';
 	import Icon from '#lib/icons/Icon.svelte';
+	import FavoriteStar from '#lib/components/shared/FavoriteStar.svelte';
 	import CopyIcon from 'phosphor-svelte/lib/CopyIcon';
 	import DownloadSimpleIcon from 'phosphor-svelte/lib/DownloadSimpleIcon';
 	import PencilSimpleIcon from 'phosphor-svelte/lib/PencilSimpleIcon';
@@ -8,8 +9,8 @@
 	 * `ProfileCard` — one profile in the `/profiles` library grid, ported from
 	 * `ProfileCard` in `profiles-page.jsx`.
 	 *
-	 * Structure (per SCREENS.md §3): a header row (the "Active" pill + the pin
-	 * star), the `ProfilePreview` 3-curve mini-chart, the serif name + last-used
+	 * Structure (per SCREENS.md §3): a header row (the "Active" pill + the
+	 * favorite star), the `ProfilePreview` 3-curve mini-chart, the serif name + last-used
 	 * line, roast + custom-tag chips, a 4-up metric grid, the notes (2-line
 	 * clamp), and the action row (Load on Brew, duplicate, edit, overflow). All
 	 * real data — the profile is a `CremaProfile` from the library store.
@@ -56,7 +57,7 @@
 		onDuplicate: (id: string) => void;
 		/** Open this profile in the editor. */
 		onEdit: (id: string) => void;
-		/** Toggle this profile's pinned-to-favorites state. */
+		/** Add this profile to the favorites, or take it out. */
 		onTogglePin: (id: string) => void;
 		/**
 		 * Delete / hide / restore — page-owner-routed:
@@ -116,14 +117,7 @@
 		{:else}
 			<span class="pp-card-head-spacer"></span>
 		{/if}
-		<button
-			class="pp-card-pin"
-			class:pp-card-pin-off={!profile.pinned}
-			title={profile.pinned ? 'Pinned to favorites' : 'Pin to favorites'}
-			onclick={() => onTogglePin(profile.id)}
-		>
-			<Icon cls={profile.pinned ? 'ph-fill ph-star' : 'ph ph-star'} aria-hidden="true" />
-		</button>
+		<FavoriteStar on={profile.pinned} name={profile.name || 'Untitled profile'} onclick={() => onTogglePin(profile.id)} />
 	</div>
 
 	<ProfilePreview segments={profile.segments} {preinf} {active} />
@@ -217,7 +211,7 @@
 	   …) live in the handoff's profiles-page.css, imported globally by app.css.
 	   The card-overflow menu was retired 2026-05-22 — Download (was Export…)
 	   and Delete moved into the icon row, Duplicate is already there, and
-	   Pin/Unpin is already on the card head (the star). Only the danger
+	   the favorite star is already on the card head. Only the danger
 	   variant of `.pp-action-icon` for the far-right Delete trash needs a
 	   local style. */
 	.pp-action-icon-danger {

@@ -6,7 +6,7 @@
 					"Example profile"
 				],
 				"format": "dsx2",
-				"formatLabel": "DSx2 favourite",
+				"formatLabel": "DSx2 favorite",
 				"grind": "5.2",
 				"library": {
 					"coffees": [
@@ -253,7 +253,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "dsx2",
-				"formatLabel": "DSx2 favourite",
+				"formatLabel": "DSx2 favorite",
 				"grind": "5.2",
 				"library": {
 					"coffees": [],
@@ -374,7 +374,7 @@
 			"expected": {
 				"clashes": [],
 				"format": "dsx2",
-				"formatLabel": "DSx2 favourite",
+				"formatLabel": "DSx2 favorite",
 				"grind": "5.2",
 				"library": {
 					"coffees": [],

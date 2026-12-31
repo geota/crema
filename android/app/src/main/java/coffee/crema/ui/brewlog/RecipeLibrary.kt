@@ -46,6 +46,7 @@ import coffee.crema.ui.components.CremaCard
 import coffee.crema.ui.components.CremaConfirmDialog
 import coffee.crema.ui.components.CremaOverflowMenu
 import coffee.crema.ui.components.Eyebrow
+import coffee.crema.ui.components.FavoriteStar
 import coffee.crema.ui.components.OverflowItem
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.theme.JetBrainsMono
@@ -61,9 +62,10 @@ import kotlin.math.roundToInt
 
 /**
  * The library list: the user's live recipes plus the built-ins (hidden ones
- * only when [showHidden]), method-grouped (label order), built-ins first in
- * catalogue order, then the user's most-recent first — honoring the page
- * search (name, method, credit).
+ * only when [showHidden]), method-grouped (label order), each group in the
+ * core's library [order] (favorites, then last made, then by name) — honoring
+ * the page search (name, method, credit). With no answer from the core:
+ * built-ins in catalogue order, then the user's most-recent first.
  */
 fun visibleBrewRecipes(
     recipes: List<BrewRecipe>,
@@ -71,9 +73,11 @@ fun visibleBrewRecipes(
     builtins: List<BrewRecipe> = emptyList(),
     hidden: Set<String> = emptySet(),
     showHidden: Boolean = false,
+    order: List<String>? = null,
 ): List<BrewRecipe> {
     val q = query.trim().lowercase()
     val builtinOrder = builtins.withIndex().associate { (i, r) -> r.id to i }
+    val at = order?.withIndex()?.associate { (i, id) -> id to i }.orEmpty()
     val user = recipes.filter { it.deletedAt == null && it.id !in builtinOrder }
     val shownBuiltins = builtins.filter { showHidden || it.id !in hidden }
     return (shownBuiltins + user)
@@ -84,6 +88,7 @@ fun visibleBrewRecipes(
         }
         .sortedWith(
             compareBy<BrewRecipe> { methodLabel(it.method) }
+                .thenBy { at[it.id] ?: Int.MAX_VALUE }
                 .thenBy { if (it.id in builtinOrder) 0 else 1 }
                 .thenBy { builtinOrder[it.id] ?: 0 }
                 .thenByDescending { it.updatedAt },
@@ -240,6 +245,9 @@ fun BrewRecipeCard(
     onBrew: () -> Unit = {},
     /** Open the share sheet; null on the boot that has no recipe documents. */
     onShare: (() -> Unit)? = null,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    phone: Boolean = false,
 ) {
     RecipeCardLayout(
         // A recipe with a picked icon is never one of these: it has a DocRecipeCard.
@@ -269,7 +277,7 @@ fun BrewRecipeCard(
                     add(OverflowItem("pencil-simple", "Edit", onEdit))
                     add(OverflowItem("copy", "Duplicate", onDuplicate))
                 }
-                if (!isDefault) add(OverflowItem("star", "Make default", onMakeDefault))
+                if (!isDefault) add(OverflowItem("check-circle", "Make default", onMakeDefault))
                 onShare?.let { add(OverflowItem("share-network", "Share…", it)) }
                 when {
                     !isBuiltin -> add(OverflowItem("trash", "Delete recipe", askDelete, danger = true))
@@ -279,6 +287,9 @@ fun BrewRecipeCard(
             }
         },
         onDelete = onDelete,
+        isFavorite = isFavorite,
+        onToggleFavorite = onToggleFavorite,
+        phone = phone,
     )
 }
 
@@ -286,7 +297,7 @@ fun BrewRecipeCard(
  * Every Library recipe card's one shape (#1066, web #1065): the method's
  * icon and label (left out for a recipe with no hand brew) with the badges,
  * the name, the credit, the hand brew's numbers where it has them, the
- * steps, the notes, then Make it now and ⋯ for everything else. [menu]
+ * steps, the notes, the star top right, then Make it now and ⋯ for everything else. [menu]
  * gets the Delete confirmation's opener.
  */
 @Composable
@@ -306,6 +317,10 @@ fun RecipeCardLayout(
     credit: @Composable () -> Unit = {},
     brewLine: String? = null,
     notes: @Composable () -> Unit = {},
+    isFavorite: Boolean = false,
+    /** Null = no star: a recipe this build can't read. */
+    onToggleFavorite: (() -> Unit)? = null,
+    phone: Boolean = false,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     CremaCard(modifier = modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
@@ -327,6 +342,9 @@ fun RecipeCardLayout(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                onToggleFavorite?.let {
+                    FavoriteStar(isFavorite, name.ifBlank { "Untitled recipe" }, it, Modifier.align(Alignment.Top), phone)
                 }
             }
             credit()
@@ -384,7 +402,7 @@ fun RecipeCardLayout(
  * its own order. Hidden built-ins and deleted recipes are left out.
  */
 fun recentBrewRecipes(ui: coffee.crema.ui.MainUiState, selectedId: String?): List<BrewRecipe> {
-    val all = visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes)
+    val all = visibleBrewRecipes(ui.brewRecipes, "", ui.builtinRecipes, ui.hiddenBuiltinRecipes, order = ui.brewLibrary.libraryOrder)
     val byId = all.associateBy { it.id }
     val lead = (listOfNotNull(selectedId) + ui.lastRecipeByMethod.values).distinct().mapNotNull { byId[it] }
     return lead + all.filter { it !in lead }

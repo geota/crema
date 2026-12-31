@@ -136,11 +136,11 @@ interface BackupExport {
 }
 
 /** A human one-liner for a completed backup. Falls back to "settings &
- *  favourites" when there's no library data (settings / pins always ride along). */
+ *  favorites" when there's no library data (settings / pins always ride along). */
 export function describeBackup(c: BackupContents): string {
 	return c.profiles || c.beans || c.roasters || c.shots
 		? `${c.profiles} profile(s), ${c.beans} bean(s), ${c.roasters} roaster(s), ${c.shots} shot(s)`
-		: 'settings & favourites';
+		: 'settings & favorites';
 }
 
 /** The sentence owed after a backup that left a row out or thinned one, with a
@@ -430,7 +430,7 @@ export interface HeldForBackup {
 	recipes: readonly unknown[];
 	customMethods: readonly unknown[];
 	profileMeta: { pinned: readonly string[]; hiddenBuiltins: readonly string[] };
-	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[] };
+	recipeMeta: { defaults: Readonly<Record<string, string>>; hiddenBuiltins: readonly string[]; builtinPins: Readonly<Record<string, number>> };
 	settings: () => Settings;
 	/** The MQTT settings a backup carries (#1296), or `null` when never set up. */
 	mqtt: () => MqttBackup | null;
@@ -470,7 +470,11 @@ export function backupHolds(section: BackupSection, held: HeldForBackup): boolea
 		case 'profileMeta':
 			return held.profileMeta.pinned.length > 0 || held.profileMeta.hiddenBuiltins.length > 0;
 		case 'recipeMeta':
-			return Object.keys(held.recipeMeta.defaults).length > 0 || held.recipeMeta.hiddenBuiltins.length > 0;
+			return (
+				Object.keys(held.recipeMeta.defaults).length > 0 ||
+				held.recipeMeta.hiddenBuiltins.length > 0 ||
+				Object.keys(held.recipeMeta.builtinPins).length > 0
+			);
 		case 'settings':
 			return held.mqtt() !== null || held.headlines() !== null || !settingsAreDefault(held.settings());
 		case 'maintenance':

@@ -369,11 +369,11 @@ fun BeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Eyebrow("Flags")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         BeFlag("check-circle", "Active", active) { active = it }
-                        BeFlag("star", "Pinned", pinned) { pinned = it }
+                        BeFlag("star", "Favorite", pinned) { pinned = it }
                         BeFlag("drop-half", "Decaf", decaf) { decaf = it }
                     }
                     Text(
-                        "Active selects this bag on Brew. Pin keeps it on the brew strip; decaf is a filter facet.",
+                        "Active selects this bag on Brew. A favorite stays on the brew strip; decaf is a filter facet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

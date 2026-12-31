@@ -197,6 +197,7 @@ describe('the restore plan', () => {
 			['profileMeta', 'crema.profiles.builtinOverrides.v1'],
 			['profileMeta', 'crema.profiles.hiddenBuiltins.v1'],
 			['recipeMeta', 'crema.recipes.builtinLastUsed.v1'],
+			['recipeMeta', 'crema.recipes.builtinPins.v1'],
 			['recipeMeta', 'crema.brewRecipes.hiddenBuiltins.v1'],
 			['flowCalibration', 'crema.flow-calibration.v1']
 		]);

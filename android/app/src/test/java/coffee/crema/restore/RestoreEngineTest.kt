@@ -59,7 +59,7 @@ class RestoreEngineTest {
         photos = emptyList(),
         beansMissingPhoto = emptyList(),
         profileMeta = ProfileMeta(emptyList(), emptyList()),
-        recipeMeta = RecipeMeta(HashMap(), emptyList()),
+        recipeMeta = RecipeMeta(HashMap(), emptyList(), HashMap()),
         common = AppPrefs().toCommonSettings(),
         visualizerPrefs = DEFAULT_VISUALIZER_SYNC_PREFS,
         totalLitres = 5.0,

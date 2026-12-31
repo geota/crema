@@ -263,7 +263,7 @@ interface LocalSpec {
 	photos?: string[];
 	beansMissingPhoto?: string[];
 	profileMeta?: { pinned?: string[]; hiddenBuiltins?: string[] };
-	recipeMeta?: { defaults?: Record<string, string>; hiddenBuiltins?: string[] };
+	recipeMeta?: { defaults?: Record<string, string>; hiddenBuiltins?: string[]; builtinPins?: Record<string, number> };
 	common?: { themeMode?: string };
 	visualizerPrefs?: Partial<VisualizerSyncPrefs>;
 	totalLitres?: number;
@@ -338,7 +338,7 @@ async function writeLocal(spec: LocalSpec): Promise<void> {
 	}
 	expect(app.methods().restore(rows.customMethods)).toBe(true);
 	const meta = spec.recipeMeta
-		? { defaults: spec.recipeMeta.defaults ?? {}, hidden: spec.recipeMeta.hiddenBuiltins ?? [] }
+		? { defaults: spec.recipeMeta.defaults ?? {}, hidden: spec.recipeMeta.hiddenBuiltins ?? [], pins: spec.recipeMeta.builtinPins ?? {} }
 		: null;
 	expect(app.recipes().restore(rows.recipes, meta)).toBe(true);
 
@@ -415,7 +415,7 @@ async function readBack(app: App) {
 		recipes: {
 			methods: byId(app.methods().everything as CustomBrewMethod[]),
 			recipes: byId(recipes.ownRecipes),
-			meta: { defaults: recipeMeta.defaults ?? {}, hidden: sorted(recipeMeta.hiddenBuiltins ?? []) }
+			meta: { defaults: recipeMeta.defaults ?? {}, hidden: sorted(recipeMeta.hiddenBuiltins ?? []), pins: recipeMeta.builtinPins }
 		},
 		beans: {
 			beans: byId(app.beans().beans as Bean[]),
@@ -565,7 +565,7 @@ function expectApplied(plan: RestorePlan, before: Device, after: Device, backup:
 		: before.profiles.meta;
 	expect(after.profiles.meta, 'profile meta').toEqual(meta);
 	const recipeMeta = plan.recipeMeta.action === 'apply'
-		? { defaults: plan.recipeMeta.defaults, hidden: sorted(plan.recipeMeta.hiddenBuiltins.filter((id) => id.startsWith('builtin:'))) }
+		? { defaults: plan.recipeMeta.defaults, hidden: sorted(plan.recipeMeta.hiddenBuiltins.filter((id) => id.startsWith('builtin:'))), pins: plan.recipeMeta.builtinPins }
 		: before.recipes.meta;
 	expect(after.recipes.meta, 'recipe meta').toEqual(recipeMeta);
 
@@ -751,7 +751,7 @@ const BACKUP: BackupSpec = {
 	maintenance: true,
 	visualizerPrefs: true,
 	profileMeta: { pinned: [BUILTIN_PROFILE], hiddenBuiltins: [] },
-	recipeMeta: { defaults: { pourover: 'recipe:new' }, hiddenBuiltins: [] }
+	recipeMeta: { defaults: { pourover: 'recipe:new' }, hiddenBuiltins: [], builtinPins: { 'builtin:kasuya-4-6': 0 } }
 };
 
 /** The device written afresh, on empty storage. */

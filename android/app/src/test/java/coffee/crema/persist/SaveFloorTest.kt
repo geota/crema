@@ -70,7 +70,7 @@ class SaveFloorTest {
             Triple("shots.json", "shot history") { HistoryStore(context, json).save(emptyList<coffee.crema.history.StoredShot>()) },
             Triple("prefs.json", "settings") { SettingsStore(context, json).save(AppPrefs()) },
             Triple("customProfiles.json", "custom profiles") { CustomProfileStore(context, json).save(emptyList()) },
-            Triple("pinnedProfiles.json", "pinned profiles list") { PinnedProfileStore(context, json).save(setOf("a")) },
+            Triple("pinnedProfiles.json", "favorite profiles list") { PinnedProfileStore(context, json).save(setOf("a")) },
             Triple("hiddenProfiles.json", "hidden profiles list") { HiddenProfileStore(context, json).save(setOf("a")) },
             // The recipe library's changes queue their own writes: awaited here.
             Triple("recipes.json", "recipes") {

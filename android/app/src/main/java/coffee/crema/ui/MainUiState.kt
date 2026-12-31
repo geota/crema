@@ -584,7 +584,13 @@ data class BrewLibraryUi(
      *  lists them, the recipe editor opens them, Brew runs them (#1066). The
      *  person's own, then the built-in drinks, hidden ones included (#1488). */
     val docRecipes: List<DocRecipe> = emptyList(),
-    /** Brew's phone picker as the core ranks it: pinned, then made last ([phoneRecipeRows]). Null: it couldn't say. */
+    /** Every recipe's id in the core's library order: favorites, then made last, then by name. Null: it couldn't say. */
+    val libraryOrder: List<String>? = null,
+    /** The recipes with a star, built-ins included (X108). */
+    val favoriteRecipes: Set<String> = emptySet(),
+    /** The built-ins among them with their rank, as a backup holds them. */
+    val builtinPins: Map<String, UInt> = emptyMap(),
+    /** Brew's phone picker as the core ranks it: favorites, then made last ([phoneRecipeRows]). Null: it couldn't say. */
     val phonePicker: List<String>? = null,
     /** What the built-in drinks' shots use now: a change changes the recipe Brew would start. */
     val drinkProfiles: coffee.crema.core.DrinkProfiles = coffee.crema.core.DrinkProfiles(),
@@ -592,6 +598,12 @@ data class BrewLibraryUi(
      *  can't guide yet): only the Library lists them, only to delete. */
     val unusableRecipes: List<UnusableRecipe> = emptyList(),
 ) {
+    /** [rows] in the core's library order; those it doesn't list keep their place after the rest. */
+    fun <T> inLibraryOrder(rows: List<T>, id: (T) -> String): List<T> {
+        val at = libraryOrder?.withIndex()?.associate { (i, r) -> r to i } ?: return rows
+        return rows.sortedBy { at[id(it)] ?: Int.MAX_VALUE }
+    }
+
     /** The person's own of [docRecipes]. */
     val ownDocRecipes: List<DocRecipe> get() = docRecipes.filter { !it.builtin }
 

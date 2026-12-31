@@ -262,9 +262,9 @@ pub fn parse_mqtt_command(
         .find(|p| p.name.trim() == text)
     else {
         return Ok(refuse(if recipe {
-            "Unknown recipe: not one of the pinned recipes that use the DE1"
+            "Unknown recipe: not one of the favorite recipes that use the DE1"
         } else {
-            "Unknown profile: not one of the pinned profiles"
+            "Unknown profile: not one of the favorite profiles"
         }));
     };
     let id = picked.id.clone();

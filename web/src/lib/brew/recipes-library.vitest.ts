@@ -89,7 +89,7 @@ describe('the default, from last use', () => {
 		expect(new RecipeStore().defaultFor('pourover')?.id).toBe('recipe:a');
 	});
 
-	it('a favourite pins after the last pin and keeps its rank through an edit', () => {
+	it('a new favorite goes after the last one and keeps its rank through an edit', () => {
 		const store = new RecipeStore();
 		store.upsert(oldRecipe('recipe:a', { favourite: true }));
 		store.upsert(oldRecipe('recipe:b', { favourite: true }));
@@ -99,6 +99,46 @@ describe('the default, from last use', () => {
 		expect(rank('recipe:a')).toBe(0);
 		store.upsert({ ...store.get('recipe:a')!, favourite: false });
 		expect(rank('recipe:a')).toBeNull();
+	});
+});
+
+describe('the star on a card (X108)', () => {
+	const V60 = 'builtin:hoffmann-ultimate-v60';
+	const AMERICANO = 'builtin:drink-americano';
+	const rank = (s: RecipeStore, id: string) => JSON.parse(s.docJson(id)!).pinRank ?? null;
+
+	it('puts built-ins and own recipes in one order, each new one last, across a restart', () => {
+		const store = new RecipeStore();
+		store.upsert(oldRecipe('recipe:a'));
+		const before = stored().find((r) => r.id === 'recipe:a')!;
+		store.setFavorite(V60, true);
+		store.setFavorite('recipe:a', true);
+		store.setFavorite(AMERICANO, true);
+		expect([V60, 'recipe:a', AMERICANO].map((id) => rank(store, id))).toEqual([0, 1, 2]);
+		// Only the rank changed: it isn't an edit.
+		expect(stored()).toEqual([{ ...before, pinRank: 1 }]);
+
+		const next = new RecipeStore();
+		expect(next.inLibraryOrder([{ id: 'recipe:a' }, { id: AMERICANO }, { id: V60 }]).map((r) => r.id)).toEqual([V60, 'recipe:a', AMERICANO]);
+		expect(next.pickerView(PickerLayout.Phone)?.ids).toEqual([V60, 'recipe:a', AMERICANO]);
+		// The hub's menu has the ones that need the DE1.
+		expect(next.hubMenu.map((r) => r.id)).toEqual([AMERICANO]);
+		next.hide(AMERICANO);
+		expect(next.hubMenu).toEqual([]);
+		expect(next.isFavorite(AMERICANO)).toBe(true);
+
+		next.setFavorite(V60, false);
+		next.setFavorite('recipe:a', false);
+		expect([V60, 'recipe:a', AMERICANO].map((id) => next.isFavorite(id))).toEqual([false, false, true]);
+		expect(new RecipeStore().isFavorite(V60)).toBe(false);
+	});
+
+	it('a copy of a favorite is not one', () => {
+		const store = new RecipeStore();
+		store.setFavorite(V60, true);
+		store.setFavorite(AMERICANO, true);
+		const copies = [store.duplicateDoc(V60)!, store.duplicateDoc(AMERICANO)!, store.saveEdit(store.duplicate(V60)!).id];
+		expect(copies.map((id) => store.isFavorite(id))).toEqual([false, false, false]);
 	});
 });
 
@@ -148,7 +188,7 @@ describe('backup and restore', () => {
 
 	it('restores rows of either shape, migrating the old ones in place', () => {
 		const store = new RecipeStore();
-		expect(store.restore([oldRecipe('recipe:old'), FUTURE], { defaults: { pourover: 'recipe:old' }, hidden: ['builtin:kasuya-4-6'] })).toBe(true);
+		expect(store.restore([oldRecipe('recipe:old'), FUTURE], { defaults: { pourover: 'recipe:old' }, hidden: ['builtin:kasuya-4-6'], pins: {} })).toBe(true);
 		expect(stored().map((r) => r.id)).toEqual(['recipe:old', 'recipe:future']);
 		expect(stored()[0].v).toBe(1);
 		expect(stored()[1]).toEqual(FUTURE);

@@ -526,7 +526,7 @@ fn attributes_text(bean: &Bean) -> String {
         parts.push("archived");
     }
     if bean.favourite {
-        parts.push("favourite");
+        parts.push("favorite");
     }
     parts.join(" · ")
 }

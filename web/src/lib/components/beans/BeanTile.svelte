@@ -131,6 +131,7 @@
 	cardKind="bean"
 	scrollKey={bean.id}
 	favourite={bean.favourite}
+	name={bean.name || 'untitled bean'}
 	onFavouriteClick={onFavClick}
 	{onCardClick}
 	ariaLabel={`Open ${bean.name || 'untitled bean'}`}

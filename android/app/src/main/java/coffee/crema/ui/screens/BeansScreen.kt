@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coffee.crema.ui.components.FavoriteStar
 import coffee.crema.ui.components.rememberConfirmLeave
 import coffee.crema.ui.components.rememberDirty
 import coffee.crema.ui.components.CremaTextField
@@ -435,7 +436,7 @@ fun BeansScreen(
                     // each is what the list holds if that chip is picked.
                     val counts = facetResult.chipCounts()
                     CremaFilterGroupLabel("Status")
-                    listOf("all" to "All", "active" to "Active", "favourite" to "Favourite", "frozen" to "Frozen", "archived" to "Archived").forEach { (id, label) ->
+                    listOf("all" to "All", "active" to "Active", "favourite" to "Favorites", "frozen" to "Frozen", "archived" to "Archived").forEach { (id, label) ->
                         CremaFilterChip(label = label, selected = beansState.status == id, count = counts[id] ?: 0, onClick = { beansState.selectStatus(id) })
                     }
                     // "Include archived" — archived bags, dimmed, alongside the
@@ -699,9 +700,7 @@ private fun BeanCard(
                     // somewhere the card does not already show.
                     hit.explanatory()?.let { why -> SearchWhy(why) }
                 }
-                IconButton(onClick = onToggleFavourite, modifier = Modifier.size(32.dp)) {
-                    PhIcon(if (bean.favourite == true) "star-fill" else "star", sizeDp = 18, tint = if (bean.favourite == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                FavoriteStar(bean.favourite == true, bean.name, onToggleFavourite)
             }
             val pills = buildList {
                 band?.let { add(it to true) }

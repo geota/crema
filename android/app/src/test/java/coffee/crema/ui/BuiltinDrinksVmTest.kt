@@ -102,6 +102,25 @@ class BuiltinDrinksVmTest {
         assertEquals(setOf("recipe:own", open.id), VmHarness.guidedBrew(vm).recipes.ownIds().toSet(), "a built-in is never stored")
     }
 
+    /** X108: a star on a read-only drink, from its card or the editor's switch, leads the picker; the copy has none. */
+    @Test
+    fun `a favorite drink leads the picker and its copy is not one`() {
+        val vm = session()
+        vm.toggleRecipeFavorite(ESPRESSO)
+        VmHarness.idle()
+        val lib = own(vm).brewLibrary
+        assertEquals(setOf(ESPRESSO), lib.favoriteRecipes)
+        assertEquals(ESPRESSO, lib.libraryOrder?.first())
+        assertEquals(ESPRESSO, own(vm).pickerDocRecipes().first().id)
+        assertEquals(ESPRESSO, lib.phonePicker?.first())
+        assertEquals(1u, vm.nextRecipePinRank())
+        vm.editRecipeDoc(RecipeDocOwner.PROFILES, ESPRESSO)
+        assertEquals(null, assertNotNull(vm.recipeDocEdits.state.value).view.details.pinRank)
+        vm.toggleRecipeFavorite(ESPRESSO)
+        VmHarness.idle()
+        assertTrue(own(vm).brewLibrary.favoriteRecipes.isEmpty())
+    }
+
     @Test
     fun `its shot follows the bag's profile, else Brew's, and a copy keeps the one it had`() {
         val vm = session()

@@ -67,6 +67,7 @@ class RecipeBackupTest {
             brewLibrary = BrewLibraryUi(
                 lastRecipeByMethod = store.defaultsByMethod(),
                 hiddenBuiltinRecipes = store.hiddenBuiltinIds,
+                builtinPins = store.builtinFavorites,
                 customMethods = store.customMethods,
             ),
         ),
@@ -154,6 +155,24 @@ class RecipeBackupTest {
         }
         val row = Json.parseToJsonElement(File(dir, RecipeLibraryStore.LIBRARY_FILE).readText()).jsonArray.single().jsonObject
         assertNotNull(row["v"], "migrated to the new shape")
+    }
+
+    /** X108: the built-in favorites ride `recipeMeta`; a restore's plan gives them back. */
+    @Test
+    fun `a favorite built-in is in the backup and restores with its rank`() {
+        val jsonl = withStore(tmp.newFolder("here")) { s ->
+            s.load()
+            assertTrue(s.setFavorite(MOKA, true))
+            backupBundleJsonl(snapshot(s), json, now, "test", "Android test").jsonl
+        }
+        val pins = assertNotNull(parseBackupBytes(jsonl.toByteArray(), json, now).recipeMeta)["builtinPins"]!!.jsonObject
+        assertEquals(mapOf(MOKA to "0"), pins.mapValues { it.value.jsonPrimitive.content })
+        SafeFile.resetForTest()
+        withStore(tmp.newFolder("there")) { s ->
+            s.load()
+            assertTrue(s.restore(emptyList(), emptyList(), emptyMap(), emptySet(), mapOf(MOKA to 0u, "recipe:not-a-builtin" to 1u)))
+            assertEquals(mapOf(MOKA to 0u), s.builtinFavorites)
+        }
     }
 
     private companion object {

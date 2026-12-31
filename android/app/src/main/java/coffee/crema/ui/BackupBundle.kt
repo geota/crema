@@ -80,7 +80,7 @@ internal class BackupGate(
         BackupSection.CUSTOM_METHODS -> state.customMethods.isNotEmpty()
         // Pinned or hidden built-ins are worth a backup on their own.
         BackupSection.PROFILE_META -> pinned.isNotEmpty() || hidden.isNotEmpty()
-        BackupSection.RECIPE_META -> state.lastRecipeByMethod.isNotEmpty() || state.hiddenBuiltinRecipes.isNotEmpty()
+        BackupSection.RECIPE_META -> state.lastRecipeByMethod.isNotEmpty() || state.hiddenBuiltinRecipes.isNotEmpty() || state.brewLibrary.builtinPins.isNotEmpty()
         // Settings as a fresh install leaves them don't count, by the core's rule: a
         // first launch fills the hot-water fields, so they never equal the raw defaults.
         BackupSection.SETTINGS -> !coffee.crema.core.commonIsPristine(
@@ -362,14 +362,15 @@ internal fun backupEnvelope(snap: BackupSnapshot, json: Json): JsonObject {
     // Every row as stored (§7.2): the core reads either shape.
     val recipes = rowStrings(userRecipes) { it.toString() }
     // Recipe organisation — each used method's default (may name a built-in),
-    // so a build from before the unified library still restores it, and the
-    // hidden built-in ids, cross-shell like profileMeta.
+    // so a build from before the unified library still restores it, the hidden
+    // built-in ids and the built-in favorites, cross-shell like profileMeta.
     val recipeMetaJson = json.encodeToString(
         JsonObject.serializer(),
         JsonObject(
             mapOf(
                 "defaults" to JsonObject(s.lastRecipeByMethod.mapValues { JsonPrimitive(it.value) }),
                 "hiddenBuiltins" to JsonArray(s.hiddenBuiltinRecipes.map { JsonPrimitive(it) }),
+                "builtinPins" to JsonObject(s.brewLibrary.builtinPins.mapValues { JsonPrimitive(it.value.toLong()) }),
             ),
         ),
     )
@@ -444,7 +445,7 @@ data class ParsedBackup(
     val recipes: List<coffee.crema.core.BrewRecipe> = emptyList(),
     /** Every `recipe` line's row, verbatim, in either shape (§7.2): what a restore writes. */
     val recipeRows: List<JsonElement> = emptyList(),
-    /** Recipe organisation: `{ defaults:{method:id}, hiddenBuiltins:[ids] }`. */
+    /** Recipe organisation: `{ defaults:{method:id}, hiddenBuiltins:[ids], builtinPins:{id:rank} }`. */
     val recipeMeta: JsonObject? = null,
     /** The user's own brewing methods, tombstones included (the core accepts
      *  only the `custom:` namespace). */

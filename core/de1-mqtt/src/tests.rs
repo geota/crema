@@ -1029,7 +1029,7 @@ fn only_ascii_whitespace_is_trimmed_and_a_name_matches_exactly() {
     ] {
         assert_eq!(
             refused(&command(&idle, "profile/set", lookalike)),
-            Some("Unknown profile: not one of the pinned profiles"),
+            Some("Unknown profile: not one of the favorite profiles"),
             "{lookalike:?}"
         );
     }

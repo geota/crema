@@ -328,11 +328,18 @@ fun RecipeDocEditorBody(vm: MainViewModel, d: RecipeDocDraft, modifier: Modifier
             modifier = Modifier.fillMaxWidth(),
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Pinned", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("Favorite", style = MaterialTheme.typography.bodyMedium)
+                Note("Favorites lead the picker")
+            }
+            // A built-in can be a favorite without a copy: its switch acts at once (X108).
             CremaSwitch(
-                checked = view.details.pinRank != null,
-                onCheckedChange = { on -> edits.apply(RecipeEditOp.SetPinned(RecipeEditOpSetPinnedInner(if (on) 0u else null))) },
-                enabled = !ro,
+                checked = if (ro) d.id in ui.brewLibrary.favoriteRecipes else view.details.pinRank != null,
+                onCheckedChange = { on ->
+                    if (ro) vm.toggleRecipeFavorite(d.id)
+                    else edits.apply(RecipeEditOp.SetPinned(RecipeEditOpSetPinnedInner(if (on) vm.nextRecipePinRank() else null)))
+                },
+                modifier = Modifier.testTag("recipe-doc-favorite"),
             )
         }
         view.details.credit?.let { Note(it) }

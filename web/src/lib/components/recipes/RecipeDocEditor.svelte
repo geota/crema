@@ -296,6 +296,12 @@
 	);
 </script>
 
+{#snippet favorite(on: boolean, onChange: (on: boolean) => void)}
+	<StRow title="Favorite" sub="Favorites lead the picker">
+		{#snippet control()}<StToggle {on} label="Favorite" {onChange} />{/snippet}
+	</StRow>
+{/snippet}
+
 <svelte:window onkeydown={onKey} />
 
 <div class="rde" role="dialog" aria-modal="true" aria-labelledby="rde-title" data-testid="recipe-doc-editor">
@@ -525,11 +531,9 @@
 						<input class="rde-in" value={view.details.drinker ?? ''} placeholder="Anyone" onchange={(e) => apply({ type: 'setDetails', content: { drinker: nameText(e) || undefined, notes: view.details.notes } })} />
 					{/snippet}
 				</StRow>
-				<StRow title="Pinned" sub="Pinned recipes lead the picker">
-					{#snippet control()}
-						<StToggle on={view.details.pinRank != null} label="Pinned" onChange={(on) => apply({ type: 'setPinned', content: { rank: on ? recipes.nextPinRank() : undefined } })} />
-					{/snippet}
-				</StRow>
+				{#if !view.readOnly}
+					{@render favorite(view.details.pinRank != null, (on) => apply({ type: 'setPinned', content: { rank: on ? recipes.nextPinRank() : undefined } }))}
+				{/if}
 				<StRow title="Notes">
 					{#snippet control()}
 						<textarea class="rde-in" rows="3" value={view.details.notes ?? ''} onchange={(e) => apply({ type: 'setDetails', content: { drinker: view.details.drinker, notes: nameText(e) || undefined } })}></textarea>
@@ -542,6 +546,12 @@
 				{/if}
 			</StGroup>
 		</fieldset>
+		{#if view.readOnly}
+			<!-- Outside the disabled fields: a built-in can be a favorite without a copy (X108). -->
+			<StGroup>
+				{@render favorite(recipes.isFavorite(view.id), (on) => recipes.setFavorite(view.id, on))}
+			</StGroup>
+		{/if}
 
 		<footer class="rde-foot">
 			{#if !isNew}

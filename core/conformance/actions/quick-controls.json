@@ -301,25 +301,25 @@
 			}
 		},
 		{
-			"id": "pick-favourite",
+			"id": "pick-favorite",
 			"shown": {
 				"webWide": ["Example Profile 1:2", "E Example Bag Example Roaster", "Scroll favorites left", "Scroll favorites right"],
 				"androidWide": ["Example Profile", "Example Bag"]
 			},
 			"gaps": {
-				"webPhone": "The phone's sheet has no favourites: Brew's own picker is above it",
-				"androidPhone": "The phone's sheet has no favourites: Brew's own picker is above it"
+				"webPhone": "The phone's sheet has no favorites: Brew's own picker is above it",
+				"androidPhone": "The phone's sheet has no favorites: Brew's own picker is above it"
 			}
 		},
 		{
-			"id": "search-favourites",
+			"id": "search-favorites",
 			"shown": {
 				"webWide": "Search profiles and beans",
 				"androidWide": "Search profiles + beans"
 			},
 			"gaps": {
-				"webPhone": "The phone's sheet has no favourites: Brew's own picker is above it",
-				"androidPhone": "The phone's sheet has no favourites: Brew's own picker is above it"
+				"webPhone": "The phone's sheet has no favorites: Brew's own picker is above it",
+				"androidPhone": "The phone's sheet has no favorites: Brew's own picker is above it"
 			}
 		}
 	]
