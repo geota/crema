@@ -82,7 +82,7 @@ describe('PhoneBeanCard', () => {
 		const { calls } = show(bean());
 		const q = (s: string) => document.querySelector<HTMLButtonElement>(s)!;
 		q('.pbc-open').click();
-		q('.pbc-star').click();
+		q('.fav-star').click();
 		q('[aria-label="Edit Gesha"]').click();
 		q('[aria-label="More actions for Gesha"]').click();
 		expect(calls.onOpen).toHaveBeenCalledOnce();

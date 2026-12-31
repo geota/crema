@@ -92,7 +92,7 @@
 	>
 		<span class="pc-spark"><ProfilePreview segments={p.segments} active={p.id === selectedId} compact /></span>
 		<span class="pc-tx">
-			<span class="pc-nm">{#if p.pinned}<StarIcon class="pc-pin" weight="fill" aria-label="Pinned" />{/if}<span class="pc-nm-tx">{p.name}</span></span>
+			<span class="pc-nm">{#if p.pinned}<StarIcon class="pc-pin" weight="fill" aria-label="Favorite" />{/if}<span class="pc-nm-tx">{p.name}</span></span>
 			<span class="pc-sub">{sub(p)}</span>
 		</span>
 		{#if p.id === selectedId}<CheckIcon class="pc-ck" aria-label="In this step" />{/if}

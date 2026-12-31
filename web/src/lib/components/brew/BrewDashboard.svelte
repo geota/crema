@@ -1928,7 +1928,7 @@
 				secondary: [method, recipeWeight(r.doseG), recipeWeight(r.waterG), est ? `~${est}` : null]
 					.filter(Boolean)
 					.join(' · '),
-				pinned: r.favourite ?? false,
+				pinned: recipeStore.isFavorite(r.id),
 				method: r.method,
 				search: `${r.name} ${method}`.toLowerCase()
 			};
@@ -1936,7 +1936,7 @@
 		// On the recipe boot, the recipes only its runner brews (a machine step, a tea; Android #1066).
 		for (const d of selection.docRecipes) {
 			const row = docPickerRow(d);
-			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, method: row.method, icon: row.icon, search: row.search });
+			rows.push({ id: row.id, primary: row.name, secondary: row.line || undefined, pinned: recipeStore.isFavorite(row.id), method: row.method, icon: row.icon, search: row.search });
 		}
 		return recipeStore.inLibraryOrder(rows);
 	});

@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -74,6 +75,20 @@ class RecipeCardBrewTest {
         compose.onNodeWithText("Edit").performClick()
         assertEquals(1, brewed)
         assertEquals(1, edited)
+    }
+
+    /** X108: the profile and bean cards' star, on every recipe a person can make. */
+    @Test fun `the star adds the recipe to the favorites and takes it out`() {
+        var on by mutableStateOf(false)
+        compose.setContent {
+            CremaTheme {
+                BrewRecipeCard(handBrew, false, {}, {}, {}, {}, isBuiltin = true, isFavorite = on, onToggleFavorite = { on = !on })
+            }
+        }
+        compose.onNodeWithContentDescription("Add ${handBrew.name} to favorites").performClick()
+        assertEquals(true, on)
+        compose.onNodeWithContentDescription("Remove ${handBrew.name} from favorites").performClick()
+        assertEquals(false, on)
     }
 
     /** #862: built-ins too. The boot without recipe documents has nothing to share. */

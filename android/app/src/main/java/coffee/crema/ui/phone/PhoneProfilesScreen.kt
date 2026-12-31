@@ -113,11 +113,13 @@ fun PhoneProfilesScreen(
         builtins = ui.builtinRecipes,
         hidden = ui.hiddenBuiltinRecipes,
         showHidden = showHiddenRecipes && hiddenRecipeCount > 0,
+        order = ui.brewLibrary.libraryOrder,
     )
     // Recipes only the step editor can show (R11: made there, saved from a
     // shot or imported; no legacy projection to draw a card from), then the
     // built-in drinks (#1488).
     val docRecipes = (if (showHiddenRecipes) ui.brewLibrary.docRecipes else ui.brewLibrary.visibleDocRecipes).filter { it.matches(query) }
+        .let { docs -> ui.brewLibrary.inLibraryOrder(docs) { it.id } }.sortedBy { it.builtin }
     val unusableRecipes = ui.brewLibrary.unusableRecipes.filter { query.isBlank() || it.name.contains(query, ignoreCase = true) }
     val recipeRowCount = recipes.size + docRecipes.size + unusableRecipes.size
     val builtinRecipeIds = ui.builtinRecipes.map { it.id }.toSet()
@@ -258,6 +260,9 @@ fun PhoneProfilesScreen(
                             isBuiltin = r.id in builtinRecipeIds,
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
+                            isFavorite = r.id in ui.brewLibrary.favoriteRecipes,
+                            onToggleFavorite = { vm.toggleRecipeFavorite(r.id) },
+                            phone = true,
                             onBrew = { vm.pickRecipe(r.id); onNav("brew") },
                             onShare = { vm.shareRecipe(r.id) },
                         )
@@ -274,6 +279,9 @@ fun PhoneProfilesScreen(
                             onShare = { vm.shareRecipe(r.id) },
                             isHidden = r.id in ui.hiddenBuiltinRecipes,
                             onSetHidden = { h -> vm.setBuiltinRecipeHidden(r.id, h) },
+                            isFavorite = r.id in ui.brewLibrary.favoriteRecipes,
+                            onToggleFavorite = { vm.toggleRecipeFavorite(r.id) },
+                            phone = true,
                         ) {
                             vm.editRecipeDoc(coffee.crema.ui.recipes.RecipeDocOwner.PROFILES, r.id)
                             onNav(coffee.crema.ui.brewlog.RECIPE_EDIT_ROUTE)
@@ -379,7 +387,7 @@ fun PhoneProfilesScreen(
         CremaOverflowSheet(
             title = p.name,
             items = buildList {
-                add(SheetItem("star", if (p.pinned) "Unpin from favourites" else "Pin to favourites") { vm.togglePinProfile(p.id) })
+                add(SheetItem("star", if (p.pinned) "Remove from favorites" else "Add to favorites") { vm.togglePinProfile(p.id) })
                 add(SheetItem("copy", "Duplicate") { vm.duplicateProfile(p.id, coffee.crema.core.SaveOrigin.Library); onNav("profile-edit") })
                 add(SheetItem("download-simple", "Download", sub = "Export as .json profile") { saveProfile(p.id) })
                 add(SheetItem(divider = true))
@@ -435,8 +443,8 @@ private fun PhoneProfileCard(
             Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
-            // Head: name + sub on the left; LOADED badge + a tappable Favourites
-            // star top-right — the star mirrors PhoneBeanCard's direct favourite
+            // Head: name + sub on the left; LOADED badge + a tappable favorite
+            // star top-right — the star mirrors PhoneBeanCard's direct favorite
             // toggle (was only reachable via the overflow sheet before).
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Column(Modifier.weight(1f)) {
@@ -478,13 +486,7 @@ private fun PhoneProfileCard(
                             }
                         }
                     }
-                    IconButton(onClick = onTogglePin, modifier = Modifier.size(34.dp)) {
-                        PhIcon(
-                            if (profile.pinned) "star-fill" else "star",
-                            sizeDp = 20,
-                            tint = if (profile.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    FavoriteStar(profile.pinned, profile.name, onTogglePin, phone = true)
                 }
             }
 

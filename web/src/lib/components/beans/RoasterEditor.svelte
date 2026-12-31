@@ -450,7 +450,7 @@
 						class="rd-input rd-textarea"
 						rows="4"
 						value={current.notes}
-						placeholder="Favourite single origins, subscription cadence, contact…"
+						placeholder="Favorite single origins, subscription cadence, contact…"
 						oninput={(e) =>
 							patch({
 								notes: (e.currentTarget as HTMLTextAreaElement).value

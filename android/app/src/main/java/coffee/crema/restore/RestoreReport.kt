@@ -36,7 +36,7 @@ private fun counts(vararg parts: Pair<Int, String>): String? {
 private val STORE_NAMES = mapOf(
     "shots" to "shot history", "beans" to "bag library", "profiles" to "custom profiles",
     "recipes" to "brew recipes", "settings" to "settings", "maintenance" to "maintenance log",
-    "profileMeta" to "profile pins", "flowCalibration" to "flow calibration",
+    "profileMeta" to "favorite profiles", "flowCalibration" to "flow calibration",
 )
 
 private fun RestorePlan.note(code: PlanCode): PlanNote? = (refusals + warnings).firstOrNull { it.code == code }

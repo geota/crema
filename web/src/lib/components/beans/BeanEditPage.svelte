@@ -930,11 +930,11 @@
 								</div>
 								<div class="be-flag" class:is-on={current.favourite}>
 									<StarIcon weight="fill" aria-hidden="true" />
-									<span>Pinned</span>
+									<span>Favorite</span>
 									<StToggle
 										on={current.favourite}
 										onChange={(v) => patch({ favourite: v })}
-										label="Pinned"
+										label="Favorite"
 									/>
 								</div>
 								<div class="be-flag" class:is-on={current.decaf}>

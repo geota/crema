@@ -11,6 +11,15 @@
 			}
 		},
 		{
+			"id": "favorite",
+			"shown": {
+				"webWide": "Add Example Steps to favorites",
+				"webPhone": "Add Example Steps to favorites",
+				"androidWide": "Add Example Steps to favorites",
+				"androidPhone": "Add Example Steps to favorites"
+			}
+		},
+		{
 			"id": "edit",
 			"shown": {
 				"webWide": "Edit",

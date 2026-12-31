@@ -303,7 +303,7 @@ fun PhoneBeanEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                     PhoneTagChips(tags, tagPending)
                 }
                 EdRow("Active bean", sub = "Selected on Brew") { CremaSwitch(active, { active = it }) }
-                EdRow("Favourite", sub = "Star in the library") { CremaSwitch(pinned, { pinned = it }) }
+                EdRow("Favorite", sub = "Star in the library") { CremaSwitch(pinned, { pinned = it }) }
                 EdRow("Decaf") { CremaSwitch(decaf, { decaf = it }) }
             }
 

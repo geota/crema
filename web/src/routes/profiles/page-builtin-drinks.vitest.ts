@@ -37,6 +37,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 	for (const r of getRecipeStore().docOnlyRows) getRecipeStore().remove(r.id);
 	getRecipeStore().unhide(AMERICANO);
+	getRecipeStore().setFavorite(AMERICANO, false);
 	getProfileStore().activeId = null;
 	resetAppBootForTest();
 });
@@ -76,6 +77,24 @@ it('lists the 17 drinks after the person’s own, each read-only with its line',
 	expect(items[0]).toMatch(/^Duplicate to edit/);
 	expect(items.filter((t) => /^(Edit|Delete)/.test(t))).toEqual([]);
 	expect(cardOf(root, 'Mocha')!.textContent).toContain('Adapted from Olive magazine');
+});
+
+it('every card has the star, and a favorite leads its group (X108)', async () => {
+	getRecipeStore().putDoc({ ...RECIPE_FIXTURE, id: 'recipe:own', name: 'Example Own', steps: [RECIPE_FIXTURE.steps[1]] });
+	const root = await open();
+	const cards = [...root.querySelectorAll('.pp-recipe-card')];
+	expect(cards.length).toBeGreaterThan(18);
+	for (const c of cards) expect(c.querySelectorAll('.fav-star'), c.textContent!).toHaveLength(1);
+	const star = () => cardOf(root, 'Americano')!.querySelector<HTMLButtonElement>('.fav-star')!;
+	expect(star().getAttribute('aria-label')).toBe('Add Americano to favorites');
+	star().click();
+	flushSync();
+	expect(star().getAttribute('aria-label')).toBe('Remove Americano from favorites');
+	expect(getRecipeStore().isFavorite(AMERICANO)).toBe(true);
+	expect(root.querySelector('[data-testid="builtin-drinks"] .pp-recipe-name')!.textContent).toBe('Americano');
+	star().click();
+	flushSync();
+	expect(getRecipeStore().isFavorite(AMERICANO)).toBe(false);
 });
 
 it('a hidden drink leaves the library and the picker, across a reload, and comes back', async () => {

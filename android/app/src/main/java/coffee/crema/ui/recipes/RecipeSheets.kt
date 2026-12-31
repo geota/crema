@@ -97,6 +97,9 @@ fun DocRecipeCard(
     /** A hidden built-in (shown under "Show hidden"). */
     isHidden: Boolean = false,
     onSetHidden: (Boolean) -> Unit = {},
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    phone: Boolean = false,
     onOpen: () -> Unit,
 ) {
     coffee.crema.ui.brewlog.RecipeCardLayout(
@@ -110,6 +113,9 @@ fun DocRecipeCard(
         stepChain = r.stepChain,
         notes = { coffee.crema.ui.brewlog.RecipeNotesLine(r.notes, maxLines = 2) },
         onBrew = onBrew,
+        isFavorite = isFavorite,
+        onToggleFavorite = onToggleFavorite,
+        phone = phone,
         modifier = Modifier.testTag("doc-recipe-card"),
         menu = { askDelete ->
             if (r.builtin) listOf(

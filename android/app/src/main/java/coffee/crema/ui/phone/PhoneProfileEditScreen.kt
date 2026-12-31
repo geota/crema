@@ -311,7 +311,7 @@ fun PhoneProfileEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                     Text("Tags", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     PhoneTagChips(tags, tagPending)
                 }
-                EdRow("Pin to favourites", sub = "Shows in the Brew swap dropdown") {
+                EdRow("Favorite", sub = "Shows in the Brew swap dropdown") {
                     CremaSwitch(pinned, { pinned = it })
                 }
             }

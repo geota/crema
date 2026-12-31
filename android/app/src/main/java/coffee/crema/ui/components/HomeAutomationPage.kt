@@ -132,7 +132,7 @@ internal fun HomeAutomationPage(vm: MainViewModel, ui: MainUiState, group: @Comp
     group("Commands from your hub") {
         CremaSettingsRow(
             "Allow commands from your hub",
-            "Wake and sleep the DE1, and pick one of your pinned profiles or recipes, never mid-shot. A recipe it picks waits for you to start it. Nothing that pours: shots, steam, water and flush stay at the machine.",
+            "Wake and sleep the DE1, and pick one of your favorite profiles or recipes, never mid-shot. A recipe it picks waits for you to start it. Nothing that pours: shots, steam, water and flush stay at the machine.",
             last = true,
         ) {
             CommandsSwitch(vm, s)
@@ -554,7 +554,7 @@ private fun ConnectStep(vm: MainViewModel, s: MqttShellSettings, commandsWentOff
             CremaSettingsRow(
                 "Let your hub wake and sleep the DE1 and pick profiles and recipes",
                 when {
-                    s.publish.commands -> "On: your hub can wake it, put it to sleep and pick a pinned profile or recipe, never mid-shot. A recipe it picks waits for you to start it."
+                    s.publish.commands -> "On: your hub can wake it, put it to sleep and pick a favorite profile or recipe, never mid-shot. A recipe it picks waits for you to start it."
                     commandsWentOff -> COMMANDS_WENT_OFF
                     else -> "Off until you turn it on."
                 },

@@ -58,7 +58,7 @@ class PinnedProfileStore(private val context: Context, private val json: Json) {
     }
 
     internal companion object {
-        const val WHAT = "pinned profiles list"
+        const val WHAT = "favorite profiles list"
         const val FILE_NAME = "pinnedProfiles.json"
     }
 }

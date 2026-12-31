@@ -631,8 +631,8 @@ pub use recipe_import::{
 pub use recipe_lists::{
     PHONE_PICKER_ROWS, PickerLayout, PickerRole, RECIPE_MENU_MAX, RecipeChip, RecipeLibraryQuery,
     RecipeLibraryView, RecipePickerView, recipe_hub_menu, recipe_library_view,
-    recipe_library_view_json, recipe_menu, recipe_menu_json, recipe_picker_view,
-    recipe_picker_view_json,
+    recipe_library_view_json, recipe_menu, recipe_menu_json, recipe_next_pin_rank,
+    recipe_next_pin_rank_json, recipe_picker_view, recipe_picker_view_json,
 };
 pub use recipe_outside::{
     RecipeShareSheet, ShareFormat, ShareItem, ShareItemKind, recipe_share_formats,

@@ -251,7 +251,7 @@ fun PhoneBeansScreen(
                     chips = buildList {
                         add(FilterChipSpec("s:all", "All", counts["all"] ?: 0))
                         add(FilterChipSpec("s:active", "Active", counts["active"] ?: 0))
-                        add(FilterChipSpec("s:favourite", "Favourite", counts["favourite"] ?: 0, icon = "star"))
+                        add(FilterChipSpec("s:favourite", "Favorites", counts["favourite"] ?: 0, icon = "star"))
                         add(FilterChipSpec("s:frozen", "Frozen", counts["frozen"] ?: 0))
                         add(FilterChipSpec("s:archived", "Archived", counts["archived"] ?: 0))
                         // Archived bags, dimmed, alongside the rest — off by
@@ -414,7 +414,7 @@ fun PhoneBeansScreen(
         CremaOverflowSheet(
             title = listOfNotNull(roasterNameOf(b), b.name).joinToString(" · "),
             items = buildList {
-                add(SheetItem("star", if (b.favourite == true) "Unfavourite" else "Favourite") { vm.toggleBeanFavourite(b.id) })
+                add(SheetItem("star", if (b.favourite == true) "Remove from favorites" else "Add to favorites") { vm.toggleBeanFavourite(b.id) })
                 add(SheetItem("copy", "Duplicate bag") { vm.duplicateBean(b.id) })
                 add(SheetItem("snowflake", if (b.isFrozen) "Take out of freezer" else "Move to freezer") {
                     if (b.isFrozen) vm.defrostBean(b.id) else vm.freezeBean(b.id)
@@ -545,8 +545,8 @@ private fun PhoneBeanTile(
                     // somewhere the tile does not already show.
                     hit.explanatory()?.let { why -> SearchWhy(why) }
                 }
-                // Top-right reserved for the favourite star (the clear, direct way to
-                // favourite — mirrors the tablet) + the ACTIVE badge when loaded. The
+                // Top-right reserved for the favorite star (the clear, direct way to
+                // add one — mirrors the tablet) + the ACTIVE badge when loaded. The
                 // rating moved down to sit with the other bean stats.
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     if (isActive) {
@@ -565,13 +565,7 @@ private fun PhoneBeanTile(
                             }
                         }
                     }
-                    IconButton(onClick = onToggleFavourite, modifier = Modifier.size(34.dp)) {
-                        PhIcon(
-                            if (bean.favourite == true) "star-fill" else "star",
-                            sizeDp = 20,
-                            tint = if (bean.favourite == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    FavoriteStar(bean.favourite == true, bean.name, onToggleFavourite, phone = true)
                 }
             }
 

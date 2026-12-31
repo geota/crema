@@ -20,12 +20,12 @@
 			}
 		},
 		{
-			"id": "favourite",
+			"id": "favorite",
 			"shown": {
-				"webWide": "Pin",
-				"webPhone": ["Pin Example Bag", "Favourite", "Pin to brew picker"],
-				"androidWide": "star",
-				"androidPhone": ["star", "Favourite"]
+				"webWide": ["Add Example Bag to favorites", "Add to favorites"],
+				"webPhone": ["Add Example Bag to favorites", "Add to favorites"],
+				"androidWide": "Add Example Bag to favorites",
+				"androidPhone": ["Add Example Bag to favorites", "Add to favorites"]
 			}
 		},
 		{

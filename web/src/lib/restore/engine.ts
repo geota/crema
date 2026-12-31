@@ -418,7 +418,7 @@ export async function buildLocalState(locks: LockManagerLike | undefined = defau
 		photos: photos.have,
 		beansMissingPhoto: photos.missing,
 		profileMeta: { pinned: profileMeta.pinned, hiddenBuiltins: profileMeta.hiddenBuiltins },
-		recipeMeta: { defaults: recipeMeta.defaults ?? {}, hiddenBuiltins: recipeMeta.hiddenBuiltins ?? [] },
+		recipeMeta: { defaults: recipeMeta.defaults ?? {}, hiddenBuiltins: recipeMeta.hiddenBuiltins ?? [], builtinPins: recipeMeta.builtinPins },
 		common: settingsToCommon(settings.current),
 		visualizerPrefs: visualizerSyncPrefs(),
 		totalLitres: maintenance.current.totalLitres ?? 0,
@@ -991,7 +991,7 @@ async function applyPlan(
 			const a = methods.restore(nextRows(methods.everything, records.customMethods, plan.customMethods));
 			const meta =
 				plan.recipeMeta.action === PlanAction.Apply
-					? { defaults: plan.recipeMeta.defaults, hidden: plan.recipeMeta.hiddenBuiltins }
+					? { defaults: plan.recipeMeta.defaults, hidden: plan.recipeMeta.hiddenBuiltins, pins: plan.recipeMeta.builtinPins }
 					: null;
 			const b = recipes.restore(nextRows(recipes.ownRecipes, records.recipes, plan.recipes), meta);
 			return a && b;

@@ -119,7 +119,7 @@ describe('ProfileChooser', () => {
 		flushSync();
 		expect(names(root)).toEqual(['Fjord Filter']);
 		expect(chip(root, 'Pourover').getAttribute('aria-pressed')).toBe('true');
-		chip(root, 'Pinned').click();
+		chip(root, 'Favorites').click();
 		flushSync();
 		expect(names(root)).toEqual(['Grove Classic']);
 	});

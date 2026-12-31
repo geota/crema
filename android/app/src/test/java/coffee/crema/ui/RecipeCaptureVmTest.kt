@@ -1277,7 +1277,7 @@ class RecipeCaptureVmTest {
             LibraryController.RestoreDeps(
                 machineBusy = { false },
                 totalLitres = { 0.0 },
-                restoreRecipes = { _, _, _, _ -> error("read only") },
+                restoreRecipes = { _, _, _, _, _ -> error("read only") },
                 restoreSettings = { error("read only") },
                 restoreMaintenance = { error("read only") },
             ),

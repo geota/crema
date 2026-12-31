@@ -8282,7 +8282,10 @@ data class RecipeMeta (
 	/// way every time: the shell compares a confirmed plan with a fresh one by
 	/// its JSON.
 	val defaults: HashMap<String, String>,
-	val hiddenBuiltins: List<String>
+	val hiddenBuiltins: List<String>,
+	/// Built-in id → `pinRank` of the built-in favorites (X108): a built-in
+	/// has no stored row to hold it. A backup from before has none.
+	val builtinPins: HashMap<String, UInt>
 )
 
 /// What the device holds, from the shell. Built once telemetry has loaded:
@@ -11218,7 +11221,9 @@ data class RecipeMetaPlan (
 	val action: PlanAction,
 	/// Written in order, as [`RecipeMeta::defaults`].
 	val defaults: HashMap<String, String>,
-	val hiddenBuiltins: List<String>
+	val hiddenBuiltins: List<String>,
+	/// As [`RecipeMeta::builtin_pins`].
+	val builtinPins: HashMap<String, UInt>
 )
 
 /// The picker's Recipes section.

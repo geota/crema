@@ -475,7 +475,7 @@ pub struct BackupImportPlan {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub recipe_rows: Vec<serde_json::Value>,
     /// Recipe organisation (`kind` stripped): `{ defaults:{method:id},
-    /// hiddenBuiltins:[ids] }` — opaque to the core, like `profileMeta`.
+    /// hiddenBuiltins:[ids], builtinPins:{id:rank} }` — opaque to the core, like `profileMeta`.
     pub recipe_meta: Option<serde_json::Value>,
     /// The user's own brew methods (`kind:"brewMethod"` lines), tombstones
     /// included so a deleted method's past brews still resolve.

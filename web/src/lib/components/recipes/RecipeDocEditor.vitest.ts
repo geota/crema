@@ -79,6 +79,28 @@ afterEach(() => {
 });
 
 describe('RecipeDocEditor', () => {
+	it('makes a read-only built-in a favorite at once, and a recipe of your own on Save (X108)', () => {
+		const store = getRecipeStore();
+		const V60 = 'builtin:hoffmann-ultimate-v60';
+		const toggle = () => document.querySelector<HTMLButtonElement>('[aria-label="Favorite"]')!;
+		open(store.doc(V60)!);
+		expect(toggle().matches(':disabled')).toBe(false);
+		toggle().click();
+		flushSync();
+		expect(store.isFavorite(V60)).toBe(true);
+		expect(toggle().getAttribute('aria-checked') ?? toggle().getAttribute('aria-pressed')).toBe('true');
+		unmount(component!);
+
+		const own = v60();
+		store.putDoc(own);
+		const root = open(own);
+		toggle().click();
+		flushSync();
+		expect(store.isFavorite(own.id as string)).toBe(false);
+		saveBtn(root).click();
+		expect(store.doc(own.id as string)!.pinRank).toBe(1);
+	});
+
 	describe('the icon (#1378)', () => {
 		const at = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
 		const tap = (id: string) => {

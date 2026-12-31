@@ -123,7 +123,7 @@ class StoreRegistryVmTest {
             LibraryController.RestoreDeps(
                 machineBusy = { false },
                 totalLitres = { 0.0 },
-                restoreRecipes = { _, _, _, _ -> true },
+                restoreRecipes = { _, _, _, _, _ -> true },
                 restoreSettings = { true },
                 restoreMaintenance = { true },
             ),

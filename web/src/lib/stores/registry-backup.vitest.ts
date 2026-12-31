@@ -171,7 +171,7 @@ const NOTHING: HeldForBackup = {
 	recipes: [],
 	customMethods: [],
 	profileMeta: { pinned: [], hiddenBuiltins: [] },
-	recipeMeta: { defaults: {}, hiddenBuiltins: [] },
+	recipeMeta: { defaults: {}, hiddenBuiltins: [], builtinPins: {} },
 	settings: () => getSettingsStore().current,
 	mqtt: () => null,
 	headlines: () => null,

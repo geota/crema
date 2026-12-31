@@ -338,6 +338,12 @@ const STORES: readonly {
 		}
 	},
 	{
+		key: 'crema.recipes.builtinPins.v1',
+		what: 'favorite recipes list',
+		raw: '{}',
+		loadAndSave: () => new RecipeStore().setFavorite('builtin:kasuya-4-6', true)
+	},
+	{
 		key: 'crema.brewRecipes.hiddenBuiltins.v1',
 		what: 'hidden recipes list',
 		raw: '[]',
