@@ -98,6 +98,8 @@ mod scale_trail;
 mod scale_trust_tests;
 mod schedule;
 pub use schedule::ScheduleTicket;
+#[cfg(test)]
+mod bengle_substate_tests;
 pub mod milk_probe;
 #[cfg(test)]
 mod milk_probe_tests;
@@ -1515,6 +1517,11 @@ pub struct CremaCore {
     /// The DE1's machine model (MMR `MachineModel`), cached from the
     /// connect-time read: it gates the Bengle-only firmware sleep timeout.
     de1_machine_model: Option<u32>,
+    /// The last state report, while the model isn't known: only a Bengle's
+    /// own substates mean what [`SubState::is_bengle_only`] says, so the model
+    /// read reads it again, outside a session: in one, a second reading could
+    /// not take back what the first counted as flow.
+    state_before_model: Option<[u8; de1_protocol::STATE_INFO_LEN]>,
     /// The idle-sleep timer ("Sleep after") — see
     /// [`idle_sleep`](crate::idle_sleep). User configuration plus the
     /// current idle episode, so it survives [`reset`](Self::reset) (with the
@@ -1980,6 +1987,7 @@ impl CremaCore {
             usb_charging: de1_domain::UsbChargingMode::AlwaysOn,
             usb_discharging: false,
             de1_machine_model: None,
+            state_before_model: None,
             idle_sleep: de1_domain::idle_sleep::IdleSleepPolicy::new(),
             schedule: de1_domain::wake_schedule::MachineSchedule::default(),
             schedule_runner: de1_domain::wake_schedule::ScheduleRunner::default(),
@@ -5397,7 +5405,7 @@ impl CremaCore {
 
     /// Decode and process a `StateInfo` notification.
     fn handle_state(&mut self, data: &[u8], now: Duration, out: &mut CoreOutput) {
-        let info = match StateInfo::parse(data) {
+        let info = match StateInfo::parse(data, self.de1_machine_model) {
             Ok(info) => info,
             Err(e) => {
                 // A state this core can't read is not a known Idle.
@@ -5420,6 +5428,11 @@ impl CremaCore {
         {
             out.events.push(Event::UnknownMachineByte { byte });
         }
+        self.state_before_model = self
+            .de1_machine_model
+            .is_none()
+            .then(|| data.first_chunk().copied())
+            .flatten();
         let first_on_link = self.link_state_seen(info, out);
         self.flow_cal_state_report(info.state);
         // The start policy needs GhcInfo: ask again if the shells' read
@@ -5746,7 +5759,7 @@ impl CremaCore {
         let in_flow = flowing
             && self
                 .last_state
-                .is_some_and(|s| !de1_domain::session::is_pre_flow(s.substate));
+                .is_some_and(|s| de1_domain::session::may_flow(s.substate));
         if self.monitor.is_shot_in_progress()
             && in_flow
             && (self.link.state_seen || self.last_frame.is_none_or(|f| sample.frame_number > f))
@@ -7849,6 +7862,16 @@ impl CremaCore {
             }
             if register == MmrRegister::MachineModel {
                 self.de1_machine_model = Some(value);
+                if let Some(report) = self.state_before_model.take()
+                    && self.link.state_seen
+                    && self.session.is_none()
+                    && de1_protocol::is_bengle_model(value)
+                    && self
+                        .last_state
+                        .is_some_and(|s| s.substate == SubState::Unknown)
+                {
+                    self.handle_state(&report, self.clock, out);
+                }
                 // A Bengle heats to its full target (#1485).
                 let now_ms = duration_to_ms(self.clock);
                 self.warmup.on_model(value, now_ms, &mut out.events);

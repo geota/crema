@@ -95,7 +95,8 @@ impl TryFrom<u8> for MachineState {
 }
 
 /// DE1 substate. Discriminants match the firmware enum (see protocol §4.2):
-/// `0..=20` are operational substates, `200..=217` are error codes.
+/// `0..=21` are operational substates, `200..=222` are error codes. 21 and
+/// 218–222 are a Bengle's alone ([`SubState::is_bengle_only`]).
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[repr(u8)]
@@ -126,6 +127,10 @@ pub enum SubState {
     PausedSteam = 18,
     UserNotPresent = 19,
     Puffing = 20,
+    /// Bengle: the pump boards are zeroing, for about 16 s after the front
+    /// switch comes back on (decaid `f7c967c5`, firmware 1186). Not the
+    /// `SchedIdle` machine state, which shares the value.
+    PumpZeroing = 21,
     /// Died with a NaN.
     ErrorNaN = 200,
     /// Died with an infinity.
@@ -162,6 +167,17 @@ pub enum SubState {
     ErrorBootFill = 216,
     /// Front power switch is off.
     ErrorNoAc = 217,
+    /// Bengle: zeroing the pumps failed (this and the four below: decaid
+    /// `65e9b0a9`).
+    ErrorPumpZero = 218,
+    /// Bengle: a pump needs calibration.
+    ErrorPumpNeedsCalibration = 219,
+    /// Bengle: the front switch is off. A DE1 reports [`Self::ErrorNoAc`].
+    ErrorFrontSwitchOff = 220,
+    /// Bengle: a pump board reported a fault.
+    ErrorPumpFault = 221,
+    /// Bengle: a pump board doesn't respond.
+    ErrorPumpSilent = 222,
     /// A byte this build doesn't know, from [`StateInfo::parse`]. The
     /// discriminant is outside the firmware's ranges and is never a decoded
     /// value: [`TryFrom`] still rejects unknown bytes for strict callers. It
@@ -175,6 +191,22 @@ impl SubState {
         (self as u8) >= 200
     }
 
+    /// The substates only a Bengle reports: its pumps zeroing, and its pump
+    /// and front switch errors. Nothing flows in one, and the machine can't
+    /// brew.
+    #[must_use]
+    pub fn is_bengle_only(self) -> bool {
+        matches!(
+            self,
+            SubState::PumpZeroing
+                | SubState::ErrorPumpZero
+                | SubState::ErrorPumpNeedsCalibration
+                | SubState::ErrorFrontSwitchOff
+                | SubState::ErrorPumpFault
+                | SubState::ErrorPumpSilent
+        )
+    }
+
     /// Human-readable English message for an error substate, or `None` for
     /// a healthy (non-error) one. Ported from the legacy de1app
     /// `de1plus/machine.tcl` substate table; the bare `Error_*`-style
@@ -185,8 +217,10 @@ impl SubState {
     pub fn error_message(self) -> Option<&'static str> {
         use SubState::{
             ErrorAcc, ErrorAssertion, ErrorBootFill, ErrorDeadline, ErrorDip, ErrorFlash,
-            ErrorGeneric, ErrorHiCurrent, ErrorInf, ErrorInvalidParm, ErrorLoCurrent, ErrorNaN,
-            ErrorNoAc, ErrorOom, ErrorPSensor, ErrorTSensor, ErrorUnsafe, ErrorWLevel,
+            ErrorFrontSwitchOff, ErrorGeneric, ErrorHiCurrent, ErrorInf, ErrorInvalidParm,
+            ErrorLoCurrent, ErrorNaN, ErrorNoAc, ErrorOom, ErrorPSensor, ErrorPumpFault,
+            ErrorPumpNeedsCalibration, ErrorPumpSilent, ErrorPumpZero, ErrorTSensor, ErrorUnsafe,
+            ErrorWLevel,
         };
         Some(match self {
             ErrorNaN => "Firmware error: a calculation produced an invalid number (NaN).",
@@ -206,7 +240,13 @@ impl SubState {
             ErrorHiCurrent => "Heater current too high — the machine shut down for safety.",
             ErrorLoCurrent => "Heater current too low — check the mains power supply.",
             ErrorBootFill => "The boot pressure test failed — the machine may be out of water.",
-            ErrorNoAc => "The front power switch is off — turn the machine on at the switch.",
+            ErrorNoAc | ErrorFrontSwitchOff => {
+                "The front power switch is off — turn the machine on at the switch."
+            }
+            ErrorPumpZero => "The machine could not zero its pumps.",
+            ErrorPumpNeedsCalibration => "A pump needs calibration.",
+            ErrorPumpFault => "A pump board reported a fault.",
+            ErrorPumpSilent => "A pump board is not responding.",
             _ => return None,
         })
     }
@@ -239,6 +279,7 @@ impl SubState {
             PausedSteam => "PausedSteam",
             UserNotPresent => "UserNotPresent",
             Puffing => "Puffing",
+            PumpZeroing => "PumpZeroing",
             ErrorNaN => "ErrorNaN",
             ErrorInf => "ErrorInf",
             ErrorGeneric => "ErrorGeneric",
@@ -257,6 +298,11 @@ impl SubState {
             ErrorLoCurrent => "ErrorLoCurrent",
             ErrorBootFill => "ErrorBootFill",
             ErrorNoAc => "ErrorNoAc",
+            ErrorPumpZero => "ErrorPumpZero",
+            ErrorPumpNeedsCalibration => "ErrorPumpNeedsCalibration",
+            ErrorFrontSwitchOff => "ErrorFrontSwitchOff",
+            ErrorPumpFault => "ErrorPumpFault",
+            ErrorPumpSilent => "ErrorPumpSilent",
             Unknown => "Unknown",
         }
     }
@@ -286,6 +332,11 @@ impl SubState {
             "ErrorLoCurrent" => ErrorLoCurrent,
             "ErrorBootFill" => ErrorBootFill,
             "ErrorNoAc" => ErrorNoAc,
+            "ErrorPumpZero" => ErrorPumpZero,
+            "ErrorPumpNeedsCalibration" => ErrorPumpNeedsCalibration,
+            "ErrorFrontSwitchOff" => ErrorFrontSwitchOff,
+            "ErrorPumpFault" => ErrorPumpFault,
+            "ErrorPumpSilent" => ErrorPumpSilent,
             _ => return None,
         };
         sub.error_message()
@@ -325,6 +376,7 @@ impl TryFrom<u8> for SubState {
             18 => PausedSteam,
             19 => UserNotPresent,
             20 => Puffing,
+            21 => PumpZeroing,
             200 => ErrorNaN,
             201 => ErrorInf,
             202 => ErrorGeneric,
@@ -343,6 +395,11 @@ impl TryFrom<u8> for SubState {
             215 => ErrorLoCurrent,
             216 => ErrorBootFill,
             217 => ErrorNoAc,
+            218 => ErrorPumpZero,
+            219 => ErrorPumpNeedsCalibration,
+            220 => ErrorFrontSwitchOff,
+            221 => ErrorPumpFault,
+            222 => ErrorPumpSilent,
             other => return Err(ProtocolError::UnknownSubState(other)),
         })
     }
@@ -362,7 +419,8 @@ pub struct StateInfo {
 }
 
 impl StateInfo {
-    /// Parse a `StateInfo` notification. Trailing bytes are ignored.
+    /// Parse a `StateInfo` notification from the machine of `model` (its
+    /// `MachineModel` register, `None` until read). Trailing bytes are ignored.
     ///
     /// # Errors
     ///
@@ -370,17 +428,19 @@ impl StateInfo {
     /// [`STATE_INFO_LEN`] bytes, or [`ProtocolError::UnknownMachineState`] if
     /// the state byte is unrecognised. An unrecognised substate byte is not
     /// an error: it decodes to [`SubState::Unknown`], because a firmware's new
-    /// substate must not hide that the machine changed state.
+    /// substate must not hide that the machine changed state. So does a
+    /// Bengle's own substate from any other model: nothing shows that a DE1
+    /// means the same by it (decaid `b8b199d2`).
     ///
     /// # Examples
     ///
     /// ```
     /// # use de1_protocol::{MachineState, StateInfo, SubState};
-    /// let info = StateInfo::parse(&[4, 5]).unwrap();
+    /// let info = StateInfo::parse(&[4, 5], None).unwrap();
     /// assert_eq!(info.state, MachineState::Espresso);
     /// assert_eq!(info.substate, SubState::Pouring);
     /// ```
-    pub fn parse(data: &[u8]) -> Result<StateInfo, ProtocolError> {
+    pub fn parse(data: &[u8], model: Option<u32>) -> Result<StateInfo, ProtocolError> {
         if data.len() < STATE_INFO_LEN {
             return Err(ProtocolError::PacketTooShort {
                 packet: "StateInfo",
@@ -390,7 +450,10 @@ impl StateInfo {
         }
         Ok(StateInfo {
             state: MachineState::try_from(data[0])?,
-            substate: SubState::try_from(data[1]).unwrap_or(SubState::Unknown),
+            substate: SubState::try_from(data[1])
+                .ok()
+                .filter(|s| !s.is_bengle_only() || model.is_some_and(crate::mmr::is_bengle_model))
+                .unwrap_or(SubState::Unknown),
         })
     }
 }
@@ -458,7 +521,7 @@ mod tests {
             assert_eq!(MachineState::try_from(22), Ok(MachineState::FwUpgrade));
             assert_eq!(MachineState::FwUpgrade as u8, 0x16);
             assert_eq!(
-                StateInfo::parse(&[22, 0]).map(|i| i.state),
+                StateInfo::parse(&[22, 0], None).map(|i| i.state),
                 Ok(MachineState::FwUpgrade)
             );
         }
@@ -512,7 +575,7 @@ mod tests {
         fn error_message_present_for_every_error_substate_and_none_for_healthy() {
             // Every byte the protocol recognises as an error must carry a
             // message — the shell relies on this for the error banner.
-            for byte in 200u8..=217 {
+            for byte in 200u8..=222 {
                 let sub = SubState::try_from(byte).expect("known error byte");
                 assert!(
                     sub.error_message().is_some(),
@@ -521,7 +584,7 @@ mod tests {
             }
             // Healthy substates have no message; the shell renders no
             // banner in that case.
-            for byte in 0u8..=20 {
+            for byte in 0u8..=21 {
                 let sub = SubState::try_from(byte).expect("known healthy byte");
                 assert!(sub.error_message().is_none(), "{sub:?} unexpected message");
             }
@@ -529,7 +592,7 @@ mod tests {
 
         #[test]
         fn error_message_for_name_round_trips_through_variant_name() {
-            for byte in 200u8..=217 {
+            for byte in 200u8..=222 {
                 let sub = SubState::try_from(byte).unwrap();
                 let by_name = SubState::error_message_for_name(sub.variant_name());
                 assert_eq!(by_name, sub.error_message());
@@ -545,25 +608,50 @@ mod tests {
         #[test]
         fn an_unknown_substate_byte_decodes_to_unknown_for_every_known_state() {
             for byte in (0u8..=255).filter(|b| SubState::try_from(*b).is_err()) {
-                let info = StateInfo::parse(&[4, byte]).expect("the report still decodes");
+                let info = StateInfo::parse(&[4, byte], None).expect("the report still decodes");
                 assert_eq!(info.state, MachineState::Espresso);
                 assert_eq!(info.substate, SubState::Unknown, "byte {byte}");
             }
         }
 
         #[test]
-        fn a_known_substate_byte_never_decodes_to_unknown() {
+        fn a_known_substate_byte_never_decodes_to_unknown_on_a_bengle() {
             for byte in (0u8..=255).filter(|b| SubState::try_from(*b).is_ok()) {
-                let info = StateInfo::parse(&[4, byte]).expect("known");
+                let info = StateInfo::parse(&[4, byte], Some(128)).expect("known");
                 assert_eq!(Ok(info.substate), SubState::try_from(byte));
                 assert_ne!(info.substate, SubState::Unknown);
             }
         }
 
         #[test]
+        fn only_a_bengle_decodes_its_own_substates() {
+            for byte in 0u8..=255 {
+                let bengles = matches!(byte, 21 | 218..=222);
+                for model in [None, Some(0), Some(1), Some(7), Some(127)] {
+                    let info = StateInfo::parse(&[2, byte], model).unwrap();
+                    let known = SubState::try_from(byte).ok().filter(|_| !bengles);
+                    assert_eq!(info.substate, known.unwrap_or(SubState::Unknown));
+                }
+            }
+        }
+
+        /// The frames decaid captured on a Bengle with firmware 1186, waking
+        /// with the front switch off, then on (`f7c967c5`).
+        #[test]
+        fn the_captured_bengle_frames_decode() {
+            let parse = |frame: [u8; 2]| StateInfo::parse(&frame, Some(128)).unwrap();
+            let off = parse([0x02, 0xDC]);
+            assert_eq!(off.state, MachineState::Idle);
+            assert_eq!(off.substate, SubState::ErrorFrontSwitchOff);
+            let zeroing = parse([0x03, 0x15]);
+            assert_eq!(zeroing.state, MachineState::Busy);
+            assert_eq!(zeroing.substate, SubState::PumpZeroing);
+        }
+
+        #[test]
         fn an_unknown_state_byte_is_still_an_error() {
             assert_eq!(
-                StateInfo::parse(&[99, 5]),
+                StateInfo::parse(&[99, 5], None),
                 Err(ProtocolError::UnknownMachineState(99))
             );
         }
@@ -580,20 +668,20 @@ mod tests {
 
         #[test]
         fn parses_state_and_substate() {
-            let info = StateInfo::parse(&[4, 4]).unwrap();
+            let info = StateInfo::parse(&[4, 4], None).unwrap();
             assert_eq!(info.state, MachineState::Espresso);
             assert_eq!(info.substate, SubState::Preinfusion);
         }
 
         #[test]
         fn ignores_bytes_past_the_fixed_layout() {
-            assert!(StateInfo::parse(&[2, 0, 0xFF]).is_ok());
+            assert!(StateInfo::parse(&[2, 0, 0xFF], None).is_ok());
         }
 
         #[test]
         fn rejects_a_packet_shorter_than_two_bytes() {
             assert_eq!(
-                StateInfo::parse(&[4]),
+                StateInfo::parse(&[4], None),
                 Err(ProtocolError::PacketTooShort {
                     packet: "StateInfo",
                     expected: 2,

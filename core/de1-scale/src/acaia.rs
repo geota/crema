@@ -51,6 +51,16 @@ pub const HEARTBEAT: [u8; 7] = [0xEF, 0xDD, 0x00, 0x02, 0x00, 0x02, 0x00];
 /// runs the same 3 s cadence for the whole session).
 pub const HEARTBEAT_INTERVAL_MS: u64 = 3_000;
 
+/// Command: ask for a status message, which tells the unit, in the form of
+/// the Acaia protocol §5.6. decaid sends the same message with 16 zero bytes,
+/// 21 in all: one more than fits in a write at the default MTU. Only for a
+/// model whose weights don't tell the unit
+/// ([`AcaiaDecoder::take_status_request`]).
+pub const STATUS_REQUEST: [u8; 6] = [0xEF, 0xDD, 0x06, 0x00, 0x00, 0x00];
+/// Most status requests on one link. decaid repeats them without end; a
+/// scale that hasn't answered after these is read as grams.
+pub const MAX_STATUS_REQUESTS: u8 = 10;
+
 /// Number of metadata bytes in a frame: `EF DD <type> <length> <event_type>`.
 /// A whole frame is `METADATA_LEN + length` bytes.
 const METADATA_LEN: usize = 5;
@@ -63,7 +73,7 @@ const MIN_MESSAGE_LEN: usize = 6;
 /// `_maxPayloadLength`). de1app uses the same 64-byte ceiling.
 const MAX_PAYLOAD_LEN: usize = 64;
 /// Bytes in a weight body: 24-bit LE value, one unused byte, the decimal
-/// exponent, the sign.
+/// exponent, the flags.
 const WEIGHT_BODY_LEN: usize = 6;
 /// Event 5: the weight body follows the metadata directly.
 const EVENT_WEIGHT: u8 = 5;
@@ -81,6 +91,9 @@ const MIN_OUNCE_DECIMALS: u8 = 3;
 /// Decimal places of an ounce weight on Pyxis and Cinco, whose weight frame
 /// doesn't carry the right number (Acaia protocol §6.7).
 const PYXIS_OUNCE_DECIMALS: u8 = 4;
+/// The weight body's flag for a negative weight. Bit 0 says the weight is
+/// still changing, and the others are to be ignored (Acaia protocol §6.2).
+const FLAG_NEGATIVE: u8 = 0x02;
 /// Grams in an avoirdupois ounce.
 const GRAMS_PER_OUNCE: f32 = 28.349_524;
 /// Sanity cap on the receive buffer. With [`MAX_PAYLOAD_LEN`] bounding a
@@ -159,6 +172,12 @@ pub struct AcaiaDecoder {
     unit_source: UnitSource,
     /// The last status message said ounces. `false` before the first one.
     status_ounces: bool,
+    /// A weight frame has decoded on this link: the handshake is over.
+    link_weight_seen: bool,
+    /// A status message has told the unit on this link.
+    unit_told: bool,
+    /// How many times this link has been asked for its status.
+    status_requests: u8,
 }
 
 /// Most times [`AcaiaDecoder::take_handshake_resend`] grants a re-send before
@@ -187,6 +206,9 @@ impl AcaiaDecoder {
     pub fn link_lost(&mut self) {
         self.buffer.clear();
         self.status_ounces = false;
+        self.link_weight_seen = false;
+        self.unit_told = false;
+        self.status_requests = 0;
     }
 
     /// The most recently observed battery percentage from a `msgType == 8`
@@ -215,6 +237,26 @@ impl AcaiaDecoder {
             return false;
         }
         self.handshake_resends += 1;
+        true
+    }
+
+    /// Whether the next heartbeat should carry [`STATUS_REQUEST`]: true (and
+    /// counted) from the link's first weight until a status message tells the
+    /// unit, at most [`MAX_STATUS_REQUESTS`] times. Never for a model whose
+    /// decimal places tell it.
+    ///
+    /// decaid asks at the same points (`acaia_scale.dart:312-314` once a
+    /// weight has come, `:418-423` after each 3 s heartbeat), without the
+    /// limit. Weights are read as grams meanwhile, never held back.
+    pub fn take_status_request(&mut self) -> bool {
+        if self.unit_source == UnitSource::Decimals
+            || !self.link_weight_seen
+            || self.unit_told
+            || self.status_requests >= MAX_STATUS_REQUESTS
+        {
+            return false;
+        }
+        self.status_requests += 1;
         true
     }
 
@@ -264,6 +306,7 @@ impl AcaiaDecoder {
             let frame: Vec<u8> = self.buffer.drain(..frame_len).collect();
             if let Some(grams) = self.decode_frame(&frame) {
                 self.weight_seen = true;
+                self.link_weight_seen = true;
                 weight = Some(grams);
             }
         }
@@ -295,6 +338,7 @@ impl AcaiaDecoder {
                 if let Some(unit) = payload.get(STATUS_UNIT_OFFSET) {
                     // `01` and `05` are ounces, anything else grams (§6.5).
                     self.status_ounces = matches!(unit & 0x7F, 1 | 5);
+                    self.unit_told = true;
                 }
                 None
             }
@@ -334,7 +378,8 @@ impl AcaiaDecoder {
         if ounces {
             grams *= GRAMS_PER_OUNCE;
         }
-        Some(if body[5] > 1 { -grams } else { grams })
+        let negative = body[5] & FLAG_NEGATIVE != 0;
+        Some(if negative { -grams } else { grams })
     }
 }
 
@@ -384,8 +429,23 @@ mod tests {
     #[test]
     fn decodes_a_negative_weight() {
         let mut d = AcaiaDecoder::new();
-        // Sign byte > 1 marks a negative weight.
         assert_eq!(d.push(&weight_frame(180, 2)), Some(-18.0));
+    }
+
+    /// The examples of the Acaia protocol §6.2. The reserved bits are set in
+    /// every one of them.
+    #[test]
+    fn only_bit_1_of_the_flags_is_the_sign() {
+        for (item, grams) in [
+            ([0x1A, 0, 0, 0, 1, 0x0C], 2.6),
+            ([0x1B, 0, 0, 0, 1, 0x0D], 2.7),
+            ([0x01, 0, 0, 0, 1, 0x0E], -0.1),
+            ([0xEF, 0x04, 0, 0, 1, 0x0D], 126.3),
+        ] {
+            let mut frame = vec![0xEF, 0xDD, 12, 6, 5];
+            frame.extend(item);
+            assert_eq!(AcaiaDecoder::new().push(&frame), Some(grams), "{item:02X?}");
+        }
     }
 
     #[test]
@@ -693,5 +753,70 @@ mod tests {
         d.push(&status(2));
         assert_eq!(d.push(&[0xEF, 0xDD, 0x08, 0x02, 0x5A, 0x05, 0x5A]), None);
         assert_grams(d.push(&weight(3600, 2)), 36.0);
+    }
+
+    /// Acaia protocol §5.6: the payload is one zero byte. Two checksum bytes
+    /// follow, as in every frame.
+    #[test]
+    fn the_status_request_is_acaias() {
+        assert_eq!(STATUS_REQUEST, [0xEF, 0xDD, 0x06, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn only_a_model_that_needs_its_status_is_asked() {
+        let asked = |name: &str| {
+            let mut d = AcaiaDecoder::for_name(name);
+            d.push(&weight_frame(180, 0));
+            d.take_status_request()
+        };
+        for name in ["PYXIS-1", "pyxis", "CINCO-1", "ACAIA-1", "PROCH-1", ""] {
+            assert!(asked(name), "{name}");
+        }
+        for name in [
+            "LUNAR-1",
+            "ACAIAL1",
+            "PEARLS-1",
+            "ACAIAP1",
+            "PROCHBT001",
+            "INFOS-1",
+            "ACAIAS-P1",
+            "ACAIAS-1",
+            "UMBRA-1",
+            "COSMO-1",
+            "ACAIAM-O1",
+        ] {
+            assert!(!asked(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_status_is_asked_after_the_first_weight_until_it_comes() {
+        let mut d = AcaiaDecoder::for_name("PYXIS-1");
+        assert!(!d.take_status_request(), "the handshake isn't over");
+        assert_eq!(d.push(&weight_frame(180, 0)), Some(18.0));
+        assert!(d.take_status_request());
+        // Not held back while it waits.
+        assert_eq!(d.push(&weight_frame(181, 0)), Some(18.1));
+        assert!(d.take_status_request());
+        // A status with the battery only doesn't tell the unit.
+        d.push(&frame(8, &[90]));
+        assert!(d.take_status_request());
+        d.push(&frame(8, &[90, 5]));
+        assert!(!d.take_status_request());
+        // The answer was ounces: 1.2700 oz, whatever its frame says.
+        let grams = d.push(&frame(12, &[5, 0x9C, 0x31, 0, 0, 2, 0])).unwrap();
+        assert!((grams - 36.0).abs() < 0.01, "{grams}");
+    }
+
+    #[test]
+    fn a_scale_that_never_answers_is_asked_ten_times_a_link_and_stays_in_grams() {
+        let mut d = AcaiaDecoder::for_name("PYXIS-1");
+        for link in 0..2 {
+            assert!(!d.take_status_request(), "link {link}: no weight yet");
+            d.push(&weight_frame(180, 0));
+            assert_eq!((0..50).filter(|_| d.take_status_request()).count(), 10);
+            assert_eq!(d.push(&weight_frame(180, 0)), Some(18.0));
+            d.link_lost();
+        }
     }
 }

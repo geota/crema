@@ -5022,6 +5022,14 @@ pub fn group_at_temperature(substate: Option<String>) -> bool {
     de1_domain::group_at_temperature(substate.as_deref())
 }
 
+/// What the ready line says instead of "Ready", or null. See
+/// [`de1_domain::machine_not_ready`].
+#[uniffi::export]
+#[must_use]
+pub fn machine_not_ready(substate: Option<String>) -> Option<String> {
+    de1_domain::machine_not_ready(substate.as_deref()).map(str::to_owned)
+}
+
 /// The refill threshold (raw sensor mm) to write to the machine when the
 /// user hasn't dialled one — see [`de1_domain::DEFAULT_REFILL_POINT_MM`].
 #[uniffi::export]

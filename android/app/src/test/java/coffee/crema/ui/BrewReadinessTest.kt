@@ -25,5 +25,9 @@ class BrewReadinessTest {
         assertEquals(BrewReadiness.HEATING, brewReadiness(true, MachineState.Idle, "Heating"))
         assertEquals(BrewReadiness.READY, brewReadiness(true, MachineState.Idle, "Ready"))
         assertEquals(BrewReadiness.READY, brewReadiness(true, MachineState.Idle, null))
+        assertEquals(
+            BrewReadiness.NOT_READY,
+            brewReadiness(true, MachineState.Busy, "PumpZeroing", notReady = "Zeroing the pumps…"),
+        )
     }
 }

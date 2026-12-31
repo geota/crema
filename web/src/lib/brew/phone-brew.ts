@@ -22,27 +22,30 @@ export const UNKNOWN_VALUE = '—';
 export type ModeState = 'idle' | 'steaming' | 'dispensing' | 'flushing';
 
 /** Android's `BrewReadiness`: the Ready card's status line. */
-export type BrewReadiness = 'not-connected' | 'syncing' | 'asleep' | 'heating' | 'ready';
+export type BrewReadiness = 'not-connected' | 'syncing' | 'asleep' | 'heating' | 'not-ready' | 'ready';
 
 /**
  * "Ready" needs a state the DE1 actually reported: a link with none yet is
- * syncing, not ready (Android `brewReadiness`).
+ * syncing, not ready (Android `brewReadiness`). `notReady` is the core's word
+ * for a Bengle that can't brew now (`machine_not_ready`).
  */
 export function brewReadiness(
 	connected: boolean,
 	state: MachineState | null | undefined,
-	substate: string | null | undefined
+	substate: string | null | undefined,
+	notReady?: string
 ): BrewReadiness {
 	if (!connected) return 'not-connected';
 	if (state == null) return 'syncing';
 	if (state === MachineState.Sleep) return 'asleep';
+	if (notReady) return 'not-ready';
 	if (substate === 'Heating') return 'heating';
 	return 'ready';
 }
 
-/** The status line in words. */
-export function readinessLabel(r: BrewReadiness): string {
-	return { 'not-connected': 'Not connected', syncing: 'Syncing with the DE1…', asleep: 'Asleep', heating: 'Heating…', ready: 'Ready to brew' }[r];
+/** The status line in words; `notReady` as {@link brewReadiness} takes it. */
+export function readinessLabel(r: BrewReadiness, notReady = 'Not ready'): string {
+	return { 'not-ready': notReady, 'not-connected': 'Not connected', syncing: 'Syncing with the DE1…', asleep: 'Asleep', heating: 'Heating…', ready: 'Ready to brew' }[r];
 }
 
 /** A temperature as a chip shows it: whole degrees, no unit (`148°`). */

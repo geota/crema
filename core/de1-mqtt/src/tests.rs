@@ -1544,3 +1544,20 @@ fn the_state_carries_the_recipe_and_its_step_unless_names_are_off() {
     assert!(!select(&no_commands, &pinned()));
     assert!(!select(&settings(), &MqttMenus::default()));
 }
+
+/// A Bengle zeroing its pumps or in one of its own errors isn't ready, and
+/// a DE1's errors read as before.
+#[test]
+fn a_bengle_that_cant_brew_isnt_ready() {
+    let readiness = |now: &MqttInputs| {
+        let state: Value = serde_json::from_str(&state_payload(&settings(), now)).unwrap();
+        state["readiness"].clone()
+    };
+    let mut now = at(MachineState::Busy, MqttReadiness::Ready);
+    now.substate = Some(SubState::PumpZeroing);
+    assert_eq!(readiness(&now), "not-ready");
+    now.substate = Some(SubState::ErrorPumpSilent);
+    assert_eq!(readiness(&now), "not-ready");
+    now.substate = Some(SubState::ErrorNoAc);
+    assert_eq!(readiness(&now), "ready");
+}

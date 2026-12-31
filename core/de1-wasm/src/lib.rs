@@ -433,6 +433,13 @@ pub fn group_at_temperature(substate: Option<String>) -> bool {
     de1_domain::group_at_temperature(substate.as_deref())
 }
 
+/// What the ready line says instead of "Ready", or `undefined`. See
+/// `de1_domain::machine_not_ready`.
+#[wasm_bindgen]
+pub fn machine_not_ready(substate: Option<String>) -> Option<String> {
+    de1_domain::machine_not_ready(substate.as_deref()).map(str::to_owned)
+}
+
 /// How long a scale-button press's outcome pill shows, ms — longer with an
 /// action button (Set up, Wake). See `de1_domain::button_pill_ms`.
 #[wasm_bindgen]
