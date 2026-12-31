@@ -160,9 +160,7 @@ interface SettingCaps {
 	offered_modes?: unknown;
 	update_hint?: unknown;
 	modes: readonly unknown[];
-	can_lcd: boolean;
-	can_set_unit_grams: boolean;
-	can_toggle_unit: boolean;
+	can_choose_unit?: boolean;
 }
 
 /** Whether a scale has any "On the scale" row; a weight-only scale has none. */
@@ -180,8 +178,6 @@ export function hasCapabilityRows(caps: SettingCaps | null): boolean {
 			!!caps.offered_modes ||
 			!!caps.update_hint ||
 			caps.modes.length > 0 ||
-			caps.can_lcd ||
-			caps.can_set_unit_grams ||
-			caps.can_toggle_unit)
+			!!caps.can_choose_unit)
 	);
 }

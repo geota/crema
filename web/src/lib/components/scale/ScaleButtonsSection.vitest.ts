@@ -48,7 +48,7 @@ afterEach(() => {
 	document.body.innerHTML = '';
 });
 
-function render(props: { layout: ButtonLayout; model: string; phone?: boolean }): HTMLElement {
+function render(props: { layout: ButtonLayout; model: string; role?: ScaleRole; phone?: boolean }): HTMLElement {
 	const target = document.body.appendChild(document.createElement('div'));
 	cmp = mount(ScaleButtonsSection, { target, props });
 	flushSync();
@@ -198,6 +198,34 @@ describe('the rows', () => {
 		expect(settings.current.scaleButtons).toEqual([{ model: 'Decent Scale', button: 2, action: ButtonAction.Tare }]);
 		expect(reset.disabled).toBe(true);
 		expect(selects(el)[2].value).toBe(ButtonAction.Nothing);
+	});
+});
+
+describe('the dose scale', () => {
+	it('offers what the core lets it do, and keeps its own entries', () => {
+		const brew = { model: 'Skale II', button: 2, action: ButtonAction.StartStopShot };
+		settings.set('scaleButtons', [brew]);
+		const el = render({ layout: SKALE, model: 'Skale II', role: ScaleRole.Dose });
+		expect(selects(el)).toHaveLength(2);
+		expect([...selects(el)[1].options].map((o) => o.value)).toEqual([
+			ButtonAction.Tare, ButtonAction.WakeSleep, ButtonAction.Nothing
+		]);
+		expect(selects(el).map((s) => s.value)).toEqual([ButtonAction.Tare, ButtonAction.Nothing]);
+		expect(el.textContent).not.toContain('Show what a press did');
+		choose(selects(el)[1], ButtonAction.WakeSleep);
+		expect(settings.current.scaleButtons).toEqual([
+			brew,
+			{ model: 'Skale II', role: ScaleRole.Dose, button: 2, action: ButtonAction.WakeSleep }
+		]);
+		getScaleButtonFeedback().pressed(1);
+		flushSync();
+		expect(el.querySelector('.is-found'), "the brew scale's press").toBeNull();
+		getScaleButtonFeedback().pressed(1, ScaleRole.Dose);
+		flushSync();
+		expect(el.querySelector('.is-found')).not.toBeNull();
+		[...el.querySelectorAll('button')].find((b) => b.textContent === 'Reset to defaults')!.click();
+		flushSync();
+		expect(settings.current.scaleButtons).toEqual([brew]);
 	});
 });
 

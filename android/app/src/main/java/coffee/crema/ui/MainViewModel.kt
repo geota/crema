@@ -7143,8 +7143,11 @@ class MainViewModel @JvmOverloads constructor(
         persistPrefs()
     }
 
-    /** Beep the connected scale (locate / test tone). */
-    fun beepScale() = scaleController.beepScale()
+    /** Beep [role]'s scale (locate / test tone). */
+    fun beepScale(role: ScaleRole = ScaleRole.Cup) = scaleController.beepScale(role)
+
+    /** Power [role]'s scale off. */
+    fun powerOffScale(role: ScaleRole = ScaleRole.Cup) = scaleController.powerOffScale(role)
 
     /** Clear the scale's tracked peak + final weight (Scale page "Reset peak"). */
     fun resetScalePeaks() = scaleController.resetScalePeaks()

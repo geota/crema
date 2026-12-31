@@ -114,15 +114,16 @@ describe('"On the scale"', () => {
 		flow_smoothing: false,
 		anti_mistouch: false,
 		auto_stop: false,
-		modes: [],
-		can_lcd: false,
-		can_set_unit_grams: false,
-		can_toggle_unit: false
+		modes: []
 	};
 	it('a weight-only scale has no rows', () => {
 		expect(hasCapabilityRows(null)).toBe(false);
 		expect(hasCapabilityRows(none)).toBe(false);
 		expect(hasCapabilityRows({ ...none, flow_smoothing: true })).toBe(true);
+		expect(hasCapabilityRows({ ...none, can_choose_unit: true })).toBe(true);
+		// Crema can only put this one in grams.
+		const gramsOnly = { ...none, can_set_unit_grams: true, can_choose_unit: false };
+		expect(hasCapabilityRows(gramsOnly)).toBe(false);
 		expect(hasCapabilityRows({ ...none, standby: { min: 0, max: 30 } })).toBe(true);
 		for (const only of ['power_on', 'offered_modes', 'update_hint']) {
 			expect(hasCapabilityRows({ ...none, [only]: null }), only).toBe(false);

@@ -259,6 +259,20 @@ class ScaleSessionVmTest {
         assertEquals(1, vm.ui.value.scaleActiveMode)
     }
 
+    /** A Decent says it has buttons only by its first press. */
+    @Test
+    fun `a press on a Decent dose scale shows its buttons`() {
+        val vm = build()
+        val bridge = VmHarness.bridge(vm)
+        bridge.connectDoseScale("Decent Scale", emptyList())
+        val press = byteArrayOf(0x03, 0xAA.toByte(), 1, 1, 0, 0, 0)
+        press[6] = press.take(6).fold(0) { a, b -> a xor b.toInt() }.toByte()
+        VmHarness.deliverCoreOutput(vm, bridge.onNotification(coffee.crema.core.NotificationSource.DOSE_SCALE_WEIGHT, press, 2_000uL))
+        VmHarness.drainCoreLane(vm)
+        VmHarness.idle()
+        assertEquals(coffee.crema.core.ButtonKind.OSquare, vm.ui.value.doseScale.caps?.buttons?.kind)
+    }
+
     /** #1513: the row's choice is kept per kind of scale and reaches the core
      *  that runs the shot. */
     @Test
