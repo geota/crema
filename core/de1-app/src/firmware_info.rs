@@ -7,8 +7,8 @@
 //! user-facing terms) and compare it with a reference. de1app compares against
 //! the `.dat` file it bundles; crema compares against
 //! [`de1_domain::KNOWN_FIRMWARE_BUILDS`], a versioned table of Decent's builds
-//! and the channels that serve them, so it can say *what* a build is
-//! ("Decent stable", "newest release", "rolled back") instead of a bare
+//! (which are stable, and which channels serve them), so it can say *what* a
+//! build is ("stable", "newest release", "rolled back") instead of a bare
 //! "update available". Build numbers are not chronological (the rolled-back
 //! 1363 is numerically above 1358), so the classification never uses raw
 //! numeric order alone — see [`de1_domain::classify_firmware_build`].
@@ -46,7 +46,10 @@ mod tests {
     }
 
     #[test]
-    fn decent_stable_is_1333() {
-        assert_eq!(report(Some(1333)).status, FirmwareBuildStatus::Stable);
+    fn decent_stable_is_1358_and_1333_is_older() {
+        assert_eq!(report(None).stable_build, 1358);
+        let on_1333 = report(Some(1333));
+        assert_eq!(on_1333.status, FirmwareBuildStatus::OlderThanStable);
+        assert!(on_1333.official_update);
     }
 }

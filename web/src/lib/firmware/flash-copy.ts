@@ -7,6 +7,7 @@
 import type { De1State } from '#lib/ble/index.js';
 import {
 	FirmwareChannel,
+	FirmwareLabel,
 	FlashPhase,
 	type FlashBlocker,
 	type FlashFailure,
@@ -21,16 +22,16 @@ export const ALPHA_POINTS: readonly string[] = [
 	"You'll need to switch the DE1 off and on at the end."
 ];
 
-/** "Stable" / "Nightly (early access)" / "Nightly (Decenza)". */
-export function channelLabel(channel: FirmwareChannel): string {
-	switch (channel) {
-		case FirmwareChannel.Stable:
+/** What the updater calls a build. The core decides; the serving channel doesn't. */
+export function buildLabel(label: FirmwareLabel): string {
+	switch (label) {
+		case FirmwareLabel.Stable:
 			return 'Stable';
-		case FirmwareChannel.Beta:
-			return 'Beta';
-		case FirmwareChannel.Nightly:
-			return 'Nightly (early access)';
-		case FirmwareChannel.NightlyDecenza:
+		case FirmwareLabel.Older:
+			return 'Older build';
+		case FirmwareLabel.EarlyAccess:
+			return 'Early access';
+		case FirmwareLabel.NightlyDecenza:
 			return 'Nightly (Decenza)';
 	}
 }
