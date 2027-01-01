@@ -26,6 +26,7 @@ use typeshare::typeshare;
 use crate::builtin::builtin_profiles;
 use crate::history::StoredShot;
 use crate::profile::{BeverageType, Compare, ExitMetric, Profile, Pump};
+use crate::step_endings::{StepEndEvidence, StepLimit, reading_at, step_end};
 
 // ---------------------------------------------------------------------------
 // Thresholds (tune here, applies everywhere) — `shotanalysis.h:84-302`.
@@ -1554,58 +1555,6 @@ pub fn analyze_stored_shot(shot: &StoredShot) -> Option<ShotQualityReport> {
     input_from_stored_shot(shot).map(|input| analyze_shot(&input))
 }
 
-/// A frame that ran to within this of its configured max exited on time.
-const TIME_EXIT_TOLERANCE_S: f64 = 0.25;
-
-/// The recorded value at the frame boundary — the last sample at or before
-/// `t` (the reading the firmware acted on) — and the sample before it, if the
-/// series has one.
-fn series_value_at(series: &[SeriesPoint], t: f64) -> Option<(f64, Option<f64>)> {
-    let mut last: Option<(f64, Option<f64>)> = None;
-    for p in series {
-        if p.t <= t {
-            last = Some((p.v, last.map(|(v, _)| v)));
-        } else {
-            break;
-        }
-    }
-    last
-}
-
-/// Whether a rising signal reached `threshold` within one more sample's worth
-/// of the change observed between the previous sample and this one (Decenza
-/// `5ae9edfa`, `FrameExit::reachedOver`). The DE1 checks its exit condition
-/// an order of magnitude faster than the ~5-10 Hz sample stream, so a
-/// fast-rising frame normally crosses its threshold *between* two samples —
-/// a fixed margin could never confirm exactly the frames that exit fastest
-/// (Decenza #1813: `pressure_over 2.10`, boundary sample 2.048 bar, the one
-/// before 1.869 bar → a false "First step skipped"). The tolerance is the
-/// measured per-sample change, never a constant: a flat or receding signal,
-/// or a boundary with no earlier sample, gets none — so a genuinely skipped
-/// frame still lands unconfirmed.
-fn reached_over(now: f64, prev: Option<f64>, threshold: f64) -> bool {
-    if now >= threshold {
-        return true;
-    }
-    let Some(prev) = prev else {
-        return false;
-    };
-    let rise = now - prev;
-    rise > 0.0 && now + rise >= threshold
-}
-
-/// [`reached_over`] for a falling signal (`FrameExit::reachedUnder`).
-fn reached_under(now: f64, prev: Option<f64>, threshold: f64) -> bool {
-    if now <= threshold {
-        return true;
-    }
-    let Some(prev) = prev else {
-        return false;
-    };
-    let fall = prev - now;
-    fall > 0.0 && now - fall <= threshold
-}
-
 /// Fill empty `transition_reason`s on reconstructed phase markers from the
 /// profile's per-frame exit specs + the recorded series (see
 /// [`FrameExitSpec`]). Only `""` reasons are touched — real recorded
@@ -1633,29 +1582,22 @@ fn infer_transition_reasons(input: &mut ShotQualityInput) {
             continue;
         };
         let t = input.phases[i].time_s;
-        let boundary = match spec.metric.as_str() {
-            "pressure" => series_value_at(&input.pressure, t),
-            "flow" => series_value_at(&input.flow, t),
+        let series = match spec.metric.as_str() {
+            "pressure" => Some(&input.pressure),
+            "flow" => Some(&input.flow),
             _ => None,
         };
-        // The `> 0` guard on the under arm keeps a zeroed / absent reading
-        // from confirming an exit it never saw (Decenza `inferReason`).
-        let confirmed = boundary.is_some_and(|(v, prev)| {
-            if spec.exit_over {
-                reached_over(v, prev, spec.threshold)
-            } else {
-                v > 0.0 && reached_under(v, prev, spec.threshold)
-            }
+        let limit = series.map(|series| StepLimit {
+            over: spec.exit_over,
+            threshold: spec.threshold,
+            reading: reading_at(series.iter().map(|p| (p.t, p.v)), t),
         });
-        input.phases[i].transition_reason = if confirmed {
-            spec.metric.clone()
-        } else if spec.max_duration_s > 0.0
-            && t - prev_time >= spec.max_duration_s - TIME_EXIT_TOLERANCE_S
-        {
-            "time".to_string()
-        } else {
-            String::new()
-        };
+        input.phases[i].transition_reason =
+            match step_end(limit, t - prev_time, spec.max_duration_s) {
+                StepEndEvidence::Limit => spec.metric.clone(),
+                StepEndEvidence::Time => "time".to_string(),
+                StepEndEvidence::None => String::new(),
+            };
     }
 }
 

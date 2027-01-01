@@ -1118,7 +1118,42 @@ fn a_stop_pressed_after_the_return_is_for_the_shot_running() {
             core.on_notification(Source::De1State, &[4, 6], 26_100);
             assert!(state_writes(&core.on_tick(30_000)).is_empty(), "{name}");
             assert!(!core.stop_for_current, "{name}");
+            assert!(core.shot_stopped_by_user, "{name}: the new shot's");
+            assert!(!core.carried_user_stop, "{name}");
+            let old = core.pending_shot.as_ref().expect("the old shot");
+            assert_eq!(old.stopped_by_user, old_owed, "{name}: the old shot's");
         }
+    }
+}
+
+/// The same press when the same shot still runs is that shot's.
+#[test]
+fn a_stop_pressed_after_the_return_is_the_same_shots_when_it_still_runs() {
+    let on_frame = |ms: u64| {
+        let mut f = sample(u16::try_from(ms / 10).unwrap());
+        f[17] = 4;
+        f
+    };
+    for (unsure, pressed_first) in [(false, false), (false, true), (true, false)] {
+        let mut core = core_with_cup();
+        core.on_notification(Source::De1State, &[2, 0], 10);
+        core.on_notification(Source::De1State, &[4, 5], 20);
+        core.on_notification(Source::De1ShotSample, &on_frame(500), 500);
+        core.de1_link_lost();
+        if pressed_first {
+            core.on_notification(Source::De1ShotSample, &on_frame(2_000), 2_000);
+            let _ = core.request_machine_state(MachineState::Idle);
+        }
+        core.on_notification(Source::De1State, &[4, 5], 2_100);
+        if !pressed_first {
+            let _ = core.request_machine_state(MachineState::Idle);
+        }
+        assert!(!core.shot_stopped_by_user, "not known yet");
+        // No sample in time leaves it unsure, and the shot goes on as one.
+        let next = if unsure { 5_000 } else { 2_200 };
+        core.on_notification(Source::De1ShotSample, &on_frame(next), next);
+        assert!(core.shot_stopped_by_user, "{unsure} {pressed_first}");
+        assert!(!core.carried_user_stop);
     }
 }
 

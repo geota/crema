@@ -17,6 +17,7 @@
  * `StoredShot` on both halves of the split.
  */
 
+import type { StepSkip } from '#lib/core/crema-core.js';
 import type { Bean, Roaster } from '#lib/bean/index.js';
 import type {
 	HistoryStats,
@@ -333,6 +334,15 @@ export interface StoredShot {
 	 *  `StoredShot.stop_by_scale_button`); stored as a manual stop
 	 *  (`stopReason` null), which older builds read. */
 	readonly stopByScaleButton?: boolean;
+	/** The user stopped it from Crema (core `StoredShot.stop_by_user`). */
+	readonly stopByUser?: boolean;
+	/** The weight target that stopped it, grams (core `StoredShot.stop_target_g`). */
+	readonly stopTargetG?: number;
+	/** The step skips Crema sent (core `StoredShot.step_skips`). Absent on
+	 *  shots from before they were recorded, empty when it sent none. */
+	readonly stepSkips?: readonly StepSkip[];
+	/** The first-step guard ran (core `StoredShot.first_step_guard`). */
+	readonly firstStepGuard?: boolean;
 	/** The cup weight estimated from the DE1's flow, grams, for a shot no
 	 *  scale weighed (core `StoredShot.estimated_yield`). Never the yield:
 	 *  `metadata.yieldOut` stays null and no upload sends it. */

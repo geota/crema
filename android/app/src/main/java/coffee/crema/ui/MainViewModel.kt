@@ -3979,6 +3979,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The core's shot-quality analysis over a shot loaded whole (review #39). */
     fun analyzeShotQuality(shot: StoredShot): ShotQualityReport? = library.analyzeShotQuality(shot)
+    fun shotSteps(shot: StoredShot): List<coffee.crema.core.ShotStep> = library.shotSteps(shot)
     fun pourAverages(shot: StoredShot): coffee.crema.core.PourAverages? = library.pourAverages(shot)
 
     /** All profiles (built-ins + customs) as the core's `.jsonl` profile file, or null when empty. */

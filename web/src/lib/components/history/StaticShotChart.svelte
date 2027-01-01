@@ -14,9 +14,11 @@
 	import { untrack } from 'svelte';
 	import uPlot from 'uplot';
 	import 'uplot/dist/uPlot.min.css';
+	import type { ShotStep } from '#lib/core/crema-core.js';
 	import type { TelemetrySample } from '#lib/state/index.js';
 	import { theme } from '#lib/theme.svelte.js';
 	import { getSettingsStore } from '#lib/settings/index.js';
+	import { fitText } from '#lib/components/charts/fit-text.js';
 	import { cssVar, xRangeStep, yRange, sharedAxes } from '#lib/components/charts/chartHelpers.js';
 
 	let {
@@ -24,7 +26,8 @@
 		height = 360,
 		compact = false,
 		scaleFlow = false,
-		markerIndex = null
+		markerIndex = null,
+		steps = []
 	}: {
 		/** The stored shot-telemetry series, oldest first. */
 		series: readonly TelemetrySample[];
@@ -36,6 +39,8 @@
 		scaleFlow?: boolean;
 		/** Sample to mark with a vertical line and a dot per line, for the readout (#298). */
 		markerIndex?: number | null;
+		/** The steps to mark: a line where each began, and what ended it on top. */
+		steps?: readonly ShotStep[];
 	} = $props();
 
 	/**
@@ -169,6 +174,50 @@
 		};
 	}
 
+	/** Room above the plot for the step names and what ended them, px. */
+	const STEP_LABELS_PX = 30;
+
+	/** uPlot plugin: the step lines, behind the series. */
+	function stepsPlugin(): uPlot.Plugin {
+		return {
+			hooks: {
+				drawClear: (u: uPlot) => {
+					if (steps.length === 0) return;
+					const dpr = devicePixelRatio;
+					const ctx = u.ctx;
+					const { left, top, width, height: h } = u.bbox;
+					const xOf = (ms: number) =>
+						Math.min(left + width, Math.max(left, u.valToPos(ms / 1000, 'x', true)));
+					ctx.save();
+					ctx.textAlign = 'center';
+					ctx.textBaseline = 'alphabetic';
+					ctx.lineWidth = dpr;
+					ctx.strokeStyle = cssVar('--chart-axis-label');
+					for (const step of steps) {
+						const from = xOf(step.startMs);
+						const to = xOf(step.endMs);
+						if (step.startMs > 0) {
+							ctx.setLineDash([3 * dpr, 4 * dpr]);
+							ctx.beginPath();
+							ctx.moveTo(from, top - 4 * dpr);
+							ctx.lineTo(from, top + h);
+							ctx.stroke();
+						}
+						const label = (text: string, token: string, font: string, up: number) => {
+							ctx.font = `${10.5 * dpr}px ${cssVar(font)}`;
+							ctx.fillStyle = cssVar(token);
+							const fitted = fitText(text, to - from - 4 * dpr, (t) => ctx.measureText(t).width);
+							if (fitted) ctx.fillText(fitted, (from + to) / 2, top - up * dpr);
+						};
+						label(step.name, '--fg-1', '--font-sans', 19);
+						if (step.short) label(step.short, '--fg-3', '--font-mono', 6);
+					}
+					ctx.restore();
+				}
+			}
+		};
+	}
+
 	/** uPlot plugin: the four horizontal grid lines, behind the series. */
 	function gridPlugin(): uPlot.Plugin {
 		return {
@@ -208,7 +257,7 @@
 		return {
 			width: w,
 			height: h,
-			padding: [8, 4, 4, 4],
+			padding: [() => (steps.length > 0 ? STEP_LABELS_PX : 8), 4, 4, 4],
 			cursor: { show: false },
 			legend: { show: false },
 			scales: {
@@ -297,7 +346,7 @@
 					points: { show: false }
 				}
 			],
-			plugins: [gridPlugin(), markerPlugin()]
+			plugins: [gridPlugin(), stepsPlugin(), markerPlugin()]
 		};
 	}
 
@@ -360,6 +409,13 @@
 	$effect(() => {
 		markerIndex;
 		chart?.redraw(false);
+	});
+
+	// The step lines come and go with their legend entry: the padding is worked
+	// out again with them.
+	$effect(() => {
+		void steps;
+		chart?.redraw(true, true);
 	});
 
 	/**

@@ -2855,6 +2855,15 @@ class LibraryController internal constructor(
     }
 
     /**
+     * What ended each step of a stored shot, in the core's words
+     * (`de1_domain::step_endings`): the Steps card and the graph's step lines.
+     * Worked out on view, nothing stored; empty when it can't be told.
+     */
+    fun shotSteps(shot: StoredShot): List<coffee.crema.core.ShotStep> = runCatching {
+        decodeSteps(bridge.storedShotSteps(shot.coreShotJson().toString(), stepUnitsJson(uiState())))
+    }.getOrDefault(emptyList())
+
+    /**
      * The pour's averages (pressure, flow, head temperature), first flow to
      * last, from the core (`de1_domain::pour_averages`, #299) — derived on
      * view like the quality analysis, nothing stored. Null when the shot's

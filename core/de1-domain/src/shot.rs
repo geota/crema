@@ -399,6 +399,12 @@ impl ShotMonitor {
         self.phase
     }
 
+    /// The running shot's samples so far; empty without one.
+    #[must_use]
+    pub fn running_samples(&self) -> &[TimedSample] {
+        self.shot.as_ref().map_or(&[], |shot| &shot.samples)
+    }
+
     /// Whether an espresso shot is currently being recorded.
     pub fn is_shot_in_progress(&self) -> bool {
         self.shot.is_some()

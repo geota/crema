@@ -34,6 +34,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import coffee.crema.core.ShotStep
 import coffee.crema.ui.components.PhIcon
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -109,6 +113,8 @@ fun CanvasShotChart(
     /** "Smooth pressure curve" (X8, #630): draw the core's trailing mean of
      *  the pressure, as web's live chart does. */
     smoothPressure: Boolean = false,
+    /** History's step lines: one where each step began, its name and what ended it on top. */
+    steps: List<ShotStep> = emptyList(),
 ) {
     val raw = samples
     @Suppress("NAME_SHADOWING")
@@ -121,6 +127,10 @@ fun CanvasShotChart(
     // thrashed into a fresh text layout per gridline per frame (review #37).
     val textMeasurer = rememberTextMeasurer(cacheSize = 64)
     val labelStyle = remember(labelColor) { TextStyle(color = labelColor, fontSize = 10.sp, fontFamily = JetBrainsMono) }
+
+    val nameColor = MaterialTheme.colorScheme.onSurface
+    val nameFont = MaterialTheme.typography.labelSmall.fontFamily
+    val stepNameStyle = remember(nameColor, nameFont) { TextStyle(color = nameColor, fontSize = 10.sp, fontFamily = nameFont) }
 
     // Fixed channel order + plot transforms (temp/weight/volume ride the ÷10 scale).
     // Remembered (keyed on the theme) so the 8 specs + their lambdas aren't
@@ -174,7 +184,7 @@ fun CanvasShotChart(
         val xMax = if (live) animatedXMax.value else targetXMax
         val padL = ChartPadLeft.toPx()
         val padR = ChartPadRight.toPx()
-        val padT = 8.dp.toPx()
+        val padT = (if (steps.isEmpty()) 8.dp else StepLabelsHeight).toPx()
         val padB = 16.dp.toPx()
         val plotL = padL
         val plotR = size.width - padR
@@ -213,6 +223,32 @@ fun CanvasShotChart(
             val ltxt = textMeasurer.measure("${tv}s", labelStyle)
             drawText(ltxt, topLeft = Offset(x - ltxt.size.width / 2f, plotB + 2.dp.toPx()))
             tv += step
+        }
+
+        steps.forEach { step ->
+            val from = xPx(step.startMs.toFloat() / 1000f).coerceIn(plotL, plotR)
+            val to = xPx(step.endMs.toFloat() / 1000f).coerceIn(plotL, plotR)
+            if (step.startMs > 0u) {
+                drawLine(
+                    labelColor.copy(alpha = 0.45f),
+                    Offset(from, plotT - 4.dp.toPx()),
+                    Offset(from, plotB),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx())),
+                )
+            }
+            // In its step's width, cut short; left out where not even that fits.
+            val room = (to - from - 4.dp.toPx()).toInt()
+            if (room >= 16.dp.toPx()) {
+                fun label(text: String, style: TextStyle, top: Dp) {
+                    val laid = textMeasurer.measure(
+                        text, style, overflow = TextOverflow.Ellipsis, maxLines = 1, constraints = Constraints(maxWidth = room),
+                    )
+                    drawText(laid, topLeft = Offset((from + to - laid.size.width) / 2f, top.toPx()))
+                }
+                label(step.name, stepNameStyle, 0.dp)
+                step.short?.let { label(it, labelStyle, 13.dp) }
+            }
         }
 
         // Channel curves — a polyline per channel; a null value breaks the line.
@@ -297,6 +333,9 @@ fun CanvasShotChart(
         }
     }
 }
+
+/** Room above the plot for the step names and what ended them. */
+private val StepLabelsHeight = 32.dp
 
 /** The plot's horizontal insets, for the axis labels; scrub gestures need them too. */
 internal val ChartPadLeft = 30.dp

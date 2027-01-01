@@ -45,6 +45,7 @@ import { ButtonAction, StartPolicy, StopReason, SubState } from '#lib/core/crema
 import { buttonActionLogLine } from '#lib/scale/button-actions.js';
 import { MaintenanceFailure, ScaleLinkDeadReason, ScaleTimerStage } from '#lib/core/crema-core.js';
 import type { De1State, De1Diagnostics } from '#lib/ble/de1.js';
+import type { ShotStep } from '#lib/core/crema-core.js';
 import { EMPTY_DE1_DIAGNOSTICS } from '#lib/ble/de1.js';
 import type { ScaleState } from '#lib/ble/scale.js';
 import {
@@ -374,6 +375,12 @@ export interface UiSnapshot {
 	 * brew dashboard's phase indicator against the active profile's segments.
 	 */
 	readonly shotFrame: number;
+	/**
+	 * The running or last shot's steps up to its last step change, in the
+	 * core's words (`runningShotSteps`): what ended each finished one. The app
+	 * reads them on each `ShotFrameChanged`.
+	 */
+	readonly shotSteps: readonly ShotStep[];
 	/**
 	 * A summary of the last finished shot, or `null` when none has finished
 	 * since the last start / connect. While set and no new shot is in progress,
@@ -944,6 +951,7 @@ export const INITIAL_SNAPSHOT: UiSnapshot = {
 	dispensedVolume: 0,
 	shotVolume: 0,
 	shotFrame: 0,
+	shotSteps: [],
 	completedShot: null,
 	de1Diagnostics: EMPTY_DE1_DIAGNOSTICS,
 	de1Firmware: null,
@@ -1235,6 +1243,7 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				dispensedVolume: 0,
 				shotVolume: 0,
 				shotFrame: 0,
+				shotSteps: [],
 				estimatedWeight: null,
 				// Fresh shot — the previous stop attribution no longer applies.
 				lastStopReason: null,

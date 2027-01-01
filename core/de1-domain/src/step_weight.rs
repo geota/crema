@@ -187,6 +187,13 @@ impl StepWeightExit {
         &self.weights
     }
 
+    /// The step the shot is on, and its weight; `None` before a sample.
+    #[must_use]
+    pub fn current_step(&self) -> Option<(u8, Option<f32>)> {
+        let step = self.frame?;
+        Some((step, self.weights.get(usize::from(step)).copied().flatten()))
+    }
+
     /// Whether any step carries a weight exit.
     #[must_use]
     pub fn has_weight_exits(&self) -> bool {

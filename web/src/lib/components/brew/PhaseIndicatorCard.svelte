@@ -21,27 +21,31 @@
 	 *    scrollbar);
 	 *  - each row is a bordered cell; the active one is copper-accented.
 	 *
-	 * #4a — a segment whose `exit` watches pressure or flow shows that channel's
-	 * symbol by its seconds. Per the product rule, if the DE1 advances to the
-	 * next frame before the segment's set time elapses we treat it as an early
-	 * exit on that criterion and draw a small bar in the channel colour.
-	 *
-	 * Presentational — data contract unchanged: `seconds`, `frame`, `segments`.
+	 * A segment whose `exit` watches pressure or flow shows that channel's
+	 * symbol by its set seconds. Once it is over, the core's words for what
+	 * ended it and the seconds it ran (`steps`) take their place.
 	 */
-	import { SvelteSet } from 'svelte/reactivity';
+	import type { ShotStep } from '#lib/core/crema-core.js';
+	import { stepTint } from '#lib/components/charts/step-tint.js';
 	import type { ExitMetric, ProfileSegment } from '#lib/profiles/index.js';
 
 	let {
+		running,
 		seconds,
 		frame,
-		segments
+		segments,
+		steps = []
 	}: {
+		/** A shot runs. Between shots no step is active or over: the last one's belong to its own profile. */
+		running: boolean;
 		/** Live shot elapsed time, seconds. */
 		seconds: number;
 		/** Zero-based index of the profile frame the DE1 is executing. */
 		frame: number;
 		/** The active profile's segments — one row each; `undefined` shows a placeholder. */
 		segments?: readonly ProfileSegment[];
+		/** The shot's steps so far, from the core. */
+		steps?: readonly ShotStep[];
 	} = $props();
 
 	/** A short tick caption for a segment — its name, trimmed for the row. */
@@ -61,33 +65,16 @@
 	// Track the shot elapsed-time at which the current `frame` became active —
 	// the DE1 advances frames on its own schedule (exit conditions end a phase
 	// early), so the real phase boundaries are NOT the nominal cumulative
-	// `seg.time` sums. `earlyExited` collects the ids of frames that ended short
-	// of their set duration, which (per the product rule) means they hit their
-	// pressure/flow exit criterion.
+	// `seg.time` sums.
 	let activeStartedAt = $state(0);
 	let prevFrame = $state(-1);
-	const earlyExited = new SvelteSet<string>();
-	/** Slack before a short frame counts as an early exit, seconds. */
-	const EARLY_EXIT_EPS = 0.25;
 
 	$effect(() => {
 		// Bail BEFORE reading `seconds` (review #38): reading it first
 		// subscribed this effect to the ~25 Hz telemetry signal only to
 		// return immediately on all but the rare frame-change ticks.
 		if (frame === prevFrame) return;
-		const t = Math.max(0, untrack(() => Math.max(0, seconds)));
-		// A rewind to an earlier frame means a fresh shot — clear the markers.
-		if (frame < prevFrame) earlyExited.clear();
-		// The frame we're leaving ended at `t`; if that's short of its set
-		// duration, the DE1 hit the segment's early-exit criterion.
-		const segs = segments;
-		if (segs && prevFrame >= 0 && prevFrame < segs.length) {
-			const left = segs[prevFrame];
-			if (left.exit && t - activeStartedAt < left.time - EARLY_EXIT_EPS) {
-				earlyExited.add(left.id);
-			}
-		}
-		activeStartedAt = t;
+		activeStartedAt = untrack(() => Math.max(0, seconds));
 		prevFrame = frame;
 	});
 
@@ -99,7 +86,8 @@
 		isActive: boolean;
 		isPast: boolean;
 		exitMetric: ExitMetric | null;
-		exited: boolean;
+		/** What the core says of it, once it is over. */
+		ended: ShotStep | null;
 	};
 
 	/**
@@ -115,15 +103,15 @@
 					name: 'No profile',
 					duration: 0,
 					fillPct: 0,
-					isActive: true,
+					isActive: running,
 					isPast: false,
 					exitMetric: null,
-					exited: false
+					ended: null
 				}
 			];
 		}
 		const t = Math.max(0, seconds);
-		const activeIdx = Math.max(0, Math.min(frame, segments.length - 1));
+		const activeIdx = running ? Math.max(0, Math.min(frame, segments.length - 1)) : -1;
 		return segments.map((seg, i) => {
 			const span = seg.time;
 			const isPast = i < activeIdx;
@@ -139,13 +127,13 @@
 				isActive,
 				isPast,
 				exitMetric: seg.exit?.metric ?? null,
-				exited: earlyExited.has(seg.id)
+				ended: (isPast && steps.find((s) => s.step === i && !s.running)) || null
 			};
 		});
 	});
 
 	/** The active segment's label, for the card head. */
-	const activeLabel = $derived(rows.find((r) => r.isActive)?.name ?? 'Ready');
+	const activeLabel = $derived(rows.find((r) => r.isActive)?.name ?? 'Idle');
 
 	/**
 	 * Overall-progress strip: one flex-grow-proportional pill per segment, no
@@ -154,10 +142,10 @@
 	 */
 	const overall = $derived.by(() => {
 		if (!segments || segments.length === 0) {
-			return [{ id: 'none', grow: 1, fillPct: 0, isActive: true, isPast: false }];
+			return [{ id: 'none', grow: 1, fillPct: 0, isActive: running, isPast: false }];
 		}
 		const t = Math.max(0, seconds);
-		const activeIdx = Math.max(0, Math.min(frame, segments.length - 1));
+		const activeIdx = running ? Math.max(0, Math.min(frame, segments.length - 1)) : -1;
 		return segments.map((seg, i) => {
 			const span = seg.time;
 			const isPast = i < activeIdx;
@@ -245,22 +233,18 @@
 			<div class="crema-phase-row" class:is-active={row.isActive} class:is-past={row.isPast}>
 				<span class="crema-phase-row-name">{row.name}</span>
 				<span class="crema-phase-row-time">
-					{#if row.exitMetric}
-						{#if row.exited}
-							<span
-								class="crema-phase-exitbar"
-								style="background:{exitColor(row.exitMetric)}"
-								title="Exited early on {row.exitMetric}"
-							></span>
+					{#if row.ended}
+						<span style:color={stepTint(row.ended.tint)} title={row.ended.long}>{row.ended.brief}</span>
+					{:else}
+						{#if row.exitMetric}
+							<Icon
+								cls={'ph ph-' + exitIcon(row.exitMetric)}
+								style="color:{exitColor(row.exitMetric)}"
+								aria-hidden="true"
+							/>
 						{/if}
-						<Icon
-							cls={'ph ph-' + exitIcon(row.exitMetric)}
-							class={row.exited ? 'is-fired' : undefined}
-							style="color:{exitColor(row.exitMetric)}"
-							aria-hidden="true"
-						 />
+						{formatDuration(row.duration)}
 					{/if}
-					{formatDuration(row.duration)}
 				</span>
 				<span class="crema-phase-row-bar">
 					<span class="crema-phase-row-fill" style="width:{row.fillPct}%"></span>

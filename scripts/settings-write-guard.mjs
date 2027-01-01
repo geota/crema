@@ -23,6 +23,8 @@
 // approved global-setting controls. #823: the notification's Turn off
 // schedule action intentionally disables the persisted master setting;
 // MainViewModel's third accounted write is that control, not a shot override.
+// The Steps entry in the web History graph's legend is the same kind: it is the
+// remembered chart line itself (shot-insight spec, part A), so ShotDetail has one.
 //
 //   node scripts/settings-write-guard.mjs            check against the list
 //   node scripts/settings-write-guard.mjs --write    write the current counts

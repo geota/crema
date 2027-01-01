@@ -1,8 +1,11 @@
 package coffee.crema.ui.phone
 
 import coffee.crema.core.ConfirmAction
+import coffee.crema.ui.STEP_LINES
+import coffee.crema.ui.components.StepsCard
 import coffee.crema.ui.recipes.historyShotTime
 import coffee.crema.ui.liveGrinders
+import coffee.crema.ui.screens.StepLines
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -1038,6 +1041,13 @@ private fun PhoneShotDetail(
 
             if (runSection != null && runActions != null) coffee.crema.ui.recipes.RunSectionCard(runSection, runActions, phone = true)
 
+            // What ended each step, from the core, once per loaded shot; the
+            // graph's step lines are the legend's switch, remembered.
+            val steps = coffee.crema.ui.rememberOffMain(Triple(full, weightUnit, pressureUnit)) { full?.let(vm::shotSteps) }.orEmpty()
+            val stepsOn by remember(vm) { vm.ui.map { STEP_LINES in it.chartChannels }.distinctUntilChanged() }
+                .collectAsStateWithLifecycle(remember(vm) { STEP_LINES in vm.ui.value.chartChannels })
+            val stepLines = StepLines(steps, stepsOn) { vm.toggleChartChannel(STEP_LINES, it) }
+
             // Chart card + legend. Brew rows (issue #10): a guided session
             // draws its weight curve with stage bands; a manual log shows no
             // chart card at all — the screen tightens up.
@@ -1067,7 +1077,7 @@ private fun PhoneShotDetail(
             } else {
             Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.padding(start = 6.dp, end = 10.dp, top = 10.dp, bottom = 6.dp)) {
-                    ShotChartLegend(samples, Modifier.padding(start = 10.dp, bottom = 4.dp))
+                    ShotChartLegend(samples, Modifier.padding(start = 10.dp, bottom = 4.dp), stepLines)
                     if (loading) {
                         coffee.crema.ui.components.ChartLoading(true, Modifier.fillMaxWidth().height(140.dp))
                     } else if (samples.isEmpty()) {
@@ -1081,7 +1091,7 @@ private fun PhoneShotDetail(
                     } else {
                         val units = ChartUnits(weightUnit, tempUnit, pressureUnit)
                         EnlargeableChart(Modifier.fillMaxWidth().height(210.dp), scrubbable = true) { m ->
-                            InspectableShotChart(samples, units, m)
+                            InspectableShotChart(samples, units, m, stepLines.drawn)
                         }
                     }
                 }
@@ -1245,6 +1255,7 @@ private fun PhoneShotDetail(
             // shot; null (thin/legacy shot) renders nothing.
             val quality = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::analyzeShotQuality) }
             if (quality != null) ShotQualityCard(quality)
+            if (steps.isNotEmpty()) StepsCard(steps)
 
             // Rating + privacy + notes. Keyed on the draft's generation, so a
             // Save or Discard resets the fields to the saved values.

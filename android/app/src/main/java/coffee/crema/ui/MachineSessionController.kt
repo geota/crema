@@ -335,6 +335,7 @@ internal class MachineSessionController(
                 shotStartError = null,
                 shotStartConnect = false,
                 shotFrame = 0,
+                shotSteps = emptyList(),
                 // Fresh shot — the previous stop attribution no longer applies.
                 lastStopReason = null,
             ) }
@@ -353,7 +354,8 @@ internal class MachineSessionController(
             appendLog("Shot phase -> $phase")
         }
         lane.on<Event.ShotFrameChanged> { event ->
-            updateUi { it.copy(shotFrame = event.content.frame.toInt()) }
+            val steps = runCatching { decodeSteps(bridge.runningShotSteps(stepUnitsJson(uiState()))) }.getOrDefault(emptyList())
+            updateUi { it.copy(shotFrame = event.content.frame.toInt(), shotSteps = steps) }
             appendLog("Shot frame -> ${event.content.frame}")
         }
         lane.on<Event.Telemetry> { event ->
@@ -1549,6 +1551,7 @@ internal class MachineSessionController(
             machineSubstate = null,
             shotPhase = null,
             shotFrame = 0,
+            shotSteps = emptyList(),
             shotInProgress = false,
             flowStarting = false,
             // Drop the machine identity / register readouts so the Settings

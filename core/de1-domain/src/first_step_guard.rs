@@ -19,7 +19,7 @@ use crate::profile::Profile;
 pub const FIRST_STEP_FIX_BUILD: u32 = 1337;
 
 /// How long the guard step runs, seconds.
-const GUARD_STEP_SECONDS: f32 = 2.0;
+pub(crate) const GUARD_STEP_SECONDS: f32 = 2.0;
 
 /// A built-in profile de1app shipped with a doubled first step.
 struct GuardedProfile {

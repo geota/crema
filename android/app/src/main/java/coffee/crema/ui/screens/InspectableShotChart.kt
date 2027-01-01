@@ -1,6 +1,7 @@
 package coffee.crema.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -36,12 +38,14 @@ import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coffee.crema.core.ShotStep
 import coffee.crema.ui.TelemetrySample
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.theme.CremaTelemetryColors
@@ -74,6 +78,8 @@ fun InspectableShotChart(
     samples: List<TelemetrySample>,
     units: ChartUnits,
     modifier: Modifier = Modifier,
+    /** The step lines to draw, none by default. */
+    steps: List<ShotStep> = emptyList(),
 ) {
     val scrub = remember(samples) { ChartScrubState() }
     val channels = remember(samples) { drawnChannels(samples) }
@@ -92,6 +98,7 @@ fun InspectableShotChart(
             enabledChannels = HISTORY_CHART_CHANNELS,
             live = false,
             scrub = scrub,
+            steps = steps,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
@@ -204,7 +211,12 @@ private fun ReadoutChannel.color(tel: CremaTelemetryColors): Color = when (this)
 /** The legend for [InspectableShotChart]: the lines this shot draws. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun ShotChartLegend(samples: List<TelemetrySample>, modifier: Modifier = Modifier) {
+fun ShotChartLegend(
+    samples: List<TelemetrySample>,
+    modifier: Modifier = Modifier,
+    /** The step lines' switch, for a shot whose steps are known. */
+    stepLines: StepLines? = null,
+) {
     val tel = CremaTheme.telemetry
     val channels = remember(samples) { drawnChannels(samples) }
     FlowRow(
@@ -213,7 +225,32 @@ fun ShotChartLegend(samples: List<TelemetrySample>, modifier: Modifier = Modifie
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         channels.forEach { DetailLegend(it.legendLabel, it.color(tel)) }
+        stepLines?.takeIf { it.steps.isNotEmpty() }?.let { StepLinesLegend(it) }
     }
+}
+
+/** A shot's steps, and whether the graph marks them. */
+class StepLines(val steps: List<ShotStep>, val on: Boolean, val onToggle: (Boolean) -> Unit) {
+    /** What the graph draws. */
+    val drawn: List<ShotStep> get() = if (on) steps else emptyList()
+}
+
+/** The legend's one entry that is a switch. */
+@Composable
+private fun StepLinesLegend(lines: StepLines) {
+    val color = if (lines.on) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    val shape = RoundedCornerShape(999.dp)
+    Text(
+        "Steps",
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp, fontWeight = FontWeight.SemiBold),
+        color = color,
+        modifier = Modifier
+            .clip(shape)
+            .background(if (lines.on) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .toggleable(value = lines.on, role = Role.Switch, onValueChange = lines.onToggle)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+    )
 }
 
 /** One legend entry: a short colour bar and an uppercase label. */

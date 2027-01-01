@@ -133,6 +133,28 @@ class WireShotTest {
         assertEquals(false, plain.stopByScaleButton)
     }
 
+    /** What Crema did to the steps is the core's keys, kept by a backup and never uploaded. */
+    @Test
+    fun `the step facts survive a backup and stay out of an upload`() {
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val facts = coffee.crema.history.StepFacts(
+            stopByUser = true,
+            stopTargetG = 36.5f,
+            stepSkips = listOf(coffee.crema.core.StepSkip(1u, 4.2f), coffee.crema.core.StepSkip(2u)),
+            firstStepGuard = true,
+        )
+        val shot = shotWithBean(null).copy(stepFacts = facts)
+        val wire = wireShotJson(shot, forBackup = true)
+        assertEquals("""[{"step":1,"grams":4.2},{"step":2}]""", wire["stepSkips"].toString())
+        assertEquals(facts, storedShotFromBackupJson(wire, json)!!.stepFacts)
+        val keys = listOf("stopByUser", "stopTargetG", "stepSkips", "firstStepGuard")
+        assertTrue(keys.none { it in wireShotJson(shot, forBackup = false) })
+        // None sent is not the same as not recorded.
+        val none = shot.copy(stepFacts = coffee.crema.history.StepFacts(stepSkips = emptyList()))
+        assertEquals(none.stepFacts, storedShotFromBackupJson(wireShotJson(none, forBackup = true), json)!!.stepFacts)
+        assertTrue(keys.none { it in wireShotJson(shotWithBean(null), forBackup = true) })
+    }
+
     @Test
     fun `the last shot card says the scale button stopped it`() {
         assertEquals("Scale button", coffee.crema.ui.stopText(coffee.crema.core.StopReason.ScaleButton))

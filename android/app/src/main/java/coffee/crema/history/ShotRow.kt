@@ -72,6 +72,8 @@ interface ShotMeta {
     val stopReason: String?
     val stopEstimated: Boolean
     val stopByScaleButton: Boolean
+    /** What Crema did to the shot's steps ([StepFacts]). */
+    val stepFacts: StepFacts
     val estimatedYieldG: Float?
     /** The DE1's flow-calibration multiplier the shot ran with (core
      *  `StoredShot::flow_multiplier`, #673); null when unknown or older. */
@@ -154,6 +156,7 @@ data class ShotRow(
     override val stopReason: String? = null,
     override val stopEstimated: Boolean = false,
     override val stopByScaleButton: Boolean = false,
+    override val stepFacts: StepFacts = StepFacts(),
     override val estimatedYieldG: Float? = null,
     override val flowMultiplier: Float? = null,
     override val estimateModelShots: Int? = null,
@@ -191,7 +194,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, bean = bean, rating = rating,
     notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker, grinderModel = grinderModel, grinderId = grinderId,
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
-    stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, estimatedYieldG = estimatedYieldG,
+    stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, stepFacts = stepFacts, estimatedYieldG = estimatedYieldG,
     flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots, privacy = privacy, visualizerId = visualizerId,
     decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
@@ -215,7 +218,7 @@ fun ShotRow.withHeavy(
     peakTemp = peakTemp, peakWeightG = peakWeightG, profileName = profileName, profileId = profileId, profile = profile, bean = bean,
     rating = rating, notes = notes, nextPlan = nextPlan, barista = barista, drinker = drinker,
     grinderModel = grinderModel, grinderId = grinderId, samples = samples, tags = tags, preinfuseTargetS = preinfuseTargetS,
-    stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton,
+    stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, stepFacts = stepFacts,
     estimatedYieldG = estimatedYieldG, flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots,
     privacy = privacy, visualizerId = visualizerId, decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt,
     pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,

@@ -1,8 +1,10 @@
 package coffee.crema.ui.screens
 
+import coffee.crema.core.ShotStep
 import coffee.crema.ui.brewDose
 import coffee.crema.ui.coffeeButton
 import coffee.crema.core.CoffeeButton
+import coffee.crema.ui.components.textColor
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
@@ -549,6 +551,7 @@ fun BrewScreen(
                             active = active,
                             running = running,
                             frame = ui.shotFrame,
+                            steps = ui.shotSteps,
                             phase = ui.shotPhase,
                             modifier = Modifier.weight(1f),
                         )
@@ -1906,10 +1909,12 @@ private fun ModeCard(
 }
 
 @Composable
-private fun PhaseCard(
+internal fun PhaseCard(
     active: CremaProfile?,
     running: Boolean,
     frame: Int,
+    /** The shot's steps so far, from the core. */
+    steps: List<ShotStep>,
     phase: String?,
     modifier: Modifier = Modifier,
 ) {
@@ -2006,7 +2011,12 @@ private fun PhaseCard(
                     contentPadding = PaddingValues(vertical = 2.dp),
                 ) {
                     itemsIndexed(segments) { i, seg ->
-                        PhaseRow(seg = seg, isActive = i == activeIdx, isPast = i < activeIdx)
+                        PhaseRow(
+                            seg = seg,
+                            isActive = i == activeIdx,
+                            isPast = i < activeIdx,
+                            ended = if (i < activeIdx) steps.firstOrNull { it.step.toInt() == i && !it.running } else null,
+                        )
                     }
                 }
             }
@@ -2015,15 +2025,22 @@ private fun PhaseCard(
 }
 
 @Composable
-private fun PhaseRow(seg: coffee.crema.profiles.ProfileSegment, isActive: Boolean, isPast: Boolean) {
+private fun PhaseRow(
+    seg: coffee.crema.profiles.ProfileSegment,
+    isActive: Boolean,
+    isPast: Boolean,
+    /** What the core says of it, once it is over. */
+    ended: ShotStep?,
+) {
     val tel = CremaTheme.telemetry
+    // A finished row recedes in its name and frame; its result stays readable.
+    val dim = if (isPast) 0.78f else 1f
     val border = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-    else MaterialTheme.colorScheme.outlineVariant
+    else MaterialTheme.colorScheme.outlineVariant.let { it.copy(alpha = it.alpha * dim) }
     val bg = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isPast) 0.78f else 1f)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(8.dp))
@@ -2033,25 +2050,26 @@ private fun PhaseRow(seg: coffee.crema.profiles.ProfileSegment, isActive: Boolea
     ) {
         Text(
             seg.name.ifBlank { "Frame" },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).alpha(dim),
             style = MaterialTheme.typography.labelSmall,
             color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        // Early-exit metric icon (channel-coloured), when the frame can exit early.
-        seg.exit?.metric?.let { metric ->
+        // What a coming frame waits for, or what ended a finished one.
+        if (ended == null) seg.exit?.metric?.let { metric ->
             val (icon, color) = when (metric) {
                 ExitMetric.Pressure -> "gauge" to tel.pressure
                 ExitMetric.Flow -> "drop" to tel.flow
             }
-            PhIcon(icon, sizeDp = 14, tint = color)
+            PhIcon(icon, sizeDp = 14, tint = color.copy(alpha = color.alpha * dim))
         }
         Text(
-            phaseTime(seg.time),
+            ended?.brief ?: phaseTime(seg.time),
             style = CremaTheme.readout.readoutSm.copy(fontSize = 12.sp, lineHeight = 15.sp),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = ended?.tint?.textColor(tel, MaterialTheme.colorScheme.surface) ?: MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
         )
     }
 }

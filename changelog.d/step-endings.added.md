@@ -1,0 +1,1 @@
+- History has a Steps card: what ended each step of a shot (the pressure or flow it reached, its full time, the weight, or your stop), how long it ran, and its average pressure and flow. The Phase card says the same during a shot, and the History graph can show where each step began: tap Steps in its legend.

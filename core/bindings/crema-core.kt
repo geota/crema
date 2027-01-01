@@ -2702,8 +2702,9 @@ data class CommonSettings (
 	val usbChargingMode: String? = null,
 	/// Enabled live-chart channel keys (Android's vocabulary:
 	/// `pressure`/`flow`/`weight`/`headTemp`/`mixTemp`/`weightFlow`/`resistance`/
-	/// `dispensedVolume`). Web maps its eight `show*` booleans to/from this list
-	/// (its `volume` ↔ `dispensedVolume`).
+	/// `dispensedVolume`), and `steps`, the step lines on History's graph. Web
+	/// maps its `show*` booleans to/from this list (its `volume` ↔
+	/// `dispensedVolume`).
 	val chartChannels: List<String>,
 	/// "Keep screen on": hold the screen awake while a shot, steam, hot water
 	/// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
@@ -13643,6 +13644,45 @@ data class ShotStatInput (
 	val rating: UByte? = null
 )
 
+/// The colour of what ended a step: its line's on the graph.
+@Serializable
+enum class StepTint(val string: String) {
+	@SerialName("pressure")
+	Pressure("pressure"),
+	@SerialName("flow")
+	Flow("flow"),
+	@SerialName("weight")
+	Weight("weight"),
+	/// Time, a stop by hand, or not known.
+	@SerialName("plain")
+	Plain("plain"),
+}
+
+/// One step of a shot as the Steps card, the Phase card and the graph's step
+/// lines show it.
+@Serializable
+data class ShotStep (
+	/// The profile step, zero-based.
+	val step: UByte,
+	val name: String,
+	/// When it began and ended, ms from the shot's start.
+	val startMs: UInt,
+	val endMs: UInt,
+	/// The step the shot is in: it hasn't ended.
+	val running: Boolean,
+	val tint: StepTint,
+	/// What ended it in a word or two, "4 bar"; absent when not known.
+	val short: String? = null,
+	/// What ended it, "Reached 4 bar"; absent when not known.
+	val long: String? = null,
+	/// How long it ran, "7 s".
+	val time: String,
+	/// The Phase card's line, "4 bar · 7s", or only the seconds.
+	val brief: String,
+	/// Its average pressure and flow, "2.4 bar · 5.1 ml/s".
+	val averages: String
+)
+
 /// What a History row shows of a shot without its series.
 @Serializable
 data class ShotSummary (
@@ -14117,6 +14157,25 @@ data class SteamStopRecord (
 	/// (milk-probes spec §3.6). Filled in once the peak after the stop is
 	/// known, [`PEAK_WINDOW`](crate::milk_stop::PEAK_WINDOW) after the stop.
 	val milkProbe: MilkProbeRecord? = null
+)
+
+/// A skip to the next step that Crema sent the DE1 during a shot.
+@Serializable
+data class StepSkip (
+	/// The profile step it left, zero-based.
+	val step: UByte,
+	/// The step's weight that Crema skipped at, grams. Absent: someone asked
+	/// for the skip.
+	val grams: Float? = null
+)
+
+/// The units the words are in, as the settings store them.
+@Serializable
+data class StepUnits (
+	/// `"oz"`, else grams.
+	val weight: String,
+	/// `"psi"`, else bar.
+	val pressure: String
 )
 
 /// What a load did, for the "Your 3 guided brews are recipes now" notice.

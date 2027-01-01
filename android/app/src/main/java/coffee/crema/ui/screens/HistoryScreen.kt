@@ -1,6 +1,8 @@
 package coffee.crema.ui.screens
 
 import coffee.crema.ui.HoldEditedShot
+import coffee.crema.ui.STEP_LINES
+import coffee.crema.ui.components.StepsCard
 import coffee.crema.ui.shotDetailShown
 import coffee.crema.core.ConfirmAction
 import coffee.crema.ui.grinderRailDot
@@ -722,6 +724,8 @@ fun HistoryScreen(
                         // Core shot-quality analysis (Decenza port) — once per loaded
                         // shot, off the main thread; null (thin/malformed shot) renders nothing.
                         val quality = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::analyzeShotQuality) }
+                        // What ended each step, from the core, likewise; in the user's units.
+                        val steps = coffee.crema.ui.rememberOffMain(Triple(full, ui.weightUnit, ui.pressureUnit)) { full?.let(vm::shotSteps) }
                         // The pour's averages (#299), from the core, likewise.
                         val pourAverages = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::pourAverages) }
                         val gen = edits.generation
@@ -745,6 +749,7 @@ fun HistoryScreen(
                             },
                             loading = load is coffee.crema.ui.ShotLoad.Loading,
                             quality = quality,
+                            stepLines = StepLines(steps.orEmpty(), STEP_LINES in ui.chartChannels) { vm.toggleChartChannel(STEP_LINES, it) },
                             pourAverages = pourAverages,
                             weightUnit = ui.weightUnit,
                             tempUnit = ui.tempUnit,
@@ -1191,6 +1196,8 @@ private fun ShotDetail(
     loading: Boolean,
     /** The core's shot-quality report, or null when unanalyzable (no block). */
     quality: ShotQualityReport?,
+    /** What ended each step, and the graph's step lines. */
+    stepLines: StepLines,
     /** The pour's averages (#299), or null with no pour (no line). */
     pourAverages: coffee.crema.core.PourAverages?,
     weightUnit: String,
@@ -1720,13 +1727,14 @@ private fun ShotDetail(
                 // Fixed archival set (see HISTORY_CHART_CHANNELS), not the QC
                 // live-chart selection.
                 Column {
-                    ShotChartLegend(samples, Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp))
+                    ShotChartLegend(samples, Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp), stepLines)
                     val units = ChartUnits(weightUnit, tempUnit, pressureUnit)
                     EnlargeableChart(Modifier.weight(1f).fillMaxWidth(), scrubbable = true) { m ->
                         InspectableShotChart(
                             samples,
                             units,
                             m.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                            stepLines.drawn,
                         )
                     }
                 }
@@ -1736,6 +1744,7 @@ private fun ShotDetail(
         // Shot quality — the core's analysis over the stored telemetry, right
         // below the chart it describes. Absent (null) for thin/legacy shots.
         if (quality != null) ShotQualityCard(quality)
+        if (stepLines.steps.isNotEmpty()) StepsCard(stepLines.steps)
         // The fields reset to the saved values after a Save or Discard.
         androidx.compose.runtime.key(edits?.generation) {
         // The rating on its own line; under it Grind and Dose side by side
