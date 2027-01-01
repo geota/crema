@@ -155,6 +155,9 @@ class RecipeStoreSelectionVmTest {
         val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
         VmHarness.idle()
         VmHarness.onMain("the pick") { vm.pickRecipe(id) }
+        // The core hears of the pick on its lane. After the arm, that alone
+        // readies the shot: before the tick or the connect the test is about.
+        VmHarness.drainCoreLane(vm)
         assertTrue(VmHarness.onMain("the arm") { vm.recipeRun.arm(id, startOnPour = false) })
         return id
     }
