@@ -116,8 +116,10 @@
 	} from '#lib/profiles/index.js';
 	import { formatRatio } from '#lib/utils/ratio.js';
 	import { doseStepperView, weightChipDisplay, type DoseAction } from '#lib/brew/dose-brew.js';
-	import { PickerLayout, ScaleRole, VesselChipTap, WeightChipShows } from '#lib/core/crema-core.js';
+	import { MachineSession, PickerLayout, ScaleRole, VesselChipTap, WeightChipShows, WeightTileAct, WeightTileRecipe } from '#lib/core/crema-core.js';
 	import { cupScaleBusy, vesselReadout } from '#lib/scale/vessel.js';
+	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
+	import { weightTile, weightTileTap } from '#lib/brew/weight-tile.js';
 	import { ContainerShape } from '#lib/bean/container.js';
 	import VesselChip from '#lib/components/containers/VesselChip.svelte';
 	import VesselLine from '#lib/components/containers/VesselLine.svelte';
@@ -2726,11 +2728,11 @@
 	let tarePulse = $state(false);
 	let tarePulseTimer: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => () => clearTimeout(tarePulseTimer));
-	/** Tapping the weight card tares — only while a scale is connected and
-	 *  no shot is pulling (a mid-shot tare would corrupt stop-at-weight). */
-	const tareOnTap = $derived(scaleConnected && !running && !recipeShot);
-	/** A tap during a shot: no tare goes out, and the tile says why. */
-	const tareRefused = $derived(scaleConnected && running);
+	function pulseTare(): void {
+		tarePulse = true;
+		clearTimeout(tarePulseTimer);
+		tarePulseTimer = setTimeout(() => (tarePulse = false), 600);
+	}
 	// ── The dose scale on Brew (#666) ─────────────────────────────────────
 	const doseScale = $derived(ui.doseScale ?? NO_DOSE_SCALE);
 	const doseName = $derived(doseScale.name ?? 'Dose scale');
@@ -2744,30 +2746,11 @@
 	const chipShows = $derived.by(() => {
 		void ui;
 		void chipNow;
-		return app?.weightChip(manual) ?? WeightChipShows.Scale;
+		return app?.weightChip(recipeRun.live) ?? WeightChipShows.Scale;
 	});
 	const doseVessel = $derived(vesselReadout(ScaleRole.Dose, ui, beanLibrary.allContainers, prefs.weightUnit));
 	const chip = $derived(
 		weightChipDisplay(chipShows, { follow: doseScale.follow, doseName, ratio, noTare: doseVessel?.doseLine != null })
-	);
-	// ── The vessel on the tile's scale (#670) ─────────────────────────────
-	const vessel = $derived(chip.scale === 'dose' ? doseVessel : cupVessel);
-	/** The cup tile reads the vessel, but the shot's own weight while one runs, as Yield and Ratio do. */
-	const cupTileVessel = $derived(running || ui.shotInProgress || pinnedSample ? null : cupVessel);
-	/**
-	 * The weight tile's value: the dose scale's when it follows the dose, the
-	 * vessel's net or its step's, else today's.
-	 */
-	const chipWeightM = $derived.by(() => {
-		const v = chip.scale === 'cup' ? cupTileVessel : !pinnedSample && doseVessel?.progress != null ? doseVessel : null;
-		if (v) return { value: v.number, unit: v.unit };
-		return chip.scale === 'dose' ? convertWeight(chip.doseG, prefs.weightUnit) : weightM;
-	});
-	/** What the tile says under its number before the vessel line. */
-	const vesselLead = $derived(chip.note ?? (running ? `target ${yieldTarget.value} ${weightM.unit}` : null));
-	/** The dose tile's note already says "no tare needed". */
-	const vesselOnLine = $derived(
-		vessel != null && (chip.scale === 'cup' || vessel.progress != null || vessel.warns || vessel.muted)
 	);
 	let vesselSheet = $state.raw<VesselSheet>(null);
 	const scaleUp = (role: ScaleRole): boolean => (role === ScaleRole.Dose ? doseScale.state === 'ready' : scaleConnected);
@@ -2780,16 +2763,38 @@
 		// Closed, not hidden: it doesn't come back by itself.
 		if (vesselSheet && !openVesselSheet) vesselSheet = null;
 	});
-	const tileRole = $derived(chip.scale === 'dose' ? ScaleRole.Dose : ScaleRole.Cup);
-	const tileScaleUp = $derived(scaleUp(tileRole));
-	function openPicker(): void {
-		vesselSheet = { kind: 'picker', role: tileRole };
+	/** What a tap on Brew's weight depends on, besides the scale. */
+	const tapNow = $derived({
+		shot: running,
+		hotWater: ui.machineStateName === MachineState.HotWater,
+		recipe: recipeRun.live ? WeightTileRecipe.Live : manual ? WeightTileRecipe.Before : WeightTileRecipe.Profile,
+		weighsOn: recipeRun.live ? runWeighsOn(recipeRun.view) : DeviceRole.CupScale,
+		// Asked for here, before the core says so.
+		starting: recipeRun.view?.starting ?? (recipeShot && !running ? MachineSession.Shot : undefined),
+		waterCounting: waterCountingDown(recipeRun.view),
+		handStep: recipeRun.current?.group === StepGroup.Hand
+	});
+	const tapOn = (role: ScaleRole) => weightTileTap({ ...tapNow, scale: role, connected: scaleUp(role) });
+	/** A tap on Brew's weight, in a profile and a recipe: what the core's one rule says now. */
+	function tapWeight(role: ScaleRole): void {
+		if (!app) return;
+		const { act, message } = tapOn(role);
+		if (act === WeightTileAct.Tare) {
+			void (role === ScaleRole.Dose ? app.tareDoseScale() : app.tareScale());
+			pulseTare();
+		} else if (act === WeightTileAct.Shot || act === WeightTileAct.HotWater) app.sayTareRefused(act === WeightTileAct.HotWater);
+		else if (message) toast.info(message);
 	}
-	function tapVesselChip(): void {
-		if (!tileScaleUp) return;
-		const other = ui.vessels?.[tileRole].others[0];
-		if (vessel?.chipTap === VesselChipTap.Switch && other) void app?.pickContainer(tileRole, other);
-		else openPicker();
+	/**
+	 * The wide page's picker already tares the brew scale before a recipe's
+	 * Start, where the tile takes no tap yet (shared-brew-tiles.md, Q2).
+	 */
+	const pickerTares = (role: ScaleRole): boolean =>
+		role === ScaleRole.Cup && !phoneLayout.current && scaleConnected && tapNow.recipe === WeightTileRecipe.Before && tapOn(role).act === WeightTileAct.Nothing;
+	function tareNow(role: ScaleRole): void {
+		if (!pickerTares(role)) return tapWeight(role);
+		void app?.tareScale();
+		pulseTare();
 	}
 	/** The Dose stepper's dose-scale extras (badge, line, action). */
 	const doseInfo = $derived(
@@ -2806,18 +2811,6 @@
 		if (kind === 'pause' || kind === 'resume') void app.setDoseFollowPaused(kind === 'pause');
 		else if (kind === 'offer') void app.useCupWeightAsDose();
 	}
-	/** Tapping the weight tile tares the scale it shows; a sheet's "Tare now", its own. */
-	function tapChip(role: ScaleRole = tileRole): void {
-		if (role === ScaleRole.Dose) {
-			if (!app || doseScale.state !== 'ready') return;
-			void app.tareDoseScale();
-			tarePulse = true;
-			clearTimeout(tarePulseTimer);
-			tarePulseTimer = setTimeout(() => (tarePulse = false), 600);
-			return;
-		}
-		tapTare();
-	}
 	/**
 	 * A recipe's milk is on the dose scale: the core weighs the jug on either.
 	 * The jug weighed, else any jug; the cup scale's wins while it stands there.
@@ -2831,6 +2824,39 @@
 		};
 		return jugOn(ScaleRole.Dose) && (!jugOn(ScaleRole.Cup) || cupVessel?.muted === true);
 	});
+	/** Brew's one weight tile, for a profile and a recipe. */
+	const tile = $derived.by(() => {
+		const quiet = (role: ScaleRole) => vesselReadout(role, ui, beanLibrary.allContainers, prefs.weightUnit, true);
+		const steamStep = recipeRun.current?.detail?.type === 'steam';
+		const set = steam.view?.step;
+		return weightTile({
+			chip,
+			unit: prefs.weightUnit,
+			now: tapNow,
+			cup: { connected: scaleConnected, g: ui.scaleWeight, flow: ui.scaleFlow, vessel: cupVessel, quiet: quiet(ScaleRole.Cup) },
+			dose: { connected: doseScale.state === 'ready', g: doseScale.weight, flow: doseScale.flow, vessel: doseVessel, quiet: quiet(ScaleRole.Dose) },
+			page: { weight: weightM, flow: weightFlowVal, pinned: pinnedSample !== null },
+			ownWeight: running || ui.shotInProgress || pinnedSample !== null,
+			target: recipePreview && !recipeShot ? convertWeight(recipePreview.cup.yieldG.value, prefs.weightUnit).value : yieldTarget.value,
+			// Its shot has the cup's tile, as a profile's.
+			run:
+				recipeRun.live && !recipeShot && !running
+					? {
+							onDose: steamStep ? milkOnDose : runWeighsOn(recipeRun.view) === DeviceRole.DoseScale,
+							steam: steamStep ? { milkG: steamRun?.milkG ?? (set?.stepId === recipeRun.current?.id ? set?.milkG : null) ?? null } : null
+						}
+					: null
+		});
+	});
+	const openPicker = $derived(tile.picks && scaleUp(tile.role) ? () => (vesselSheet = { kind: 'picker', role: tile.role }) : undefined);
+	const onTileTap = $derived(tile.tap.act === WeightTileAct.Nothing ? undefined : () => tapWeight(tile.role));
+	const onTileChip = $derived(tile.picks ? tapVesselChip : undefined);
+	function tapVesselChip(): void {
+		const other = ui.vessels?.[tile.role].others[0];
+		if (!scaleUp(tile.role)) return;
+		if (tile.vessel?.chipTap === VesselChipTap.Switch && other) void app?.pickContainer(tile.role, other);
+		else openPicker?.();
+	}
 	/** The recipe's Steam step the Steam card sets for this cup (#1207); null without one. */
 	const steamCup = $derived(cupSteam(recipeRun.view, steam.view?.step, setCupSteam));
 	function setCupSteam(runId: string, stepId: string, to: SteamSetTo | null): void {
@@ -2963,15 +2989,18 @@
 		elapsedSec: modeElapsedSec,
 		heater: ui.latestTelemetry && !steamHot ? { c: ui.latestTelemetry.steamTemp, targetC: modeTargets.steamTempC } : null,
 		groupHead: ui.startPolicy === StartPolicy.GroupHeadOnly,
-		onDose: milkOnDose,
-		vessel: milkOnDose ? doseVessel : cupTileVessel,
 		onStart: tapSteam
 	});
 	/** The hot water running, for a recipe's lead card. */
 	const runnerWater = $derived({ pour: waterView, elapsedSec: modeElapsedSec, tempC: modeTargets.hotWaterTempC, startsAfterShot: machine.waterStartsAfterShot });
 	/** The DE1's own readings, for a recipe's tiles. */
 	const runnerMachine = $derived({
-		group: { ...liveHeadM, value: liveTel ? liveHeadM.value : UNKNOWN_VALUE, unit: liveTel ? liveHeadM.unit : '', ok: modeReady && !!liveTel && groupHot },
+		group: {
+			...liveHeadM,
+			value: liveTel ? liveHeadM.value : UNKNOWN_VALUE,
+			unit: liveTel ? liveHeadM.unit : '',
+			ok: modeReady && !!liveTel && (manual ? groupHot : !!activeProfile && liveTel.temp >= activeProfile.brewTemp - 2)
+		},
 		steam: { ...liveSteamM, value: liveTel ? liveSteamM.value : UNKNOWN_VALUE, unit: liveTel ? liveSteamM.unit : '', ok: modeReady && steamHot },
 		tank: { value: ui.waterLevel != null ? tankText.replace(' ', '') : UNKNOWN_VALUE, ok: modeReady && ui.waterLevel != null && !refillSoon },
 		flow: fmt(liveTel?.flow)
@@ -2988,18 +3017,8 @@
 		connected: doseScale.state === 'ready',
 		weightG: doseScale.weight,
 		flowGs: doseScale.flow,
-		onTare: () => tapChip(ScaleRole.Dose)
+		onTare: () => tapWeight(ScaleRole.Dose)
 	});
-	/** The weight tile's tap tares the scale it shows: the dose scale's whenever it's up. */
-	const chipTappable = $derived(chip.scale === 'dose' ? doseScale.state === 'ready' : tareOnTap || tareRefused);
-	function tapTare(): void {
-		if (app && tareRefused) app.sayTareRefused();
-		if (!app || !tareOnTap) return;
-		void app.tareScale();
-		tarePulse = true;
-		clearTimeout(tarePulseTimer);
-		tarePulseTimer = setTimeout(() => tarePulse = false, 600);
-	}
 
 	async function stopShot(): Promise<void> {
 		shotStartError = null;
@@ -3113,9 +3132,52 @@
 	<CupLines lines={app?.cupView?.lines ?? []} onAction={(line) => void cupLineAction(line)} />
 {/snippet}
 {#snippet vesselLine()}
-	{#if vessel}
-		<VesselLine {vessel} lead={vesselLead} onLedger={running ? undefined : () => (vesselSheet = { kind: 'ledger', role: tileRole })} />
+	{#if tile.line}
+		<VesselLine vessel={tile.line} lead={tile.lead} onLedger={running || !tile.picks ? undefined : () => (vesselSheet = { kind: 'ledger', role: tile.role })} />
 	{/if}
+{/snippet}
+
+<!-- Brew's weight tile among a wide page's readouts, a profile's and a recipe's. -->
+{#snippet weightReadout()}
+	<ChannelReadout
+		icon="scales"
+		label={tile.label.toUpperCase()}
+		value={tile.value}
+		unit={tile.unit}
+		color="var(--tel-weight)"
+		target={tile.target ?? undefined}
+		note={tile.note}
+		secondaryLabel={tile.flow === null ? undefined : 'FLOW'}
+		secondaryValue={tile.flow ?? undefined}
+		secondaryUnit="g/s"
+		secondaryColor="var(--tel-weight-2)"
+		onclick={onTileTap}
+		onhold={openPicker}
+		dimmed={tile.dimmed}
+		flash={tarePulse}
+		line={tile.line ? vesselLine : undefined}
+	>
+		{#snippet labelExtra()}
+			{#if tile.vessel}<VesselChip vessel={tile.vessel} onTap={onTileChip} />{/if}
+			{#if tile.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
+		{/snippet}
+	</ChannelReadout>
+{/snippet}
+<!-- The phone's tiles, a profile's and a recipe's. -->
+{#snippet machineStats()}
+	<PhoneMachineStats
+		group={{ value: tileMeasure(runnerMachine.group), ok: runnerMachine.group.ok }}
+		steam={{ value: tileMeasure(runnerMachine.steam), ok: runnerMachine.steam.ok }}
+		tank={runnerMachine.tank}
+		scale={{ value: tile.phoneValue, ok: tile.ok }}
+		scaleLabel={tile.phoneLabel}
+		scaleNote={tile.phoneNote}
+		vessel={tile.vessel}
+		onChip={onTileChip}
+		onHold={openPicker}
+		onTare={onTileTap}
+		{tarePulse}
+	/>
 {/snippet}
 
 {#snippet liveChart()}
@@ -3208,33 +3270,9 @@
 			secondaryUnit={tempChannel.secondaryUnit}
 			secondaryColor="var(--tel-temp-2)"
 		/>
-		<ChannelReadout
-			icon="scales"
-			label={chip.label.toUpperCase()}
-			value={chipWeightM.value}
-			unit={chipWeightM.unit}
-			color="var(--tel-weight)"
-			target={recipePreview && !recipeShot ? convertWeight(recipePreview.cup.yieldG.value, prefs.weightUnit).value : yieldTarget.value}
-			note={chip.note}
-			secondaryLabel={chip.scale === 'dose' ? undefined : 'FLOW'}
-			secondaryValue={chip.scale === 'dose' ? undefined : weightFlowVal}
-			secondaryUnit="g/s"
-			secondaryColor="var(--tel-weight-2)"
-			onclick={!manual && chipTappable ? () => tapChip() : undefined}
-			onhold={!manual && tileScaleUp ? openPicker : undefined}
-			dimmed={chip.scale === 'cup' && cupTileVessel?.muted === true && cupTileVessel.unit.endsWith('held')}
-			flash={tarePulse}
-			line={vesselOnLine ? vesselLine : undefined}
-		>
-			{#snippet labelExtra()}
-				{#if vessel}<VesselChip {vessel} onTap={tapVesselChip} />{/if}
-				{#if chip.weighed}<span class="dose-weighed-tag">weighed</span>{/if}
-			{/snippet}
-		</ChannelReadout>
+		{@render weightReadout()}
 	</div>
 {/snippet}
-<!-- Before a recipe's Start: the profile page's readouts, with no tare on them. -->
-{#snippet recipeChannels()}{@render channelReadouts()}{/snippet}
 <!-- What the next shot is planned to do: a recipe has no curve of its own yet. -->
 {#snippet planPanel()}
 	{#if recipePlan}<div class="crema-chart is-plan" role="img" aria-label="Planned curve of {recipePlan.name}"><ProfilePreview segments={recipePlan.segments} preinf={preinfusionDial(recipePlan).seconds} plan /></div>{/if}
@@ -3437,8 +3475,8 @@
 	app={app ?? null}
 	sheet={openVesselSheet}
 	readout={openVesselSheet?.role === ScaleRole.Dose ? doseVessel : cupVessel}
-	canTare={openVesselSheet != null && scaleUp(openVesselSheet.role)}
-	onTare={tapChip}
+	canTare={openVesselSheet != null && (tapOn(openVesselSheet.role).act !== WeightTileAct.Nothing || pickerTares(openVesselSheet.role))}
+	onTare={tareNow}
 	onClose={() => (vesselSheet = null)}
 />
 
@@ -3529,7 +3567,7 @@
 							water={runnerWater}
 							shotS={ui.shotInProgress ? elapsedSec : null}
 							shot={recipeMade}
-							machine={runnerMachine}
+							tiles={machineStats}
 							waterSetting={runnerWaterSetting}
 							onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 							onEditor={() => void app?.recipeEditorOpened()}
@@ -3658,27 +3696,7 @@
 							onOpen={(s) => void goto(resolve(`history?shot=${encodeURIComponent(s.id)}`))}
 						/>
 					{/if}
-					<PhoneMachineStats
-						group={{
-							value: liveTel ? tileMeasure(liveHeadM) : UNKNOWN_VALUE,
-							ok: modeReady && !!liveTel && !!activeProfile && liveTel.temp >= activeProfile.brewTemp - 2
-						}}
-						steam={{ value: liveTel ? tileMeasure(liveSteamM) : UNKNOWN_VALUE, ok: modeReady && steamHot }}
-						tank={{
-							value: ui.waterLevel != null ? tankText.replace(' ', '') : UNKNOWN_VALUE,
-							ok: modeReady && ui.waterLevel != null && !refillSoon
-						}}
-						scale={chip.scale === 'dose'
-							? { value: tileMeasure(chipWeightM), ok: doseScale.state === 'ready' }
-							: { value: scaleConnected ? tileMeasure(cupTileVessel ? { value: cupTileVessel.number, unit: weightM.unit } : weightM) : UNKNOWN_VALUE, ok: scaleConnected }}
-						scaleLabel={chip.phoneLabel}
-						scaleNote={chip.phoneNote}
-						{vessel}
-						onChip={tapVesselChip}
-						onHold={tileScaleUp ? openPicker : undefined}
-						onTare={chipTappable ? () => tapChip() : undefined}
-						{tarePulse}
-					/>
+					{@render machineStats()}
 					{#if showStatusCard && brewStatus}<BrewStatusCard {...brewStatus} />{/if}
 					{#if saverPhotos}<SaverAllowChip />{/if}
 				{/if}
@@ -3798,13 +3816,14 @@
 					water={runnerWater}
 					shotS={ui.shotInProgress ? elapsedSec : null}
 					machine={runnerMachine}
+					weight={weightReadout}
 					waterSetting={runnerWaterSetting}
 					onBrewDose={(id, g, keep) => void setBrewDose(id, g, keep)}
 					onEditor={() => void app?.recipeEditorOpened()}
 					edits={cupEdits}
 					backTo={doneBackTo}
 					onSaveDone={(line) => void cupLineAction(line)}
-					channels={recipeChannels}
+					channels={channelReadouts}
 					chart={shotOfRun ? chartPanel : recipePlan ? planPanel : undefined}
 				>
 					{#snippet ready()}{@render recipeReadyWide()}{/snippet}

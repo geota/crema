@@ -94,7 +94,6 @@ const squash = (el: Element | null | undefined) => el?.textContent?.replace(/\s+
 const lead = (t: HTMLElement) => t.querySelector('[data-testid="recipe-lead"]');
 const figure = (t: HTMLElement) => squash(t.querySelector('[data-testid="recipe-figure"]'));
 const rows = (t: HTMLElement) => [...t.querySelectorAll('.ms-step')].map(squash);
-const MACHINE = { group: { value: '93.1', unit: '°C', ok: true }, steam: { value: '148', unit: '°C', ok: true }, tank: { value: '620ml', ok: true }, flow: '0.0' };
 
 describe('RecipeRunner', () => {
 	it('a countdown reads the whole seconds left', () => {
@@ -420,7 +419,6 @@ describe('RecipeRunner', () => {
 		const pour = step('s1', 1, StepStatus.Current, { kind: StepKindName.Pour, target: { mode: 'total', g: 150 } as never });
 		const dose = (extra = {}) => ({ connected: true, weightG: 96, flowGs: 4.2, onTare: vi.fn(), ...extra });
 		const text = (t: HTMLElement, id: string) => t.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
-		const tile = (t: HTMLElement) => [...t.querySelectorAll('.crema-readout')].map(squash).find((x) => /SCALE|WEIGHT/.test(x!));
 		const onDose = (view: Partial<RecipeRunView> = {}, extra = {}) =>
 			fakeRun({ weighsOn: DeviceRole.DoseScale, current: 's1', lead: RunLead.Weight, steps: [pour], ...view }, extra).run;
 
@@ -446,15 +444,13 @@ describe('RecipeRunner', () => {
 			expect(t.querySelector('[data-testid="recipe-ready-dose"] button')).toBeNull();
 		});
 
-		it("the tile is the dose scale's, with no reading while it is gone", () => {
-			const t = render(onDose(), { dose: dose(), machine: MACHINE });
-			expect(tile(t)).toBe('DOSE SCALE 96.0 g FLOW 4.2 g/s');
+		it("the lead card reads the dose scale, and never the brew scale while it is gone", () => {
+			const t = render(onDose(), { dose: dose() });
 			expect(figure(t)).toBe('96 g of 150 g');
 			unmount(component!);
 			document.body.innerHTML = '';
 			// The brew scale (12 g) never stands in.
-			const gone = render(onDose({ lead: RunLead.Instruction }), { dose: dose({ connected: false }), machine: MACHINE });
-			expect(tile(gone)).toBe('DOSE SCALE — g FLOW — g/s');
+			const gone = render(onDose({ lead: RunLead.Instruction }), { dose: dose({ connected: false }) });
 			expect(figure(gone)).toBe('150 g in total');
 		});
 
@@ -484,7 +480,7 @@ describe('RecipeRunner', () => {
 		const detail = { type: 'steam', content: { milkG: 130, milk: 'oat', milkFinishC: 55 } } as unknown as StepView['detail'];
 		const all = { next: false, skip: true, back: true, redo: false, markDone: false };
 		const onSteam = { current: 's2', lead: RunLead.Steam, steps: [step('s1', 1, StepStatus.Done), step('s2', 2, StepStatus.Current, { group: StepGroup.Machine, kind: StepKindName.Steam, detail, actions: all })] };
-		const bundle = (extra: Record<string, unknown> = {}) => ({ run: null, elapsedSec: 0, rest: true, onDose: false, heater: null, groupHead: false, vessel: null, onStart: vi.fn(), ...extra });
+		const bundle = (extra: Record<string, unknown> = {}) => ({ run: null, elapsedSec: 0, rest: true, heater: null, groupHead: false, onStart: vi.fn(), ...extra });
 		const running = { stopsAtS: 28, milkG: 128, appStop: true, canStopSooner: true, puffing: false };
 		const seen = (v: Record<string, unknown>) => (getSteamMilkStore().view = { status: SteamMilkStatus.Recipe, ...v } as unknown as SteamMilkView);
 		const set = { stepId: 's2', milkG: 128, onDe1: true, time: { seconds: 28, source: SteamTimeSource.Weighed, finishC: 55 } };
@@ -523,26 +519,10 @@ describe('RecipeRunner', () => {
 			expect(names(ghc)).toEqual(['End']);
 		});
 
-		it('with the jug off for the steam, the milk weighed stays and only the live scale is blank', () => {
-			seen({ step: set, running });
-			const props = { weightG: -226, machine: MACHINE, steam: bundle({ run: running, elapsedSec: 12, rest: false, vessel: { number: '-226.0', muted: false } }) };
-			const t = render(fakeRun(onSteam, { foot: 'stop' }).run, props);
-			expect(text(t)).toContain('MILK 128 g');
-			expect(text(t)).not.toContain('-226');
-			expect(rows(t).at(-1)).toContain('128 g');
-			unmount(component!);
-			const phone = text(render(fakeRun(onSteam, { foot: 'stop' }).run, { ...props, phone: true }));
-			expect(phone).toMatch(/Scale ?—/);
-			expect(phone).not.toContain('-226');
-		});
-
-		it('the tile is the scale the jug is on, and either scale weighs the milk', () => {
+		it('either scale weighs the milk', () => {
 			seen({ step: { ...set, milkG: undefined, time: { ...set.time, source: SteamTimeSource.Planned } } });
 			const dose = { connected: true, weightG: 322, flowGs: 0, onTare: vi.fn() };
-			const vessel = { number: '96.0', muted: false };
-			const t = render(fakeRun(onSteam).run, { connected: false, weightG: null, dose, machine: MACHINE, steam: bundle({ onDose: true, vessel }) });
-			expect(text(t)).toContain('DOSE SCALE');
-			expect(text(t)).toContain('96.0');
+			const t = render(fakeRun(onSteam).run, { connected: false, weightG: null, dose, steam: bundle() });
 			expect(text(t)).toContain('Add milk to the jug');
 			expect(text(t)).toContain('of 130 g milk');
 			expect(text(t)).not.toContain('No scale');
