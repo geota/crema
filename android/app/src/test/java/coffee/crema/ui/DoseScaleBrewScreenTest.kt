@@ -136,8 +136,9 @@ class DoseScaleBrewScreenTest {
         weigh(vm, 12.5)
         inside("recipe-ready-dose", "12.5 g").assertExists()
         shown("recipe-ready-dose-tare").assertExists()
-        // The tablet's tile would say that weight again.
+        // A tile would say that weight again.
         shown("recipe-run-dose").assertDoesNotExist()
+        shown("weight-tile").assertDoesNotExist()
         // Beans on it start nothing.
         assertTrue(VmHarness.ownState(vm).recipeRun.view?.phase != RunPhase.Running)
 
@@ -202,7 +203,6 @@ class DoseScaleBrewScreenTest {
         VmHarness.onMain("the chip") { vm.refreshWeightChip() }
         settle(vm)
         inside("recipe-ready-dose", "18.3 g").assertExists()
-        if (phone) inside("weight-tile", "18.3").assertExists()
     }
 
     @Test

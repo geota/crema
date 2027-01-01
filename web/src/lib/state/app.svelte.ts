@@ -3667,11 +3667,12 @@ export class CremaApp {
 
 	/**
 	 * Which scale Brew's one weight tile follows now (the core's
-	 * `weight_chip`, display only). `recipeRun`: a recipe is selected or runs.
+	 * `weight_chip`, display only). `recipeRun`: a run is live.
+	 * `asksTare`: Brew says "Lift the cup or tare to start on the pour".
 	 */
-	weightChip(recipeRun: boolean): WeightChipShows {
+	weightChip(recipeRun: boolean, asksTare = false): WeightChipShows {
 		try {
-			return this.core.weightChip(performance.now(), recipeRun).shows;
+			return this.core.weightChip(performance.now(), recipeRun, asksTare).shows;
 		} catch {
 			return WeightChipShows.Scale;
 		}

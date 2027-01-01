@@ -851,6 +851,9 @@ fn a_start_on_pour_run_after_done_starts_on_the_pour_after_a_tare() {
         run.view(now(5_000)).start_note.as_deref(),
         Some("Lift the cup or tare to start on the pour")
     );
+    // The screen is let go, and the view still says what starts it.
+    assert!(run.view(now(5_000)).starts_on_pour);
+    assert_eq!(run.view(now(5_000)).holds.screen_until_ms, None);
     // The scale zeroes under the cup. That alone starts nothing.
     assert!(weigh(&mut run, DeviceRole::CupScale, 0.0, 6_000).is_empty());
     assert_eq!(run.view(now(6_000)).start_note, None);
@@ -858,6 +861,45 @@ fn a_start_on_pour_run_after_done_starts_on_the_pour_after_a_tare() {
     weigh(&mut run, DeviceRole::CupScale, 2.5, 7_000);
     let evs = weigh(&mut run, DeviceRole::CupScale, 4.0, 8_000);
     assert!(evs.contains(&RunEvent::Started), "{evs:?}");
+}
+
+/// Only a recipe that begins with a pour starts on one. A step of the
+/// machine's above all waits for Start.
+#[test]
+fn only_a_recipe_that_begins_with_a_pour_starts_on_one() {
+    let on_pour = || RunArm {
+        start_on_pour: true,
+        ..RunArm::default()
+    };
+    let pour = json!({"id": "s_pour0001", "kind": "pour", "target": {"mode": "total", "g": 250}});
+    let firsts = [
+        json!({"id": "s_shot0001", "kind": "shot", "profile": {"type": "profile", "id": "profile:example", "name": "Example"}, "doseG": 18, "yieldTarget": {"mode": "grams", "value": 36}}),
+        json!({"id": "s_water001", "kind": "water", "amount": {"mode": "grams", "value": 200}, "tempC": 90}),
+        json!({"id": "s_steam001", "kind": "steam", "milkG": 130}),
+        json!({"id": "s_hand0001", "kind": "instruction", "body": "Warm the cup"}),
+        json!({"id": "s_wait0001", "kind": "wait", "durationS": 30}),
+    ];
+    for first in firsts {
+        let name = first["kind"].to_string();
+        let mut run = armed(doc(json!([first, pour]), Value::Null), on_pour());
+        for (at, g) in [(0, 0.0), (1_000, 30.0), (2_000, 60.0), (3_000, 90.0)] {
+            let evs = weigh(&mut run, DeviceRole::CupScale, g, at);
+            assert!(evs.is_empty(), "{name}: {evs:?}");
+        }
+        let v = run.view(now(4_000));
+        assert_eq!(v.phase, RunPhase::Armed, "{name}");
+        assert!(!v.starts_on_pour, "{name}");
+        assert_eq!(v.start_note, None, "{name}");
+    }
+    // A pour first: it starts the run, and the view says so until it has.
+    let mut run = armed(v60(), on_pour());
+    assert!(run.view(now(0)).starts_on_pour);
+    weigh(&mut run, DeviceRole::CupScale, 3.0, 0);
+    weigh(&mut run, DeviceRole::CupScale, 30.0, 1_000);
+    assert_eq!(run.phase(), RunPhase::Running);
+    assert!(!run.view(now(1_000)).starts_on_pour);
+    // Armed without it, as a hub's own arm is: Start only.
+    assert!(!armed(v60(), RunArm::default()).view(now(0)).starts_on_pour);
 }
 
 /// #940 F5, Q1: holds end at Done. Only an arm the person makes starts the
@@ -1218,6 +1260,7 @@ fn beans_on_the_dose_scale_never_start_the_run() {
     let v = run.view(now(500));
     assert_eq!(v.phase, RunPhase::Armed);
     assert_eq!(v.start_note.as_deref(), Some("Tap Start when you pour"));
+    assert!(!v.starts_on_pour);
     act(&mut run, RunActionKind::Start, 600);
     assert_eq!(run.view(now(600)).phase, RunPhase::Running);
 }

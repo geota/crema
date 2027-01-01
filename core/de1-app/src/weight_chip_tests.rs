@@ -24,7 +24,7 @@ fn core_with_dose_scale() -> CremaCore {
 }
 
 fn shows(core: &CremaCore, now: u64) -> WeightChipShows {
-    core.weight_chip(now, false, None).shows
+    core.weight_chip(now, false, false, None).shows
 }
 
 /// A scale-less shot: Espresso at `start`, Idle at `end`.
@@ -75,7 +75,7 @@ fn one_scale_or_a_recipe_run_is_todays_tile() {
     assert_eq!(shows(&core, 2_000), WeightChipShows::Scale);
     let dual = core_with_dose_scale();
     assert_eq!(
-        dual.weight_chip(0, true, None).shows,
+        dual.weight_chip(0, true, false, None).shows,
         WeightChipShows::Scale
     );
 }
@@ -98,7 +98,7 @@ fn on_a_remote_the_relayed_follow_decides() {
     // A remote's own core has no dose scale; the hub's follow says there is.
     let core = CremaCore::new_app_start(1);
     let relayed = |name: &str| {
-        core.weight_chip(0, false, DoseFollowStatus::from_name(name))
+        core.weight_chip(0, false, false, DoseFollowStatus::from_name(name))
             .shows
     };
     assert_eq!(relayed("Captured"), WeightChipShows::Dose);

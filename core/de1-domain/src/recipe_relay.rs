@@ -448,6 +448,7 @@ fn read_run_fields(v: &Value) -> Option<RecipeRunView> {
         next_wake_ms: None,
         done: soft(v, "done"),
         detach_offer: soft(v, "detachOffer"),
+        starts_on_pour: soft(v, "startsOnPour").unwrap_or_default(),
         start_note: text(v, "startNote"),
         armed_by: soft(v, "armedBy"),
         flow_running: soft(v, "flowRunning").unwrap_or_default(),

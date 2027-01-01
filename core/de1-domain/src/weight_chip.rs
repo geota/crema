@@ -5,7 +5,8 @@
 //! - **One scale** (no dose scale, or none connected yet this launch): today's
 //!   tile on the cup scale, [`WeightChipShows::Scale`]. The same for a live
 //!   recipe run between shots: the tile is then the run's own, on the scale
-//!   it weighs on.
+//!   it weighs on. The same too while the next cup's recipe asks for a tare
+//!   ("Lift the cup or tare to start on the pour"): that is the cup scale's.
 //! - **Shot running**, from its start to its completion:
 //!   [`WeightChipShows::Cup`] ("↻ now the cup").
 //! - **After the shot**: [`WeightChipShows::CupAfterShot`] until the cup
@@ -42,7 +43,8 @@ pub const WEIGHT_CHIP_AFTER_SHOT_MS: u64 = 30_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WeightChipShows {
     /// Today's tile on the cup scale: one scale, the dose scale not
-    /// connected yet this launch, or a live recipe run between shots.
+    /// connected yet this launch, a live recipe run between shots, or a
+    /// recipe that asks for its tare.
     Scale,
     /// The dose scale: the dose follow (weighing, weighed, used…).
     Dose,
@@ -86,6 +88,9 @@ pub struct WeightChipContext {
     pub dose: DosePresence,
     /// A recipe run is live (running or paused).
     pub recipe_run: bool,
+    /// Brew says "Lift the cup or tare to start on the pour": the picked
+    /// recipe waits for the cup scale to be cleared.
+    pub asks_tare: bool,
 }
 
 /// The tile's shot phases, fed by the core.
@@ -134,7 +139,7 @@ impl WeightChip {
         if self.running {
             return WeightChipShows::Cup;
         }
-        if ctx.recipe_run {
+        if ctx.recipe_run || ctx.asks_tare {
             return WeightChipShows::Scale;
         }
         if self
@@ -178,7 +183,8 @@ struct ChipReplay {
 
 /// [`WeightChip`] over JSON, for the conformance suite: `{ steps: [
 /// {kind: "shotStarted"} | {kind: "shotEnded", atMs} | {kind: "cup", g} ],
-/// nowMs, context?: { dose: "none" | "gone" | "connected", recipeRun } }`
+/// nowMs, context?: { dose: "none" | "gone" | "connected", recipeRun,
+/// asksTare } }`
 /// in, `{ shows }` out.
 ///
 /// # Errors
@@ -339,6 +345,7 @@ mod tests {
     const DOSE: WeightChipContext = WeightChipContext {
         dose: DosePresence::Connected,
         recipe_run: false,
+        asks_tare: false,
     };
 
     fn after_shot(end: u64) -> WeightChip {

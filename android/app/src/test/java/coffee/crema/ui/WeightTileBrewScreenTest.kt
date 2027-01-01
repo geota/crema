@@ -235,28 +235,50 @@ class WeightTileBrewScreenTest {
         compose.onNodeWithTag(tag).assertDoesNotExist()
     }
 
-    /** The last cup still on the scale: the note asks for a tare, and the tile under it sends one. */
-    private fun theNotesTare(phone: Boolean) {
-        val tag = if (phone) "weight-tile" else "recipe-run-weight"
-        brew(phone, dose = false)
+    /**
+     * After Done with both scales up: the last cup still on the scale starts
+     * nothing; its note asks for a tare, the tile shows that scale and sends
+     * it, and the next pour starts the run.
+     */
+    private fun theNextCup(phone: Boolean) {
+        fun there(tag: String) = compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+        val cup = if (phone) "weight-tile" else "recipe-run-weight"
+        fun shows(at: String, dose: Boolean) {
+            VmHarness.onMain("the chip") { vm.refreshWeightChip() }
+            settle()
+            if (phone) assertEquals(dose, says("Dose"), at) else assertEquals(listOf(dose, !dose), listOf(there("recipe-run-dose"), there(cup)), at)
+        }
+        brew(phone)
         pick(POUR)
+        shows("before Start", dose = true)
         start()
         reads(200.0)
         vm.recipeAct(RunActionKind.Skip)
         VmHarness.idleUntil("done") { ui.recipeRun.finishedOf("recipe:example-drink") != null && !ui.recipeRun.live }
         settle()
+        shows("the Done card", dose = true)
         vm.dismissRecipeDone()
         settle()
-        compose.onNodeWithText("Lift the cup or tare to start on the pour").assertExists()
+        reads(200.0)
+        assertTrue(!ui.recipeRun.live, "the cup left standing")
+        compose.onNodeWithText(NOTE).assertExists()
+        shows("the note", dose = false)
         tares()
-        compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag(cup).performSemanticsAction(SemanticsActions.OnClick)
         settle()
         assertEquals(listOf(ScaleRole.Cup), tares())
+        // The scale reads what the tare leaves, then the pour.
+        reads(0.0)
+        assertTrue(!ui.recipeRun.live, "a tare starts nothing")
+        compose.onNodeWithText(NOTE).assertDoesNotExist()
+        shows("the note gone", dose = true)
+        reads(20.0)
+        VmHarness.idleUntil("the pour starts it") { ui.recipeRun.live }
     }
 
-    @Test fun `on the tablet the tile sends the tare a hand recipe's note asks for`() = theNotesTare(phone = false)
+    @Test fun `on the tablet after Done the note's tare by the tile lets the next pour start`() = theNextCup(phone = false)
 
-    @Test @Config(qualifiers = PHONE) fun `on the phone the tile sends the tare a hand recipe's note asks for`() = theNotesTare(phone = true)
+    @Test @Config(qualifiers = PHONE) fun `on the phone after Done the note's tare by the tile lets the next pour start`() = theNextCup(phone = true)
 
     @Test fun `on the tablet a hand recipe has the tile before Start and after Done`() = theHandTile(phone = false)
 
@@ -343,6 +365,7 @@ class WeightTileBrewScreenTest {
     @Test @Config(qualifiers = PHONE) fun `on the phone a live recipe's tile reads only the scale`() = quietScale(phone = true)
 
     private companion object {
+        const val NOTE = "Lift the cup or tare to start on the pour"
         const val PHONE = "w411dp-h1200dp"
         const val HAND = """{"id":"s_hand0001","kind":"instruction","label":"Warm the cup","body":"Warm the cup"}"""
         const val POUR = """{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}"""

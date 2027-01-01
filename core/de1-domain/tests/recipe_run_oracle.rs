@@ -325,7 +325,13 @@ fn the_engine_matches_the_monitor_on_generated_recipes_and_traces() {
     for seed in 0..CASES {
         let mut r = Rng(seed ^ 0x0ac1e);
         let recipe = random_recipe(&mut r);
-        let start_on_pour = r.chance(40);
+        // The monitor starts on the first weight whatever comes first; the
+        // engine only where that is a pour.
+        let pours = recipe
+            .steps
+            .first()
+            .is_some_and(|s| matches!(s.kind, BrewStepKind::Bloom | BrewStepKind::Pour));
+        let start_on_pour = r.chance(40) && pours;
         let lag = r.below(800);
         let trace = random_trace(&mut r);
         let mut pair = Pair::new(&recipe, start_on_pour, lag);

@@ -130,9 +130,11 @@ test('Start while a shot settles is refused with a message, and the shot is kept
 		expect(app.localRecipeStopped).toBe(false);
 		expect(await kept()).toBe(before + 2);
 
+		// The shot's weight on the scale doesn't start the next cup: it begins with no pour.
+		expect(app.localRecipeView!.phase).toBe('armed');
+
 		// A recipe by hand, and a shot at the group head that isn't its own:
 		// the readings and ticks refused while that settles are nothing.
-		expect(await drive(app.localRecipeHandAction({ runId: app.localRecipeView!.runId!, action: RunActionKind.End }))).toBeNull();
 		getRecipeStore().putDoc(BY_HAND);
 		expect(await start(BY_HAND.id)).toBe(true);
 		expect(app.localRecipeView!.current).toBe('s_hand0001');

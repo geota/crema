@@ -1,0 +1,4 @@
+- After a recipe is done on Android, the next cup starts when you pour, as its page says. Before, only Start worked.
+- Only a recipe whose first step is a pour or a bloom starts by itself. One that begins with any other step now waits for Start, in the web app too, where any weight on the scale could start it.
+- While a recipe asks you to lift the cup or tare, the weight on Brew is the brew scale's even with a dose scale connected, so a tap tares the right one.
+- On the Android phone, a recipe made by hand that weighs on the dose scale no longer shows that weight twice before Start.

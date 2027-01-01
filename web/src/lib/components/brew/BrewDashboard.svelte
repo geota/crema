@@ -180,7 +180,7 @@
 	import type { StepList } from './manual/step-rows.js';
 	import RecipeDocEditor from '#lib/components/recipes/RecipeDocEditor.svelte';
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
-	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, waterCountingDown, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
+	import { asksTare, docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, waterCountingDown, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
 	import { DeviceRole, RunPhase, StartPolicy, StepGroup, StepKindName, StepStatus, TargetMode, WaterFollowKind, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
@@ -2746,7 +2746,7 @@
 	const chipShows = $derived.by(() => {
 		void ui;
 		void chipNow;
-		return app?.weightChip(recipeRun.live) ?? WeightChipShows.Scale;
+		return app?.weightChip(recipeRun.live, recipeRun.finished === null && asksTare(recipeRun.view, selection.runnerRecipe?.id)) ?? WeightChipShows.Scale;
 	});
 	const doseVessel = $derived(vesselReadout(ScaleRole.Dose, ui, beanLibrary.allContainers, prefs.weightUnit));
 	const chip = $derived(

@@ -419,6 +419,19 @@ class RecipeRunVmTest {
         assertFalse(run(vm).stopped)
     }
 
+    @Test fun `a recipe that begins with a shot starts on no weight`() {
+        val vm = session()
+        val doc = """{"v":1,"id":"recipe:example-shot","name":"Example drink","steps":[""" +
+            """{"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"${vm.ui.value.profiles.first().id}","name":"Example"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},""" +
+            """{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}],"createdAt":1,"updatedAt":1}"""
+        val id = assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc))
+        VmHarness.idle()
+        assertTrue(arm(vm, id))
+        for (g in listOf(0f, 30f, 60f, 90f)) feed(vm, DeviceRole.CupScale, g)
+        assertEquals(RunPhase.Armed, run(vm).view?.phase)
+        assertNull(coffee.crema.ui.brewlog.readyNote(run(vm), id))
+    }
+
     @Test fun `a recipe on the dose scale starts only on Start, and its steps end on that scale`() {
         val vm = session()
         val id = doseRecipe(vm)

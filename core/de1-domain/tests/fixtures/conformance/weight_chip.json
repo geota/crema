@@ -90,6 +90,34 @@
    }
   },
   {
+   "name": "a recipe asks for a tare: the cup scale it means",
+   "input": {
+    "steps": [],
+    "nowMs": 1000,
+    "context": {
+     "dose": "connected",
+     "asksTare": true
+    }
+   },
+   "expected": {
+    "shows": "Scale"
+   }
+  },
+  {
+   "name": "a recipe asks for a tare with the dose scale gone: the cup scale",
+   "input": {
+    "steps": [],
+    "nowMs": 1000,
+    "context": {
+     "dose": "gone",
+     "asksTare": true
+    }
+   },
+   "expected": {
+    "shows": "Scale"
+   }
+  },
+  {
    "name": "dose scale connected, no shot: the dose",
    "input": {
     "steps": [],

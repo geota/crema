@@ -6255,7 +6255,8 @@ impl CremaBridge {
     }
 
     /// Brew's one weight tile with two scales at `now_ms` (#666, display
-    /// only), a `WeightChipView` JSON. `relayed_dose_status`: on a remote,
+    /// only), a `WeightChipView` JSON. `asks_tare`: Brew says "Lift the cup
+    /// or tare to start on the pour". `relayed_dose_status`: on a remote,
     /// the hub's relayed follow status (`"Stale"`); `None` reads this core's
     /// own. See `CremaCore::weight_chip`.
     ///
@@ -6266,6 +6267,7 @@ impl CremaBridge {
         &self,
         now_ms: f64,
         recipe_run: bool,
+        asks_tare: bool,
         relayed_dose_status: Option<String>,
     ) -> Result<String, String> {
         let relayed = match relayed_dose_status {
@@ -6278,6 +6280,7 @@ impl CremaBridge {
         serde_json::to_string(&self.state().core.weight_chip(
             now_ms.max(0.0) as u64,
             recipe_run,
+            asks_tare,
             relayed,
         ))
         .map_err(|e| e.to_string())
