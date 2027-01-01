@@ -1,1 +1,0 @@
-- **Crema can zero the dose scale for a dosing cup**: with the new "Tare a dosing cup" setting, the dose scale is tared once when Crema recognizes an empty dosing cup on it, so its own screen shows the beans alone. The dose Crema takes is the same either way. Off by default. Android and web. (#1526)

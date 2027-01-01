@@ -1,2 +1,0 @@
-- 16 built-in profiles (Londonium, Blooming Espresso, Rao Allongé, Extractamundo Dos! and others) no longer start with a doubled 2-second first step on a Bengle or on DE1 firmware 1337 and newer, as in Decent's own app. On a Bengle the doubled step made the flow dip. On older firmware, which can skip a first step, the DE1 still gets the 2 seconds in front, exactly as before, and Crema shows them as part of the first step.
-- For those 16 profiles, the pre-infusion time you set is now the profile's own. On older firmware the 2 seconds come on top of it.

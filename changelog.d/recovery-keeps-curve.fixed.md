@@ -1,1 +1,0 @@
-- A shot pulled while the shot history was lost or couldn't be opened keeps its curve when the history is recovered or opens again. Web.

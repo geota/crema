@@ -1,1 +1,0 @@
-- "Restore a backup" on the lost-history screen works without a reload. Before, the restore failed, and so did any backup after a recovery, until Crema was reloaded. Web.

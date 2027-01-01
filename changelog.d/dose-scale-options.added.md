@@ -1,1 +1,0 @@
-- The dose scale now shows its own settings on Devices › Scale, as the brew scale does: anti-mistouch, display mode or the modes it offers, auto-sleep, beeper volume, power on, and what newer firmware adds. A Bookoo in Auto may zero your beans, so Crema says so there, and "Avoid Auto when dosing" (off by default) switches it to another mode when it connects.
