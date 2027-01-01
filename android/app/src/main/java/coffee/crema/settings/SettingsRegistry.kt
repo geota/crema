@@ -194,9 +194,9 @@ enum class Setting(
         "$VM.resetScaleButtons(String, ScaleRole)",
     )),
     SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
+    /** "Behind the graph": the earlier shot behind Brew's live graph. */
+    GRAPH_BEHIND(C, LOC, AP, "graphBehind", NONE, null, false, listOf("$VM.setGraphBehind(GraphBehind)")),
     /** "Smooth pressure curve" (X8, #630): how this device draws its chart. */
-    /** No setter yet: its row comes with the graph that draws the shot. */
-    GRAPH_BEHIND(C, LOC, AP, "graphBehind", NONE, null, false, emptyList()),
     SMOOTH_PRESSURE(C, LOC, AP, "smoothPressure", NONE, null, false, listOf("$VM.setSmoothPressure(Boolean)")),
     /** The models whose first unmapped press offered "Set up"; no setter. */
     SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),

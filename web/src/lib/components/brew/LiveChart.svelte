@@ -25,7 +25,7 @@
 	 */
 	import { untrack } from 'svelte';
 	import uPlot from 'uplot';
-	import { smoothPressure as wasmSmoothPressure } from '#lib/wasm/de1_wasm.js';
+	import { behindAlpha, smoothPressure as wasmSmoothPressure } from '#lib/wasm/de1_wasm.js';
 	import 'uplot/dist/uPlot.min.css';
 	import type { TelemetrySample } from '#lib/state/index.js';
 	import type { BehindPoint, BehindShot } from '#lib/core/crema-core.js';
@@ -287,9 +287,8 @@
 	/** The same mirror for `stopMarkSec` (the scale-button stop mark). */
 	let pluginStopMarkT: number | null = null;
 
-	/** How wide and how faint the shot behind is drawn. */
+	/** How wide the shot behind is drawn. */
 	const BEHIND_WIDTH = 8;
-	const BEHIND_ALPHA = 0.27;
 	/** The shot behind, for the draw hook: each line's points in seconds and scale units. */
 	let pluginBehind: [line: 'pressure' | 'flow' | 'weight', points: [number, number | null][]][] = [];
 
@@ -311,7 +310,7 @@
 					ctx.setLineDash([]);
 					ctx.lineWidth = BEHIND_WIDTH * devicePixelRatio;
 					ctx.lineJoin = ctx.lineCap = 'round';
-					ctx.globalAlpha = BEHIND_ALPHA;
+					ctx.globalAlpha = behindAlpha();
 					for (const [line, points] of pluginBehind) {
 						ctx.strokeStyle = colors[line];
 						ctx.beginPath();

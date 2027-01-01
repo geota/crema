@@ -1750,13 +1750,34 @@ class LibraryController internal constructor(
     val historyIndexFallback: String? get() = historyStore.fallbackReason
 
     /** The live bean and method libraries into the index (#310 A2): derived data its coffee, tag and method answers read. */
-    suspend fun mirrorHistoryLive(live: coffee.crema.core.HistoryLive): Boolean = historyStore.setIndexLive(live)
+    suspend fun mirrorHistoryLive(live: coffee.crema.core.HistoryLive): Boolean =
+        historyStore.setIndexLive(live).also { liveKept = if (it) live to historyIndexReads.value?.bridge else null }
+
+    /** The libraries the history has, and the open store that took them. */
+    @Volatile private var liveKept: Pair<coffee.crema.core.HistoryLive, Any?>? = null
 
     /** [mirrorHistoryLive] of the libraries in [ui]. Not before the bean library is read: a history told of no
      *  bags goes by the names its shots were pulled under. Whether the history has them. */
     suspend fun mirrorHistoryLive(ui: MainUiState): Boolean {
         if (!uiStore.libraryRead) return false
         return mirrorHistoryLive(coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods))
+    }
+
+    /** What [BehindFeed] reads. The libraries are sent only when the history doesn't have them: sending them is a change of its own. */
+    val behindReads = object : BehindReads {
+        override suspend fun liveIn(): Boolean {
+            val ui = uiState()
+            if (!uiStore.libraryRead || !historyStore.onHistoryDb) return false
+            val live = coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods)
+            return liveKept == live to historyIndexReads.value?.bridge || mirrorHistoryLive(live)
+        }
+
+        override suspend fun shots(pair: String): String? = historyStore.shotsBehind(pair)
+
+        override suspend fun curve(id: String): String? = loadShotOrNull(id)?.let { shot ->
+            val record = coffee.crema.visualizer.wireShotJson(shot, forBackup = true)["record"] as kotlinx.serialization.json.JsonObject
+            coffee.crema.core.behindCurve(record.getValue("samples").toString())
+        }
     }
 
     suspend fun compareHistoryIndex(): coffee.crema.history.IndexComparison? = historyStore.compareIndex()
@@ -6302,13 +6323,19 @@ class LibraryController internal constructor(
     /** The shots to match, by id. */
     val matchMarks: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = historyStore.matchMarks
 
-    /** "Use this" on a shot, and its way back ([on] false): the one to match for its coffee and profile, and pinned. */
-    fun markToMatch(id: String, on: Boolean) = changeMark("Couldn't change the shot to match. Try again.") {
+    /** "Use this" on a shot, and its way back ([on] false): the one to match for its coffee and profile, and pinned.
+     *  [done] once it is. */
+    fun markToMatch(id: String, on: Boolean, done: () -> Unit = {}) = changeMark("Couldn't change the shot to match. Try again.") {
         historyStore.markToMatch(id, on)
+        done()
     }
 
+    /** Whether the history keeps a shot to match, and the core takes [shot], read whole, as one. */
+    fun canMatch(shot: StoredShot): Boolean = historyStore.onHistoryDb &&
+        runCatching { coffee.crema.core.canMatch(coffee.crema.visualizer.wireShotJson(shot, forBackup = true).toString()) }.getOrDefault(false)
+
     /** [change] to a mark or a pin, not while a restore runs; [failed] is said when it doesn't land. */
-    private fun changeMark(failed: String, change: suspend () -> Unit) {
+    private fun changeMark(failed: String, change: suspend () -> Unit): kotlinx.coroutines.Job =
         scope.launch {
             try {
                 check(!restoreRunning()) { "A restore is running" }
@@ -6323,7 +6350,6 @@ class LibraryController internal constructor(
                 notify(failed)
             }
         }
-    }
 
     /**
      * Set (or with null / blank, clear) who made (`"barista"`) or drank

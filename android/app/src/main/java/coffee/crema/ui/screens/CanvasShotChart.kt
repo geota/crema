@@ -37,13 +37,18 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import coffee.crema.core.BehindPoint
+import coffee.crema.core.BehindShot
 import coffee.crema.core.ShotStep
 import coffee.crema.ui.components.PhIcon
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -115,6 +120,9 @@ fun CanvasShotChart(
     smoothPressure: Boolean = false,
     /** History's step lines: one where each step began, its name and what ended it on top. */
     steps: List<ShotStep> = emptyList(),
+    /** An earlier shot, wide and faint under the lines: its pressure, flow and
+     *  weight, each with its own toggle. Only its length counts, for the time axis. */
+    behind: BehindShot? = null,
 ) {
     val raw = samples
     @Suppress("NAME_SHADOWING")
@@ -168,7 +176,7 @@ fun CanvasShotChart(
 
     // X-window TARGET: auto-grows with the shot (de1app-style). LIVE snaps up in
     // clean 10 s steps (10→20→30…); a finished shot fits its length to 5 s. Floor 10 s.
-    val targetXMax = shotChartXMaxSec(samples, live)
+    val targetXMax = shotChartXMaxSec(samples, live, behind)
     // Ease each live step over 300 ms (reaprime-style) so the window glides instead
     // of snapping; a finished shot is static, so it takes the target directly.
     // Read INSIDE the Canvas draw lambda (review #37): reading the animated
@@ -179,6 +187,8 @@ fun CanvasShotChart(
         animationSpec = tween(durationMillis = 300),
         label = "shotChartXMax",
     )
+
+    val behindLines = remember(behind, enabledChannels, tel) { behindLines(behind, enabledChannels, tel) }
 
     Canvas(modifier) {
         val xMax = if (live) animatedXMax.value else targetXMax
@@ -200,6 +210,20 @@ fun CanvasShotChart(
 
         fun xPx(tSec: Float) = plotL + (tSec / xMax) * plotW
         fun yPx(v: Float) = plotB - (v / yMax) * plotH
+
+        // The earlier shot first, under the grid and every line. The y scale is
+        // the live data's: what is over its top is cut off.
+        if (behindLines.isNotEmpty()) clipRect(plotL, plotT, plotR, plotB) {
+            behindLines.forEach { line ->
+                val path = Path()
+                var pen = false
+                line.points.forEach { (tSec, v) ->
+                    if (v != null) { if (pen) path.lineTo(xPx(tSec), yPx(v)) else path.moveTo(xPx(tSec), yPx(v)) }
+                    pen = v != null
+                }
+                drawPath(path, line.color, alpha = coffee.crema.core.behindAlpha(), style = Stroke(8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
 
         // Horizontal gridlines + left (raw) / right (×10) axis labels, step 2.
         var yv = 0
@@ -356,9 +380,23 @@ internal fun smoothedPressure(
     return samples.mapIndexed { i, s -> smoothed[i]?.let { s.copy(pressure = it.toFloat()) } ?: s }
 }
 
-/** The x-window for [samples]: 10 s steps when live, fitted to 5 s when finished. Floor 10 s. */
-internal fun shotChartXMaxSec(samples: List<TelemetrySample>, live: Boolean): Float {
-    val lastSec = (samples.lastOrNull()?.elapsedMs ?: 0L) / 1000f
+/** One line of the shot behind, in seconds and the shared scale; a null breaks it. */
+internal class BehindLine(val channel: String, val color: Color, val points: List<Pair<Float, Float?>>)
+
+internal fun behindLines(behind: BehindShot?, enabled: Set<String>, tel: coffee.crema.ui.theme.CremaTelemetryColors): List<BehindLine> {
+    val points = behind?.points?.takeIf { it.isNotEmpty() } ?: return emptyList()
+    fun line(channel: String, color: Color, of: (BehindPoint) -> Float?) =
+        BehindLine(channel, color, points.map { it.tMs.toLong() / 1000f to of(it) }).takeIf { channel in enabled }
+    return listOfNotNull(
+        line("pressure", tel.pressure) { it.pressure },
+        line("flow", tel.flow) { it.flow },
+        line("weight", tel.weight) { p -> p.weight?.div(10f) },
+    )
+}
+
+/** The x-window for [samples] and the shot [behind] them: 10 s steps when live, fitted to 5 s when finished. Floor 10 s. */
+internal fun shotChartXMaxSec(samples: List<TelemetrySample>, live: Boolean, behind: BehindShot? = null): Float {
+    val lastSec = max(samples.lastOrNull()?.elapsedMs ?: 0L, behind?.points?.lastOrNull()?.tMs?.toLong() ?: 0L) / 1000f
     return if (live) max(10f, ceil(lastSec / 10f) * 10f) else max(10f, ceil(lastSec / 5f) * 5f)
 }
 

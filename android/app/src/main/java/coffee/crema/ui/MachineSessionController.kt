@@ -1297,6 +1297,14 @@ internal class MachineSessionController(
      * on a remote on Main too ([refreshCupNow]).
      */
     private fun refreshCupOnLane() {
+        readCupOnLane()
+        onCupRead?.invoke()
+    }
+
+    /** What the next cup is made with was read again: the profile, the recipe or this cup changed. */
+    @Volatile var onCupRead: (() -> Unit)? = null
+
+    private fun readCupOnLane() {
         val read = cupReads.incrementAndGet()
         val s = effectiveState()
         val mirror = uiState().mirror

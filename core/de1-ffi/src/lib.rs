@@ -4610,6 +4610,13 @@ pub fn can_match(row_json: String) -> bool {
     de1_domain::can_match(&row_json)
 }
 
+/// How faint the shot behind the graph is drawn, as an opacity.
+#[uniffi::export]
+#[must_use]
+pub fn behind_alpha() -> f32 {
+    de1_domain::BEHIND_ALPHA
+}
+
 /// `CommonSettings.graphBehind` after "Use this" marked a shot, or took its
 /// mark off. See [`de1_domain::GraphBehind::after_use`].
 #[uniffi::export]

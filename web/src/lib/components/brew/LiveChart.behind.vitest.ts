@@ -7,7 +7,7 @@ import type { TelemetrySample } from '#lib/state/index.js';
 
 const made = vi.hoisted(() => ({ charts: [] as any[] }));
 vi.mock('uplot', async (importOriginal) => {
-	const { default: Real } = await importOriginal<typeof import('uplot')>();
+	const { default: Real } = (await importOriginal()) as { default: typeof import('uplot') };
 	return {
 		default: class extends Real {
 			constructor(opts: uPlot.Options, data: uPlot.AlignedData, el: HTMLElement) {

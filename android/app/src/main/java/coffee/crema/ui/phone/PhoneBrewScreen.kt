@@ -363,6 +363,8 @@ fun PhoneBrewScreen(
                         ui = if (recipeShot) ui.onRecipeShot() else ui, live = live, modifier = Modifier.weight(1f),
                         steps = { (shotSteps ?: ui.hubShotSteps())?.let { coffee.crema.ui.brewlog.RecipeShotSteps(vm, ui, it, phone = true) } },
                         flowChip = { coffee.crema.ui.components.FlowCalChip(flowCalUi.view, compact = true, onOpen = vm.flowCal::open) },
+                        behind = vm.behindShot,
+                        behindLabel = { coffee.crema.ui.components.BehindLabel(vm, ui, wide = false, Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp)) },
                     )
                 }
             } else {
@@ -1078,6 +1080,9 @@ private fun RunningBody(
     steps: @Composable () -> Unit = {},
     /** The flow calibration chip (#674), in the FLOW chip's label row. */
     flowChip: @Composable () -> Unit = {},
+    /** The earlier shot behind the graph, and its label above it. */
+    behind: kotlinx.coroutines.flow.StateFlow<coffee.crema.core.BehindShot?>,
+    behindLabel: @Composable () -> Unit,
 ) {
     val tel = CremaTheme.telemetry
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -1211,14 +1216,19 @@ private fun RunningBody(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainer,
         ) {
-            EnlargeableChart(Modifier.fillMaxSize()) { m ->
-                CanvasShotChart(
-                    samples = live.shotTelemetry,
-                    enabledChannels = ui.chartChannels,
-                    modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
-                    buttonStopAtMs = live.buttonStopAtMs,
-                    smoothPressure = ui.smoothPressure != false,
-                )
+            Column(Modifier.fillMaxSize()) {
+                behindLabel()
+                EnlargeableChart(Modifier.weight(1f).fillMaxWidth()) { m ->
+                    val earlier by behind.collectAsStateWithLifecycle()
+                    CanvasShotChart(
+                        samples = live.shotTelemetry,
+                        enabledChannels = ui.chartChannels,
+                        modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
+                        buttonStopAtMs = live.buttonStopAtMs,
+                        smoothPressure = ui.smoothPressure != false,
+                        behind = earlier,
+                    )
+                }
             }
         }
     }

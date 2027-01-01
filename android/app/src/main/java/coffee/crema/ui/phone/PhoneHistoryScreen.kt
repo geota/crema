@@ -120,6 +120,7 @@ fun PhoneHistoryScreen(
     onConnect: (String) -> Unit,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val matchMarks by vm.matchMarks.collectAsStateWithLifecycle()
     // The open detail, the search and every filter / sort live in the hoisted
     // ListMemory (issue #123; saveable): the pushed Log-brew route ("Log
     // again") keeps this entry on the back stack and Cancel should land back on
@@ -602,6 +603,7 @@ fun PhoneHistoryScreen(
                                     syncing = shot.id in ui.sharing.uploadingShotIds,
                                     pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
                                     weightUnit = ui.weightUnit,
+                                    toMatch = shot.id in matchMarks,
                                     selecting = sel.selecting,
                                     picked = sel.isPicked(shot.id),
                                     dimmed = sel.atCap(shot.id),
@@ -715,6 +717,8 @@ internal fun PhoneShotRow(
     /** Cloud status across every enabled destination. */
     pip: UploadPip = UploadPip.Local,
     weightUnit: String,
+    /** The shot to match for its coffee and profile: a target, where a pinned shot says so. */
+    toMatch: Boolean = false,
     selecting: Boolean = false,
     picked: Boolean = false,
     dimmed: Boolean = false,
@@ -762,17 +766,25 @@ internal fun PhoneShotRow(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                val marks = (if (shot.isManualLog) " · logged" else "") + if (shot.pinned) " · pinned" else ""
+                val marks = (if (shot.isManualLog) " · logged" else "") + if (shot.pinned && !toMatch) " · pinned" else ""
                 val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
-                if (recipe != null) {
-                    coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle, Modifier.weight(1f).padding(end = 8.dp))
-                } else {
-                    Text(
-                        coffee.crema.history.shotTitle(shot) + marks,
-                        style = nameStyle,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
+                // A long name gives way to the target.
+                Row(
+                    Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (recipe != null) {
+                        coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle, Modifier.weight(1f, fill = false))
+                    } else {
+                        Text(
+                            coffee.crema.history.shotTitle(shot) + marks,
+                            style = nameStyle,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (toMatch) coffee.crema.ui.components.ShotToMatchMark()
                 }
                 Text(
                     // Compact-relative per-row time (issue 43), replacing the HH:mm
@@ -1274,6 +1286,7 @@ private fun PhoneShotDetail(
                             touchDp = 34,
                         )
                     }
+                    coffee.crema.ui.components.ShotToMatchRow(vm, stored, full)
                     // Grind and Dose side by side (X43 second layout; Dose
                     // wraps under Grind only when the two don't fit), each
                     // editable in place and waiting for Save. A logged brew's

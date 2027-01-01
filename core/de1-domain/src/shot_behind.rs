@@ -19,6 +19,10 @@ use typeshare::typeshare;
 use crate::shot_capture::profile_id_of_shot;
 use crate::{BeverageType, CremaProfile, ShotSelections, TimedSample};
 
+/// How faint the shot behind is drawn, as an opacity: about 1.5:1 against the
+/// card in both themes, and the live lines stay above 3:1 over it.
+pub const BEHIND_ALPHA: f32 = 0.27;
+
 /// "Behind the graph": what is drawn behind the live lines.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
