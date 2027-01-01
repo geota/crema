@@ -30,11 +30,14 @@
 	import type { ExitMetric, ProfileSegment } from '#lib/profiles/index.js';
 
 	let {
+		running,
 		seconds,
 		frame,
 		segments,
 		steps = []
 	}: {
+		/** A shot runs. Between shots no step is active or over: the last one's belong to its own profile. */
+		running: boolean;
 		/** Live shot elapsed time, seconds. */
 		seconds: number;
 		/** Zero-based index of the profile frame the DE1 is executing. */
@@ -100,7 +103,7 @@
 					name: 'No profile',
 					duration: 0,
 					fillPct: 0,
-					isActive: true,
+					isActive: running,
 					isPast: false,
 					exitMetric: null,
 					ended: null
@@ -108,7 +111,7 @@
 			];
 		}
 		const t = Math.max(0, seconds);
-		const activeIdx = Math.max(0, Math.min(frame, segments.length - 1));
+		const activeIdx = running ? Math.max(0, Math.min(frame, segments.length - 1)) : -1;
 		return segments.map((seg, i) => {
 			const span = seg.time;
 			const isPast = i < activeIdx;
@@ -130,7 +133,7 @@
 	});
 
 	/** The active segment's label, for the card head. */
-	const activeLabel = $derived(rows.find((r) => r.isActive)?.name ?? 'Ready');
+	const activeLabel = $derived(rows.find((r) => r.isActive)?.name ?? 'Idle');
 
 	/**
 	 * Overall-progress strip: one flex-grow-proportional pill per segment, no
@@ -139,10 +142,10 @@
 	 */
 	const overall = $derived.by(() => {
 		if (!segments || segments.length === 0) {
-			return [{ id: 'none', grow: 1, fillPct: 0, isActive: true, isPast: false }];
+			return [{ id: 'none', grow: 1, fillPct: 0, isActive: running, isPast: false }];
 		}
 		const t = Math.max(0, seconds);
-		const activeIdx = Math.max(0, Math.min(frame, segments.length - 1));
+		const activeIdx = running ? Math.max(0, Math.min(frame, segments.length - 1)) : -1;
 		return segments.map((seg, i) => {
 			const span = seg.time;
 			const isPast = i < activeIdx;

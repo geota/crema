@@ -16,13 +16,17 @@ use typeshare::typeshare;
 
 use crate::first_step_guard::GUARD_STEP_SECONDS;
 use crate::history::StoredShot;
-use crate::profile::{BeverageType, Compare, ExitCondition, ExitMetric, Profile};
+use crate::profile::{BeverageType, Compare, ExitCondition, ExitMetric, Profile, ProfileStep};
 use crate::shot::TimedSample;
 use crate::stop::StopReason;
 use crate::units::{bar_to_psi, grams_to_oz};
 
 /// A step that ran to within this of its set time ended on time, seconds.
 const TIME_EXIT_TOLERANCE_S: f64 = 0.25;
+
+/// A longer silence than this at a step's end hides what ended it, seconds.
+/// The DE1 sends four samples or more a second.
+const MAX_BOUNDARY_GAP_S: f64 = 1.0;
 
 // ── The rule ────────────────────────────────────────────────────────────
 
@@ -156,7 +160,7 @@ pub enum ShotStop {
         /// By estimate, with no scale to read.
         estimated: bool,
     },
-    /// The volume target.
+    /// The volume target, or the volume Crema falls back on without a scale.
     Volume,
     /// The longest a shot may take.
     MaxTime,
@@ -265,7 +269,8 @@ pub fn step_endings(shot: &StepShot) -> Vec<StepEnding> {
                 ended: if running {
                     StepEnded::Unknown
                 } else {
-                    ended(shot, index, (start_s, end_s), next.is_none())
+                    let seen = boundary_seen(steps, &runs, i, end_s);
+                    ended(shot, index, (start_s, end_s), next.is_none(), seen)
                 },
             }
         })
@@ -282,7 +287,27 @@ fn mean(run: &[TimedSample], value: impl Fn(&TimedSample) -> f32) -> f32 {
     run.iter().map(value).sum::<f32>() / n
 }
 
-fn ended(shot: &StepShot, index: u8, (start_s, end_s): (f64, f64), last: bool) -> StepEnded {
+/// Whether the samples cover the end of run `i` at `end_s`: no silence there,
+/// and no step between it and its neighbour that no sample shows. One of no
+/// length hides nothing.
+fn boundary_seen(steps: &[ProfileStep], runs: &[&[TimedSample]], i: usize, end_s: f64) -> bool {
+    let frame = |i: usize| usize::from(runs[i][0].sample.frame_number);
+    let unseen = |from: usize, to: usize| steps[from..to].iter().any(|s| s.duration_seconds > 0.0);
+    let gap_s = runs[i].last().map_or(f64::INFINITY, |s| end_s - at(s));
+    gap_s <= MAX_BOUNDARY_GAP_S
+        && !(i == 0 && unseen(0, frame(0)))
+        && !(i + 1 < runs.len() && unseen(frame(i) + 1, frame(i + 1)))
+}
+
+/// What ended step `index`. What Crema recorded counts always; a limit or the
+/// time only when the samples cover the boundary (`seen`).
+fn ended(
+    shot: &StepShot,
+    index: u8,
+    (start_s, end_s): (f64, f64),
+    last: bool,
+    seen: bool,
+) -> StepEnded {
     let steps = &shot.profile.steps;
     let step = &steps[usize::from(index)];
     if last {
@@ -302,12 +327,21 @@ fn ended(shot: &StepShot, index: u8, (start_s, end_s): (f64, f64), last: bool) -
     {
         return skip.grams.map_or(StepEnded::Unknown, StepEnded::Weight);
     }
+    if !seen {
+        return StepEnded::Unknown;
+    }
+    // The guard's seconds are shown, and aren't the step's own.
     let guard_s = if shot.first_step_guard && index == 0 {
         f64::from(GUARD_STEP_SECONDS)
     } else {
         0.0
     };
-    let max_s = f64::from(step.duration_seconds) + guard_s;
+    let ran_s = end_s - start_s - guard_s;
+    let max_s = f64::from(step.duration_seconds);
+    // A threshold of zero waits for nothing, and so does a step of no length.
+    let exit = step
+        .exit
+        .filter(|exit| exit.threshold > 0.0 && step.duration_seconds > 0.0);
     let limit_at = |exit: ExitCondition, t: f64| StepLimit {
         over: exit.compare == Compare::Over,
         threshold: f64::from(exit.threshold),
@@ -322,8 +356,15 @@ fn ended(shot: &StepShot, index: u8, (start_s, end_s): (f64, f64), last: bool) -
             t,
         ),
     };
-    let limit = step.exit.map(|exit| limit_at(exit, end_s));
-    match (step_end(limit, end_s - start_s, max_s), step.exit) {
+    let limit = exit.map(|exit| {
+        let mut limit = limit_at(exit, end_s);
+        if last {
+            // No next step confirms it was about to cross.
+            limit.reading = limit.reading.map(|(now, _)| (now, None));
+        }
+        limit
+    });
+    match (step_end(limit, ran_s, max_s), exit) {
         // An older shot can't say it wasn't stopped at that moment.
         (StepEndEvidence::Limit, Some(_)) if last && shot.skips.is_none() => StepEnded::Unknown,
         (StepEndEvidence::Limit, Some(exit)) => StepEnded::Exit(exit),
@@ -499,13 +540,16 @@ fn words(ended: StepEnded, units: &StepUnits) -> Option<(String, String, StepTin
                     StepTint::Weight,
                 )
             }
-            None => (
-                "weight".to_owned(),
-                "Stopped at the target weight".to_owned(),
-                StepTint::Weight,
-            ),
+            None => {
+                let long = if estimated {
+                    "Stopped on estimated weight"
+                } else {
+                    "Stopped at the target weight"
+                };
+                ("weight".to_owned(), long.to_owned(), StepTint::Weight)
+            }
         }),
-        StepEnded::Stop(ShotStop::Volume) => plain("volume", "Stopped at the target volume"),
+        StepEnded::Stop(ShotStop::Volume) => plain("volume", "Stopped on volume"),
         StepEnded::Stop(ShotStop::MaxTime) => {
             plain("time limit", "Stopped at the longest shot time")
         }
@@ -665,6 +709,7 @@ mod tests {
                 (1_000, 0, 2.0, 5.0),
                 (2_000, 1, 4.1, 2.0),
                 (3_500, 1, 3.9, 1.0),
+                (4_500, 1, 3.9, 1.0),
                 (5_000, 2, 5.0, 1.5),
                 (9_000, 2, 7.0, 2.5),
             ]),
@@ -761,7 +806,11 @@ mod tests {
         let mut shot = shot();
         shot.first_step_guard = true;
         let run = |shot: &mut StoredShot, end: u64| {
-            shot.record.samples = samples(&[(0, 0, 1.0, 1.0), (end, 1, 1.0, 1.0)]);
+            shot.record.samples = samples(&[
+                (0, 0, 1.0, 1.0),
+                (end - 200, 0, 1.0, 1.0),
+                (end, 1, 1.0, 1.0),
+            ]);
             shot.record.duration = Duration::from_millis(end);
             let step = steps(shot).remove(0);
             (step.time, step.long)
@@ -825,14 +874,15 @@ mod tests {
             long(&shot, 2).as_deref(),
             Some("Stopped at the target weight")
         );
-        shot.stop_target_g = Some(36.5);
         shot.stop_estimated = true;
-        assert_eq!(long(&shot, 2).as_deref(), Some("Stopped at about 36.5 g"));
-        shot.stop_reason = Some(StopReason::Volume);
         assert_eq!(
             long(&shot, 2).as_deref(),
-            Some("Stopped at the target volume")
+            Some("Stopped on estimated weight")
         );
+        shot.stop_target_g = Some(36.5);
+        assert_eq!(long(&shot, 2).as_deref(), Some("Stopped at about 36.5 g"));
+        shot.stop_reason = Some(StopReason::Volume);
+        assert_eq!(long(&shot, 2).as_deref(), Some("Stopped on volume"));
         shot.stop_reason = Some(StopReason::MaxTime);
         assert_eq!(
             long(&shot, 2).as_deref(),
@@ -841,9 +891,13 @@ mod tests {
         // The profile ran out.
         shot.stop_reason = None;
         shot.record.duration = Duration::from_secs(25);
+        let silent = long(&shot, 2);
+        assert_eq!(silent, None, "16 s without a sample say nothing");
+        let mut end = samples(&[(24_800, 2, 7.0, 2.5)]);
+        shot.record.samples.append(&mut end);
         assert_eq!(long(&shot, 2).as_deref(), Some("Time was up"));
         // Over in an earlier step, which the DE1 doesn't do by itself.
-        shot.record.samples.truncate(4);
+        shot.record.samples.truncate(5);
         assert_eq!(steps(&shot).len(), 2);
         assert_eq!(long(&shot, 1), None);
     }
@@ -858,6 +912,111 @@ mod tests {
         shot.step_skips = None;
         assert_eq!(long(&shot, 2), None);
         assert_eq!(long(&shot, 0).as_deref(), Some("Reached 4 bar"));
+    }
+
+    /// A last step's limit must have been read: nothing after it confirms one
+    /// that was only about to be crossed.
+    #[test]
+    fn a_last_step_isnt_said_to_reach_what_it_neared() {
+        let mut shot = shot();
+        shot.profile.as_mut().unwrap().steps[2] = step("Hold", 20.0, OVER_4_BAR);
+        let mut end = |was: f32, now: f32, at: u64| {
+            shot.record.samples = samples(&[
+                (0, 0, 0.5, 6.0),
+                (2_000, 1, 4.1, 2.0),
+                (5_000, 2, 1.0, 1.5),
+                (at - 200, 2, was, 1.5),
+                (at, 2, now, 1.5),
+            ]);
+            shot.record.duration = Duration::from_millis(at);
+            long(&shot, 2)
+        };
+        assert_eq!(end(3.4, 3.8, 9_000), None);
+        assert_eq!(end(3.4, 4.0, 9_000).as_deref(), Some("Reached 4 bar"));
+        // At its time it isn't said to have missed it either.
+        assert_eq!(end(3.4, 3.8, 25_000).as_deref(), Some("Time was up"));
+    }
+
+    /// Silence at a step's end, or a step in between that no sample shows,
+    /// hides what ended it. What Crema recorded still counts.
+    #[test]
+    fn an_unseen_boundary_isnt_explained() {
+        let at = |points: &[(u64, u8, f32, f32)], end: u64| {
+            let mut shot = shot();
+            shot.record.samples = samples(points);
+            shot.record.duration = Duration::from_millis(end);
+            shot
+        };
+        let (fill, soak) = ((0, 0, 1.0, 5.0), (1_200, 1, 4.2, 2.0));
+        let silent = at(
+            &[fill, soak, (4_200, 1, 4.0, 1.0), (4_300, 2, 4.0, 1.0)],
+            4_300,
+        );
+        assert_eq!(long(&silent, 0), None, "1.2 s without a sample");
+        assert_eq!(long(&silent, 1).as_deref(), Some("Time was up"));
+        // The link dropped at 12 s, and the end was heard at 35 s.
+        let mut dropped = at(
+            &[
+                fill,
+                (900, 0, 3.0, 5.0),
+                (1_000, 1, 4.2, 2.0),
+                (4_000, 2, 5.0, 2.0),
+                (12_000, 2, 8.0, 2.0),
+            ],
+            35_000,
+        );
+        assert_eq!(long(&dropped, 2), None);
+        dropped.stop_by_user = true;
+        assert_eq!(long(&dropped, 2).as_deref(), Some("You stopped it"));
+
+        // From the fill to the hold, and no soak seen.
+        let mut jumped = at(&[fill, (1_000, 0, 3.0, 5.0), (1_200, 2, 4.2, 2.0)], 1_200);
+        assert_eq!(long(&jumped, 0), None);
+        jumped.step_skips = Some(vec![StepSkip {
+            step: 0,
+            grams: Some(4.0),
+        }]);
+        assert_eq!(long(&jumped, 0).as_deref(), Some("Reached 4 g"));
+        // A step of no length is passed at once, and hides nothing.
+        jumped.step_skips = Some(Vec::new());
+        jumped.profile.as_mut().unwrap().steps[1].duration_seconds = 0.0;
+        assert_eq!(long(&jumped, 0).as_deref(), Some("Reached 4 bar"));
+        // The first samples were on the second step: its start wasn't seen.
+        let late = at(
+            &[(0, 1, 1.0, 1.0), (3_000, 1, 1.0, 1.0), (3_200, 2, 1.0, 1.0)],
+            3_200,
+        );
+        assert_eq!(long(&late, 0), None);
+    }
+
+    #[test]
+    fn a_limit_of_zero_is_none() {
+        for metric in [ExitMetric::Pressure, ExitMetric::Flow] {
+            for compare in [Compare::Over, Compare::Under] {
+                let exit = Some((metric, compare, 0.0));
+                assert_eq!(first(exit, 10_000, 2.0, 2.0), "Time was up");
+                assert_eq!(first(exit, 4_000, 2.0, 2.0), "");
+            }
+        }
+    }
+
+    /// Pre-infusion set to zero behind the guard: only the guard ran.
+    #[test]
+    fn a_step_of_no_length_misses_nothing_behind_the_guard() {
+        let mut shot = shot();
+        shot.first_step_guard = true;
+        shot.profile.as_mut().unwrap().steps[0].duration_seconds = 0.0;
+        for bar in [1.0, 5.0] {
+            shot.record.samples = samples(&[
+                (0, 0, bar, 1.0),
+                (1_800, 0, bar, 1.0),
+                (2_000, 1, bar, 1.0),
+                (2_200, 1, bar, 1.0),
+            ]);
+            shot.record.duration = Duration::from_millis(2_200);
+            assert_eq!(steps(&shot)[0].time, "2 s");
+            assert_eq!(long(&shot, 0), None);
+        }
     }
 
     #[test]
@@ -908,7 +1067,7 @@ mod tests {
         let profile = shot.profile.as_ref().unwrap();
         let live = step_endings(&StepShot {
             profile,
-            samples: &shot.record.samples[..5],
+            samples: &shot.record.samples[..6],
             duration: None,
             stop: ShotStop::Unknown,
             skips: Some(&[]),

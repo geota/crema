@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,18 @@ internal fun StepTint.color(tel: CremaTelemetryColors): Color? = when (this) {
     StepTint.Flow -> tel.flow
     StepTint.Weight -> tel.weight
     StepTint.Plain -> null
+}
+
+/**
+ * [color] for small text on a card of [surface], at 4.5:1 or more: the
+ * lighter of each pair in the dark theme. The palette has none dark enough
+ * for the paper theme, so there it is null, the text's own.
+ */
+internal fun StepTint.textColor(tel: CremaTelemetryColors, surface: Color): Color? = when {
+    surface.luminance() > 0.5f -> null
+    this == StepTint.Pressure -> tel.pressure2
+    this == StepTint.Flow -> tel.flow2
+    else -> color(tel)
 }
 
 /**

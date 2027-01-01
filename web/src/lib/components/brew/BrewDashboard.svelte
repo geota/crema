@@ -3853,6 +3853,7 @@
 								/>
 							{:else}
 								<PhaseIndicatorCard
+									running={ui.shotInProgress}
 									seconds={elapsedSec}
 									frame={ui.shotFrame}
 									segments={activeProfile?.segments}

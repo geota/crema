@@ -3,6 +3,8 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
@@ -22,9 +24,13 @@ import coffee.crema.history.StoredShot
 import coffee.crema.profiles.CremaProfile
 import coffee.crema.profiles.ProfileSegment
 import coffee.crema.ui.components.StepsCard
+import coffee.crema.ui.components.textColor
 import coffee.crema.ui.phone.PhoneHistoryScreen
 import coffee.crema.ui.screens.HistoryScreen
 import coffee.crema.ui.screens.PhaseCard
+import coffee.crema.ui.theme.CremaDarkColors
+import coffee.crema.ui.theme.CremaLightColors
+import coffee.crema.ui.theme.CremaTelemetryColors
 import coffee.crema.ui.theme.CremaTheme
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -136,6 +142,18 @@ class HistoryStepsTest {
         compose.setContent { CremaTheme { StepsCard(listOf(step)) } }
         compose.onNodeWithText("6 s").assertExists()
         compose.onNodeWithText("2.4 bar · 5.1 ml/s").assertExists()
+    }
+
+    @Test fun `a finished step's result is readable in both themes`() {
+        fun contrast(a: Color, b: Color): Float {
+            val (hi, lo) = listOf(a.luminance(), b.luminance()).sortedDescending()
+            return (hi + 0.05f) / (lo + 0.05f)
+        }
+        for (scheme in listOf(CremaDarkColors, CremaLightColors)) for (tint in StepTint.entries) {
+            val text = tint.textColor(CremaTelemetryColors(), scheme.surface) ?: scheme.onSurface
+            val ratio = contrast(text, scheme.surfaceContainer)
+            assertTrue(ratio >= 4.5f, "$tint: $ratio")
+        }
     }
 
     @Test @Config(qualifiers = "w600dp-h800dp-mdpi") fun `the phase card says what ended a finished step`() {

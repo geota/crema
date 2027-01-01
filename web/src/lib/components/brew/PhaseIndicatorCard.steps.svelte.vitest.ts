@@ -30,10 +30,11 @@ const fill: ShotStep = {
 	averages: '2.0 bar · 4.8 ml/s'
 };
 
-function times(steps: ShotStep[]): (string | undefined)[] {
+function times(steps: ShotStep[], running = true): (string | undefined)[] {
 	host = mount(PhaseIndicatorCard, {
 		target: document.body,
 		props: {
+			running,
 			seconds: 7,
 			frame: 1,
 			segments: [segment('Fill', 10), segment('Soak', 3), segment('Hold', 30)],
@@ -52,4 +53,10 @@ it('a finished step shows what ended it, the others their set time', () => {
 	// The symbol of what a step waits for goes once it is over.
 	const rows = [...document.querySelectorAll('.crema-phase-row-time')];
 	expect(rows.map((r) => r.querySelector('i, svg') !== null)).toEqual([false, true, true]);
+});
+
+it('between shots it shows the profile as set, never the last shot', () => {
+	expect(times([fill], false)[0]).toMatch(/^10\s*s$/);
+	expect(document.querySelectorAll('.is-active, .is-past')).toHaveLength(0);
+	expect(document.querySelector('.crema-phase-name')?.textContent).toBe('Idle');
 });

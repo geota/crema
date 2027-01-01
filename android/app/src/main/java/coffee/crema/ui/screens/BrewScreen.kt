@@ -4,7 +4,7 @@ import coffee.crema.core.ShotStep
 import coffee.crema.ui.brewDose
 import coffee.crema.ui.coffeeButton
 import coffee.crema.core.CoffeeButton
-import coffee.crema.ui.components.color
+import coffee.crema.ui.components.textColor
 import coffee.crema.ui.steamRun
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
@@ -2033,13 +2033,14 @@ private fun PhaseRow(
     ended: ShotStep?,
 ) {
     val tel = CremaTheme.telemetry
+    // A finished row recedes in its name and frame; its result stays readable.
+    val dim = if (isPast) 0.78f else 1f
     val border = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-    else MaterialTheme.colorScheme.outlineVariant
+    else MaterialTheme.colorScheme.outlineVariant.let { it.copy(alpha = it.alpha * dim) }
     val bg = if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .alpha(if (isPast) 0.78f else 1f)
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .border(1.dp, border, RoundedCornerShape(8.dp))
@@ -2049,7 +2050,7 @@ private fun PhaseRow(
     ) {
         Text(
             seg.name.ifBlank { "Frame" },
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).alpha(dim),
             style = MaterialTheme.typography.labelSmall,
             color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
@@ -2062,12 +2063,12 @@ private fun PhaseRow(
                 ExitMetric.Pressure -> "gauge" to tel.pressure
                 ExitMetric.Flow -> "drop" to tel.flow
             }
-            PhIcon(icon, sizeDp = 14, tint = color)
+            PhIcon(icon, sizeDp = 14, tint = color.copy(alpha = color.alpha * dim))
         }
         Text(
             ended?.brief ?: phaseTime(seg.time),
             style = CremaTheme.readout.readoutSm.copy(fontSize = 12.sp, lineHeight = 15.sp),
-            color = ended?.tint?.color(tel) ?: MaterialTheme.colorScheme.onSurface,
+            color = ended?.tint?.textColor(tel, MaterialTheme.colorScheme.surface) ?: MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
     }

@@ -1062,6 +1062,9 @@ pub struct CremaCore {
     /// other stop is for the flow it was made on
     /// ([`user_stop`](Self::user_stop)).
     stop_for_current: bool,
+    /// That Stop went to a new session ([`carry_current_stop`](Self::carry_current_stop)):
+    /// the shot it opens is the one the user stopped.
+    carried_user_stop: bool,
     /// Samples at or over the flow-proof threshold since the last stop write.
     flow_proof: u32,
     /// The flush timeout the core last wrote, the bound on a flush outage.
@@ -1884,6 +1887,7 @@ impl CremaCore {
             outage_check: None,
             last_frame: None,
             stop_for_current: false,
+            carried_user_stop: false,
             flow_proof: 0,
             flush_timeout: None,
             reported_stop_targets: None,
@@ -5469,6 +5473,7 @@ impl CremaCore {
         // land on whatever the machine does next (§3.3).
         // Except the person's Stop for whatever runs now.
         if matches!(change, SessionChange::Closed | SessionChange::Replaced) {
+            self.carried_user_stop = false;
             if !self.carry_current_stop(now) {
                 out.commands.push(Command::CancelStop);
             }
@@ -5481,7 +5486,9 @@ impl CremaCore {
             }
         }
         // The flow is known, unless a sample's frame must still tell.
-        self.stop_for_current &= self.outage_check.is_some();
+        if self.outage_check.is_none() {
+            self.keep_current_stop();
+        }
         let changed = self.last_state != Some(info);
         self.note_report_for_found_wake(first_on_link, info.state);
         // The shells forget the state when the link drops (their idle-only
@@ -8280,7 +8287,7 @@ impl CremaCore {
                 (self.shot_grinder_observed, self.shot_grind_ended_at) =
                     self.grinder_observation_for_shot(start_ms, shot_grinder.as_deref());
                 self.shot_stop_reason = None;
-                self.shot_stopped_by_user = false;
+                self.shot_stopped_by_user = std::mem::take(&mut self.carried_user_stop);
                 self.shot_stop_target_g = None;
                 self.shot_step_skips.clear();
                 // Flow hasn't begun yet (the shot opens in the heating phase) —
