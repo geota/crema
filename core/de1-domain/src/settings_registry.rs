@@ -882,6 +882,17 @@ pub const SETTINGS: &[SettingSpec] = &[
     .common("chartChannels")
     .web(Real),
     row(
+        "GRAPH_BEHIND",
+        Personal,
+        Local,
+        AppPrefs,
+        NotMirrored,
+        None,
+        &[],
+    )
+    .common("graphBehind")
+    .web(Real),
+    row(
         "KEEP_SCREEN_ON_BREW",
         Personal,
         Local,

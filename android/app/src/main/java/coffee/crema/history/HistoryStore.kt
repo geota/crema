@@ -7,6 +7,7 @@ import coffee.crema.beans.BagWeightSet
 import coffee.crema.core.HistoryDbException
 import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLateImport
+import coffee.crema.core.HistoryRestoreRun
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.ShotSummary
 import coffee.crema.persist.SafeFile
@@ -35,6 +36,7 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
@@ -2130,6 +2132,11 @@ class HistoryStore(
     /** The Undo of [takeOutOfRun], against the shot and the run as they are now. */
     suspend fun putBackInRun(runId: String, id: String) = editRun(id) { it.reattachToRun(runId, id, now()) }
 
+    /** "Use this" on shot [id], and its way back ([on] false): the core moves
+     * the mark and pins the shot. It throws with nothing changed for a shot
+     * that can't be drawn. */
+    suspend fun markToMatch(id: String, on: Boolean) = editRun(id) { it.markToMatch(id, on) }
+
     private suspend fun editRun(id: String, write: (coffee.crema.core.HistoryDb) -> coffee.crema.core.HistoryWritten) = lockedOnIo {
         ensureOpenLocked()
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No recipe history here" }
@@ -2144,8 +2151,9 @@ class HistoryStore(
     }
 
     /** A run edit, a run merge or a shot write can take a row's link away or
-     * give it back, and add or remove a run's own row, in the core. Mirror
-     * only the two ownership fields in memory; keep pending unrelated edits
+     * give it back, and add or remove a run's own row, in the core; and the
+     * match mark is the core's too, with the pin it sets. Mirror only those
+     * fields in memory; keep pending unrelated edits
      * and staged details. Do not decode opaque rows or turn a committed write
      * into a failed one because a cache refresh failed. */
     private fun landRunChange(a: HistoryAuthority, ids: List<String>, gone: List<String>) {
@@ -2171,9 +2179,10 @@ class HistoryStore(
                 val old = stored[actual.id] ?: continue
                 val raw = runCatching { json.parseToJsonElement(actual.rowJson).jsonObject }.getOrNull() ?: continue
                 val run = raw["run"]?.takeIf { it != JsonNull }
-                if (old.run == run) continue
-                val name = (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                val next = old.copy(run = run, recipeName = name)
+                val mark = (raw["matchMark"] as? JsonPrimitive)?.booleanOrNull == true
+                if (old.run == run && old.matchMark == mark) continue
+                val name = if (old.run == run) old.recipeName else (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val next = old.copy(run = run, recipeName = name, matchMark = mark, pinned = old.pinned || (mark && !old.matchMark))
                 stored[actual.id] = next
                 relinkPending(old, next)
                 seen[actual.id] = next
@@ -2183,9 +2192,14 @@ class HistoryStore(
         }
     }
 
-    /** A restore begins (M3): `history.db`'s `write_seq` now, or null on `shots.db`. */
-    suspend fun restoreBegin(): ULong? = withContext(Dispatchers.IO) {
-        auth?.takeIf { mode == Mode.AUTH }?.let { a -> runCatching { a.db.now { it.restoreBegin() } }.getOrNull() }
+    /** The restore running, for its rows' marks ([restoreBegin]). */
+    @Volatile private var restoreRun: HistoryRestoreRun? = null
+
+    /** A restore begins (M3): `history.db`'s `write_seq` now, or null on `shots.db`. A [replace] takes the backup's shots to match over the ones here. */
+    suspend fun restoreBegin(replace: Boolean = false): ULong? = withContext(Dispatchers.IO) {
+        val seq = auth?.takeIf { mode == Mode.AUTH }?.let { a -> runCatching { a.db.now { it.restoreBegin() } }.getOrNull() }
+        restoreRun = seq?.let { HistoryRestoreRun(it, replace) }
+        seq
     }
 
     /** What a lost `history.db` can be rebuilt from: the rows snapshot, and the old copy (`shots.db`). */
@@ -3299,6 +3313,7 @@ class HistoryStore(
             val landed = a.write(
                 writes.map { HistoryAuthority.Write(it.shot, base = coreBases[it.row.id], fillProfile = profiles[it.row.id], whole = whole.isNotEmpty()) },
                 pulled = writes.mapNotNullTo(HashSet()) { w -> w.row.id.takeIf { it in pulled } },
+                run = restoreRun.takeIf { whole.isNotEmpty() },
             )
             for (w in whole) restored.remove(w.row.id)
             val written = landed.written
@@ -3325,7 +3340,10 @@ class HistoryStore(
                 profiles.keys,
                 landed.rows.mapValues { it.value.shot.bagDebitG },
             )
-            landRunChange(a, linked, written.change.deleted)
+            // Nor is the match mark the app's: a row may land without the one it came with, and take another's.
+            val marked = written.change.upserted.filter { id -> id !in landed.rows && id !in dups } +
+                writes.filter { w -> landed.rows[w.row.id]?.shot?.matchMark?.let { it != w.row.matchMark } == true }.map { it.row.id }
+            landRunChange(a, (linked + marked).distinct(), written.change.deleted)
         } else {
             val shotsDb = db().writableDatabase
             tables.write(shotsDb) {
@@ -3951,7 +3969,7 @@ class HistoryStore(
         journaled = emptySet()
         onlyInMemory = emptySet()
         behindRecipe.clear()
-        restored.clear()
+        restored.clear(); restoreRun = null
         owed.clear(); owedOnDisk.clear()
         synchronized(bagsToTell) { bagsToTell.clear() }
         lostChoices = null

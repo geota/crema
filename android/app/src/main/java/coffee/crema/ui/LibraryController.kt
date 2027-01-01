@@ -3608,7 +3608,7 @@ class LibraryController internal constructor(
          */
         private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, gone: List<String>): Int? {
             // Step 0 (M3): a row written after this is never in the wipe.
-            restoreSeq = historyStore.restoreBegin()
+            restoreSeq = historyStore.restoreBegin(replace)
             val to = RestoringShots(records, plan)
             return coffee.crema.restore.restoreShots(
                 to, plan, records, replace, gone,

@@ -158,7 +158,7 @@ import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
 import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pendingGone, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
-import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
+import type { BagDebit, RestoreRun, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import {
 	markerSaysDone,
@@ -633,7 +633,7 @@ export class HistoryStore {
 	private ownerBusy = false;
 	private waitingRetry: ReturnType<typeof setTimeout> | null = null;
 	/** Rows a restore put here, to replace the stored ones whole ({@link ShotWrite.restore}). */
-	private readonly restored = new Set<string>();
+	private readonly restored = new Map<string, RestoreRun>();
 	/** A shot's row, as it was stored, left these bags empty (X70). */
 	onBagsEmptied: (beanIds: readonly string[]) => void = () => {};
 	private snapshotting = false;
@@ -2402,7 +2402,7 @@ export class HistoryStore {
 				summary: this.summaries.get(id),
 				...(details && this.fills.has(id) ? { fill: true } : {}),
 				...(this.pulled.has(id) && !this.stored.has(id) ? { pulled: true } : {}),
-				...(this.restored.has(id) ? { restore: true } : {})
+				...(this.restored.has(id) ? { restore: this.restored.get(id) } : {})
 			});
 		}
 		for (const w of writes) {
@@ -2558,7 +2558,7 @@ export class HistoryStore {
 			shot: w.shot,
 			details: false,
 			summary: w.summary ?? summarize(lightOf(w.shot)),
-			...(w.restore ? { restore: true } : {})
+			...(w.restore ? { restore: w.restore } : {})
 		}));
 		let rowsStored = false;
 		try {
@@ -3606,10 +3606,11 @@ export class HistoryStore {
 	async restoreRows(
 		plan: RestoreRowsPlan,
 		writeSeries: (rows: readonly StoredShot[]) => Promise<void> = (rows) =>
-			putManySeries(rows.map((s) => ({ id: s.id, samples: s.record.samples })))
+			putManySeries(rows.map((s) => ({ id: s.id, samples: s.record.samples }))),
+		replace = false
 	): Promise<{ stored: boolean; curvesFailed: number }> {
 		await this.whenReady();
-		if (this.mode === 'idb') return this.restoreRowsToStore(plan);
+		if (this.mode === 'idb') return this.restoreRowsToStore(plan, replace);
 		// No store to write to.
 		if (this.mode !== 'legacy') return { stored: false, curvesFailed: 0 };
 		const first = this.planOver(plan).series.filter((s) => s.record.samples.length > 0);
@@ -3654,9 +3655,10 @@ export class HistoryStore {
 		};
 	}
 
-	private async restoreRowsToStore(plan: RestoreRowsPlan): Promise<{ stored: boolean; curvesFailed: number }> {
+	private async restoreRowsToStore(plan: RestoreRowsPlan, replace: boolean): Promise<{ stored: boolean; curvesFailed: number }> {
 		const db = this.db!;
 		await this.flushed();
+		const run: RestoreRun = { beginSeq: await db.writeSeq(), replace };
 		// 1. The rows with curves, in batches straight to the store.
 		const first = this.planOver(plan).series;
 		const done = new Map<string, DetailsRecord>();
@@ -3664,7 +3666,7 @@ export class HistoryStore {
 			const part = first.slice(i, i + 25);
 			try {
 				const r = await db.putShots(
-					part.map((shot) => ({ shot, details: true, ...(shot.debitNow ? {} : { restore: true }) })),
+					part.map((shot) => ({ shot, details: true, ...(shot.debitNow ? {} : { restore: run }) })),
 					summarize
 				);
 				this.lastSeq = Math.max(this.lastSeq, r.seq);
@@ -3700,13 +3702,15 @@ export class HistoryStore {
 			return withDetails(s, d);
 		});
 		const held = new Map(this.shots.map((s) => [s.id, s]));
-		for (const s of rows) if (held.get(s.id) !== s && !s.debitNow) this.restored.add(s.id);
+		for (const s of rows) if (held.get(s.id) !== s && !s.debitNow) this.restored.set(s.id, run);
 		this.shots = [...rows, ...kept].sort(byDateThenId);
 		this.settleView();
 		this.scheduleFlush();
 		// 3. The one explicit delete: rows not in the backup, as the plan names them.
 		const removed = this.removeRows(gone);
 		await this.flushed();
+		// The store settled the shots to match: a row here may have lost its mark.
+		await this.refreshRows(this.shots.filter((s) => s.matchMark).map((s) => s.id)).catch(() => {});
 		const stored = this.dirtyRowIds().length === 0 && (await removed);
 		return { stored, curvesFailed: 0 };
 	}
@@ -4814,6 +4818,7 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 			? obj.visualizerUpdatedAt
 			: null;
 	const pinned = obj.pinned === true;
+	const matchMark = obj.matchMark === true;
 	const machine = coerceShotMachine(obj.machine);
 	const visualizerId = typeof obj.visualizerId === 'string' ? obj.visualizerId : null;
 	const deletedAt = typeof obj.deletedAt === 'number' ? obj.deletedAt : null;
@@ -4937,6 +4942,7 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		...(decentId ? { decentId } : {}),
 		...(visualizerUpdatedAt != null ? { visualizerUpdatedAt } : {}),
 		...(pinned ? { pinned } : {}),
+		...(matchMark ? { matchMark } : {}),
 		...(machine ? { machine } : {}),
 		deletedAt,
 		...(brewMethod != null ? { brewMethod } : {}),

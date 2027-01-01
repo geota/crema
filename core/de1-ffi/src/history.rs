@@ -41,8 +41,8 @@ use de1_history::store::{
     self, Applied, BagMoves, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo,
     FlipInit, FtsCheck, FtsStatus, Health, Heavy, HeavyOut, HistoryBags, IndexState, IndexWrite,
     JournalMode, LateImported, LateRows, LibraryBags, Maintained, OpenOptions, Page,
-    PortableExportWalk, Recovery, RidId, RidRow, Role, RowIn, RowOut, SetBags, Store, StoreError,
-    SyncPage, SyncRow, WaitingDebit, Write, Written,
+    PortableExportWalk, Recovery, RestoreRun, RidId, RidRow, Role, RowIn, RowOut, SetBags, Store,
+    StoreError, SyncPage, SyncRow, WaitingDebit, Write, Written,
 };
 use de1_history::{
     Anchor, BeanScope, ChangeKinds, ChangeSet, Cursor, Dir, Live, LiveBean, LiveMethod, Sort,
@@ -624,6 +624,15 @@ impl TryFrom<HistoryAnchor> for Anchor {
             HistoryAnchor::Around { id, before } => Anchor::Around { id, before },
         })
     }
+}
+
+/// The restore a batch belongs to (`RestoreRun`).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HistoryRestoreRun {
+    /// What `restore_begin` gave.
+    pub begin_seq: u64,
+    /// Replace, not Merge.
+    pub replace: bool,
 }
 
 /// A row: its id and its `row_json`, as stored.
@@ -2101,13 +2110,42 @@ impl HistoryDb {
         self.with(|s| s.restore_begin())
     }
 
-    /// Upserts a restore batch, incoming rows winning.
+    /// Upserts a restore batch, incoming rows winning. `run` is the restore
+    /// it belongs to, for the shots to match: a Merge keeps this file's, a
+    /// Replace takes the backup's. Without it this file's stay.
     ///
     /// # Errors
     /// A store error class.
-    pub fn restore_batch(&self, rows: Vec<HistoryRowIn>) -> HResult<HistoryWritten> {
+    pub fn restore_batch(
+        &self,
+        rows: Vec<HistoryRowIn>,
+        run: Option<HistoryRestoreRun>,
+    ) -> HResult<HistoryWritten> {
         let rows = rows_in(rows);
-        self.with(|s| s.restore_batch(&rows)).map(Into::into)
+        let run = run.map(|r| RestoreRun {
+            begin_seq: r.begin_seq,
+            replace: r.replace,
+        });
+        self.with(|s| s.restore_batch(&rows, run)).map(Into::into)
+    }
+
+    /// "Use this" on a shot, and its way back (`on: false`). The change names
+    /// every row it wrote: the shot, and the one that lost the mark.
+    ///
+    /// # Errors
+    /// A store error class; a shot that can't be drawn is refused.
+    pub fn mark_to_match(&self, shot_id: String, on: bool) -> HResult<HistoryWritten> {
+        self.with(|s| s.mark_to_match(&shot_id, on)).map(Into::into)
+    }
+
+    /// The shots that can be behind the graph for a `ShotPair` JSON, as a
+    /// `BehindShots` JSON.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn shots_behind(&self, pair_json: String) -> HResult<String> {
+        let pair: de1_domain::ShotPair = capture_input(&pair_json)?;
+        self.with(|s| capture_json(&s.shots_behind(&pair)?))
     }
 
     /// Up to `limit` ids by `rid` after `after_rid` that the store held when

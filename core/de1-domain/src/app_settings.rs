@@ -158,6 +158,10 @@ pub struct CommonSettings {
     /// maps its `show*` booleans to/from this list (its `volume` ↔
     /// `dispensedVolume`).
     pub chart_channels: Vec<String>,
+    /// "Behind the graph": the earlier shot drawn behind the live lines
+    /// ([`crate::shot_behind`]). `None` = never set, read as nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph_behind: Option<crate::GraphBehind>,
     /// "Keep screen on": hold the screen awake while a shot, steam, hot water
     /// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
     pub keep_screen_on_brew: bool,
@@ -356,6 +360,7 @@ impl Default for CommonSettings {
             scale_buttons: Vec::new(),
             scale_timer_modes: None,
             scale_off_on_sleep: None,
+            graph_behind: None,
             dose_scale_off_on_sleep: None,
             show_button_feedback: None,
             smooth_pressure: None,
@@ -862,6 +867,26 @@ mod tests {
         assert!(json.contains(r#"{"scale":"Bookoo Mini","mode":1}"#));
         let back: CommonSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.scale_timer_modes, Some(modes));
+    }
+
+    #[test]
+    fn nothing_is_behind_the_graph_until_chosen_and_a_choice_travels() {
+        use crate::GraphBehind;
+        let c: CommonSettings = serde_json::from_str(r#"{"themeMode":"light"}"#).unwrap();
+        assert_eq!(c.graph_behind.unwrap_or_default(), GraphBehind::Off);
+        let json = serde_json::to_string(&c.sanitized()).unwrap();
+        assert!(!json.contains("graphBehind"), "{json}");
+        for (v, name) in [
+            (GraphBehind::Off, "off"),
+            (GraphBehind::Marked, "marked"),
+            (GraphBehind::Last, "last"),
+        ] {
+            let blob = serde_json::json!({ "graphBehind": name });
+            assert_eq!(sanitize_common_settings(&blob).graph_behind, Some(v));
+        }
+        let newer = serde_json::json!({ "graphBehind": "average", "themeMode": "light" });
+        let c = sanitize_common_settings(&newer);
+        assert_eq!((c.graph_behind, c.theme_mode.as_str()), (None, "light"));
     }
 
     #[test]

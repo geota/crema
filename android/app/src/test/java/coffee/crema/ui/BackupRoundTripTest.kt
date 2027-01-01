@@ -136,6 +136,16 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun `what is behind the graph rides the shared settings, unset while nothing`() {
+        for (v in listOf(coffee.crema.core.GraphBehind.Marked, coffee.crema.core.GraphBehind.Last)) {
+            val prefs = AppPrefs(graphBehind = v)
+            assertEquals(v, AppPrefs().withCommonSettings(prefs.toCommonSettings()).graphBehind)
+            assertEquals(null, prefs.withCommonSettings(AppPrefs().toCommonSettings()).graphBehind)
+        }
+        assertEquals(null, AppPrefs(graphBehind = coffee.crema.core.GraphBehind.Off).toCommonSettings().graphBehind)
+    }
+
+    @Test
     fun `turning each scale off with the DE1 rides the shared settings, unset while off`() {
         for ((cup, dose) in listOf(true to false, false to true)) {
             val prefs = AppPrefs(scaleOffOnSleep = cup, doseScaleOffOnSleep = dose)

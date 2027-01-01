@@ -220,7 +220,7 @@ fn non_blank(s: Option<&str>) -> Option<String> {
 /// that profile's: a title the DE1 reported, or a held profile with no id,
 /// may be a profile another app loaded (PLAN follow-ups 8 and 14). One rule
 /// for both branches of [`assemble_stored_shot`].
-fn selected_id_for(sel: &ShotSelections, name: Option<&str>) -> Option<String> {
+pub(crate) fn selected_id_for(sel: &ShotSelections, name: Option<&str>) -> Option<String> {
     let name = non_blank(name)?;
     (Some(name) == non_blank(sel.profile_name.as_deref()))
         .then(|| non_blank(sel.profile_id.as_deref()))

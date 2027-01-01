@@ -106,6 +106,9 @@ pub mod milk_probe;
 #[cfg(test)]
 mod milk_probe_tests;
 pub mod relayed_vessel;
+mod shot_behind;
+#[cfg(test)]
+mod shot_behind_tests;
 pub mod shot_start;
 #[cfg(test)]
 mod start_policy_tests;
@@ -792,6 +795,9 @@ struct UserSession {
     /// Distinguishes a deliberate empty selection from an unseeded fresh
     /// core restoring a local recipe checkpoint.
     shot_selections_seeded: bool,
+    /// The shots that can be behind the graph. Kept across a reset, as the
+    /// selections they were looked up for are.
+    behind: shot_behind::ShotsBehind,
     /// The start switches, independent of a pending start.
     start_settings: shot_start::StartSettings,
 }
@@ -830,6 +836,7 @@ impl Default for UserSession {
             cup_reading_at: None,
             shot_selections: ShotSelections::default(),
             shot_selections_seeded: false,
+            behind: shot_behind::ShotsBehind::default(),
             start_settings: shot_start::StartSettings::default(),
         }
     }
@@ -8297,6 +8304,7 @@ impl CremaCore {
                     self.finalize_shot_completed(settle, now, out);
                 }
                 self.shot_started = Some(now);
+                self.keep_shots_behind();
                 // A flow first seen mid-pour has something in the cup already:
                 // no tare, here or at first flow (#317).
                 self.shot_began_unseen = self.began_unseen();
@@ -8333,6 +8341,7 @@ impl CremaCore {
                             profile: profile.clone(),
                             qc: *qc,
                         });
+                self.check_shots_behind();
                 // What Brew had selected (REVIEW-CORE H3): frozen here, on
                 // the machine's own start, so a group-head start records the
                 // same bag, profile, grinder and grind an app start does.

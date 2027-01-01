@@ -30,6 +30,7 @@
  */
 import type { TimedSample } from '#lib/core/index.js';
 import type { BrewSeries, ShotSummary } from '#lib/core/crema-core.js';
+import type { RestoreRun } from '#lib/history-db/protocol.js';
 import { HISTORY_DB_NAME } from './store-names';
 import type { StoredShot } from './model';
 
@@ -208,7 +209,7 @@ export interface ShotWrite {
 	 */
 	pulled?: boolean;
 	/** A restore's row: on stage 2 it replaces the stored one whole, its `bagDebit` too (X70). */
-	restore?: boolean;
+	restore?: RestoreRun;
 }
 
 /** The details as they ended up, for rows whose heavy parts were written. */

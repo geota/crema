@@ -378,7 +378,7 @@ impl Model {
         let stamp = self.durable.store.recipe_capture_checkpoint().unwrap();
         let begin = self.durable.store.restore_begin().unwrap();
         let rows: Vec<RowIn> = rows.into_iter().map(RowIn::new).collect();
-        self.durable.store.restore_batch(&rows).unwrap();
+        self.durable.store.restore_batch(&rows, None).unwrap();
         self.ledger.shots.extend(shots.clone());
         if replace {
             let wipe: Vec<String> = self

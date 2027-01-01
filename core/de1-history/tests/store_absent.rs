@@ -190,7 +190,13 @@ fn a_row_put_back_unchanged_between_steps_is_kept() {
         let rows = vec![RowIn::new(same)];
         let upserted = match path_name {
             "upsert" => index.upsert(&rows).expect("writes").change.upserted,
-            "restore_batch" => index.restore_batch(&rows).expect("writes").change.upserted,
+            "restore_batch" => {
+                index
+                    .restore_batch(&rows, None)
+                    .expect("writes")
+                    .change
+                    .upserted
+            }
             "index_write" => {
                 index
                     .index_write(&IndexWrite {

@@ -45,6 +45,7 @@ class CommonSettingsMappingTest {
         doseScaleOffOnSleep = true,
         showButtonFeedback = false,
         smoothPressure = false,
+        graphBehind = coffee.crema.core.GraphBehind.Marked,
         webhookEnabled = true,
         webhookUrl = "https://hooks.example/crema",
         webhookEvents = coffee.crema.core.WebhookEvents(

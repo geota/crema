@@ -4577,6 +4577,35 @@ pub fn shot_summary(stored_shot_json: String) -> Result<String, CremaError> {
     de1_domain::shot_summary_json(&stored_shot_json).map_err(crema_err)
 }
 
+/// The curve to draw behind the graph, a `BehindPoint` list JSON, from a
+/// shot's `record.samples` JSON: for a `BehindShot` whose `points` are empty
+/// because its row keeps its samples elsewhere. See
+/// [`de1_domain::behind_curve`].
+///
+/// # Errors
+///
+/// Returns the parse error when the samples are malformed.
+#[uniffi::export]
+pub fn behind_curve(samples_json: String) -> Result<String, CremaError> {
+    de1_domain::behind_curve_json(&samples_json).map_err(crema_err)
+}
+
+/// Whether "Use this" can mark the shot in this history row (its JSON) as
+/// the shot to match. See [`de1_domain::can_match`].
+#[uniffi::export]
+#[must_use]
+pub fn can_match(row_json: String) -> bool {
+    de1_domain::can_match(&row_json)
+}
+
+/// `CommonSettings.graphBehind` after "Use this" marked a shot, or took its
+/// mark off. See [`de1_domain::GraphBehind::after_use`].
+#[uniffi::export]
+#[must_use]
+pub fn graph_behind_after_use(setting: String, marked: bool) -> String {
+    de1_domain::graph_behind_after_use(&setting, marked)
+}
+
 /// A backup's name as an automatic one, carrying a `BackupCounts` JSON. See
 /// [`de1_domain::auto_backup_file_name`].
 ///
@@ -5723,6 +5752,35 @@ impl CremaBridge {
         self.core()
             .set_shot_selections_json(&selections_json)
             .map_err(crema_err)
+    }
+
+    /// The coffee and profile of the next shot, a `ShotPair` JSON or `null`.
+    /// When it changes, look its shots up (`HistoryDb::shots_behind`) and
+    /// hand them in. See `CremaCore::next_shot_pair`.
+    pub fn next_shot_pair(&self) -> String {
+        serde_json::to_string(&self.core().next_shot_pair()).unwrap_or_else(|_| "null".into())
+    }
+
+    /// The shots the history has for that pair (`BehindShots` JSON). See
+    /// `CremaCore::set_shots_behind`.
+    pub fn set_shots_behind(
+        &self,
+        pair_json: String,
+        shots_json: String,
+    ) -> Result<(), CremaError> {
+        self.core()
+            .set_shots_behind_json(&pair_json, &shots_json)
+            .map_err(crema_err)
+    }
+
+    /// The shot to draw behind the graph, a `BehindShot` JSON or `null`:
+    /// `setting` is `CommonSettings.graphBehind` (`off` when unset), and
+    /// `shot_shown` says the graph still shows the last shot, not the ready
+    /// state. See `CremaCore::graph_behind`.
+    pub fn graph_behind(&self, setting: String, shot_shown: bool) -> String {
+        let core = self.core();
+        let shot = core.graph_behind(de1_domain::GraphBehind::parse(&setting), shot_shown);
+        serde_json::to_string(&shot).unwrap_or_else(|_| "null".into())
     }
 
     /// Brew's selected recipe (`None` in Espresso) and the active grinder's

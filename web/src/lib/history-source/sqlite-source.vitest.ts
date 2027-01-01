@@ -488,6 +488,21 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 			}
 		});
 
+		it('a Replace takes the backup\u2019s shot to match, and a Merge keeps the one here', async () => {
+			const own = { profileId: 'p1', pinned: true };
+			for (const replace of [true, false]) {
+				const { port, details, source } = await setup();
+				await seed(port, details, [shot('l1', own)]);
+				expect(await port.write({ kind: 'markToMatch', shotId: 'l1', on: true })).toMatchObject({ outcome: 'done' });
+				const marked = [shot('b1', { ...own, matchMark: true })];
+				const p = plan({ add: ['b1'], remove: [] });
+				expect((await source.restoreShots({ plan: p, backup: marked, backupIds: new Set(['b1']), replace })).stored).toBe(true);
+				const rows = await rowsOf(port);
+				const ids = [...rows].filter(([, r]) => (r as { matchMark?: boolean }).matchMark).map(([id]) => id);
+				expect(ids, `replace ${replace}`).toEqual([replace ? 'b1' : 'l1']);
+			}
+		});
+
 		it('a shot captured during the restore survives the wipe', async () => {
 			const { db, port, details } = await setup();
 			await seed(port, details, local());

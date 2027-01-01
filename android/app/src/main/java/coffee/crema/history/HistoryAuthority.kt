@@ -4,6 +4,7 @@ import coffee.crema.core.BrewSeries
 import coffee.crema.core.HistoryChangeSet
 import coffee.crema.core.HistoryLive
 import coffee.crema.core.HistoryRole
+import coffee.crema.core.HistoryRestoreRun
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.HistoryWritten
 import kotlinx.coroutines.channels.BufferOverflow
@@ -103,9 +104,10 @@ internal class HistoryAuthority(
      * new one whose Visualizer id another row holds isn't stored (N8), and
      * its id comes back. A row that takes from its bag ([DebitNow]) does so
      * in the same transaction (X70); what the store recorded for it is in the
-     * rows that come back. All of [writes] are whole, or none is.
+     * rows that come back. All of [writes] are whole, or none is; [run] is
+     * the restore whole ones belong to, for the shots to match.
      */
-    fun write(writes: List<Write>, pulled: Set<String> = emptySet()): Written = source.lock.withLock {
+    fun write(writes: List<Write>, pulled: Set<String> = emptySet(), run: HistoryRestoreRun? = null): Written = source.lock.withLock {
         val ids = writes.map { it.shot.id }
         val here = db.now { it.get(ids) }.associate { it.id to parseRow(it.rowJson) }
         val flat = here.filterValues { !isNativeRow(it) }.keys.toList()
@@ -131,19 +133,19 @@ internal class HistoryAuthority(
             val raw = if (take == null) row.raw else JsonObject(parseRow(row.raw) + (DebitNow.FIELD to take.toJson())).toString()
             HistoryRowIn(rowJson = raw, heavy = null, pulled = id in pulled)
         }
-        val written = db.now { if (writes.any { w -> w.whole }) it.restoreBatch(ins) else it.upsert(ins) }
+        val written = db.now { if (writes.any { w -> w.whole }) it.restoreBatch(ins, run) else it.upsert(ins) }
         // Only the store writes a row's `bagDebit`: where it isn't the one sent, it says so.
         val debits = written.bags.debits.associate { it.shotId to it.bagDebit }
         val dups = written.duplicates.mapTo(HashSet()) { it.id }
         afterUpsert(db, ids)
-        // Read back: the row as stored now. The core may relink its run, so that one field may move.
+        // Read back: the row as stored now. The core may relink its run and settles the match mark, so those may move.
         val back = db.now { it.get(ids.filterNot { it in dups }) }.associate { it.id to it.rowJson }
         val rows = LinkedHashMap<String, DbRow>()
         for ((id, target) in targets) {
             if (id in dups) continue
             val raw = checkNotNull(back[id]) { "Shot $id didn't land" }
             val asked = if (id in debits) target.copy(bagDebitG = debits[id]) else target
-            coreRowMismatch(tables, raw, asked, ignoreRun = true)?.let { error("Shot $id landed differently: $it") }
+            coreRowMismatch(tables, raw, asked, ignoreCoreOwned = true)?.let { error("Shot $id landed differently: $it") }
             rows[id] = tables.decodeRow(raw)
         }
         send(written.change)

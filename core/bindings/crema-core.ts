@@ -1374,6 +1374,44 @@ export interface BeanSyncScope {
 	pushRoasters: boolean;
 }
 
+/** One point of the curve behind the graph. */
+export interface BehindPoint {
+	/** Time since the shot started, ms. */
+	tMs: number;
+	/** Group pressure, bar. */
+	pressure: number;
+	/** Group flow, ml/s. */
+	flow: number;
+	/** Weight, g. `None` with no scale. */
+	weight?: number;
+}
+
+/** A shot to draw behind the graph, with what its label says. */
+export interface BehindShot {
+	/** The shot. */
+	id: string;
+	/** When it completed, Unix epoch ms. */
+	completedAt: number;
+	/** Its yield, g. */
+	yieldG?: number;
+	/** Its time, ms. */
+	durationMs: number;
+	/**
+	 * Its curve, at most [`BEHIND_POINTS`] points. Empty when the row keeps
+	 * its samples elsewhere: the shell reads them and reduces them with
+	 * [`behind_curve_json`].
+	 */
+	points: BehindPoint[];
+}
+
+/** The two shots that can be behind the graph, for one [`ShotPair`]. */
+export interface BehindShots {
+	/** The shot to match. */
+	marked?: BehindShot;
+	/** The last shot. */
+	last?: BehindShot;
+}
+
 /** [`blank_bean`]'s input. Both fields are required. */
 export interface BlankBeanInput {
 	/** The shell-minted id (`bean:<uuid>`). */
@@ -2677,6 +2715,16 @@ export interface MachineSchedule {
 	sleeps?: SleepTime[];
 }
 
+/** "Behind the graph": what is drawn behind the live lines. */
+export enum GraphBehind {
+	/** Nothing. */
+	Off = "off",
+	/** The shot to match. With none marked, nothing is drawn. */
+	Marked = "marked",
+	/** The last shot. */
+	Last = "last",
+}
+
 /** How the hot-water amount is set. */
 export enum HotWaterMode {
 	/** Pour for a number of seconds. */
@@ -2847,6 +2895,11 @@ export interface CommonSettings {
 	 * `dispensedVolume`).
 	 */
 	chartChannels: string[];
+	/**
+	 * "Behind the graph": the earlier shot drawn behind the live lines
+	 * ([`crate::shot_behind`]). `None` = never set, read as nothing.
+	 */
+	graphBehind?: GraphBehind;
 	/**
 	 * "Keep screen on": hold the screen awake while a shot, steam, hot water
 	 * or a flush runs ([`crate::screen_hold::holds_screen`], #615).
@@ -13058,6 +13111,21 @@ export interface ShotNote {
 	position?: number;
 	/** The check it completed, when it was the profile's last one. */
 	check?: BatchUpdate;
+}
+
+/**
+ * A coffee and a profile: a shot is drawn only behind shots of its own. The
+ * bag is named, not resolved: the store knows which bags are one coffee.
+ */
+export interface ShotPair {
+	/** The profile's library id. */
+	profileId: string;
+	/** The bag's id. No bag at all matches only shots with none. */
+	beanId?: string;
+	/** The bag's name. */
+	beanName?: string;
+	/** The bag's roaster. */
+	roasterName?: string;
 }
 
 /**

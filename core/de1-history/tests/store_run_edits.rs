@@ -203,7 +203,7 @@ fn restoring_in_either_order_never_revives_the_detached_link() {
             store.merge_runs(&[old]).unwrap();
         }
         store
-            .restore_batch(&[RowIn::new(shot().to_string())])
+            .restore_batch(&[RowIn::new(shot().to_string())], None)
             .unwrap();
         if !runs_first {
             store.merge_runs(std::slice::from_ref(&detached)).unwrap();
@@ -247,7 +247,7 @@ fn only_a_positive_unambiguous_detach_clears_a_link() {
         seed(&mut store, &record());
         store.merge_runs(&[rec.to_string()]).unwrap();
         store
-            .restore_batch(&[RowIn::new(shot().to_string())])
+            .restore_batch(&[RowIn::new(shot().to_string())], None)
             .unwrap();
         assert_eq!(row(&store), shot());
         assert_eq!(stored_run(&mut store), rec);
@@ -349,7 +349,7 @@ fn a_newer_explicit_owner_is_not_cleared_by_an_old_detach() {
     store.merge_runs(&[newer.to_string()]).unwrap();
     store.merge_runs(&[detached_record().to_string()]).unwrap();
     store
-        .restore_batch(&[RowIn::new(shot().to_string())])
+        .restore_batch(&[RowIn::new(shot().to_string())], None)
         .unwrap();
     assert_eq!(row(&store), shot());
     assert_eq!(stored_run(&mut store), newer);
@@ -782,7 +782,7 @@ fn only_a_run_that_owns_the_shot_links_it() {
         store.upsert(&[RowIn::new(shot.to_string())]).unwrap();
         store.merge_runs(&[run.to_string()]).unwrap();
         store
-            .restore_batch(&[RowIn::new(shot.to_string())])
+            .restore_batch(&[RowIn::new(shot.to_string())], None)
             .unwrap();
         assert_eq!(row(&store), shot, "{why}");
     }
@@ -1028,7 +1028,7 @@ fn a_restored_run_only_row_keeps_what_was_written_in_either_shape() {
         seed(&mut store, &flat_white());
         let left = flat(&extra);
         store
-            .restore_batch(&[RowIn::new(left.to_string())])
+            .restore_batch(&[RowIn::new(left.to_string())], None)
             .unwrap();
         let expected = if kept { vec![left] } else { vec![] };
         assert_eq!(run_only_rows(&store), expected, "{extra}");

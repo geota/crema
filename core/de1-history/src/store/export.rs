@@ -30,6 +30,7 @@ use rusqlite::OptionalExtension;
 
 use super::Store;
 use super::error::{Result, Source, StoreError, error_of};
+use super::mark::RestoreRun;
 use super::read::RowOut;
 use super::write::{RowIn, Written, delete_in, restore_in};
 
@@ -467,14 +468,15 @@ impl Store {
     /// One restore batch: an upsert by id, the incoming rows winning (P3
     /// spec P3). [`Store::upsert`] with every row's `pulled` forced off, and
     /// each row replacing the stored one whole, `bagDebit` included; no bag
-    /// changes.
+    /// changes. `run` is the restore it belongs to, for the shots to match;
+    /// without it this file's marks win.
     ///
     /// # Errors
     /// As [`Store::upsert`].
-    pub fn restore_batch(&mut self, rows: &[RowIn]) -> Result<Written> {
+    pub fn restore_batch(&mut self, rows: &[RowIn], run: Option<RestoreRun>) -> Result<Written> {
         self.note_written(rows);
         let (out, st) = self.write("upsert.commit", "upsert.committed", |tx, st, f| {
-            restore_in(tx, st, f, rows)
+            restore_in(tx, st, f, rows, run)
         })?;
         Ok(out.written(&st))
     }

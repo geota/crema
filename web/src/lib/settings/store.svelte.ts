@@ -47,7 +47,7 @@ import type {
 	SettingsReset,
 	StoredHotWater
 } from '#lib/core/crema-core.js';
-import { KeepAwakeMode } from '#lib/core/crema-core.js';
+import { GraphBehind, KeepAwakeMode } from '#lib/core/crema-core.js';
 
 /** localStorage key for the bundle of app preferences ({@link Settings}). */
 const SETTINGS_KEY = 'crema.settings.v1';
@@ -460,6 +460,11 @@ export interface Settings {
 	scaleOffOnSleep: boolean;
 	doseScaleOffOnSleep: boolean;
 	/**
+	 * "Behind the graph": the earlier shot drawn behind the live lines. Off by
+	 * default. Shared with Android (`CommonSettings.graphBehind`, unset when off).
+	 */
+	graphBehind: GraphBehind;
+	/**
 	 * "Show what a press did": the pill a scale-button press drops from the
 	 * top. On by default (`CommonSettings.showButtonFeedback`, unset when
 	 * on). The activity log and the chart mark stay either way.
@@ -529,6 +534,7 @@ const COMMON_KEYS = [
 	'scaleButtons',
 	'scaleTimerModes',
 	'scaleOffOnSleep',
+	'graphBehind',
 	'doseScaleOffOnSleep',
 	'showButtonFeedback',
 	'smoothPressure',
@@ -664,6 +670,7 @@ export function settingsToCommon(s: Settings): CommonSettings {
 		// Unset when empty, like a setting never chosen.
 		scaleTimerModes: s.scaleTimerModes?.length ? s.scaleTimerModes : undefined,
 		scaleOffOnSleep: s.scaleOffOnSleep ? true : undefined,
+		graphBehind: s.graphBehind === GraphBehind.Off ? undefined : s.graphBehind,
 		doseScaleOffOnSleep: s.doseScaleOffOnSleep ? true : undefined,
 		// Unset when on, like a setting never chosen.
 		showButtonFeedback: s.showButtonFeedback === false ? false : undefined,
@@ -813,6 +820,7 @@ export function applyCommonToSettings(cIn: CommonSettings, s: Settings): Setting
 		scaleButtons: c.scaleButtons ?? [],
 		scaleTimerModes: c.scaleTimerModes ?? [],
 		scaleOffOnSleep: c.scaleOffOnSleep === true,
+		graphBehind: c.graphBehind ?? GraphBehind.Off,
 		doseScaleOffOnSleep: c.doseScaleOffOnSleep === true,
 		showButtonFeedback: c.showButtonFeedback !== false,
 		smoothPressure: c.smoothPressure !== false,

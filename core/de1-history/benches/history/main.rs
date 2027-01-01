@@ -1053,7 +1053,7 @@ fn run(n: usize) {
                 }))
             })
             .collect();
-        restore.add(timed(|| store.restore_batch(&chunk).expect("a batch")).1);
+        restore.add(timed(|| store.restore_batch(&chunk, None).expect("a batch")).1);
     }
     let (wipe_ids, wipe_read) = timed(|| {
         store

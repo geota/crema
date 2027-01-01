@@ -394,6 +394,59 @@ class CoreRowWriterTest {
         assertEquals("vis-example" to true, row.visualizerId to row.pinned, "after a restart")
     }
 
+    /** A shot of one coffee and profile with a curve, as a backup or a capture brings it. */
+    private fun matchShot(id: String, at: Long, mark: Boolean = false) =
+        HistoryFixtures.rows(1, samplesPer = 8, start = at).single().copy(
+            id = id, profileId = "profile:example", bean = null, brewMethod = null, pinned = mark, matchMark = mark,
+        )
+
+    private fun marks(s: HistoryStore) = s.rows().filter { it.matchMark }.map { it.id }
+
+    @Test fun `the shot to match stays through edits and a restart, and its pin comes with it`() = runBlocking {
+        seeded()
+        val s = store()
+        s.loadAll()
+        assertTrue(s.save(listOf(matchShot("m1", 1_800_000_800_000L), matchShot("m2", 1_800_000_900_000L))))
+        s.markToMatch("m1", true)
+        s.markToMatch("m2", true)
+        assertEquals(listOf("m2"), marks(s), "in memory")
+        s.update("m1") { it.copy(notes = "Example note") }
+        s.update("m2") { it.copy(notes = "Example note") }
+        assertTrue(s.flush())
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        assertEquals(listOf("m2"), marks(again))
+        assertEquals(true to true, again.row("m1")!!.pinned to again.row("m2")!!.pinned)
+        again.update("m2") { it.copy(pinned = false) }
+        assertTrue(again.flush())
+        assertEquals(emptyList(), marks(again), "unpinned")
+    }
+
+    @Test fun `a Merge keeps the shot to match here and a Replace takes the backup's, in memory too`() = runBlocking {
+        seeded()
+        val s = store()
+        s.loadAll()
+        assertTrue(s.save(listOf(matchShot("here", 1_800_000_900_000L))))
+        s.markToMatch("here", true)
+        for ((replace, id) in listOf(false to "merged", true to "replaced")) {
+            s.restoreBegin(replace)
+            val row = s.stage(matchShot(id, 1_800_000_800_000L, mark = true))
+            s.restoring(listOf(id))
+            assertTrue(s.saveAll(listOf(row)))
+            assertEquals(listOf(if (replace) id else "here"), marks(s), "replace $replace")
+        }
+        // What a backup writes now has the one mark.
+        assertEquals(
+            listOf("replaced"),
+            s.rows().filter { "matchMark" in coffee.crema.visualizer.wireShotJson(s.loadShot(it.id)!!, forBackup = true) }.map { it.id },
+        )
+        s.closeForTest()
+        val again = store()
+        again.loadAll()
+        assertEquals(listOf("replaced"), marks(again), "on disk")
+    }
+
     @Test fun `an edit that couldn't be saved and was undone stays undone after a restart`() = runBlocking {
         val (_, plain) = seeded()
         val s = store()

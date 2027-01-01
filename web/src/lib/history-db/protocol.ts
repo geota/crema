@@ -98,6 +98,8 @@ export const READS = [
 	'dosesForBag',
 	// #488: the newest grind per grinder on a bag (`LastGrind[]`).
 	'lastGrindsForBag',
+	// The shots that can be behind the graph for a `ShotPair` (`BehindShots`).
+	'shotsBehind',
 	'unsent',
 	'syncRows',
 	'syncProjection',
@@ -147,7 +149,9 @@ export type OnceName = (typeof ONCE)[number];
  */
 export type RunEdit =
 	| { kind: 'detachFromRun'; shotId: string }
-	| { kind: 'reattachToRun'; runId: string; shotId: string };
+	| { kind: 'reattachToRun'; runId: string; shotId: string }
+	/** "Use this" on a shot, and its way back: the core moves the mark and pins the shot. */
+	| { kind: 'markToMatch'; shotId: string; on: boolean };
 
 /** One bag's weight (X70). */
 export interface BagOf { beanId: string; weight: { remaining: number; bagSize: number } }
@@ -164,6 +168,12 @@ export interface BagMoves { bags: BagOf[]; emptied: string[]; debits: { shotId: 
 /** What a shot with no row took: an aborted pull, or one deleted before its row was written. */
 export interface BagDebit { shotId: string; beanId: string | null; doseG: number | null }
 
+/**
+ * The restore a batch belongs to, for the shots to match: a Merge keeps this
+ * file's marks, a Replace takes the backup's over those it held at `beginSeq`.
+ */
+export interface RestoreRun { beginSeq: number; replace: boolean }
+
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */
 export type Write =
 	| { kind: 'upsert'; rows: { rowJson: string; pulled?: boolean }[] }
@@ -171,7 +181,7 @@ export type Write =
 	| { kind: 'delete'; ids: string[] }
 	| RunEdit
 	/** Rows that replace what is there whole, `bagDebit` too, and leave the bags alone (X70). */
-	| { kind: 'restore'; rows: { rowJson: string }[] }
+	| { kind: 'restore'; rows: { rowJson: string }[]; run?: RestoreRun }
 	/** A shot with no row used coffee (X70). Once per shot. */
 	| ({ kind: 'addDebit' } & BagDebit)
 	| { kind: 'setLive'; live: unknown }

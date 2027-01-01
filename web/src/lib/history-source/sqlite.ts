@@ -42,7 +42,7 @@ import {
 	type RowRecord
 } from '#lib/history/history-db.js';
 import type { StoredShot } from '#lib/history/model.js';
-import type { Applied, BagOf, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
+import type { Applied, BagOf, ChangeSet, OnceName, RestoreRun, Write } from '#lib/history-db/protocol.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
 import type { LocalShot } from '#lib/restore/shots.js';
 import type { DetailsStore } from './details';
@@ -433,7 +433,7 @@ export class SqliteSource implements HistorySource {
 			// A bean already here never paid for a shot from elsewhere.
 			whole.push(zero.has(id) && addedSet.has(id) ? { ...b, bagDebit: 0 } : b);
 		}
-		for (const part of chunks(whole, this.#batch)) await this.#putWhole(part);
+		for (const part of chunks(whole, this.#batch)) await this.#putWhole(part, { beginSeq: begin, replace });
 		for (const part of chunks(fill, this.#batch)) await this.#fill(part, here, theirs);
 
 		// 3. Remove: the rows held when the restore began that the plan names
@@ -470,13 +470,13 @@ export class SqliteSource implements HistorySource {
 	}
 
 	/** Whole shots: details first (never thinning what's stored), then their rows. */
-	async #putWhole(shots: readonly StoredShot[]): Promise<void> {
+	async #putWhole(shots: readonly StoredShot[], run: RestoreRun): Promise<void> {
 		const kept = await this.#details.put(shots.map(detailsOf), 'keep');
 		const rows = shots.map((s) => {
 			const d = kept.get(s.id);
 			return { rowJson: JSON.stringify(rowOf(s, this.#summarize(withDetails(s, d)))) };
 		});
-		landed(await this.#db.write({ kind: 'restore', rows }));
+		landed(await this.#db.write({ kind: 'restore', rows, run }));
 	}
 
 	/**

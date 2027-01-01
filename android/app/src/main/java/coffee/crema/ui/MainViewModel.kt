@@ -7380,6 +7380,7 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     doseScaleOffOnSleep = doseScaleOffOnSleep,
     showButtonFeedback = showButtonFeedback,
     smoothPressure = smoothPressure,
+    graphBehind = graphBehind,
     idleSleepMin = idleSleepMin,
     machineSchedule = machineSchedule,
     grinderModel = grinderModel,

@@ -42,7 +42,9 @@ use de1_history::capture::{
     RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
     RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
-use de1_history::store::{Destination, LibraryBags, OpenOptions, Role, Store, StoreError};
+use de1_history::store::{
+    Destination, LibraryBags, OpenOptions, RestoreRun, Role, ShotPair, Store, StoreError,
+};
 use de1_history::{Anchor, HistoryQuery, Live};
 use js_sys::Promise;
 use serde::Deserialize;
@@ -995,14 +997,43 @@ impl HistoryDb {
         self.sync(|s| s.restore_begin())
     }
 
-    /// `restore_batch(rows)` → `WrittenJson`.
+    /// `restore_batch(rows, {beginSeq, replace}?)` → `WrittenJson`.
     #[wasm_bindgen(js_name = restoreBatch)]
-    pub fn restore_batch(&self, rows: &str) -> Promise {
+    pub fn restore_batch(&self, rows: &str, run: Option<String>) -> Promise {
         let rows = match parse::<Vec<RowJson>>(rows) {
             Ok(r) => rows_in(r),
             Err(e) => return Promise::reject(&e),
         };
-        self.slot(move |s| s.restore_batch(&rows).map(WrittenJson::from))
+        let run = match run.map(|r| parse::<RestoreRun>(&r)).transpose() {
+            Ok(r) => r,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.restore_batch(&rows, run).map(WrittenJson::from))
+    }
+
+    /// `mark_to_match({shotId, on})` → `WrittenJson`: "Use this" on a shot,
+    /// and its way back.
+    #[wasm_bindgen(js_name = markToMatch)]
+    pub fn mark_to_match(&self, json: &str) -> Promise {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            shot_id: String,
+            on: bool,
+        }
+        let a: Args = match parse(json) {
+            Ok(a) => a,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.mark_to_match(&a.shot_id, a.on).map(WrittenJson::from))
+    }
+
+    /// `shots_behind(ShotPair)` → `BehindShots`: the shots that can be behind
+    /// the graph.
+    #[wasm_bindgen(js_name = shotsBehind)]
+    pub fn shots_behind(&self, pair: &str) -> Result<String, JsValue> {
+        let pair: ShotPair = parse(pair)?;
+        self.sync(move |s| s.shots_behind(&pair))
     }
 
     /// `ids_created_before({beginSeq, afterRid, limit})` → `[{rid, id}]`.

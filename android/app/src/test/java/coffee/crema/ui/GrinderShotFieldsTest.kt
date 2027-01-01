@@ -40,6 +40,15 @@ class GrinderShotFieldsTest {
     }
 
     @Test
+    fun `a backup carries the shot to match, and an upload never does`() {
+        val marked = storedShotFromBackupJson(parse("""{"id":"shot:1","completedAt":1,"durationMs":1,"pinned":true,"matchMark":true}"""), coreJson)!!
+        assertEquals(true, marked.matchMark)
+        assertEquals("true", wireShotJson(marked, forBackup = true)["matchMark"].toString())
+        assertNull(wireShotJson(marked)["matchMark"])
+        assertNull(wireShotJson(marked.copy(matchMark = false), forBackup = true)["matchMark"], "an older row's bytes don't change")
+    }
+
+    @Test
     fun `a row without them reads and writes none`() {
         val shot = storedShotFromBackupJson(parse("""{"id":"shot:1","completedAt":1,"durationMs":1}"""), coreJson)!!
         assertNull(shot.grinderObserved)

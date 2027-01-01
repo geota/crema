@@ -186,6 +186,32 @@ async function reboot(old: Tab): Promise<Tab> {
 	return t;
 }
 
+describe.runIf(historyWasmBuilt)('the shot to match', () => {
+	it.each([
+		['a Merge keeps this device\u2019s', false],
+		['a Replace takes the backup\u2019s', true]
+	])('stays through an edit from an older copy, and %s', async (_, replace) => {
+		const own = (n: number, extra: Partial<StoredShot> = {}): StoredShot => ({ ...shots(1, n)[0], profileId: 'p1', ...extra });
+		const mine = own(1);
+		const { t } = await flipped(1, [mine]);
+		const store = await storeOn(t);
+		await store.whenReady();
+		expect(await t.client.write({ kind: 'markToMatch', shotId: mine.id, on: true })).toMatchObject({ outcome: 'done' });
+		const marked = async () => [...(await dbRows(t))].filter(([, r]) => (r as Partial<StoredShot>).matchMark).map(([id]) => id);
+		// This tab's copy of the row is from before the mark.
+		store.setPinned(mine.id, true);
+		await store.flushed();
+		expect(await marked()).toEqual([mine.id]);
+		const pair = { profileId: 'p1', beanId: mine.bean?.beanId ?? undefined, beanName: mine.bean?.name, roasterName: mine.bean?.roasterName ?? undefined };
+		expect(await t.client.read('shotsBehind', pair)).toMatchObject({ marked: { id: mine.id }, last: { id: mine.id } });
+
+		const theirs = own(2, { pinned: true, matchMark: true, bean: mine.bean });
+		const r = await store.restoreRows((rows) => ({ next: [theirs, ...rows], series: [theirs], remove: [] }), undefined, replace);
+		expect(r.stored).toBe(true);
+		expect(await marked()).toEqual([replace ? theirs.id : mine.id]);
+	});
+});
+
 describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 	it('loads history.db, writes only history.db and details, and leaves the old copy byte for byte through a week', async () => {
 		const { t } = await flipped(30);

@@ -187,6 +187,7 @@ pub mod settings_import;
 pub mod settings_import_plan;
 pub mod settings_registry;
 pub mod shot;
+pub mod shot_behind;
 pub mod shot_capture;
 pub mod shot_dose;
 pub mod shot_effects;
@@ -773,6 +774,10 @@ pub use shot::{
     ABORTED_MAX_DURATION_MS, ABORTED_MAX_WEIGHT_G, MAX_SHOT_SAMPLES, STORAGE_SAMPLE_CAP,
     SampleOverlays, ShotDisposition, ShotEvent, ShotMetrics, ShotMonitor, ShotPeaks, ShotPhase,
     ShotRecord, TimedSample, aborted_max_weight_g, downsample_indices, shot_disposition,
+};
+pub use shot_behind::{
+    BEHIND_POINTS, BehindPoint, BehindShot, BehindShots, GraphBehind, ShotPair, behind_curve,
+    behind_curve_json, can_match, graph_behind_after_use, usable_profile_id,
 };
 pub use shot_capture::{
     AsRunShot, CompletedShot, DoseProvenance, LockedCapture, ShotCaptureContext, ShotSelections,

@@ -52,16 +52,16 @@ internal fun patched(base: JsonObject, from: JsonObject, to: JsonObject): JsonOb
 /**
  * Why [raw] doesn't hold [target], or null when it does: its curve, profile,
  * brew series and every other field ([HistoryRowUpgrade.diff]'s rules).
- * [ignoreRun]: the run link and recipe name, which the core relinks or
- * clears as it takes the row, aside.
+ * [ignoreCoreOwned]: what the core settles as it takes the row, aside: the
+ * run link and recipe name, and the mark of the shot to match.
  */
-internal fun coreRowMismatch(tables: HistoryTables, raw: String, target: StoredShot, ignoreRun: Boolean = false): String? {
+internal fun coreRowMismatch(tables: HistoryTables, raw: String, target: StoredShot, ignoreCoreOwned: Boolean = false): String? {
     val back = runCatching { tables.decodeRow(raw).shot }.getOrElse { return "doesn't read back: ${it.message}" }
     // As the core's shape holds a sample ([wireSample]): a frame not known is 0, a channel at 0 is none.
     if (back.samples != target.samples.map(::wireSample)) return "its curve (${back.samples.size} samples, ${target.samples.size} written)"
     if (back.profile != target.profile) return "its profile"
     if (back.brewSeries != target.brewSeries) return "its brew series"
-    fun bare(s: StoredShot) = s.copy(samples = emptyList(), profile = null, brewSeries = null).let { if (ignoreRun) it.copy(run = null, recipeName = null) else it }
+    fun bare(s: StoredShot) = s.copy(samples = emptyList(), profile = null, brewSeries = null).let { if (ignoreCoreOwned) it.copy(run = null, recipeName = null, matchMark = false) else it }
     return HistoryRowUpgrade.diff(bare(back), bare(target))
 }
 
@@ -124,8 +124,8 @@ internal fun storedWhole(tables: HistoryTables, series: SeriesFiles, id: String,
 /**
  * What [after] changes in [before], a recipe shot's, beyond its annotations
  * and sync ids (#1034), or null when nothing else: its recorded facts stay as
- * the capture wrote them. The run link and recipe name aside: the core keeps
- * those itself. A curve [before] lacks is no change: a restore or a pull may
+ * the capture wrote them. The run link, recipe name and match mark aside: the
+ * core keeps those itself. A curve [before] lacks is no change: a restore or a pull may
  * fill it, and with it a length of 0, never put another over one there.
  */
 internal fun recipeFactChange(before: StoredShot, after: StoredShot): String? {
@@ -134,7 +134,7 @@ internal fun recipeFactChange(before: StoredShot, after: StoredShot): String? {
         samples = if (fills) before.samples else after.samples,
         durationMs = if (fills && before.durationMs == 0L) before.durationMs else after.durationMs,
         rating = before.rating, notes = before.notes, nextPlan = before.nextPlan,
-        barista = before.barista, drinker = before.drinker, pinned = before.pinned,
+        barista = before.barista, drinker = before.drinker, pinned = before.pinned, matchMark = before.matchMark,
         privacy = before.privacy, tags = before.tags, grindSetting = before.grindSetting,
         grindRpm = before.grindRpm, visualizerId = before.visualizerId, decentId = before.decentId,
         visualizerUpdatedAt = before.visualizerUpdatedAt, tds = before.tds, extractionYield = before.extractionYield,

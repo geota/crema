@@ -304,7 +304,8 @@ internal class SqliteHistorySource private constructor(
                         val shot = whole[row.id]?.let { w -> row.joined(w) } ?: row.light()
                         HistoryRowIn(coreRow(tables, stored?.takeIf { isNativeRow(it) }, keepingStored(shot, before)).raw, null)
                     }
-                    db.now { it.restoreBatch(batch) }
+                    // No run: a shot to match here stays over the backup's.
+                    db.now { it.restoreBatch(batch, null) }
                 }
                 true
             } catch (e: SimulatedCrash) {
