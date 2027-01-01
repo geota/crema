@@ -4285,6 +4285,18 @@ pub fn behind_curve(samples_json: &str) -> Result<String, String> {
     de1_domain::behind_curve_json(samples_json)
 }
 
+/// What the label on the graph says of the shot behind it, a `BehindLabel`
+/// JSON, from its `BehindShot` and a `BehindLabelInput`. See
+/// `de1_domain::BehindShot::label`.
+///
+/// # Errors
+///
+/// Returns the parse error string when either is malformed.
+#[wasm_bindgen(js_name = behindLabel)]
+pub fn behind_label(shot_json: &str, input_json: &str) -> Result<String, String> {
+    de1_domain::behind_label_json(shot_json, input_json)
+}
+
 /// Whether "Use this" can mark the shot in this history row (its JSON) as
 /// the shot to match. See `de1_domain::can_match`.
 #[wasm_bindgen(js_name = canMatch)]

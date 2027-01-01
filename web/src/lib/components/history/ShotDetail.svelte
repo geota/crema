@@ -112,6 +112,7 @@
 	import ArrowsOutIcon from 'phosphor-svelte/lib/ArrowsOutIcon';
 	import CaretDownIcon from 'phosphor-svelte/lib/CaretDownIcon';
 	import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircleIcon';
+	import CheckIcon from 'phosphor-svelte/lib/CheckIcon';
 	import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUpIcon';
 	import CloudSlashIcon from 'phosphor-svelte/lib/CloudSlashIcon';
 	import CoffeeIcon from 'phosphor-svelte/lib/CoffeeIcon';
@@ -123,6 +124,7 @@
 	import { loadProfile } from '#lib/brew/load-verdict.js';
 	import { getFlowCalStore } from '#lib/flow-cal/store.svelte.js';
 	import { FlowCalMachine } from '#lib/core/crema-core.js';
+	import { canMatch } from '#lib/wasm/de1_wasm.js';
 
 
 	let {
@@ -140,6 +142,8 @@
 		recipeRun = null,
 		onUnsavedChange = null,
 		onPinnedChange = null,
+		inUse = false,
+		onUseChange = null,
 		phoneMenuOpen = $bindable(false),
 		loadShot = (id: string) => getHistoryStore().loadShot(id)
 	}: {
@@ -231,6 +235,13 @@
 		 * the limit and is exempt from cleanup.
 		 */
 		onPinnedChange?: ((id: string, pinned: boolean) => void) | null;
+		/** This is the shot to match for its coffee and profile. */
+		inUse?: boolean;
+		/**
+		 * "Use this" as the shot to match, and its way back; settles once it is
+		 * done or has said why not. `null` = this history keeps none.
+		 */
+		onUseChange?: ((id: string, on: boolean) => Promise<unknown>) | null;
 		/**
 		 * Told whether the detail holds unsaved edits, with the id it was
 		 * mounted for, so the page asks "Discard unsaved changes?" before
@@ -360,6 +371,25 @@
 				]
 			: []
 	);
+
+	// ── Shot to match ────────────────────────────────────────────────────
+	/** The core takes the whole shot, as stored: a row can't say. */
+	const usable = $derived(onUseChange !== null && (inUse || (full !== null && canMatch(JSON.stringify(full)))));
+	let useBusy = $state(false);
+	async function changeUse(): Promise<void> {
+		if (useBusy) return;
+		useBusy = true;
+		try {
+			await onUseChange?.(shotId, !inUse);
+		} finally {
+			useBusy = false;
+		}
+	}
+	/** What it is used for: "For Example Roaster · Sample Lot, Adaptive v2". */
+	const useFor = $derived.by(() => {
+		const coffee = [saved.bean?.roasterName?.trim(), saved.bean?.name.trim()].filter(Boolean).join(' · ');
+		return `For ${[coffee, saved.profileName?.trim()].filter(Boolean).join(', ')}`;
+	});
 
 	const uploadEntry = $derived(uploadMenuEntry(uploadTargets, { replay: shot.replay === true }));
 	const viewRows = $derived(viewableTargets(uploadTargets));
@@ -1210,6 +1240,25 @@
 	{/if}
 {/snippet}
 
+{#snippet useRow()}
+	{#if usable}
+		<div class="use-row" data-testid="shot-to-match">
+			<div class="use-text">
+				<span>Shot to match</span>
+				<span class="use-sub">{inUse ? useFor : 'Shown behind the graph next time you brew this coffee with this profile'}</span>
+			</div>
+			<button
+				type="button"
+				class={['st-btn', inUse ? 'st-btn-primary' : 'use-off']}
+				aria-pressed={inUse}
+				aria-disabled={useBusy}
+				onclick={() => void changeUse()}
+			>
+				{#if inUse}<CheckIcon aria-hidden="true" /> In use{:else}Use this{/if}
+			</button>
+		</div>
+	{/if}
+{/snippet}
 {#snippet stepsCard()}
 	{#if steps.length > 0}
 		<div class="hi-quality" data-testid="steps-card">
@@ -1641,6 +1690,7 @@
 						emptyColor="var(--fg-3)"
 					/>
 				</div>
+				{@render useRow()}
 				<div class="pshot-steppers">
 					<div class="hi-grind is-phone">
 						<span class="t-eyebrow pshot-eye">Grind</span>
@@ -2090,6 +2140,7 @@
 			</div>
 		</div>
 	</div>
+	{@render useRow()}
 	<div class="hi-steppers">
 		<div class="hi-grind">
 			<span class="t-eyebrow hi-eye">Grind</span>
@@ -2701,6 +2752,41 @@
 	.hi-leg-steps i {
 		height: 11px;
 		border-left: 1.5px dashed currentColor;
+	}
+
+	/* Shot to match: what it does, and its button. */
+	.use-row {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding-top: 12px;
+		border-top: 1px solid rgba(var(--tint-rgb), 0.08);
+		font: 400 14px/1.35 var(--font-sans);
+		color: var(--fg-1);
+	}
+	.use-text {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+	.use-sub {
+		font-size: 12px;
+		color: var(--fg-3);
+	}
+	.use-row .st-btn {
+		flex: none;
+		min-height: 36px;
+		font-size: 13px;
+		font-weight: 600;
+	}
+	.use-row .use-off {
+		background: var(--ph-tonal);
+		color: var(--ph-on-tonal);
+	}
+	.use-row .st-btn:focus-visible {
+		outline: none;
+		box-shadow: var(--shadow-focus);
 	}
 
 	/* Rating (left) + grind stepper (right) on one line; wraps on narrow. */

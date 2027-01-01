@@ -776,8 +776,9 @@ pub use shot::{
     ShotRecord, TimedSample, aborted_max_weight_g, downsample_indices, shot_disposition,
 };
 pub use shot_behind::{
-    BEHIND_POINTS, BehindPoint, BehindShot, BehindShots, GraphBehind, ShotPair, behind_curve,
-    behind_curve_json, can_match, graph_behind_after_use, usable_profile_id,
+    BEHIND_POINTS, BehindLabel, BehindLabelInput, BehindPoint, BehindShot, BehindShots,
+    GraphBehind, ShotPair, behind_curve, behind_curve_json, behind_label_json, can_match,
+    graph_behind_after_use, usable_profile_id,
 };
 pub use shot_capture::{
     AsRunShot, CompletedShot, DoseProvenance, LockedCapture, ShotCaptureContext, ShotSelections,

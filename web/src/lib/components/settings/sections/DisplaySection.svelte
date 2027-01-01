@@ -21,7 +21,7 @@
 		type ThemePref
 	} from '#lib/settings/index.js';
 	import { wakeLockSupported } from '#lib/shell/wake-lock.js';
-	import { KeepAwakeMode } from '#lib/core/crema-core.js';
+	import { GraphBehind, KeepAwakeMode } from '#lib/core/crema-core.js';
 	import { keepAwakeEffectiveMinutes, keepAwakeMinuteChoices } from '#lib/wasm/de1_wasm.js';
 	import { getCremaAppContext } from '#lib/shell/app-context.js';
 	import StSectionHead from '../StSectionHead.svelte';
@@ -138,6 +138,20 @@
 				]}
 				onChange={(v) =>
 					settings.set('density', v as 'compact' | 'comfortable' | 'spacious')}
+			/>
+		{/snippet}
+	</StRow>
+	<!-- The label on Brew's graph changes it too. -->
+	<StRow title="Behind the graph" sub="Draws an earlier shot of the same coffee and profile, faint, behind the live one. Mark a shot to match in History.">
+		{#snippet control()}
+			<StSegment
+				value={prefs.graphBehind}
+				options={[
+					{ value: GraphBehind.Marked, label: 'Shot to match' },
+					{ value: GraphBehind.Last, label: 'Last shot' },
+					{ value: GraphBehind.Off, label: 'Nothing' }
+				]}
+				onChange={(v) => settings.set('graphBehind', v as GraphBehind)}
 			/>
 		{/snippet}
 	</StRow>

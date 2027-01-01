@@ -54,7 +54,7 @@ import type {
 	StartShotResult
 } from './crema-core';
 import type { HotWaterBounds, HotWaterTarget, SteamHotWaterTargets } from './crema-core';
-import type { ButtonMapEntry, ScaleTimerMode, ShotCaptureContext, ShotSelections } from './crema-core';
+import type { BehindShot, BehindShots, ButtonMapEntry, GraphBehind, ScaleTimerMode, ShotCaptureContext, ShotSelections } from './crema-core';
 import { guardStoppedBridge } from './stopped-guard';
 
 /** Parse a bridge `FlashStep` JSON; `status: null` reads as "no flash". */
@@ -1136,6 +1136,12 @@ export interface CremaCore {
 	storedShotSteps(shot: unknown, units: StepUnits): Promise<ShotStep[]>;
 	/** The running shot's steps so far; read it on each `ShotFrameChanged`. */
 	runningShotSteps(units: StepUnits): ShotStep[];
+	/** The coffee and profile of the next shot, a `ShotPair` JSON; `null` = nothing is drawn behind it. */
+	nextShotPair(): string | null;
+	/** The shots the history has for that pair; `pair` as {@link nextShotPair} gave it. */
+	setShotsBehind(pair: string, shots: BehindShots): void;
+	/** The shot to draw behind the graph. `shotShown`: the graph shows a shot, not the ready state. */
+	graphBehind(setting: GraphBehind, shotShown: boolean): BehindShot | null;
 	/**
 	 * Clear the running scale-derived peaks (peak weight + final weight)
 	 * without disturbing pressure / temperature peaks. The Scale page's
@@ -2200,6 +2206,16 @@ async function createCore(): Promise<CremaCore> {
 		},
 		runningShotSteps(units) {
 			return JSON.parse(bridge.runningShotSteps(JSON.stringify(units))) as ShotStep[];
+		},
+		nextShotPair() {
+			const pair = bridge.next_shot_pair();
+			return pair === 'null' ? null : pair;
+		},
+		setShotsBehind(pair, shots) {
+			bridge.set_shots_behind(pair, JSON.stringify(shots));
+		},
+		graphBehind(setting, shotShown) {
+			return JSON.parse(bridge.graph_behind(setting, shotShown)) as BehindShot | null;
 		},
 		async resetScalePeaks() {
 			bridge.reset_scale_peaks();

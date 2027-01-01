@@ -4590,6 +4590,18 @@ pub fn behind_curve(samples_json: String) -> Result<String, CremaError> {
     de1_domain::behind_curve_json(&samples_json).map_err(crema_err)
 }
 
+/// What the label on the graph says of the shot behind it, a `BehindLabel`
+/// JSON, from its `BehindShot` and a `BehindLabelInput`. See
+/// [`de1_domain::BehindShot::label`].
+///
+/// # Errors
+///
+/// Returns the parse error when either is malformed.
+#[uniffi::export]
+pub fn behind_label(shot_json: String, input_json: String) -> Result<String, CremaError> {
+    de1_domain::behind_label_json(&shot_json, &input_json).map_err(crema_err)
+}
+
 /// Whether "Use this" can mark the shot in this history row (its JSON) as
 /// the shot to match. See [`de1_domain::can_match`].
 #[uniffi::export]

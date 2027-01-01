@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import { getSettingsStore } from '#lib/settings/index.js';
-import { KeepAwakeMode } from '#lib/core/crema-core.js';
+import { GraphBehind, KeepAwakeMode } from '#lib/core/crema-core.js';
 import { wakeLockSupported } from '#lib/shell/wake-lock.js';
 import DisplaySection from './DisplaySection.svelte';
 
@@ -29,6 +29,17 @@ describe('DisplaySection (#616, #841)', () => {
 		expect(target.textContent).not.toContain('Screen off');
 		expect(getSettingsStore().current).not.toHaveProperty('screensaver');
 		expect(getSettingsStore().current.screensaverAfterMin).toBe(30);
+	});
+
+	it('sets what is behind the graph, Nothing at first', () => {
+		const target = document.body.appendChild(document.createElement('div'));
+		component = mount(DisplaySection, { target, props: {} });
+		flushSync();
+		expect(getSettingsStore().current.graphBehind).toBe(GraphBehind.Off);
+		for (const [label, value] of [['Shot to match', GraphBehind.Marked], ['Last shot', GraphBehind.Last], ['Nothing', GraphBehind.Off]] as const) {
+			[...target.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!.click();
+			expect(getSettingsStore().current.graphBehind).toBe(value);
+		}
 	});
 
 	it('offers the Keep screen awake choices, none ending before the saver, and says what follows', () => {

@@ -28,6 +28,7 @@
 	import { smoothPressure as wasmSmoothPressure } from '#lib/wasm/de1_wasm.js';
 	import 'uplot/dist/uPlot.min.css';
 	import type { TelemetrySample } from '#lib/state/index.js';
+	import type { BehindPoint, BehindShot } from '#lib/core/crema-core.js';
 	import { sampleCurve, type ProfileSegment } from '#lib/profiles/index.js';
 	import { theme } from '#lib/theme.svelte.js';
 	import { cssVar, yRange, sharedAxes } from '#lib/components/charts/chartHelpers.js';
@@ -35,6 +36,7 @@
 	let {
 		compact = false,
 		series,
+		behind = null,
 		goalSegments,
 		showPressure = true,
 		showResistance = false,
@@ -53,6 +55,12 @@
 		compact?: boolean;
 		/** The buffered shot-telemetry series, oldest first. */
 		series: readonly TelemetrySample[];
+		/**
+		 * An earlier shot, drawn wide and faint under the lines: its pressure,
+		 * flow and weight, each with its own toggle. No part of the data: only
+		 * its length counts, for the time axis.
+		 */
+		behind?: BehindShot | null;
 		/**
 		 * The active profile's segments — the goal line is the pressure target
 		 * curve sampled from these. `undefined` when no profile is active, in
@@ -278,6 +286,47 @@
 	let pluginPinnedT: number | null = null;
 	/** The same mirror for `stopMarkSec` (the scale-button stop mark). */
 	let pluginStopMarkT: number | null = null;
+
+	/** How wide and how faint the shot behind is drawn. */
+	const BEHIND_WIDTH = 8;
+	const BEHIND_ALPHA = 0.27;
+	/** The shot behind, for the draw hook: each line's points in seconds and scale units. */
+	let pluginBehind: [line: 'pressure' | 'flow' | 'weight', points: [number, number | null][]][] = [];
+
+	/**
+	 * uPlot draw plugin: the shot behind, under the grid and every line, and
+	 * inside the plot. The scales are the live data's: what is over their top
+	 * is cut off.
+	 */
+	function behindPlugin(colors: Record<'pressure' | 'flow' | 'weight', string>): uPlot.Plugin {
+		return {
+			hooks: {
+				drawClear: (u: uPlot) => {
+					if (pluginBehind.length === 0) return;
+					const { ctx, bbox } = u;
+					ctx.save();
+					ctx.beginPath();
+					ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height);
+					ctx.clip();
+					ctx.setLineDash([]);
+					ctx.lineWidth = BEHIND_WIDTH * devicePixelRatio;
+					ctx.lineJoin = ctx.lineCap = 'round';
+					ctx.globalAlpha = BEHIND_ALPHA;
+					for (const [line, points] of pluginBehind) {
+						ctx.strokeStyle = colors[line];
+						ctx.beginPath();
+						let pen = false;
+						for (const [t, v] of points) {
+							if (v !== null) ctx[pen ? 'lineTo' : 'moveTo'](u.valToPos(t, 'x', true), u.valToPos(v, 'y', true));
+							pen = v !== null;
+						}
+						ctx.stroke();
+					}
+					ctx.restore();
+				}
+			}
+		};
+	}
 
 	/** uPlot draw plugin: the now-marker, the pin-marker, per-channel end-dots.
 	 * Colours are passed in pre-resolved (see `buildOpts`) so the draw hook,
@@ -559,7 +608,7 @@
 					points: { show: false }
 				}
 			],
-			plugins: [markerPlugin(copperColor, bgPageColor, dotColors, monoFont)]
+			plugins: [behindPlugin({ pressure: telPressure, flow: telFlow, weight: telWeight }), markerPlugin(copperColor, bgPageColor, dotColors, monoFont)]
 		};
 	}
 
@@ -680,6 +729,21 @@
 		chart?.redraw();
 	});
 
+	const behindLines = $derived.by(() => {
+		const points = behind?.points ?? [];
+		if (points.length === 0) return [];
+		const line = (id: (typeof pluginBehind)[number][0], of: (p: BehindPoint) => number | null): (typeof pluginBehind)[number] => [id, points.map((p) => [p.tMs / 1000, of(p)])];
+		return [
+			showPressure && line('pressure', (p) => p.pressure),
+			showFlow && line('flow', (p) => p.flow),
+			showWeight && line('weight', (p) => (p.weight == null ? null : p.weight / 10))
+		].filter((l) => l !== false);
+	});
+	$effect(() => {
+		pluginBehind = behindLines;
+		chart?.redraw();
+	});
+
 	/**
 	 * The plotted column data — re-derives whenever the buffered series or any
 	 * telemetry-display setting (`showFlow`,
@@ -694,7 +758,8 @@
 	$effect(() => {
 		chart?.setData(data);
 		const lastSec = series.length ? series[series.length - 1].elapsed / 1000 : 0;
-		const target = Math.max(10, Math.ceil(lastSec / 10) * 10);
+		const behindSec = (behind?.points.at(-1)?.tMs ?? 0) / 1000;
+		const target = Math.max(10, Math.ceil(Math.max(lastSec, behindSec) / 10) * 10);
 		if (target !== xMaxTarget) {
 			xMaxTarget = target;
 			tweenXMax();

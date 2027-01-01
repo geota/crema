@@ -60,7 +60,7 @@ import { excludedFromUpload, readSyncConfig } from '#lib/visualizer/sync-config.
 import { pendingEdits } from '#lib/visualizer/pending-edits.js';
 import { readDecentAccount } from '#lib/decent/account.js';
 import type { RustStoredShot, TimedSample } from '#lib/core/index.js';
-import type { StepSkip } from '#lib/core/crema-core.js';
+import type { BehindShots, ShotPair, StepSkip } from '#lib/core/crema-core.js';
 import type {
 	BrewSeries,
 	ShotPatch as RemoteShotPatch,
@@ -643,6 +643,8 @@ export class HistoryStore {
 	/** The shots to match ({@link matchMarks}). */
 	private marks = $state.raw<ReadonlySet<string>>(new Set());
 	private marksAsked = 0;
+	/** Moves when the shots behind the graph may have ({@link shotsBehind}). */
+	behindMoved = $state(0);
 	/** Shots whose {@link setPinned} off hasn't reached the store: its row still says pinned. */
 	private readonly unpinning = new Set<string>();
 	/** A shot's row, as it was stored, left these bags empty (X70). */
@@ -1037,6 +1039,7 @@ export class HistoryStore {
 		this.slowFlag = false;
 		this.resolveReady();
 		void this.readMarks();
+		this.behindMoved++;
 		// Fixed at the first load after the setting arrived, before anything new
 		// is recorded: rows already here mean today's limit stays (#311).
 		const existing = this.shots.length > 0;
@@ -1982,6 +1985,7 @@ export class HistoryStore {
 			if (!this.behind) this.noticed = Math.max(this.noticed, c.seq);
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
 			if (c.kinds.marks) void this.readMarks();
+			this.behindMoved++;
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
 		const offBusy = s2.client.onRecipeBusy(() => {
@@ -2098,6 +2102,7 @@ export class HistoryStore {
 					this.keepEdits();
 					this.adoptRecords(rows, [...new Set([...held, ...rows.keys()])], true);
 					void this.readMarks();
+					this.behindMoved++;
 					this.noticed = seq;
 				}
 				if (this.behind !== since) continue;
@@ -2128,7 +2133,10 @@ export class HistoryStore {
 			db,
 			key,
 			done: db.setLive(live).then(
-				() => true,
+				() => {
+					this.behindMoved++;
+					return true;
+				},
 				() => {
 					// Asked again with the next change, or the next open.
 					if (this.liveSent === sent) this.liveSent = null;
@@ -2146,6 +2154,17 @@ export class HistoryStore {
 	 */
 	get matchMarks(): ReadonlySet<string> {
 		return this.marks;
+	}
+
+	/** Whether this history keeps a shot to match: only `history.db` does. */
+	get keepsMarks(): boolean {
+		return this.healthState === 'ok' && this.sqlite !== null && this.mode === 'idb';
+	}
+
+	/** The shots that can be behind the graph for `pair`, or null where {@link keepsMarks} is false. */
+	async shotsBehind(pair: ShotPair): Promise<BehindShots | null> {
+		const db = this.sqlite;
+		return db && this.mode === 'idb' ? db.shotsBehind(pair) : null;
 	}
 
 	private async readMarks(): Promise<void> {

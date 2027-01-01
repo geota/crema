@@ -136,6 +136,7 @@ import { forgetDeviceText } from '#lib/ble/device-copy.js';
 import { confirmText } from '#lib/components/shared/confirm-copy.js';
 import { confirmAction } from '#lib/components/shared/confirm-dialog.svelte.js';
 import { CoreRecoveryWatch } from '#lib/core/recovery-watch.js';
+import { BehindFeed } from '#lib/history/behind.svelte.js';
 import { runArmedOrLive, runLive, shotProfiles } from '#lib/brew/recipe-run.svelte.js';
 import { CoreResetNotice } from '#lib/core/reset-notice.js';
 import { canReloadNow, reloadDeferredLine, reloadInputsOf } from '#lib/pwa/update-gate.js';
@@ -621,6 +622,8 @@ export class CremaApp {
 	 * (stop on weight, auto-tare, targets) until the app reloads.
 	 */
 	readonly #coreRecovery: CoreRecoveryWatch;
+	/** The earlier shot behind the graph. */
+	readonly behind: BehindFeed;
 	/** The engine-reset reload offer; the shell feeds it state changes. */
 	readonly coreResetNotice: CoreResetNotice;
 
@@ -839,6 +842,7 @@ export class CremaApp {
 				toast.info(reloadDeferredLine('reload', recipeChangesHeld()), 6000),
 			reload: () => location.reload()
 		});
+		this.behind = new BehindFeed({ core, busy: () => this.#replaying || this.state.current.shotInProgress });
 		this.#coreRecovery = new CoreRecoveryWatch(core.panicRecoveries?.bind(core), (count) => {
 			if (this.localRecipe) {
 				this.#stopRecipeInput();
@@ -871,6 +875,7 @@ export class CremaApp {
 			this.#pushContainers();
 			// Nor Brew's recipe: its effect runs only when the pick changes (#1216).
 			this.#pushPickedRecipe(this.#pickedRecipeDoc(), this.#pickedShotProfiles());
+			this.behind.coreRestarted();
 			this.coreResetNotice.onReset();
 		});
 		// Logged once with the bridge's own message as context; the per-call
@@ -1282,7 +1287,16 @@ export class CremaApp {
 			// and the live core gets Brew's again when the replay ends.
 			$effect(() => {
 				const selections = this.shotSelections();
-				if (!this.#replaying) this.core.setShotSelections(selections);
+				if (this.#replaying) return;
+				this.core.setShotSelections(selections);
+				untrack(() => this.behind.check());
+			});
+			// The shots behind the graph, again once the history has other ones,
+			// and never while a shot runs: it keeps the ones it started with.
+			const shotRuns = $derived(this.state.current.shotInProgress);
+			$effect(() => {
+				void getHistoryStore().behindMoved;
+				if (!shotRuns) untrack(() => void this.behind.refresh());
 			});
 			// The connected grinder's record link (spec grinder-ble §5.1): follow
 			// mode and the shot's grinder observation need it, so the core has
@@ -1461,6 +1475,7 @@ export class CremaApp {
 				this.#lastRecipeSelections = json;
 				void this.#queueRecipe(() => {
 					raw.setShotSelections(JSON.parse(json));
+					this.behind.check();
 					this.#checkpointRecipe(now());
 				}, true).catch(() => {});
 			}
@@ -1917,6 +1932,8 @@ export class CremaApp {
 	 *  DE1 turns the scale's display off a second later). */
 	private applyTick(output: CoreOutput): void {
 		this.applyCoreOutput(this.#replaying ? { ...output, commands: [] } : output);
+		// A recipe's step moves on with no pick of its own.
+		this.behind.check();
 	}
 
 	/** `replayed`: the output of a replayed notification. It fills the screen
@@ -3962,6 +3979,8 @@ export class CremaApp {
 		} catch {
 			// A core that can't answer keeps the last read.
 		}
+		// What is read here follows the profile and the recipe, and so does the shot behind the graph.
+		this.behind.check();
 	}
 
 	/** The "This cup" chip, its list and Brew's ready-card lines (#662), from the core. */
@@ -5367,6 +5386,7 @@ export class CremaApp {
 			// changed during the replay.
 			this.#replaying = false;
 			this.core.setShotSelections(this.shotSelections());
+			this.behind.check();
 			this.core.setBrewRecipe(this.brewPicks.recipeId, getBeanStore().activeGrinder?.presetId ?? null);
 		}
 	}
