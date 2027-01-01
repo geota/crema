@@ -263,7 +263,7 @@
 		const booted = data.admission === 'recipes' ? new Promise<void>((resolve) => { appBooted = resolve; }) : Promise.resolve();
 		void booted.then(() => commitFrozenShots(bootRuntime));
 		// Which coffee a shot's bag is now, for the history.
-		stopHistoryLive = keepHistoryLive();
+		void booted.then(() => { stopHistoryLive = keepHistoryLive(); }).catch(() => {});
 		// A restore this browser didn't finish, or deletes one still owes.
 		void checkRestoreMarker();
 		// Photo references an earlier version's restore left; it writes the library.

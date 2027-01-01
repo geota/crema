@@ -8,7 +8,7 @@
  * happens, and again once a history opens. The History page's own `live` call
  * is stage 1's, for the index.
  */
-import { getBeanLibraryStoreForRecovery } from '#lib/bean/store.svelte.js';
+import { getBeanLibraryStore } from '#lib/bean/store.svelte.js';
 import { getCustomMethodStore } from '#lib/brew/custom-methods.svelte.js';
 import type { Live } from '#lib/history-db/protocol.js';
 import { historyLive } from './index-query';
@@ -24,7 +24,7 @@ let current: KeepLiveDeps | null = null;
 
 /** The app's libraries. */
 function appLive(): Live | null {
-	const library = getBeanLibraryStoreForRecovery();
+	const library = getBeanLibraryStore();
 	const unread = library.libraryRead === 'unavailable' || library.libraryRead === 'corrupt';
 	if (unread && library.beans.length === 0) return null;
 	return historyLive({
@@ -34,8 +34,14 @@ function appLive(): Live | null {
 	});
 }
 
-/** Keeps them in the history until the answer is called. */
-export function keepHistoryLive(deps: KeepLiveDeps = { store: getHistoryStore(), live: appLive }): () => void {
+/** The app's own. The library is made here if nothing has yet, with its load migration: not in the effect. */
+function appDeps(): KeepLiveDeps {
+	getBeanLibraryStore();
+	return { store: getHistoryStore(), live: appLive };
+}
+
+/** Keeps them in the history until the answer is called. Once the app is up: the library may be written. */
+export function keepHistoryLive(deps: KeepLiveDeps = appDeps()): () => void {
 	current = deps;
 	const stop = $effect.root(() => {
 		$effect(() => {
