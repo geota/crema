@@ -186,7 +186,7 @@ class MainUiStateGroupsTest {
             "themeMode" to DefaultPrefs.themeMode, "weightUnit" to DefaultPrefs.weightUnit, "tempUnit" to DefaultPrefs.tempUnit,
             "pressureUnit" to DefaultPrefs.pressureUnit, "volumeUnit" to DefaultPrefs.volumeUnit,
             "waterLevelUnit" to DefaultPrefs.waterLevelUnit, "chartChannels" to DefaultPrefs.chartChannels,
-            "smoothPressure" to null, "keepScreenOnBrew" to DefaultPrefs.keepScreenOnBrew,
+            "smoothPressure" to null, "graphBehind" to null, "keepScreenOnBrew" to DefaultPrefs.keepScreenOnBrew,
             "brewCueSound" to null, "brewCueHaptics" to null, "grindAutoSave" to null,
             "baristaName" to DefaultPrefs.baristaName, "showDebugPanel" to DefaultPrefs.showDebugPanel,
             "sleepOnQuit" to true, "keepConnectedScreenOff" to false,
@@ -197,7 +197,7 @@ class MainUiStateGroupsTest {
         val values = mapOf(
             "themeMode" to "light", "weightUnit" to "oz", "tempUnit" to "F", "pressureUnit" to "psi", "volumeUnit" to "floz",
             "waterLevelUnit" to "percent", "chartChannels" to setOf("resistance"),
-            "smoothPressure" to false, "keepScreenOnBrew" to !DefaultPrefs.keepScreenOnBrew,
+            "smoothPressure" to false, "graphBehind" to coffee.crema.core.GraphBehind.Last, "keepScreenOnBrew" to !DefaultPrefs.keepScreenOnBrew,
             "brewCueSound" to true, "brewCueHaptics" to false, "grindAutoSave" to true,
             "baristaName" to "Example barista", "showDebugPanel" to !DefaultPrefs.showDebugPanel,
             "sleepOnQuit" to false, "keepConnectedScreenOff" to true,

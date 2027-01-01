@@ -132,6 +132,18 @@ test('a new Worker’s own notice doesn’t hide the one that was lost', async (
 	tab.close();
 });
 
+test('a mark whose notice is lost shows', async () => {
+	const { tab, store, dieOnWrite } = await setup();
+	await drive(tab.client.write({ kind: 'upsert', rows: [{ rowJson: JSON.stringify({ ...shot('shot:3'), profileId: 'p1' }) }] }));
+	const died = dieOnWrite();
+	await drive(tab.client.write({ kind: 'markToMatch', shotId: 'shot:3', on: true }));
+	expect(died.yet).toBe(true);
+	await advance(5000);
+	expect([...store.matchMarks]).toEqual(['shot:3']);
+	expect(store.get('shot:3')!.pinned).toBe(true);
+	tab.close();
+});
+
 test('a write of the page’s own that lands after it doesn’t hide it either', async () => {
 	const { tab, store, dieOnWrite, row } = await setup();
 	dieOnWrite();

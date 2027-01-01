@@ -25,6 +25,7 @@ pub mod faults;
 mod fts;
 mod index;
 mod late;
+mod mark;
 mod read;
 mod recipe_capture;
 mod rewrite;
@@ -48,6 +49,7 @@ pub use backup::{FlipInit, ROW_SHAPE_CORE, Recovery, UPGRADING};
 pub use bags::{
     BagMoves, HistoryBags, LibraryBags, RecipeEntryTaken, RowDebit, SetBags, WaitingDebit,
 };
+pub use de1_domain::ShotPair;
 pub use error::{Result, StoreError};
 pub use export::{ExportWalk, PortableExportWalk, RidId};
 pub use faults::Faults;

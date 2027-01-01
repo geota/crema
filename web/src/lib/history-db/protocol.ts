@@ -98,6 +98,10 @@ export const READS = [
 	'dosesForBag',
 	// #488: the newest grind per grinder on a bag (`LastGrind[]`).
 	'lastGrindsForBag',
+	// The shots that can be behind the graph for a `ShotPair` (`BehindShots`).
+	'shotsBehind',
+	// The shots to match, by id: again after a change with `kinds.marks`.
+	'matchMarks',
 	'unsent',
 	'syncRows',
 	'syncProjection',
@@ -138,7 +142,7 @@ export type ReadName = (typeof READS)[number];
 export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld',
 	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCapturePlain',
 	'recipeEntryWrite', 'recipeEntryEffects', 'recipeEntryAckGround', 'recipeUnownedRow',
-	'recipeEntryTake', 'recipeUnownedDebit', 'reconcileBags', 'confirmBags', 'setBags', 'portableExportBags'] as const;
+	'recipeEntryTake', 'recipeUnownedDebit', 'reconcileBags', 'confirmBags', 'setBags', 'portableExportBags', 'portableExportMarks'] as const;
 export type OnceName = (typeof ONCE)[number];
 
 /**
@@ -147,7 +151,11 @@ export type OnceName = (typeof ONCE)[number];
  */
 export type RunEdit =
 	| { kind: 'detachFromRun'; shotId: string }
-	| { kind: 'reattachToRun'; runId: string; shotId: string };
+	| { kind: 'reattachToRun'; runId: string; shotId: string }
+	/** "Use this" on a shot, and its way back: the core marks and pins it, or takes only the mark. */
+	| { kind: 'markToMatch'; shotId: string; on: boolean }
+	/** The pin off a shot, and its mark: a row written with no pin keeps a marked shot's. */
+	| { kind: 'unpin'; shotId: string };
 
 /** One bag's weight (X70). */
 export interface BagOf { beanId: string; weight: { remaining: number; bagSize: number } }
@@ -172,6 +180,8 @@ export type Write =
 	| RunEdit
 	/** Rows that replace what is there whole, `bagDebit` too, and leave the bags alone (X70). */
 	| { kind: 'restore'; rows: { rowJson: string }[] }
+	/** A restore's shots to match, once its rows and the live bags are in: Merge keeps those here, Replace takes only these. */
+	| { kind: 'restoreMarks'; ids: string[]; replace: boolean }
 	/** A shot with no row used coffee (X70). Once per shot. */
 	| ({ kind: 'addDebit' } & BagDebit)
 	| { kind: 'setLive'; live: unknown }

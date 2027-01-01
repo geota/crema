@@ -81,6 +81,33 @@ fn all_on(core: &CremaCore, id: &str) {
     assert_eq!(on_de1.as_deref(), Some(id), "uploaded");
     let next = core.next_shot_profile(&profile("profile:daily"));
     assert_eq!(next.id, id);
+    assert_eq!(core.next_shot_pair().unwrap().profile_id, id);
+}
+
+/// The shots behind the graph are the pending step's, and its shot keeps them.
+#[test]
+fn a_recipe_shot_has_its_own_steps_shots_behind_the_graph() {
+    let mut core = armed(drink);
+    let last = de1_domain::BehindShot {
+        id: "l".into(),
+        completed_at: 1,
+        yield_g: None,
+        duration_ms: 1,
+        points: Vec::new(),
+    };
+    let found = de1_domain::BehindShots {
+        marked: None,
+        last: Some(last.clone()),
+    };
+    let pair = core.next_shot_pair().unwrap();
+    assert_eq!(pair.profile_id, "profile:a", "not Brew's own");
+    core.set_shots_behind(pair, found);
+    let _ = core.on_notification(Source::De1State, &[4, 5], 3_000);
+    assert!(core.shot_started.is_some());
+    assert_eq!(
+        core.graph_behind(de1_domain::GraphBehind::Last, true),
+        Some(&last)
+    );
 }
 
 #[test]

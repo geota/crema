@@ -34,6 +34,8 @@ data class DeviceSettingsUi(
     val chartChannels: Set<String> = DefaultPrefs.chartChannels,
     /** "Smooth pressure curve" (persisted, shared, X8); null = never set, read as on. */
     val smoothPressure: Boolean? = null,
+    /** "Behind the graph" (persisted, shared); null = never set, read as nothing. */
+    val graphBehind: coffee.crema.core.GraphBehind? = null,
     /** Hold the screen on while a shot is pulling (Settings → Display). */
     val keepScreenOnBrew: Boolean = DefaultPrefs.keepScreenOnBrew,
     /** Guided-brew cue sound / vibration (Settings → Display + the Brew setup

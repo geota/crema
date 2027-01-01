@@ -156,9 +156,10 @@ import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdi
 import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
+import { apartFromRestores } from '#lib/history-source/guards.js';
 import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pendingGone, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
-import type { BagDebit, RunEdit } from '#lib/history-db/protocol.js';
+import type { BagDebit, Live, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import {
 	markerSaysDone,
@@ -509,6 +510,11 @@ function mergeOnto(incoming: AnyShot, held: StoredShot | undefined): StoredShot 
 	};
 }
 
+function withPin(row: StoredShot, pinned: boolean): StoredShot {
+	const { pinned: _was, ...rest } = row;
+	return pinned ? { ...rest, pinned: true } : rest;
+}
+
 /** The reactive shot-history library. One instance per app — {@link getHistoryStore}. */
 export class HistoryStore {
 	/** Every row, newest first: those in view with their heavy parts, the rest light. */
@@ -634,6 +640,11 @@ export class HistoryStore {
 	private waitingRetry: ReturnType<typeof setTimeout> | null = null;
 	/** Rows a restore put here, to replace the stored ones whole ({@link ShotWrite.restore}). */
 	private readonly restored = new Set<string>();
+	/** The shots to match ({@link matchMarks}). */
+	private marks = $state.raw<ReadonlySet<string>>(new Set());
+	private marksAsked = 0;
+	/** Shots whose {@link setPinned} off hasn't reached the store: its row still says pinned. */
+	private readonly unpinning = new Set<string>();
 	/** A shot's row, as it was stored, left these bags empty (X70). */
 	onBagsEmptied: (beanIds: readonly string[]) => void = () => {};
 	private snapshotting = false;
@@ -1025,6 +1036,7 @@ export class HistoryStore {
 		this.loadedFlag = true;
 		this.slowFlag = false;
 		this.resolveReady();
+		void this.readMarks();
 		// Fixed at the first load after the setting arrived, before anything new
 		// is recorded: rows already here mean today's limit stays (#311).
 		const existing = this.shots.length > 0;
@@ -1969,6 +1981,7 @@ export class HistoryStore {
 			// Behind, a new Worker's notice must not hide one its last never sent.
 			if (!this.behind) this.noticed = Math.max(this.noticed, c.seq);
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
+			if (c.kinds.marks) void this.readMarks();
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
 		const offBusy = s2.client.onRecipeBusy(() => {
@@ -2084,6 +2097,7 @@ export class HistoryStore {
 					if (this.behind !== since) continue;
 					this.keepEdits();
 					this.adoptRecords(rows, [...new Set([...held, ...rows.keys()])], true);
+					void this.readMarks();
 					this.noticed = seq;
 				}
 				if (this.behind !== since) continue;
@@ -2096,6 +2110,81 @@ export class HistoryStore {
 			this.adopting -= 1;
 		}
 		return false;
+	}
+
+	/** The live libraries as `history.db` last took them, or is taking them. */
+	private liveSent: { db: SqliteRows; key: string; done: Promise<boolean> } | null = null;
+
+	/**
+	 * Give `history.db` the live bags, roasters and methods (`live.svelte.ts`),
+	 * unless it has them. False when it didn't take them, or off stage 2.
+	 */
+	setLive(live: Live): Promise<boolean> {
+		const db = this.sqlite;
+		if (!db || this.mode !== 'idb') return Promise.resolve(false);
+		const key = JSON.stringify(live);
+		if (this.liveSent?.db === db && this.liveSent.key === key) return this.liveSent.done;
+		const sent = {
+			db,
+			key,
+			done: db.setLive(live).then(
+				() => true,
+				() => {
+					// Asked again with the next change, or the next open.
+					if (this.liveSent === sent) this.liveSent = null;
+					return false;
+				}
+			)
+		};
+		this.liveSent = sent;
+		return sent.done;
+	}
+
+	/**
+	 * The shots to match, by id: one for each coffee and profile that has one.
+	 * Never in the rows, which say only that they're pinned. Empty off stage 2.
+	 */
+	get matchMarks(): ReadonlySet<string> {
+		return this.marks;
+	}
+
+	private async readMarks(): Promise<void> {
+		const ask = ++this.marksAsked;
+		const db = this.sqlite;
+		const ids = db ? await db.marks().catch(() => null) : [];
+		// A newer ask answers for this one. A failed one leaves them until the next.
+		if (ids && ask === this.marksAsked) this.marks = new Set(ids);
+	}
+
+	/**
+	 * What a person does to a shot's mark or pin that only the core may do, in
+	 * line with this tab's row writes and never while a restore runs in any
+	 * tab. Throws with nothing changed.
+	 */
+	private queueMark(edit: RunEdit, wanted: () => boolean = () => true): Promise<void> {
+		const done = this.writeChain.then(async () => {
+			if (!wanted()) return;
+			const db = this.sqlite;
+			if (!db || this.mode !== 'idb' || this.deletesPaused > 0) throw new Error('The history can’t be changed now');
+			// The store takes nothing until a recipe's change is in, and may be long.
+			if (recipeChangesWaiting()) throw new Error('A recipe’s change goes first');
+			const locks = this.opts.locks === undefined ? defaultLocks() : this.opts.locks;
+			const ids = await apartFromRestores(locks ?? undefined)(() => db.editRun(edit));
+			if (!ids) throw new Error('A restore is running');
+			// The change is in: a row that can't be read now comes with its notice.
+			await this.refreshRows(ids).catch(() => {});
+		});
+		this.writeChain = done.catch(() => {});
+		return done;
+	}
+
+	/**
+	 * "Use this" on a shot, and its way back. Through `markShot` (`match.ts`),
+	 * which sends the live bags first and says when it failed.
+	 */
+	async markToMatch(id: string, on: boolean): Promise<void> {
+		await this.whenReady();
+		await this.queueMark({ kind: 'markToMatch', shotId: id, on });
 	}
 
 	/** An ordered recipe capture was committed by the authority, not by
@@ -2166,6 +2255,8 @@ export class HistoryStore {
 				continue;
 			}
 			const { shot, summary } = shotOfRow(rec);
+			// Being unpinned here: an edit made now must not pin it again.
+			if (this.unpinning.has(s.id)) delete shot.pinned;
 			if (heavy) {
 				const row: StoredShot = { ...shot, profile: s.profile, record: { ...shot.record, samples: s.record.samples } };
 				if (s.brewSeries) row.brewSeries = s.brewSeries;
@@ -2386,6 +2477,8 @@ export class HistoryStore {
 			this.keepEdits();
 			ids = ids.filter((id) => !this.waitingEdits.has(id) && (current || !this.stored.has(id)));
 		}
+		// A shot being unpinned: its other edits go once that is settled.
+		ids = ids.filter((id) => !this.unpinning.has(id));
 		if (ids.length === 0) {
 			this.retryWaiting();
 			return;
@@ -3983,14 +4076,48 @@ export class HistoryStore {
 	/**
 	 * Pin or unpin a shot (#311). A pinned shot's capture ignores the capture
 	 * limit and it is exempt from cleanup; unpinning makes its capture eligible
-	 * at the next prune. Persists.
+	 * at the next prune. Persists. Unpinning takes the mark to match with it.
+	 * False when it couldn't be unpinned: it stays pinned (`pinShot` says so).
 	 */
-	setPinned(id: string, pinned: boolean): void {
-		this.edit(id, (row) => {
-			if ((row.pinned === true) === pinned) return null;
-			const { pinned: _was, ...rest } = row;
-			return pinned ? { ...rest, pinned: true } : rest;
-		});
+	setPinned(id: string, pinned: boolean): Promise<boolean> {
+		this.unpinning.delete(id);
+		if (pinned || !this.unpinsInStore(id)) {
+			this.edit(id, (row) => ((row.pinned === true) === pinned ? null : withPin(row, pinned)));
+			return Promise.resolve(true);
+		}
+		// Only `unpin` takes a marked shot's pin off, and this tab may not have
+		// heard of the mark. No row is saved for it: memory shows it at once.
+		this.unpinning.add(id);
+		this.showPin(id, false);
+		return this.queueMark({ kind: 'unpin', shotId: id }, () => this.unpinning.has(id)).then(
+			() => {
+				this.unpinning.delete(id);
+				if (this.dirtyRowIds().includes(id)) this.scheduleFlush();
+				return true;
+			},
+			async () => {
+				// Pinned again since: that's what it is.
+				if (!this.unpinning.delete(id)) return false;
+				this.showPin(id, true);
+				if (this.dirtyRowIds().includes(id)) this.scheduleFlush();
+				await this.refreshRows([id]).catch(() => {});
+				return false;
+			}
+		);
+	}
+
+	/** Whether {@link setPinned} off is `history.db`'s to do, with the shot's mark. */
+	unpinsInStore(id: string): boolean {
+		return this.sqlite !== null && this.mode === 'idb' && this.stored.has(id);
+	}
+
+	/** The pin in memory only: no edit to save, and no part of one that waits. */
+	private showPin(id: string, pinned: boolean): void {
+		const was = this.written.get(id);
+		const base = was && withPin(was, pinned);
+		if (base) this.written.set(id, base);
+		this.shots = this.shots.map((s) => (s.id !== id ? s : base && s === was ? base : withPin(s, pinned)));
+		this.settleView();
 	}
 
 	/** Update a shot's star rating (0–5) and persist. */

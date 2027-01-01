@@ -14,7 +14,7 @@ fn full_and_streaming_backups_keep_the_raw_run() {
     let envelope = json!({"runs":[OPAQUE]}).to_string();
     let full = export_backup_jsonl_from_json(&envelope, 50, "example", "Example device").unwrap();
     let prelude = backup_prelude_jsonl(&envelope, 0, 0, 50, "example", "Example device").unwrap();
-    let tail = backup_tail_jsonl(&envelope).unwrap();
+    let tail = backup_tail_jsonl(&envelope, Vec::new()).unwrap();
     assert_eq!(full.jsonl, prelude.jsonl + &tail);
     let scan = scan_backup_bytes(full.jsonl.as_bytes());
     assert_eq!(scan.runs, ["run:future"]);

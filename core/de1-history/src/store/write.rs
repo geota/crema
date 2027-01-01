@@ -24,6 +24,7 @@ use serde_json::Value;
 use super::bags::{self, BagMoves, SetBags};
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
+use super::mark;
 use super::{Role, Store, TxState, change_set};
 use crate::change::{ChangeKinds, ChangeSet};
 use crate::derive::{DERIVE_V, Derived, derive_live, derive_row, derive_value, row_id};
@@ -84,6 +85,25 @@ pub enum Write {
         run_id: String,
         /// The shot.
         shot_id: String,
+    },
+    /// [`Store::mark_to_match`].
+    MarkToMatch {
+        /// The shot.
+        shot_id: String,
+        /// Mark it, or take its mark off.
+        on: bool,
+    },
+    /// [`Store::unpin`].
+    Unpin {
+        /// The shot.
+        shot_id: String,
+    },
+    /// [`Store::restore_marks`].
+    RestoreMarks {
+        /// The backup's marked shots whose rows landed.
+        ids: Vec<String>,
+        /// Replace, not Merge.
+        replace: bool,
     },
     /// An indivisible local recipe capture, close and session checkpoint.
     RecipeCapture(Box<super::RecipeCaptureCommit>),
@@ -315,7 +335,7 @@ pub(crate) fn write_tags(tx: &Transaction<'_>, rid: i64, tags: &[String]) -> rus
 }
 
 /// The row as lists see it: derived, not tombstoned, not held.
-fn visible(d: Option<Derived>, held: bool) -> Option<Derived> {
+pub(super) fn visible(d: Option<Derived>, held: bool) -> Option<Derived> {
     d.filter(|d| !held && d.is_live())
 }
 
@@ -376,7 +396,7 @@ pub(super) fn upsert_with_active(
             || relinked
             || take.stripped;
         super::recipe_capture::guard_active_row(active, &value)?;
-        let derived =
+        let mut derived =
             derive_value(&value).map_err(|e| StoreError::Refused(format!("row {i}: {e}")))?;
         faults.hit("upsert.row")?;
         if let Some(link) = value.get("run").and_then(de1_domain::RunRef::from_value)
@@ -403,6 +423,17 @@ pub(super) fn upsert_with_active(
                 continue;
             }
         }
+        edited |= mark::guard_row(
+            tx,
+            st,
+            &mut out,
+            &mut value,
+            &mut derived,
+            existing
+                .as_ref()
+                .filter(|e| !e.held)
+                .map(|e| e.row_json.as_str()),
+        )?;
         if own_debits {
             let held = existing.as_ref().is_some_and(|e| e.held);
             edited |= bags::settle_row(tx, st, &id, &mut value, stored, held, take.take)?;
@@ -538,6 +569,7 @@ pub(crate) fn delete_in(
 ) -> std::result::Result<Outcome, Fail> {
     super::recipe_capture::guard_active_delete(tx, ids)?;
     let mut out = Outcome::default();
+    mark::guard_delete(tx, st, &mut out, ids)?;
     let own_debits = bags::owns_debits(tx, st)?;
     for id in ids {
         let found: Option<(i64, String, bool)> = tx
@@ -648,6 +680,8 @@ pub(crate) fn set_live_in(
     Ok(ChangeKinds {
         facet: true,
         text: true,
+        // Which coffee a marked shot is.
+        marks: !mark::ids(tx)?.is_empty(),
         ..ChangeKinds::default()
     })
 }
@@ -691,6 +725,16 @@ fn write_in(
             kinds: set_live_in(tx, st, live)?,
             ..Outcome::default()
         }),
+        Write::MarkToMatch { shot_id, on } => {
+            let change = if *on {
+                mark::Change::Mark
+            } else {
+                mark::Change::Clear
+            };
+            mark::mark_in(tx, st, faults, shot_id, change)
+        }
+        Write::Unpin { shot_id } => mark::mark_in(tx, st, faults, shot_id, mark::Change::Unpin),
+        Write::RestoreMarks { ids, replace } => mark::restore_in(tx, st, faults, ids, *replace),
         Write::P3Migration(text) => {
             let role: Option<String> = tx
                 .prepare_cached("SELECT value FROM meta WHERE key = 'role'")?

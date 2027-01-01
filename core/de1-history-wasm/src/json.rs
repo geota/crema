@@ -140,6 +140,27 @@ pub enum WriteJson {
         /// The shot.
         shot_id: String,
     },
+    /// `markToMatch`: "Use this" on a shot, and its way back.
+    #[serde(rename_all = "camelCase")]
+    MarkToMatch {
+        /// The shot.
+        shot_id: String,
+        /// Mark it, or take its mark off.
+        on: bool,
+    },
+    /// `unpin`: the pin off a shot, and the mark with it.
+    #[serde(rename_all = "camelCase")]
+    Unpin {
+        /// The shot.
+        shot_id: String,
+    },
+    /// `restoreMarks`: the last step of a restore's shots.
+    RestoreMarks {
+        /// The backup's marked shots whose rows landed.
+        ids: Vec<String>,
+        /// Replace, not Merge.
+        replace: bool,
+    },
     /// `delete`.
     Delete {
         /// The ids.
@@ -178,6 +199,9 @@ impl From<WriteJson> for Write {
             WriteJson::ReattachToRun { run_id, shot_id } => {
                 Write::ReattachToRun { run_id, shot_id }
             }
+            WriteJson::MarkToMatch { shot_id, on } => Write::MarkToMatch { shot_id, on },
+            WriteJson::Unpin { shot_id } => Write::Unpin { shot_id },
+            WriteJson::RestoreMarks { ids, replace } => Write::RestoreMarks { ids, replace },
             WriteJson::Delete { ids } => Write::Delete(ids),
             WriteJson::SetLive { live } => Write::SetLive(live),
             WriteJson::P3Migration { text } => Write::P3Migration(text),

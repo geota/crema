@@ -15,6 +15,7 @@
 		type UploadTarget
 	} from '#lib/history/upload-targets.js';
 	import { registerUploadBatch, reportUploadOutcome } from '#lib/history/upload-toast.js';
+	import { pinShot } from '#lib/history/match.js';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
 	import ChartLineIcon from 'phosphor-svelte/lib/ChartLineIcon';
@@ -2376,7 +2377,7 @@
 					<ShotDetail
 						bind:this={shotDetail}
 						shot={selected}
-						onPinnedChange={(id, pinned) => store.setPinned(id, pinned)}
+						onPinnedChange={(id, pinned) => void pinShot(id, pinned)}
 						bind:phoneMenuOpen={shotMenuOpen}
 						onSaveEdits={saveEdits}
 						{baristaSuggestions}

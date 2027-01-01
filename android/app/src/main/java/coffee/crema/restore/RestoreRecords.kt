@@ -49,13 +49,14 @@ class RestoreRecords(val parsed: ParsedBackup) {
             maxKeptBytes: Long = defaultMaxKeptBytes(),
         ): RestoreRecords {
             val kept = java.io.ByteArrayOutputStream()
+            val shotIds = HashSet<String>()
             BackupImporter().use { importer ->
                 prepared.forEachLine { piece ->
                     when (piece) {
                         BackupLinePiece.Oversized -> importer.pushOversizedLine()
                         is BackupLinePiece.Line -> {
                             val record = importer.pushLine(piece.bytes)
-                            if (record != null && keep(record, json, shots)) {
+                            if (record != null && keep(record, json, shots, shotIds)) {
                                 if (kept.size().toLong() + piece.bytes.size + 1 > maxKeptBytes) {
                                     throw ImportTooLargeException(
                                         "This backup holds more than ${ImportLimits.mb(maxKeptBytes)} of records to restore, more than a restore reads.",
@@ -68,7 +69,9 @@ class RestoreRecords(val parsed: ParsedBackup) {
                     }
                 }
             }
-            return RestoreRecords(parseBackupBytes(kept.toByteArray(), json, nowMs))
+            val parsed = parseBackupBytes(kept.toByteArray(), json, nowMs)
+            // A mark counts only with its shot: a damaged backup may have lost it.
+            return RestoreRecords(parsed.copy(matchMarks = parsed.matchMarks.filter { it in shotIds }))
         }
 
         /** Kept records a restore may hold: an eighth of the heap, at least 24 MB. */
@@ -79,13 +82,14 @@ class RestoreRecords(val parsed: ParsedBackup) {
          *  with a library, and a 256 MB heap still parses it (REVIEW-395). */
         const val MIN_KEPT_BYTES = 24L * 1024 * 1024
 
-        /** Whether the line behind [record], a `BackupRecord` JSON, is one the run needs. */
-        private fun keep(record: String, json: Json, shots: Set<String>?): Boolean {
+        /** Whether the line behind [record], a `BackupRecord` JSON, is one the run needs. A shot's id goes in [shotIds] either way. */
+        private fun keep(record: String, json: Json, shots: Set<String>?, shotIds: MutableSet<String>): Boolean {
             val o = json.parseToJsonElement(record).jsonObject
             if ((o["line"] as? JsonPrimitive)?.content != "shot") return true
             val shot = o["shot"] as? JsonObject
             val id = (shot?.get("id") as? JsonPrimitive)?.content
             if (shot == null || storedShotFromBackupJson(shot, json) == null) throw BackupDecodeError("shot", id)
+            id?.let(shotIds::add)
             // A run's own row too: the run merge may take the one here away,
             // and then the backup's comes back in either mode (#1262). It holds no curve.
             return shots == null || id in shots || (shot["runOnly"] as? JsonPrimitive)?.content == "true"

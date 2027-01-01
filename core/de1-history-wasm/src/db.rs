@@ -42,7 +42,9 @@ use de1_history::capture::{
     RecipeCaptureCommit, RecipeCaptureEffectsInput, RecipeCaptureGroundAck,
     RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
-use de1_history::store::{Destination, LibraryBags, OpenOptions, Role, Store, StoreError};
+use de1_history::store::{
+    Destination, LibraryBags, OpenOptions, Role, ShotPair, Store, StoreError,
+};
 use de1_history::{Anchor, HistoryQuery, Live};
 use js_sys::Promise;
 use serde::Deserialize;
@@ -844,6 +846,12 @@ impl HistoryDb {
         self.slot(|s| s.portable_export_begin().map(PortableWalkJson::from))
     }
 
+    /// `portableExportMarks(token)` → the shots to match at that cut, by id.
+    #[wasm_bindgen(js_name = portableExportMarks)]
+    pub fn portable_export_marks(&self, walk: &str) -> Result<String, JsValue> {
+        self.sync(|s| s.portable_export_marks(token(walk)?))
+    }
+
     /// `portableExportBags(token)` → the bags' weights at that cut, or null
     /// while the library is still their authority (X70).
     #[wasm_bindgen(js_name = portableExportBags)]
@@ -1003,6 +1011,43 @@ impl HistoryDb {
             Err(e) => return Promise::reject(&e),
         };
         self.slot(move |s| s.restore_batch(&rows).map(WrittenJson::from))
+    }
+
+    /// `match_marks()` → the shots to match, by id.
+    #[wasm_bindgen(js_name = matchMarks)]
+    pub fn match_marks(&self) -> Result<String, JsValue> {
+        self.sync(Store::match_marks)
+    }
+
+    /// `mark_to_match({shotId, on})` → `WrittenJson`: "Use this" on a shot,
+    /// and its way back.
+    #[wasm_bindgen(js_name = markToMatch)]
+    pub fn mark_to_match(&self, json: &str) -> Promise {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Args {
+            shot_id: String,
+            on: bool,
+        }
+        let a: Args = match parse(json) {
+            Ok(a) => a,
+            Err(e) => return Promise::reject(&e),
+        };
+        self.slot(move |s| s.mark_to_match(&a.shot_id, a.on).map(WrittenJson::from))
+    }
+
+    /// `unpin(shotId)` → `WrittenJson`: the pin off a shot, and its mark.
+    #[wasm_bindgen]
+    pub fn unpin(&self, shot_id: String) -> Promise {
+        self.slot(move |s| s.unpin(&shot_id).map(WrittenJson::from))
+    }
+
+    /// `shots_behind(ShotPair)` → `BehindShots`: the shots that can be behind
+    /// the graph.
+    #[wasm_bindgen(js_name = shotsBehind)]
+    pub fn shots_behind(&self, pair: &str) -> Result<String, JsValue> {
+        let pair: ShotPair = parse(pair)?;
+        self.sync(move |s| s.shots_behind(&pair))
     }
 
     /// `ids_created_before({beginSeq, afterRid, limit})` → `[{rid, id}]`.

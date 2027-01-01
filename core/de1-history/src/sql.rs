@@ -199,7 +199,7 @@ fn from_scan(q: &HistoryQuery, skip: Skip, path: TextPath, live: bool) -> String
 /// The row's effective coffee key, on table `t` with live bag `lb`: the live
 /// bag's when the bag is in the library, else the snapshot's (the shells'
 /// `shotCoffee`).
-fn coffee(t: &str, lb: &str) -> String {
+pub(crate) fn coffee(t: &str, lb: &str) -> String {
     format!("(CASE WHEN {lb}.bean_id IS NOT NULL THEN {lb}.coffee_key ELSE {t}.coffee_key END)")
 }
 

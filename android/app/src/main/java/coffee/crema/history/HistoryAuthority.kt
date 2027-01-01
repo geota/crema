@@ -39,6 +39,8 @@ internal class HistoryAuthority(
     private val tables: HistoryTables,
     /** `shot-series/`: a row this file holds still in the flat shape has its curve there. */
     private val series: SeriesFiles,
+    /** Takes the shots to match and the whole set of marked ids, each time they are read ([readMarks]). */
+    private val onMarks: (Set<String>, Set<String>) -> Unit = { _, _ -> },
 ) {
     private var sent = 0L
     private val noticeFlow = MutableSharedFlow<IndexNotice>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -48,6 +50,22 @@ internal class HistoryAuthority(
 
     fun send(change: HistoryChangeSet?) {
         synchronized(noticeFlow) { noticeFlow.tryEmit(IndexNotice(++sent, change)) }
+        if (change == null || change.kinds.marks) marksStale = true
+        readMarks()
+    }
+
+    /** The shots to match are to be read: a read that fails is tried again at the next write. */
+    @Volatile private var marksStale = true
+
+    /** The shots to match (`Store::match_marks`) to [onMarks], if a write may have changed them since the last read. */
+    fun readMarks() {
+        if (!marksStale) return
+        runCatching {
+            source.lock.withLock {
+                marksStale = false
+                onMarks(db.now { it.matchMarks() }.toHashSet(), db.now { it.markedIds() }.toHashSet())
+            }
+        }.onFailure { marksStale = true }
     }
 
     /** Every row, by `rid`, light, as `shots.db` gave them; a row that won't decode is named in [unreadable]. */
@@ -136,7 +154,7 @@ internal class HistoryAuthority(
         val debits = written.bags.debits.associate { it.shotId to it.bagDebit }
         val dups = written.duplicates.mapTo(HashSet()) { it.id }
         afterUpsert(db, ids)
-        // Read back: the row as stored now. The core may relink its run, so that one field may move.
+        // Read back: the row as stored now. The core may relink its run or keep a marked shot's pin, so those may move.
         val back = db.now { it.get(ids.filterNot { it in dups }) }.associate { it.id to it.rowJson }
         val rows = LinkedHashMap<String, DbRow>()
         for ((id, target) in targets) {

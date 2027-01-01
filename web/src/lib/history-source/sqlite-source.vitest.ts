@@ -455,8 +455,52 @@ describe.runIf(historyWasmBuilt)('the SQLite source (#310 R1w)', () => {
 			expect([...details.map.keys()].sort()).toEqual(['b1', 'b2', 'b3', 's1', 's2']);
 		});
 
+		it.each([true, false])('the shots to match: a Replace takes the backup’s, a Merge keeps those here (replace %s)', async (replace) => {
+			for (const stopAt of [null, 'write:restore', 'write:restoreMarks', 'write:delete']) {
+				const ctl = { armed: false };
+				const { port, details, source } = await setup((a) => ctl.armed && a === stopAt);
+				const at = (profileId: string) => ({ profileId });
+				await seed(port, details, [shot('l1', at('p1')), shot('s2', at('p2'))]);
+				expect(await port.write({ kind: 'markToMatch', shotId: 'l1', on: true })).toMatchObject({ outcome: 'done' });
+				// `s2` is here already: a Merge's plan leaves it out, and its mark counts.
+				const input = {
+					plan: plan({ add: ['b1'], overwrite: replace ? ['s2'] : [], remove: replace ? ['l1'] : [] }),
+					backup: [shot('b1', at('p1')), ...(replace ? [shot('s2', at('p2'))] : [])],
+					backupIds: new Set(['b1', 's2']),
+					marks: ['b1', 's2', 'no-line'],
+					replace
+				};
+				const marks = async () => (await port.read<string[]>('matchMarks')).sort();
+				if (stopAt && (replace || stopAt !== 'write:delete')) {
+					ctl.armed = true;
+					expect((await source.restoreShots(input)).stored).toBe(false);
+					ctl.armed = false;
+					expect(await marks(), `stopped at ${stopAt}`).toEqual(stopAt === 'write:delete' ? ['b1', 's2'] : ['l1']);
+				}
+				expect((await source.restoreShots(input)).stored).toBe(true);
+				const want = replace ? ['b1', 's2'] : ['l1', 's2'];
+				expect(await marks(), `${stopAt}`).toEqual(want);
+				const rows = await rowsOf(port);
+				for (const id of want) expect((rows.get(id) as StoredShot).pinned, id).toBe(true);
+				const ex = await source.exportShots();
+				expect((await ex.marks!()).sort()).toEqual(want);
+				await ex.close();
+			}
+		});
+
+		it('a backup with no shots leaves the marks, and one from before marks clears them on Replace', async () => {
+			const { port, details, source } = await setup();
+			await seed(port, details, [shot('l1', { profileId: 'p1' })]);
+			await port.write({ kind: 'markToMatch', shotId: 'l1', on: true });
+			const none = { plan: plan({ add: [], remove: [] }), backup: [], replace: true };
+			await source.restoreShots({ ...none, backupIds: new Set() });
+			expect(await port.read('matchMarks')).toEqual(['l1']);
+			await source.restoreShots({ ...none, backupIds: new Set(['l1']) });
+			expect(await port.read('matchMarks')).toEqual([]);
+		});
+
 		it('a crash at every batch leaves the union, and running it again finishes it', async () => {
-			const steps = ['restoreBegin', 'get', 'details:put', 'write:upsert', 'idsCreatedBefore', 'write:delete', 'details:delete'];
+			const steps = ['restoreBegin', 'get', 'details:put', 'write:upsert', 'write:restoreMarks', 'idsCreatedBefore', 'write:delete', 'details:delete'];
 			for (const at of steps) {
 				for (let k = 1; k <= 3; k++) {
 					const ctl = { armed: false, seen: 0 };

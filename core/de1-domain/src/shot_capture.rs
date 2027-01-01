@@ -227,6 +227,23 @@ fn selected_id_for(sel: &ShotSelections, name: Option<&str>) -> Option<String> {
         .flatten()
 }
 
+/// The profile id of a shot that ran `profile`, or with no profile known, one
+/// the DE1 called `title`: what [`assemble_stored_shot`] stores.
+#[must_use]
+pub fn profile_id_of_shot(
+    profile: Option<&crate::CremaProfile>,
+    title: Option<&str>,
+    sel: &ShotSelections,
+) -> Option<String> {
+    match profile {
+        Some(p) => non_blank(Some(&p.id)).or_else(|| selected_id_for(sel, Some(&p.name))),
+        None => selected_id_for(
+            sel,
+            non_blank(title).as_deref().or(sel.profile_name.as_deref()),
+        ),
+    }
+}
+
 /// Build the [`StoredShot`] for a finished shot — see the module docs for
 /// the rules. `None` when the record holds no telemetry.
 #[must_use]
@@ -248,8 +265,7 @@ fn assemble_with_minter(
     if let Some(as_run) = &shot.as_run {
         let effective = effective_crema_profile(&as_run.profile, &as_run.qc);
         s.profile_name = non_blank(Some(&effective.name));
-        s.profile_id = non_blank(Some(&as_run.profile.id))
-            .or_else(|| selected_id_for(&sel, s.profile_name.as_deref()));
+        s.profile_id = profile_id_of_shot(Some(&as_run.profile), None, &sel);
         s.metadata.dose = Some(effective.dose).filter(|d| *d > 0.0);
         // Where the dose came from (#664), on a shot that has one.
         if s.metadata.dose.is_some()
@@ -278,7 +294,7 @@ fn assemble_with_minter(
     } else {
         s.profile_name = non_blank(shot.profile_title.as_deref())
             .or_else(|| non_blank(sel.profile_name.as_deref()));
-        s.profile_id = selected_id_for(&sel, s.profile_name.as_deref());
+        s.profile_id = profile_id_of_shot(None, shot.profile_title.as_deref(), &sel);
     }
     // An estimated stop is stored as `Weight`, which older builds parse,
     // flagged `stop_estimated` (`DESIGN.md` §3.5).

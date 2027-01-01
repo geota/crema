@@ -7,7 +7,7 @@
 
 import { beforeAll, describe, it, expect } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
-import { ButtonAction, ButtonContext, KeepAwakeMode, ScaleRole, type CommonSettings } from '#lib/core/crema-core.js';
+import { ButtonAction, ButtonContext, GraphBehind, KeepAwakeMode, ScaleRole, type CommonSettings } from '#lib/core/crema-core.js';
 import {
 	settingsToCommon,
 	applyCommonToSettings,
@@ -217,6 +217,16 @@ describe('common-settings mapping', () => {
 				const back = applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS);
 				expect([back.scaleOffOnSleep, back.doseScaleOffOnSleep]).toEqual([key === 'scaleOffOnSleep', key === 'doseScaleOffOnSleep']);
 				expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on)[key]).toBe(false);
+			}
+		});
+
+		it('what is behind the graph is shared: nothing until chosen, and nothing restores nothing', () => {
+			expect(DEFAULT_SETTINGS.graphBehind).toBe('off');
+			expect(settingsToCommon(DEFAULT_SETTINGS).graphBehind).toBeUndefined();
+			for (const graphBehind of [GraphBehind.Marked, GraphBehind.Last]) {
+				const on: Settings = { ...DEFAULT_SETTINGS, graphBehind };
+				expect(applyCommonToSettings(settingsToCommon(on), DEFAULT_SETTINGS).graphBehind).toBe(graphBehind);
+				expect(applyCommonToSettings(settingsToCommon(DEFAULT_SETTINGS), on).graphBehind).toBe('off');
 			}
 		});
 

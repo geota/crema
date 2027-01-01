@@ -148,11 +148,13 @@ describe('the same bytes as the whole-string path', () => {
 	it('rows the core can’t read are left out and counted, as the whole path does', async () => {
 		const shots = [shot(0), { id: 'broken', record: 'nope' }, shot(1), null];
 		const envelope = { beans: [JSON.stringify(blankBean('ok')), '{"id":7}'], settings: { common: {} } };
+		const marks = [shot(1).id, 'broken'];
 		const whole = JSON.parse(
-			exportBackupBundle(JSON.stringify({ ...envelope, shots: shots.map((s) => JSON.stringify(s)) }), NOW, 'test', 'Crema (web)')
+			exportBackupBundle(JSON.stringify({ ...envelope, matchMarks: { ids: marks }, shots: shots.map((s) => JSON.stringify(s)) }), NOW, 'test', 'Crema (web)')
 		) as { jsonl: string };
-		const built = await streamBackup(input(shots, envelope));
+		const built = await streamBackup({ ...input(shots, envelope), marks });
 		expect(await unzipJsonl(built.file)).toBe(whole.jsonl);
+		expect(whole.jsonl).toContain(`{"ids":["${shot(1).id}"],"kind":"matchMarks"}`);
 		expect(built.shotsWritten).toBe(2);
 		expect(built.shotsOmitted.map((o) => o.id)).toEqual(['broken', null]);
 		expect(built.omitted.map((o) => o.kind)).toEqual(['bean']);

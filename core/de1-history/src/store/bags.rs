@@ -205,6 +205,11 @@ impl Bags {
         }
     }
 
+    /// The file is an index, a copy of the truth file's rows.
+    pub(super) fn index(&self) -> bool {
+        self.mode == Mode::Never
+    }
+
     /// A write that takes may go on.
     pub(super) fn ready(&self) -> Result<()> {
         match self.mode {

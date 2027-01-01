@@ -394,6 +394,170 @@ class CoreRowWriterTest {
         assertEquals("vis-example" to true, row.visualizerId to row.pinned, "after a restart")
     }
 
+    /** A shot of one coffee and profile with a curve, as a backup or a capture brings it. */
+    private fun matchShot(id: String, at: Long) =
+        HistoryFixtures.rows(1, samplesPer = 8, start = at).single().copy(id = id, profileId = "profile:example", bean = null, brewMethod = null)
+
+    private fun marks(s: HistoryStore) = s.matchMarks.value
+
+    private fun pins(s: HistoryStore) = s.rows().filter { it.pinned }.map { it.id }.toSet()
+
+    /** A store with "m1" and "m2", the newer, of one coffee and profile. */
+    private suspend fun twoShots(): HistoryStore {
+        seeded()
+        val s = store()
+        s.loadAll()
+        assertTrue(s.save(listOf(matchShot("m1", 1_800_000_800_000L), matchShot("m2", 1_800_000_900_000L))))
+        return s
+    }
+
+    private suspend fun reopened(s: HistoryStore): HistoryStore {
+        s.closeForTest()
+        return store().also { it.loadAll() }
+    }
+
+    /** [sql] on the closed truth file, as a build that knows no marks could leave it. */
+    private fun elsewhere(sql: String) {
+        val g = coreJson.decodeFromString(Stage2Marker.serializer(), marker.readText()).generation
+        android.database.sqlite.SQLiteDatabase.openDatabase(
+            File(sqliteDir, if (g == 0) "history.db" else "history-$g.db").path, null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE,
+        ).use { it.execSQL(sql) }
+    }
+
+    @Test fun `the shot to match stays through edits and a restart, and only Unpin takes its pin`() = runBlocking {
+        val s = twoShots()
+        s.markToMatch("m1", true)
+        s.markToMatch("m2", true)
+        assertEquals(setOf("m2"), marks(s))
+        s.update("m2") { it.copy(notes = "Example note") }
+        assertTrue(s.flush())
+        val again = reopened(s)
+        assertEquals(setOf("m2"), marks(again))
+        assertEquals(setOf("m1", "m2"), pins(again))
+        // A row saved with no pin keeps the marked shot's, here as on disk.
+        again.update("m2") { it.copy(pinned = false) }
+        assertTrue(again.flush())
+        assertEquals(setOf("m2") to setOf("m1", "m2"), marks(again) to pins(again))
+        again.unpin("m2")
+        assertEquals(emptySet<String>() to setOf("m1"), marks(again) to pins(again), "no older mark comes back")
+        again.markToMatch("m1", true)
+        again.markToMatch("m1", false)
+        assertEquals(emptySet<String>() to setOf("m1"), marks(again) to pins(again), "the mark goes, the pin stays")
+        again.closeForTest()
+        assertTrue("pinned" !in coreJson.parseToJsonElement(truthRaw("m2")).jsonObject)
+    }
+
+    @Test fun `an edit waiting as its shot is marked or unpinned takes the pin as it is now`() = runBlocking {
+        val s = twoShots()
+        for ((note, on) in listOf("Marked" to true, "Unpinned" to false)) {
+            // Made as the change lands: from the row before it, and not written yet.
+            s.beforeRunChangeLandsForTest = { s.update("m1") { it.copy(notes = note) } }
+            if (on) s.markToMatch("m1", true) else s.unpin("m1")
+            s.beforeRunChangeLandsForTest = null
+            assertEquals(note to on, s.row("m1")!!.let { it.notes to it.pinned }, "waiting")
+            assertTrue(s.flush())
+            assertEquals(note to on, s.row("m1")!!.let { it.notes to it.pinned }, "landed")
+            assertEquals(if (on) setOf("m1") else emptySet(), marks(s))
+        }
+    }
+
+    @Test fun `a shot unpinned by a build with no marks is no shot to match, nor after a note saved here`() = runBlocking {
+        var s = twoShots()
+        s.markToMatch("m1", true)
+        s.closeForTest()
+        elsewhere("UPDATE shot SET pinned = 0, row_json = replace(row_json, '\"pinned\":true', '\"pinned\":false') WHERE id = 'm1'")
+        s = store().also { it.loadAll() }
+        assertEquals(emptySet<String>() to emptySet<String>(), marks(s) to pins(s))
+        s.update("m1") { it.copy(notes = "Example note") }
+        assertTrue(s.flush())
+        assertEquals(emptySet<String>() to emptySet<String>(), marks(s) to pins(s))
+        s.update("m1") { it.copy(pinned = true) }
+        assertTrue(s.flush())
+        assertEquals(emptySet<String>() to setOf("m1"), marks(s) to pins(s), "pinned again, not marked")
+    }
+
+    @Test fun `a restore's row still waiting after a relaunch keeps a marked shot's pin, one that isn't the match too`() = runBlocking {
+        val s = twoShots()
+        s.markToMatch("m1", true)
+        // Both marked, as two coffees that met leave them: only m2 is the match.
+        s.restoreMarks(listOf("m2"), replace = true)
+        s.closeForTest()
+        elsewhere("UPDATE meta SET value = '[\"m1\",\"m2\"]' WHERE key = 'match_marks'")
+        val full = store().also { it.loadAll() }
+        assertEquals(setOf("m2"), marks(full))
+        val row = full.stage(matchShot("m1", 1_800_000_800_000L).copy(notes = "Theirs"))
+        full.restoring(listOf("m1"))
+        kotlin.test.assertFalse(diskFull { full.saveAll(listOf(row)) }, "journaled")
+        assertEquals(setOf("m1", "m2"), pins(full), "waiting")
+        full.closeForTest()
+        // A line with no pin, as the build before this one journaled it.
+        val journal = File(sqliteDir, Stage2Files.PENDING_NAME)
+        journal.writeText(journal.readText().replace("\"pinned\":true", "\"pinned\":false"))
+        val again = store()
+        diskFull { again.loadAll() }
+        assertEquals("Theirs", again.row("m1")!!.notes, "still waiting")
+        assertEquals(setOf("m1", "m2"), pins(again), "read back")
+    }
+
+    @Test fun `two coffees made one show the newest mark, and both come back when they part`() = runBlocking {
+        seeded()
+        val s = store()
+        s.loadAll()
+        fun bag(id: String, name: String) = ShotBean(beanId = id, name = name)
+        assertTrue(s.save(listOf(
+            matchShot("a", 1_800_000_800_000L).copy(bean = bag("bag-a", "Example")),
+            matchShot("b", 1_800_000_900_000L).copy(bean = bag("bag-b", "Other")),
+        )))
+        // Reversed: the newer shot is marked first.
+        s.markToMatch("b", true)
+        s.markToMatch("a", true)
+        assertEquals(setOf("a", "b"), marks(s))
+        fun bean(id: String, name: String) = coffee.crema.core.HistoryLiveBean(beanId = id, name = name, roaster = null, tags = emptyList())
+        fun live(nameA: String) = coffee.crema.core.HistoryLive(beans = listOf(bean("bag-a", nameA), bean("bag-b", "Other")), methods = emptyList())
+        assertTrue(s.setIndexLive(live("Other")))
+        assertEquals(setOf("b"), marks(s))
+        assertTrue(s.setIndexLive(live("Example")))
+        assertEquals(setOf("a", "b"), marks(s))
+    }
+
+    @Test fun `a restore's marks, a Merge's under the one here, a Replace's over it, and the same when run again`() = runBlocking {
+        val s = twoShots()
+        s.markToMatch("m2", true)
+        repeat(2) {
+            s.restoreMarks(listOf("m1", "not-here"), replace = false)
+            assertEquals(setOf("m2") to setOf("m2"), marks(s) to pins(s), "Merge")
+        }
+        repeat(2) {
+            s.restoreMarks(listOf("m1", "not-here"), replace = true)
+            assertEquals(setOf("m1") to setOf("m1", "m2"), marks(s) to pins(s), "Replace")
+        }
+        s.restoreMarks(emptyList(), replace = true)
+        assertEquals(emptySet(), marks(s))
+        // With none here, a Merge takes the newest of the backup's.
+        s.restoreMarks(listOf("m2", "m1"), replace = false)
+        assertEquals(setOf("m2"), marks(s))
+        assertEquals(setOf("m2"), marks(reopened(s)), "on disk")
+    }
+
+    @Test fun `the marks come back with a history restored from its snapshot`() = runBlocking {
+        val s = twoShots()
+        s.markToMatch("m1", true)
+        s.closeForTest()
+        // The next day's first save takes the snapshot.
+        assertTrue(File(sqliteDir, Stage2Files.SNAPSHOT_NAME).setLastModified(System.currentTimeMillis() - 86_400_000L))
+        val next = store()
+        next.loadAll()
+        next.update("m2") { it.copy(notes = "Example note") }
+        assertTrue(next.flush())
+        next.closeForTest()
+        sqliteDir.listFiles()!!.filter { it.name.matches(Regex("history(-\\d+)?\\.db(-wal|-shm)?")) }.forEach { it.delete() }
+        val lost = store()
+        assertEquals(HistoryHealth.LOST, lost.loadAll().health)
+        assertEquals(emptySet(), marks(lost))
+        assertEquals(HistoryHealth.OK, lost.restoreSnapshot().health)
+        assertEquals(setOf("m1") to setOf("m1"), marks(lost) to pins(lost))
+    }
+
     @Test fun `an edit that couldn't be saved and was undone stays undone after a restart`() = runBlocking {
         val (_, plain) = seeded()
         val s = store()

@@ -44,7 +44,7 @@ pub(crate) struct Walks {
     active: BTreeMap<u64, i64>,
     /// Those walks are portable recipe-consistent exports, each with the
     /// bags' weights at its cut.
-    portable: BTreeMap<u64, Option<Vec<BrewDebitBag>>>,
+    portable: BTreeMap<u64, Cut>,
 }
 
 /// A per-open token base from the clock: 46 bits of it, shifted 16, so the
@@ -98,6 +98,13 @@ impl Walks {
         self.active.clear();
         self.portable.clear();
     }
+}
+
+/// What a portable walk took at its cut beside the rows and runs.
+#[derive(Debug)]
+struct Cut {
+    bags: Option<Vec<BrewDebitBag>>,
+    marks: Vec<String>,
 }
 
 /// A begun export walk.
@@ -224,34 +231,36 @@ impl Store {
         let token = self.walks.base + self.walks.issued;
         let token_i =
             i64::try_from(token).map_err(|_| StoreError::Refused("token range".into()))?;
-        let run =
-            || -> std::result::Result<(usize, Option<Vec<BrewDebitBag>>), super::error::Fail> {
-                let tx = self.conn.unchecked_transaction()?;
-                tx.execute_batch(WALK_SET)?;
-                tx.execute_batch(PORTABLE_SET)?;
-                let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
-                tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
-                // Only the open run record is left out: it arrives in the first
-                // backup after it closes. Its linked shots are ordinary rows.
-                tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
-                let n = tx.execute(
-                    "INSERT INTO walk_set(token,pos,rid)
+        let run = || -> std::result::Result<(usize, Cut), super::error::Fail> {
+            let tx = self.conn.unchecked_transaction()?;
+            tx.execute_batch(WALK_SET)?;
+            tx.execute_batch(PORTABLE_SET)?;
+            let active = super::recipe_capture::active_projection(&tx)?.map(|o| o.run_id);
+            tx.execute("INSERT INTO portable_token(token) VALUES (?1)", [token_i])?;
+            // Only the open run record is left out: it arrives in the first
+            // backup after it closes. Its linked shots are ordinary rows.
+            tx.execute("INSERT INTO portable_run(token,id,row_json) SELECT ?1,id,row_json FROM run WHERE id IS NOT ?2", (token_i, active.as_deref()))?;
+            let n = tx.execute(
+                "INSERT INTO walk_set(token,pos,rid)
                 SELECT ?1, ROW_NUMBER() OVER (ORDER BY completed_at DESC,id DESC), rid FROM shot
                 WHERE deleted_at IS NULL AND hold_delete=0",
-                    [token_i],
-                )?;
-                // The same cut as the rows, so what they took and what is left
-                // agree (X70).
-                let bags = super::bags::held(&tx)?.map(|b| b.bags);
-                tx.commit()?;
-                Ok((n, bags))
+                [token_i],
+            )?;
+            // The same cut as the rows, so what they took and what is left
+            // agree (X70).
+            let cut = Cut {
+                bags: super::bags::held(&tx)?.map(|b| b.bags),
+                marks: super::mark::matches(&tx)?,
             };
-        let (n, bags) = run().map_err(|e| match e {
+            tx.commit()?;
+            Ok((n, cut))
+        };
+        let (n, cut) = run().map_err(|e| match e {
             super::error::Fail::Store(e) => e,
             super::error::Fail::Sql(e, source) => error_of(&e, source),
         })?;
         self.walks.active.insert(token, 0);
-        self.walks.portable.insert(token, bags);
+        self.walks.portable.insert(token, cut);
         Ok(PortableExportWalk {
             token,
             count: u32::try_from(n).unwrap_or(u32::MAX),
@@ -296,7 +305,20 @@ impl Store {
         self.walks
             .portable
             .get(&token)
-            .cloned()
+            .map(|cut| cut.bags.clone())
+            .ok_or(StoreError::UnknownWalk(token))
+    }
+
+    /// The shots to match at the portable cut, by id.
+    ///
+    /// # Errors
+    /// Unknown or nonportable walk token.
+    pub fn portable_export_marks(&self, token: u64) -> Result<Vec<String>> {
+        self.usable()?;
+        self.walks
+            .portable
+            .get(&token)
+            .map(|cut| cut.marks.clone())
             .ok_or(StoreError::UnknownWalk(token))
     }
 

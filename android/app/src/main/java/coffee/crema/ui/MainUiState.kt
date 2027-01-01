@@ -513,6 +513,7 @@ data class MainUiState(
     val waterLevelUnit get() = deviceSettings.waterLevelUnit
     val chartChannels get() = deviceSettings.chartChannels
     val smoothPressure get() = deviceSettings.smoothPressure
+    val graphBehind get() = deviceSettings.graphBehind
     val keepScreenOnBrew get() = deviceSettings.keepScreenOnBrew
     val brewCueSound get() = deviceSettings.brewCueSound
     val brewCueHaptics get() = deviceSettings.brewCueHaptics

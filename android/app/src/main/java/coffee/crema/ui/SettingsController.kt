@@ -143,6 +143,7 @@ internal class SettingsController(
                 volumeUnit = p.volumeUnit,
                 waterLevelUnit = p.waterLevelUnit,
                 smoothPressure = p.smoothPressure,
+                graphBehind = p.graphBehind,
             ),
             machineSettings = it.machineSettings.withHotWaterDose(hwDose).copy(
                 maxShotDurationS = p.maxShotDurationS,
@@ -221,6 +222,7 @@ internal class SettingsController(
                 brewCueHaptics = p.brewCueHaptics,
                 grindAutoSave = p.grindAutoSave,
                 smoothPressure = p.smoothPressure,
+                graphBehind = p.graphBehind,
                 baristaName = p.baristaName,
                 showDebugPanel = p.showDebugPanel,
                 weightUnit = p.weightUnit,
@@ -387,6 +389,7 @@ internal class SettingsController(
         doseScaleOffOnSleep = uiState().doseScaleOffOnSleep,
         showButtonFeedback = uiState().showButtonFeedback,
         smoothPressure = uiState().smoothPressure,
+        graphBehind = uiState().graphBehind,
         webhookEnabled = uiState().webhooks.enabled,
         webhookUrl = uiState().webhooks.url,
         webhookEvents = uiState().webhooks.events,

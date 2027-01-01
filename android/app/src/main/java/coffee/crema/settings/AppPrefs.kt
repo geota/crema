@@ -3,6 +3,7 @@ package coffee.crema.settings
 import android.content.Context
 import coffee.crema.core.CommonSettings
 import coffee.crema.core.HotWaterDose
+import coffee.crema.core.GraphBehind
 import coffee.crema.core.HotWaterMode
 import coffee.crema.core.StoredHotWater
 import coffee.crema.core.initialHotWaterDose
@@ -220,6 +221,9 @@ data class AppPrefs(
     /** "Smooth pressure curve" on the live chart (X8, #630). Null = never
      *  set, read as on. Shared ([CommonSettings.smoothPressure]). */
     val smoothPressure: Boolean? = null,
+    /** "Behind the graph": the earlier shot drawn behind the live lines. Null =
+     *  never set, read as nothing. Shared ([CommonSettings.graphBehind]). */
+    val graphBehind: GraphBehind? = null,
     /** "Send webhooks" (#661, X19). Shared ([CommonSettings.webhookEnabled]);
      *  only the device holding the DE1 sends. A restore never applies the
      *  backup's webhook values without the user's OK. */
@@ -506,6 +510,7 @@ fun AppPrefs.toCommonSettings(): CommonSettings = CommonSettings(
     showButtonFeedback = showButtonFeedback,
     // Unset when on, like a setting never chosen.
     smoothPressure = smoothPressure?.takeIf { !it },
+    graphBehind = graphBehind?.takeIf { it != GraphBehind.Off },
     showDebugPanel = showDebugPanel,
     defaultDoseG = defaultDoseG,
     defaultRatio = defaultRatio,
@@ -572,6 +577,7 @@ fun AppPrefs.withCommonSettings(cIn: CommonSettings): AppPrefs = sanitizeCommonS
     doseScaleOffOnSleep = c.doseScaleOffOnSleep == true,
     showButtonFeedback = c.showButtonFeedback,
     smoothPressure = c.smoothPressure,
+    graphBehind = c.graphBehind,
     showDebugPanel = c.showDebugPanel,
     defaultDoseG = c.defaultDoseG,
     defaultRatio = c.defaultRatio,

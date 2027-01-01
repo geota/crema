@@ -14,11 +14,13 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
+import { FakeLocks } from '#lib/testing/fake-locks.js';
+import { RESTORE_LOCK } from '#lib/restore/tab-safety.js';
 import { realSamples, realShot } from '#lib/testing/real-shots.js';
 import { summarize } from '#lib/history/summary.js';
 import { freshStorage, writeOldCopy } from '#lib/history/idb-test-kit.js';
 import { HistoryDb, META, ROWS, shotOfRow, type RowRecord } from '#lib/history/history-db.js';
-import { HistoryStore, type Stage2, type Waiting } from '#lib/history/store.svelte.js';
+import { HistoryStore, type HistoryStoreOptions, type Stage2, type Waiting } from '#lib/history/store.svelte.js';
 import { HistoryDbTooNew, SqliteRows, STAGE_UNKNOWN, unavailableClient } from '#lib/history/sqlite-rows.js';
 import { PENDING_KEY_PREFIX } from './names.js';
 import { PENDING_KEY, addPending } from '#lib/history/pending.js';
@@ -185,6 +187,157 @@ async function reboot(old: Tab): Promise<Tab> {
 	await indexReady(t.client);
 	return t;
 }
+
+describe.runIf(historyWasmBuilt)('the shot to match', () => {
+	const own = (n: number, extra: Partial<StoredShot> = {}): StoredShot => ({ ...shots(1, n)[0], profileId: 'p1', ...extra });
+	const bag = (id: string, name: string) => ({ beanId: id, name, roasterName: null, roastedOn: null, tags: [] }) as unknown as StoredShot['bean'];
+	const live = (...names: [string, string][]) => ({ beans: names.map(([beanId, name]) => ({ beanId, name, roaster: null, tags: [] })), methods: [] });
+
+	async function marked(seed: StoredShot[] = [own(1)], opts: HistoryStoreOptions = {}) {
+		const { t } = await flipped(1, seed);
+		const store = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => stage2Of(t), ...opts });
+		await store.whenReady();
+		for (const s of seed) await store.markToMatch(s.id, true);
+		const inStore = () => t.client.read<string[]>('matchMarks');
+		const row = async (id: string) => (await dbRows(t)).get(id) as unknown as StoredShot;
+		return { t, store, inStore, row };
+	}
+
+	it('stays pinned and marked through an edit from a copy of before', async () => {
+		const mine = own(1);
+		const { t, store, inStore, row } = await marked([mine]);
+		await vi.waitFor(() => expect([...store.matchMarks]).toEqual([mine.id]));
+		expect(store.get(mine.id)?.pinned).toBe(true);
+		const old = JSON.stringify({ ...(await row(mine.id)), pinned: undefined, nextPlan: 'finer' });
+		expect(await t.client.write({ kind: 'upsert', rows: [{ rowJson: old }] })).toMatchObject({ outcome: 'done' });
+		await vi.waitFor(() => expect(store.get(mine.id)).toMatchObject({ pinned: true, nextPlan: 'finer' }));
+		expect(await inStore()).toEqual([mine.id]);
+		const pair = { profileId: 'p1', beanId: mine.bean?.beanId ?? undefined, beanName: mine.bean?.name, roasterName: mine.bean?.roasterName ?? undefined };
+		expect(await t.client.read('shotsBehind', pair)).toMatchObject({ marked: { id: mine.id }, last: { id: mine.id } });
+
+		await store.markToMatch(mine.id, false);
+		await vi.waitFor(() => expect(store.matchMarks.size).toBe(0));
+		expect((await row(mine.id)).pinned).toBe(true);
+	});
+
+	it.each([-1, 0, 1, 3, 20])('is unpinned for good, a note saved %i ms after too', async (ms) => {
+		const mine = own(1);
+		const { store, inStore, row } = await marked([mine]);
+		const done = store.setPinned(mine.id, false);
+		expect(store.get(mine.id)?.pinned).toBeUndefined();
+		if (ms >= 0) await new Promise((r) => setTimeout(r, ms));
+		store.setNotes(mine.id, 'Example note');
+		expect(await done).toBe(true);
+		await store.flushed();
+		expect(await inStore()).toEqual([]);
+		expect(await row(mine.id)).toMatchObject({ metadata: { notes: 'Example note' } });
+		expect(await row(mine.id)).not.toHaveProperty('pinned');
+		await new Promise((r) => setTimeout(r, 30));
+		expect(store.get(mine.id)?.pinned).toBeUndefined();
+		expect(store.matchMarks.size).toBe(0);
+	});
+
+	it('pinned again at once stays pinned', async () => {
+		const mine = own(1);
+		const { store, row } = await marked([mine]);
+		store.setNotes(mine.id, 'Example note');
+		const off = store.setPinned(mine.id, false);
+		void store.setPinned(mine.id, true);
+		await off;
+		await store.flushed();
+		expect((await row(mine.id)).pinned).toBe(true);
+		expect(store.get(mine.id)?.pinned).toBe(true);
+	});
+
+	it('changes for nobody while a restore runs in any tab', async () => {
+		const mine = own(1);
+		const locks = new FakeLocks();
+		const { store, inStore, row } = await marked([mine], { locks });
+		let release!: () => void;
+		const restore = locks.request(RESTORE_LOCK, { mode: 'exclusive' }, () => new Promise<void>((r) => (release = r)));
+		expect(await store.setPinned(mine.id, false)).toBe(false);
+		await expect(store.markToMatch(mine.id, false)).rejects.toThrow();
+		await store.flushed();
+		expect(store.get(mine.id)?.pinned).toBe(true);
+		expect(await inStore()).toEqual([mine.id]);
+		expect((await row(mine.id)).pinned).toBe(true);
+		release();
+		await restore;
+		expect(await store.setPinned(mine.id, false)).toBe(true);
+		expect(await inStore()).toEqual([]);
+	});
+
+	it('an unpin saves no row, and one that fails shows the row as it is stored then', async () => {
+		const mine = own(1, { pinned: true });
+		const locks = new FakeLocks();
+		const { t } = await flipped(1, [mine]);
+		const store = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => stage2Of(t), locks });
+		await store.whenReady();
+		const write = vi.spyOn(t.client, 'write');
+		const kinds = () => write.mock.calls.map(([w]) => w.kind);
+		let release!: () => void;
+		const restore = locks.request(RESTORE_LOCK, { mode: 'exclusive' }, () => new Promise<void>((r) => (release = r)));
+		const off = store.setPinned(mine.id, false);
+		expect(store.get(mine.id)?.pinned).toBeUndefined();
+		expect(await off).toBe(false);
+		await store.flushed();
+		expect(store.get(mine.id)?.pinned).toBe(true);
+		expect(kinds()).toEqual([]);
+		release();
+		await restore;
+		expect(await store.setPinned(mine.id, false)).toBe(true);
+		await store.flushed();
+		expect(kinds()).not.toContain('upsert');
+		expect(kinds()).toHaveLength(1);
+		expect((await dbRows(t)).get(mine.id)).not.toHaveProperty('pinned');
+
+		// A note waiting as an unpin fails still lands, and the pin with it.
+		store.setPinned(mine.id, true);
+		await store.flushed();
+		const again = locks.request(RESTORE_LOCK, { mode: 'exclusive' }, () => new Promise<void>((r) => (release = r)));
+		store.setNotes(mine.id, 'Example note');
+		expect(await store.setPinned(mine.id, false)).toBe(false);
+		await store.flushed();
+		expect((await dbRows(t)).get(mine.id)).toMatchObject({ pinned: true, metadata: { notes: 'Example note' } });
+		release();
+		await again;
+	});
+
+	it('goes by the bag as it is named now, and of two coffees made one the newest', async () => {
+		const a = own(1, { bean: bag('bag-a', 'Example') });
+		const b = own(2, { bean: bag('bag-b', 'Other') });
+		const { t, store } = await marked([a, b]);
+		const behind = (name: string) => t.client.read('shotsBehind', { profileId: 'p1', beanId: 'bag-new', beanName: name });
+		expect(await store.setLive(live(['bag-a', 'Renamed'], ['bag-b', 'Other']))).toBe(true);
+		expect(await behind('Renamed')).toMatchObject({ marked: { id: a.id } });
+		expect(await behind('Example')).toEqual({});
+
+		const seq = await t.client.read('writeSeq');
+		await store.setLive(live(['bag-a', 'Renamed'], ['bag-b', 'Other']));
+		expect(await t.client.read('writeSeq'), 'sent once').toBe(seq);
+		const newest = a.completedAt > b.completedAt ? a.id : b.id;
+		await vi.waitFor(() => expect(store.matchMarks.size).toBe(2));
+		expect(await store.setLive(live(['bag-a', 'Other'], ['bag-b', 'Other']))).toBe(true);
+		await vi.waitFor(() => expect([...store.matchMarks]).toEqual([newest]));
+	});
+
+	it('the live bags on their way are no shot that waits, and ones that fail hold no save', async () => {
+		const mine = own(1);
+		const { t, store, row } = await marked([mine]);
+		const sent = store.setLive(live(['bag-a', 'Example']));
+		expect(t.client.writing).toBe(false);
+		expect(store.takesWaiting).toBe(false);
+		expect(await sent).toBe(true);
+
+		const bad = store.setLive({ beans: 5 } as never);
+		store.setNotes(mine.id, 'Example note');
+		const from = Date.now();
+		expect(await bad).toBe(false);
+		await store.flushed();
+		expect((await row(mine.id)).metadata.notes).toBe('Example note');
+		expect(Date.now() - from).toBeLessThan(5000);
+	}, 60_000);
+});
 
 describe.runIf(historyWasmBuilt)('the store on stage 2', () => {
 	it('loads history.db, writes only history.db and details, and leaves the old copy byte for byte through a week', async () => {

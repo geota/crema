@@ -252,6 +252,7 @@ private fun walk(
         stop()
     }
     val written = ids.size - omitted.size
+    val marks = shots.exportMarks().let { m -> if (m.isEmpty()) m else m.filter(ids.filterIndexedTo(HashSet()) { i, _ -> readable[i] }::contains) }
     // As the whole-string export: shots of which none could be read are a
     // failed section, not a gap, or the file would look like a good backup of
     // nothing and retention would let it replace the copies that hold them.
@@ -318,7 +319,7 @@ private fun walk(
                 }
             }
             check(i == ids.size) { WALK_MOVED }
-            push(backupTail(envelope))
+            push(backupTail(envelope, marks))
             zip.closeEntry()
             onProgress(BackupProgress(shotsWritten, written))
             for ((beanId, file) in photos.sortedBy { it.first }) {

@@ -1283,6 +1283,45 @@ data class BeanSyncScope (
 	val pushRoasters: Boolean
 )
 
+/// One point of the curve behind the graph.
+@Serializable
+data class BehindPoint (
+	/// Time since the shot started, ms.
+	val tMs: UInt,
+	/// Group pressure, bar.
+	val pressure: Float,
+	/// Group flow, ml/s.
+	val flow: Float,
+	/// Weight, g. `None` with no scale.
+	val weight: Float? = null
+)
+
+/// A shot to draw behind the graph, with what its label says.
+@Serializable
+data class BehindShot (
+	/// The shot.
+	val id: String,
+	/// When it completed, Unix epoch ms.
+	val completedAt: Long,
+	/// Its yield, g.
+	val yieldG: Float? = null,
+	/// Its time, ms.
+	val durationMs: UInt,
+	/// Its curve, at most [`BEHIND_POINTS`] points. Empty when the row keeps
+	/// its samples elsewhere: the shell reads them and reduces them with
+	/// [`behind_curve_json`].
+	val points: List<BehindPoint>
+)
+
+/// The two shots that can be behind the graph, for one [`ShotPair`].
+@Serializable
+data class BehindShots (
+	/// The shot to match.
+	val marked: BehindShot? = null,
+	/// The last shot.
+	val last: BehindShot? = null
+)
+
 /// [`blank_bean`]'s input. Both fields are required.
 @Serializable
 data class BlankBeanInput (
@@ -2565,6 +2604,20 @@ data class MachineSchedule (
 	val sleeps: List<SleepTime>? = null
 )
 
+/// "Behind the graph": what is drawn behind the live lines.
+@Serializable
+enum class GraphBehind(val string: String) {
+	/// Nothing.
+	@SerialName("off")
+	Off("off"),
+	/// The shot to match. With none marked, nothing is drawn.
+	@SerialName("marked")
+	Marked("marked"),
+	/// The last shot.
+	@SerialName("last")
+	Last("last"),
+}
+
 /// How the hot-water amount is set.
 @Serializable
 enum class HotWaterMode(val string: String) {
@@ -2706,6 +2759,9 @@ data class CommonSettings (
 	/// maps its `show*` booleans to/from this list (its `volume` ↔
 	/// `dispensedVolume`).
 	val chartChannels: List<String>,
+	/// "Behind the graph": the earlier shot drawn behind the live lines
+	/// ([`crate::shot_behind`]). `None` = never set, read as nothing.
+	val graphBehind: GraphBehind? = null,
 	/// "Keep screen on": hold the screen awake while a shot, steam, hot water
 	/// or a flush runs ([`crate::screen_hold::holds_screen`], #615).
 	val keepScreenOnBrew: Boolean,
@@ -8458,6 +8514,13 @@ data class MaintenanceState (
 	val burrs: List<BurrWear>? = null
 )
 
+/// The shots-to-match line (`kind` removed): the ids of the backup's marked
+/// shots. A build from before marks skips it without a word.
+@Serializable
+data class MatchMarksLine (
+	val ids: List<String>
+)
+
 /// A step's weight target. Shared with recipe steps.
 @Serializable
 data class Target (
@@ -13348,6 +13411,20 @@ data class ShotNote (
 	val check: BatchUpdate? = null
 )
 
+/// A coffee and a profile: a shot is drawn only behind shots of its own. The
+/// bag is named, not resolved: the store knows which bags are one coffee.
+@Serializable
+data class ShotPair (
+	/// The profile's library id.
+	val profileId: String,
+	/// The bag's id. No bag at all matches only shots with none.
+	val beanId: String? = null,
+	/// The bag's name.
+	val beanName: String? = null,
+	/// The bag's roaster.
+	val roasterName: String? = null
+)
+
 /// What a pull may change on a row, and nothing else: a merge can't touch a
 /// rating, notes, a bean or a bag debit, because there is no field for them.
 @Serializable
@@ -13702,7 +13779,10 @@ data class ShotSummary (
 	/// As [`crate::ShotRecord::peaks`].
 	val peakTemp: Float,
 	/// The row chart, as described in the module docs; `None` with no series.
-	val spark: String? = null
+	val spark: String? = null,
+	/// A machine shot on a pour-over profile, which is never behind the
+	/// graph. Said only when it is: a light row has no profile to ask.
+	val pourover: Boolean? = null
 )
 
 /// [`smooth_pressure`]'s input over JSON.

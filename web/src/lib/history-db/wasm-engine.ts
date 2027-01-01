@@ -13,7 +13,7 @@ import init, {
 import { engineError, type Engine, type EngineDb, type OpenOptions, type PoolInfo } from './engine.js';
 
 /** Methods whose one argument is plain text, not JSON. */
-const RAW_TEXT = new Set(['byRemoteId', 'byDecentId', 'lastGrindsForBag', 'appliedSeq', 'exportEnd', 'exportRewind', 'setSourceSeq', 'setMigrationDone', 'metaValue', 'getRun', 'confirmBags', 'portableExportBags']);
+const RAW_TEXT = new Set(['byRemoteId', 'byDecentId', 'lastGrindsForBag', 'appliedSeq', 'exportEnd', 'exportRewind', 'setSourceSeq', 'setMigrationDone', 'metaValue', 'getRun', 'confirmBags', 'portableExportBags', 'portableExportMarks']);
 
 function parse(v: unknown): unknown {
 	if (typeof v !== 'string') return v ?? null;

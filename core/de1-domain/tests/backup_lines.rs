@@ -38,7 +38,14 @@ fn by_lines(envelope: &Value) -> String {
     for line in &lines {
         out.push_str(&line.line);
     }
-    out.push_str(&backup_tail_jsonl(&env).unwrap());
+    let wrote = |id: &String| {
+        let id = format!("\"id\":{}", json!(id));
+        lines.iter().any(|l| l.line.contains(&id))
+    };
+    let marks: Option<Vec<String>> =
+        serde_json::from_value(envelope["matchMarks"]["ids"].clone()).unwrap();
+    let marks = marks.unwrap_or_default().into_iter().filter(wrote);
+    out.push_str(&backup_tail_jsonl(&env, marks.collect()).unwrap());
     out
 }
 
@@ -88,8 +95,22 @@ fn many_shots_and_rows_that_dont_read_give_the_same_bytes() {
     let builtin = serde_json::to_value(&builtin_brew_recipes()[0]).unwrap();
     envelope["recipes"].as_array_mut().unwrap().push(builtin);
 
+    envelope["matchMarks"] = json!({ "ids": ["shot-3", "broken"] });
+
     let joined = by_lines(&envelope);
     assert_eq!(joined, whole(&envelope));
+    let marks = json!({ "ids": ["shot-3"] });
+    assert_eq!(
+        parse_backup_jsonl(&joined).match_marks,
+        Some(marks.clone()),
+        "only a shot with a line"
+    );
+    let scan = de1_domain::scan_backup_bytes(joined.as_bytes());
+    assert_eq!((scan.unknown_kinds, scan.bad_lines), (0, 0));
+    assert_eq!(
+        de1_domain::import_backup_bytes(joined.as_bytes()).match_marks,
+        Some(marks)
+    );
     let header: Value = serde_json::from_str(joined.lines().next().unwrap()).unwrap();
     assert_eq!(header["shotCount"], 52);
     assert_eq!(header["omittedCount"], 2, "the broken shot and the bean");

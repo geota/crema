@@ -957,6 +957,8 @@ pub struct HistoryChangeKinds {
     pub stats: bool,
     pub text: bool,
     pub display: bool,
+    /// The shots to match may have changed (`match_marks`).
+    pub marks: bool,
 }
 
 impl From<ChangeKinds> for HistoryChangeKinds {
@@ -968,6 +970,7 @@ impl From<ChangeKinds> for HistoryChangeKinds {
             stats: k.stats,
             text: k.text,
             display: k.display,
+            marks: k.marks,
         }
     }
 }
@@ -981,6 +984,7 @@ impl From<HistoryChangeKinds> for ChangeKinds {
             stats: k.stats,
             text: k.text,
             display: k.display,
+            marks: k.marks,
         }
     }
 }
@@ -2024,6 +2028,14 @@ impl HistoryDb {
         self.with(Store::portable_export_begin).map(Into::into)
     }
 
+    /// The shots to match at the walk's cut, by id.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn portable_export_marks(&self, token: u64) -> HResult<Vec<String>> {
+        self.with(|s| s.portable_export_marks(token))
+    }
+
     /// The bags' weights at the portable cut; `None` while the library is
     /// still their authority (X70).
     ///
@@ -2108,6 +2120,67 @@ impl HistoryDb {
     pub fn restore_batch(&self, rows: Vec<HistoryRowIn>) -> HResult<HistoryWritten> {
         let rows = rows_in(rows);
         self.with(|s| s.restore_batch(&rows)).map(Into::into)
+    }
+
+    /// A restore's marks, once its rows and the live bags are in. See
+    /// `Store::restore_marks`.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn restore_marks(&self, ids: Vec<String>, replace: bool) -> HResult<HistoryWritten> {
+        self.with(|s| s.restore_marks(&ids, replace))
+            .map(Into::into)
+    }
+
+    /// The shots to match: read again after a change with `kinds.marks`.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn match_marks(&self) -> HResult<Vec<String>> {
+        self.with(Store::match_marks)
+    }
+
+    /// The marks of this file, for a copy made row by row.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn marked_ids(&self) -> HResult<Vec<String>> {
+        self.with(Store::marked_ids)
+    }
+
+    /// Adds another file's `marked_ids`.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn copy_marks(&self, ids: Vec<String>) -> HResult<HistoryWritten> {
+        self.with(|s| s.copy_marks(&ids)).map(Into::into)
+    }
+
+    /// "Use this" on a shot, and its way back (`on: false`).
+    ///
+    /// # Errors
+    /// A store error class; a shot that can't be drawn is refused.
+    pub fn mark_to_match(&self, shot_id: String, on: bool) -> HResult<HistoryWritten> {
+        self.with(|s| s.mark_to_match(&shot_id, on)).map(Into::into)
+    }
+
+    /// Takes the pin off a shot, and the mark with it. A row written with no
+    /// pin doesn't, for a marked shot.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn unpin(&self, shot_id: String) -> HResult<HistoryWritten> {
+        self.with(|s| s.unpin(&shot_id)).map(Into::into)
+    }
+
+    /// The shots that can be behind the graph for a `ShotPair` JSON, as a
+    /// `BehindShots` JSON.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn shots_behind(&self, pair_json: String) -> HResult<String> {
+        let pair: de1_domain::ShotPair = capture_input(&pair_json)?;
+        self.with(|s| capture_json(&s.shots_behind(&pair)?))
     }
 
     /// Up to `limit` ids by `rid` after `after_rid` that the store held when

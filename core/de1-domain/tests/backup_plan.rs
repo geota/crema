@@ -705,7 +705,7 @@ fn the_import_a_line_at_a_time_is_the_whole_import() {
             "hasHeader": true, "profiles": [], "beans": [], "roasters": [], "grinders": [], "containers": [], "shots": [],
             "recipes": [], "customMethods": [],
             "settings": null, "profileMeta": null, "maintenance": null,
-            "visualizerPrefs": null, "recipeMeta": null, "flowCalibration": null, "deletedShots": null,
+            "visualizerPrefs": null, "recipeMeta": null, "flowCalibration": null, "deletedShots": null, "matchMarks": null,
         });
         let lists = [
             ("shot", "shot", "shots"),
