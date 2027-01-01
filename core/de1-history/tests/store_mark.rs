@@ -266,7 +266,11 @@ fn a_shot_an_older_build_unpinned_or_deleted_is_not_marked_again_by_itself() {
 
     s.mark_to_match("a", true).unwrap();
     s = elsewhere(s, &path, UNPIN);
-    s.mark_to_match("a", true).unwrap();
+    let again = s.mark_to_match("a", true).unwrap();
+    assert!(
+        again.change.kinds.marks,
+        "the set is the same, the match isn't"
+    );
     assert_eq!(behind(&mut s, &pair()).0, some("a"), "marked again");
 
     s = elsewhere(s, &path, "DELETE FROM shot");

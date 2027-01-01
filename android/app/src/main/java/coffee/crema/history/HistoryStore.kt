@@ -1080,6 +1080,7 @@ class HistoryStore(
         replaceRows(rows.associateBy { it.id })
         deleting.clear()
         adoptJournal(profiled)
+        for (id in markedIds) latest.computeIfPresent(id) { _, r -> pinKept(r) }
         settleLatest()
         withProfile += profiled
         withProfile.retainAll(profiled)
@@ -1481,7 +1482,10 @@ class HistoryStore(
         HistoryAuthority.hold(stage2.db(generation), db)
         STAGE2_IN_PROCESS = stage2.marker.absolutePath
         val source = SqliteHistorySource.open(db, json, details)
-        val a = HistoryAuthority(generation, db, source, tables, series) { marksFlow.value = it }
+        val a = HistoryAuthority(generation, db, source, tables, series) { winners, ids ->
+            markedIds = ids
+            marksFlow.value = winners
+        }
         tooNew = runCatching { !db.now { it.health() }.writable }.getOrDefault(false)
         auth = a
         mode = Mode.AUTH
@@ -1816,6 +1820,7 @@ class HistoryStore(
         val a = auth ?: return
         auth = null
         marksFlow.value = emptySet()
+        markedIds = emptySet()
         a.close()
     }
 
@@ -2146,6 +2151,13 @@ class HistoryStore(
     suspend fun unpin(id: String) = editRun(id) { it.unpin(id) }
 
     private val marksFlow = MutableStateFlow<Set<String>>(emptySet())
+
+    /** Every id in the marks set, those that match nothing now too. */
+    @Volatile private var markedIds: Set<String> = emptySet()
+
+    /** [row] as the store would write it: a marked shot pinned there keeps its pin, which cleanup goes by. */
+    private fun pinKept(row: ShotRow): ShotRow =
+        if (!row.pinned && row.id in markedIds && stored[row.id]?.pinned == true) row.copy(pinned = true) else row
 
     /** The shots to match, by id, one for each coffee and profile that has one. None on `shots.db`. */
     val matchMarks: StateFlow<Set<String>> = marksFlow.asStateFlow()
@@ -2572,7 +2584,8 @@ class HistoryStore(
         var any = false
         for (r in rows) {
             if (seen[r.id] === r || r.id in deleting) continue
-            if (latest.put(r.id, r) !== r) any = true
+            val row = pinKept(r)
+            if (latest.put(r.id, row) !== row) any = true
         }
         if (any) bumpVersion()
         return true

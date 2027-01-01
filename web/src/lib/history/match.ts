@@ -22,5 +22,8 @@ export async function markShot(id: string, on: boolean): Promise<boolean> {
 
 /** Pin a shot, or unpin it, which takes its mark too. */
 export async function pinShot(id: string, pinned: boolean): Promise<void> {
-	if (!(await getHistoryStore().setPinned(id, pinned))) toast.error('Couldn’t unpin the shot. Try again in a moment.');
+	const store = getHistoryStore();
+	// The bags say which other marks an unpin in `history.db` clears.
+	const ready = pinned || !store.unpinsInStore(id) || (await historyLiveSent());
+	if (!ready || !(await store.setPinned(id, pinned))) toast.error('Couldn’t unpin the shot. Try again in a moment.');
 }

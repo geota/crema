@@ -1820,6 +1820,8 @@ class LibraryController internal constructor(
             LostChoice.OLD_COPY -> historyStore.recoverOldCopy()
             LostChoice.START_EMPTY -> historyStore.startEmpty()
         }
+        // The rebuilt file holds no live bags, and no change of theirs may come to send them.
+        if (historyStore.onHistoryDb && !mirrorHistoryLive(uiState())) appendLog("The bags didn't reach the rebuilt history")
         landAgain(load)
         if (load.health == HistoryHealth.OK) notify("Shot history is back: ${historyStore.rows().size} shots")
         finishMove()
@@ -6302,9 +6304,6 @@ class LibraryController internal constructor(
 
     /** "Use this" on a shot, and its way back ([on] false): the one to match for its coffee and profile, and pinned. */
     fun markToMatch(id: String, on: Boolean) = changeMark("Couldn't change the shot to match. Try again.") {
-        // Which shots are one coffee is the live bags' to say.
-        check(mirrorHistoryLive(uiState())) { "The bags aren't in the history" }
-        check(!restoreRunning()) { "A restore is running" }
         historyStore.markToMatch(id, on)
     }
 
@@ -6312,6 +6311,9 @@ class LibraryController internal constructor(
     private fun changeMark(failed: String, change: suspend () -> Unit) {
         scope.launch {
             try {
+                check(!restoreRunning()) { "A restore is running" }
+                // Which shots are one coffee is the live bags' to say.
+                check(mirrorHistoryLive(uiState())) { "The bags aren't in the history" }
                 check(!restoreRunning()) { "A restore is running" }
                 change()
             } catch (e: kotlinx.coroutines.CancellationException) {

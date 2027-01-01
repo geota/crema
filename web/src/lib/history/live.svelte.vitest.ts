@@ -58,6 +58,10 @@ describe('the live libraries', () => {
 		fails = true;
 		expect(await historyLiveSent()).toBe(false);
 		stop();
-		expect(await historyLiveSent()).toBe(true);
+		expect(await historyLiveSent()).toBe(false);
+		// A library that can't be read isn't there, whatever the history took before.
+		fails = false;
+		stop = keepHistoryLive({ store, live: () => null });
+		expect(await historyLiveSent()).toBe(false);
 	});
 });

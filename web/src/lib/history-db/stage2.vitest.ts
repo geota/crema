@@ -267,6 +267,42 @@ describe.runIf(historyWasmBuilt)('the shot to match', () => {
 		expect(await inStore()).toEqual([]);
 	});
 
+	it('an unpin saves no row, and one that fails shows the row as it is stored then', async () => {
+		const mine = own(1, { pinned: true });
+		const locks = new FakeLocks();
+		const { t } = await flipped(1, [mine]);
+		const store = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => stage2Of(t), locks });
+		await store.whenReady();
+		const write = vi.spyOn(t.client, 'write');
+		const kinds = () => write.mock.calls.map(([w]) => w.kind);
+		let release!: () => void;
+		const restore = locks.request(RESTORE_LOCK, { mode: 'exclusive' }, () => new Promise<void>((r) => (release = r)));
+		const off = store.setPinned(mine.id, false);
+		expect(store.get(mine.id)?.pinned).toBeUndefined();
+		expect(await off).toBe(false);
+		await store.flushed();
+		expect(store.get(mine.id)?.pinned).toBe(true);
+		expect(kinds()).toEqual([]);
+		release();
+		await restore;
+		expect(await store.setPinned(mine.id, false)).toBe(true);
+		await store.flushed();
+		expect(kinds()).not.toContain('upsert');
+		expect(kinds()).toHaveLength(1);
+		expect((await dbRows(t)).get(mine.id)).not.toHaveProperty('pinned');
+
+		// A note waiting as an unpin fails still lands, and the pin with it.
+		store.setPinned(mine.id, true);
+		await store.flushed();
+		const again = locks.request(RESTORE_LOCK, { mode: 'exclusive' }, () => new Promise<void>((r) => (release = r)));
+		store.setNotes(mine.id, 'Example note');
+		expect(await store.setPinned(mine.id, false)).toBe(false);
+		await store.flushed();
+		expect((await dbRows(t)).get(mine.id)).toMatchObject({ pinned: true, metadata: { notes: 'Example note' } });
+		release();
+		await again;
+	});
+
 	it('goes by the bag as it is named now, and of two coffees made one the newest', async () => {
 		const a = own(1, { bean: bag('bag-a', 'Example') });
 		const b = own(2, { bean: bag('bag-b', 'Other') });

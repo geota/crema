@@ -28,6 +28,7 @@ vi.mock('#lib/history-db/stage.js', async (importOriginal) => ({
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
 import { HistoryDb } from '#lib/history/history-db.js';
+import { keepHistoryLive } from '#lib/history/live.svelte.js';
 import { getHistoryStore } from '#lib/history/store.svelte.js';
 import { buildBackupJsonl, restoreBackup } from '#lib/backup/index.js';
 import { flipDisk, flipEnv } from '#lib/history-db/flip-kit.js';
@@ -74,6 +75,8 @@ it.runIf(historyWasmBuilt)('the lost screen’s Restore a backup restores into t
 	historyOpening().startWithout();
 	void historyOpening().try();
 	const history = getHistoryStore();
+	// As the layout does once the app is up.
+	const stopLive = keepHistoryLive();
 	await expect.poll(() => history.health, { timeout: 20_000 }).toBe('lost');
 	const target = document.body.appendChild(document.createElement('div'));
 	const strip = mount(HistoryStorageStrip, { target });
@@ -90,6 +93,7 @@ it.runIf(historyWasmBuilt)('the lost screen’s Restore a backup restores into t
 		expect((await buildBackupJsonl())!.jsonl.split('\n').filter(isShot)).toHaveLength(shots);
 	} finally {
 		await unmount(strip);
+		stopLive();
 		historyOpening().stop();
 		await historyDb()?.stop();
 	}

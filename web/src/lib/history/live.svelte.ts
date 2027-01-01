@@ -58,9 +58,9 @@ export function keepHistoryLive(deps: KeepLiveDeps = appDeps()): () => void {
 /**
  * They are in the history as they are now: before a restore's shots, before a
  * mark, and before the shots behind the graph are read. False when the history
- * didn't take them. Libraries that can't be read say nothing, which is fine.
+ * didn't take them, and when they can't be read.
  */
 export async function historyLiveSent(): Promise<boolean> {
 	const live = current?.live();
-	return !live || current!.store.setLive(live);
+	return live ? current!.store.setLive(live) : false;
 }

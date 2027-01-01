@@ -345,10 +345,7 @@ fn refused(why: impl Into<String>) -> Fail {
     StoreError::Refused(why.into()).into()
 }
 
-pub(super) fn live_row(
-    tx: &Transaction<'_>,
-    shot_id: &str,
-) -> std::result::Result<Option<String>, Fail> {
+fn live_row(tx: &Transaction<'_>, shot_id: &str) -> std::result::Result<Option<String>, Fail> {
     Ok(tx
         .prepare_cached(
             "SELECT row_json FROM shot WHERE id = ?1 AND hold_delete = 0 AND deleted_at IS NULL",

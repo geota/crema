@@ -17,6 +17,7 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import { realSamples } from '#lib/testing/real-shots.js';
 import { HistoryDb } from '#lib/history/history-db.js';
 import { freshStorage } from '#lib/history/idb-test-kit.js';
+import { keepHistoryLive } from '#lib/history/live.svelte.js';
 import { getHistoryStore } from '#lib/history/store.svelte.js';
 import type { StoredShot } from '#lib/history/model.js';
 import { summarize } from '#lib/history/summary.js';
@@ -37,6 +38,8 @@ const N = 5_000;
 const realIdb = (globalThis as { indexedDB?: unknown }).indexedDB;
 beforeAll(async () => {
 	await initTestWasm();
+	// A restore needs the live bags delivered: these tests' history takes them.
+	keepHistoryLive({ store: { loaded: false, health: 'loading', setLive: async () => true }, live: () => ({ beans: [], methods: [] }) });
 });
 afterAll(() => {
 	(globalThis as { indexedDB?: unknown }).indexedDB = realIdb;

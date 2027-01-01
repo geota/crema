@@ -39,8 +39,8 @@ internal class HistoryAuthority(
     private val tables: HistoryTables,
     /** `shot-series/`: a row this file holds still in the flat shape has its curve there. */
     private val series: SeriesFiles,
-    /** Takes the shots to match, each time they are read ([readMarks]). */
-    private val onMarks: (Set<String>) -> Unit = {},
+    /** Takes the shots to match and the whole set of marked ids, each time they are read ([readMarks]). */
+    private val onMarks: (Set<String>, Set<String>) -> Unit = { _, _ -> },
 ) {
     private var sent = 0L
     private val noticeFlow = MutableSharedFlow<IndexNotice>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -63,7 +63,7 @@ internal class HistoryAuthority(
         runCatching {
             source.lock.withLock {
                 marksStale = false
-                onMarks(db.now { it.matchMarks() }.toHashSet())
+                onMarks(db.now { it.matchMarks() }.toHashSet(), db.now { it.markedIds() }.toHashSet())
             }
         }.onFailure { marksStale = true }
     }

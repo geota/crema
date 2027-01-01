@@ -510,6 +510,11 @@ function mergeOnto(incoming: AnyShot, held: StoredShot | undefined): StoredShot 
 	};
 }
 
+function withPin(row: StoredShot, pinned: boolean): StoredShot {
+	const { pinned: _was, ...rest } = row;
+	return pinned ? { ...rest, pinned: true } : rest;
+}
+
 /** The reactive shot-history library. One instance per app — {@link getHistoryStore}. */
 export class HistoryStore {
 	/** Every row, newest first: those in view with their heavy parts, the rest light. */
@@ -2472,6 +2477,8 @@ export class HistoryStore {
 			this.keepEdits();
 			ids = ids.filter((id) => !this.waitingEdits.has(id) && (current || !this.stored.has(id)));
 		}
+		// A shot being unpinned: its other edits go once that is settled.
+		ids = ids.filter((id) => !this.unpinning.has(id));
 		if (ids.length === 0) {
 			this.retryWaiting();
 			return;
@@ -4073,41 +4080,44 @@ export class HistoryStore {
 	 * False when it couldn't be unpinned: it stays pinned (`pinShot` says so).
 	 */
 	setPinned(id: string, pinned: boolean): Promise<boolean> {
-		const inStore = this.sqlite !== null && this.mode === 'idb' && this.stored.has(id);
 		this.unpinning.delete(id);
-		if (pinned || !inStore) {
-			this.editPin(id, pinned);
+		if (pinned || !this.unpinsInStore(id)) {
+			this.edit(id, (row) => ((row.pinned === true) === pinned ? null : withPin(row, pinned)));
 			return Promise.resolve(true);
 		}
-		// As `queueMark`, which refuses then: an ordinary pin can wait as an edit.
-		if (recipeChangesWaiting()) {
-			if (this.marks.has(id)) return Promise.resolve(false);
-			this.editPin(id, false);
-			return Promise.resolve(true);
-		}
-		// The store may hold a mark this tab hasn't heard of, and keeps a marked
-		// shot's pin whatever row is written: only `unpin` takes it off.
+		// Only `unpin` takes a marked shot's pin off, and this tab may not have
+		// heard of the mark. No row is saved for it: memory shows it at once.
 		this.unpinning.add(id);
-		this.editPin(id, false);
+		this.showPin(id, false);
 		return this.queueMark({ kind: 'unpin', shotId: id }, () => this.unpinning.has(id)).then(
 			() => {
 				this.unpinning.delete(id);
+				if (this.dirtyRowIds().includes(id)) this.scheduleFlush();
 				return true;
 			},
-			() => {
+			async () => {
 				// Pinned again since: that's what it is.
-				if (this.unpinning.delete(id)) this.editPin(id, true);
+				if (!this.unpinning.delete(id)) return false;
+				this.showPin(id, true);
+				if (this.dirtyRowIds().includes(id)) this.scheduleFlush();
+				await this.refreshRows([id]).catch(() => {});
 				return false;
 			}
 		);
 	}
 
-	private editPin(id: string, pinned: boolean): void {
-		this.edit(id, (row) => {
-			if ((row.pinned === true) === pinned) return null;
-			const { pinned: _was, ...rest } = row;
-			return pinned ? { ...rest, pinned: true } : rest;
-		});
+	/** Whether {@link setPinned} off is `history.db`'s to do, with the shot's mark. */
+	unpinsInStore(id: string): boolean {
+		return this.sqlite !== null && this.mode === 'idb' && this.stored.has(id);
+	}
+
+	/** The pin in memory only: no edit to save, and no part of one that waits. */
+	private showPin(id: string, pinned: boolean): void {
+		const was = this.written.get(id);
+		const base = was && withPin(was, pinned);
+		if (base) this.written.set(id, base);
+		this.shots = this.shots.map((s) => (s.id !== id ? s : base && s === was ? base : withPin(s, pinned)));
+		this.settleView();
 	}
 
 	/** Update a shot's star rating (0–5) and persist. */

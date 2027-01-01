@@ -220,6 +220,9 @@ fn put_pin(
         visible(derive_row(&next).ok(), false).as_ref(),
         true,
     ));
+    // An id already in the set counts again, or no longer: an older build took
+    // its pin and left the id.
+    out.kinds.marks |= ids(tx)?.contains(id);
     out.upserted.push(id.to_owned());
     Ok(())
 }

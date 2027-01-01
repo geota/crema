@@ -476,6 +476,29 @@ class CoreRowWriterTest {
         assertEquals(emptySet<String>() to setOf("m1"), marks(s) to pins(s), "pinned again, not marked")
     }
 
+    @Test fun `a restore's row still waiting after a relaunch keeps a marked shot's pin, one that isn't the match too`() = runBlocking {
+        val s = twoShots()
+        s.markToMatch("m1", true)
+        // Both marked, as two coffees that met leave them: only m2 is the match.
+        s.restoreMarks(listOf("m2"), replace = true)
+        s.closeForTest()
+        elsewhere("UPDATE meta SET value = '[\"m1\",\"m2\"]' WHERE key = 'match_marks'")
+        val full = store().also { it.loadAll() }
+        assertEquals(setOf("m2"), marks(full))
+        val row = full.stage(matchShot("m1", 1_800_000_800_000L).copy(notes = "Theirs"))
+        full.restoring(listOf("m1"))
+        kotlin.test.assertFalse(diskFull { full.saveAll(listOf(row)) }, "journaled")
+        assertEquals(setOf("m1", "m2"), pins(full), "waiting")
+        full.closeForTest()
+        // A line with no pin, as the build before this one journaled it.
+        val journal = File(sqliteDir, Stage2Files.PENDING_NAME)
+        journal.writeText(journal.readText().replace("\"pinned\":true", "\"pinned\":false"))
+        val again = store()
+        diskFull { again.loadAll() }
+        assertEquals("Theirs", again.row("m1")!!.notes, "still waiting")
+        assertEquals(setOf("m1", "m2"), pins(again), "read back")
+    }
+
     @Test fun `two coffees made one show the newest mark, and both come back when they part`() = runBlocking {
         seeded()
         val s = store()
