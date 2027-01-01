@@ -46,7 +46,7 @@
 	import type { ShotRow } from '#lib/history/model.js';
 	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
 	import type { TelemetrySample } from '#lib/state/index.js';
-	import { milkText, secondsText } from '#lib/steam/copy.js';
+	import { secondsText } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { probeDone } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
