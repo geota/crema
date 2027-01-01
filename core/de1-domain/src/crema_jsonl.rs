@@ -449,6 +449,9 @@ pub struct BackupImportPlan {
     /// The deleted-shots ledger (#944, `kind` stripped):
     /// [`crate::backup_plan::DeletedShotsLine`].
     pub deleted_shots: Option<serde_json::Value>,
+    /// The shots to match (`kind` stripped):
+    /// [`crate::backup_plan::MatchMarksLine`].
+    pub match_marks: Option<serde_json::Value>,
     /// Visualizer SYNC preferences (NOT tokens; `kind` stripped). Shell-native
     /// shape, `_shell`-tagged; the shell applies it only on a matching shell.
     pub visualizer_prefs: Option<serde_json::Value>,
@@ -494,7 +497,8 @@ pub struct BackupImportPlan {
 /// shots:[StoredShot], recipes:[BrewRecipe], customMethods:[CustomBrewMethod],
 /// settings:{…}, profileMeta:{…},
 /// recipeMeta:{…}, maintenance:{…}, visualizerPrefs:{…}, flowCalibration:{…},
-/// deletedShots:{entries:[DeletedShot]}}`. The last three are opaque to the core — it just
+/// deletedShots:{entries:[DeletedShot]}, matchMarks:{ids:[…]}}`.
+/// The config blobs are opaque to the core — it just
 /// line-tags and passes them through so both shells emit identical bytes.
 ///
 /// **One bad row can't block a backup.** Each row of `profiles`, `beans`,
@@ -552,6 +556,8 @@ pub fn export_backup_jsonl_from_json(
         flow_calibration: serde_json::Value,
         #[serde(default, rename = "deletedShots")]
         deleted_shots: serde_json::Value,
+        #[serde(default, rename = "matchMarks")]
+        match_marks: Option<crate::backup_plan::MatchMarksLine>,
     }
     let inp: In = serde_json::from_str(envelope_json).map_err(|e| e.to_string())?;
     let mut omitted = Vec::new();
@@ -633,6 +639,9 @@ pub fn export_backup_jsonl_from_json(
         push_tagged_line(&mut out, "shot", &s.shot);
     }
     append_run_lines(&mut out, run_lines.as_deref());
+    let mut marks = inp.match_marks.unwrap_or_default().ids;
+    marks.retain(|id| shots.iter().any(|s| s.shot.id == *id));
+    push_match_marks_line(&mut out, marks);
     // Custom methods before recipes: a restore that reads top-down meets a
     // recipe's `custom:` method after the method itself.
     for m in &custom_methods {
@@ -687,7 +696,7 @@ fn read_containers(
 //
 //   backup_prelude_jsonl(envelope without shots, shot count, shots left out)
 //   + backup_shot_line(shot), for each shot, in order
-//   + backup_tail_jsonl(envelope)
+//   + backup_tail_jsonl(envelope, marked shots written)
 //
 // The header goes first and counts the shots, so the shell snapshots its row
 // list before the walk, and counts any shot it couldn't write as left out.
@@ -741,6 +750,14 @@ struct EnvelopeRows {
     flow_calibration: serde_json::Value,
     #[serde(default, rename = "deletedShots")]
     deleted_shots: serde_json::Value,
+}
+
+/// The shots-to-match line, after the shots; none marked writes no line.
+fn push_match_marks_line(out: &mut String, ids: Vec<String>) {
+    if !ids.is_empty() {
+        let line = crate::backup_plan::MatchMarksLine { ids };
+        push_tagged_line(out, "matchMarks", &line);
+    }
 }
 
 /// The deleted-shots line (#944, X28), after the other settings-like lines.
@@ -945,17 +962,20 @@ pub fn backup_shot_line(shot_json: &str) -> Result<BackupShotLine, String> {
     })
 }
 
-/// The lines of a backup after its shots: custom methods, user recipes and
-/// custom profiles, from the same envelope as [`backup_prelude_jsonl`].
+/// The lines of a backup after its shots: the runs, the shots to match, custom
+/// methods, user recipes and custom profiles, from the same envelope as
+/// [`backup_prelude_jsonl`]. `match_marks` are the ids of the shots to match
+/// that the shell wrote a line for.
 ///
 /// # Errors
 /// As [`backup_prelude_jsonl`].
-pub fn backup_tail_jsonl(envelope_json: &str) -> Result<String, String> {
+pub fn backup_tail_jsonl(envelope_json: &str, match_marks: Vec<String>) -> Result<String, String> {
     let mut inp: EnvelopeRows = serde_json::from_str(envelope_json).map_err(|e| e.to_string())?;
     let tail = read_tail(&mut inp, &mut Vec::new())?;
     let mut out = String::new();
     let run_lines = run_backup_lines(inp.runs.as_deref())?;
     append_run_lines(&mut out, run_lines.as_deref());
+    push_match_marks_line(&mut out, match_marks);
     for m in &tail.custom_methods {
         push_tagged_line(&mut out, "brewMethod", m);
     }
@@ -1075,6 +1095,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
     let mut visualizer_prefs = None;
     let mut flow_calibration = None;
     let mut deleted_shots = None;
+    let mut match_marks = None;
     let mut recipe_meta = None;
     let mut shots = Vec::new();
     let mut runs = Vec::new();
@@ -1184,6 +1205,16 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
                     deleted_shots = Some(value);
                 }
             }
+            "matchMarks" => {
+                if let Some(map) = value.as_object_mut() {
+                    map.remove("kind");
+                }
+                if serde_json::from_value::<crate::backup_plan::MatchMarksLine>(value.clone())
+                    .is_ok()
+                {
+                    match_marks = Some(value);
+                }
+            }
             "run" => {
                 if let Ok(crate::backup_plan::BackupLine::Run(raw, _)) =
                     crate::backup_plan::parse_backup_line(trimmed.as_bytes())
@@ -1211,6 +1242,7 @@ pub fn parse_backup_jsonl(text: &str) -> BackupImportPlan {
         maintenance,
         flow_calibration,
         deleted_shots,
+        match_marks,
         visualizer_prefs,
         beans: library.beans,
         roasters: library.roasters,

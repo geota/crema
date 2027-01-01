@@ -156,9 +156,10 @@ import { dropEdit, editBetween, editText, keepEdit, keptEdit, keptEdits, withEdi
 import { recipeChangesWaiting } from '#lib/history-db/recipe-capture.js';
 import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
+import { apartFromRestores } from '#lib/history-source/guards.js';
 import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pendingGone, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
-import type { BagDebit, Live, RestoreRun, RunEdit } from '#lib/history-db/protocol.js';
+import type { BagDebit, Live, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import {
 	markerSaysDone,
@@ -633,7 +634,12 @@ export class HistoryStore {
 	private ownerBusy = false;
 	private waitingRetry: ReturnType<typeof setTimeout> | null = null;
 	/** Rows a restore put here, to replace the stored ones whole ({@link ShotWrite.restore}). */
-	private readonly restored = new Map<string, RestoreRun>();
+	private readonly restored = new Set<string>();
+	/** The shots to match ({@link matchMarks}). */
+	private marks = $state.raw<ReadonlySet<string>>(new Set());
+	private marksAsked = 0;
+	/** Shots whose {@link setPinned} off hasn't reached the store: its row still says pinned. */
+	private readonly unpinning = new Set<string>();
 	/** A shot's row, as it was stored, left these bags empty (X70). */
 	onBagsEmptied: (beanIds: readonly string[]) => void = () => {};
 	private snapshotting = false;
@@ -1025,6 +1031,7 @@ export class HistoryStore {
 		this.loadedFlag = true;
 		this.slowFlag = false;
 		this.resolveReady();
+		void this.readMarks();
 		// Fixed at the first load after the setting arrived, before anything new
 		// is recorded: rows already here mean today's limit stays (#311).
 		const existing = this.shots.length > 0;
@@ -1969,6 +1976,7 @@ export class HistoryStore {
 			// Behind, a new Worker's notice must not hide one its last never sent.
 			if (!this.behind) this.noticed = Math.max(this.noticed, c.seq);
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
+			if (c.kinds.marks) void this.readMarks();
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
 		const offBusy = s2.client.onRecipeBusy(() => {
@@ -2084,6 +2092,7 @@ export class HistoryStore {
 					if (this.behind !== since) continue;
 					this.keepEdits();
 					this.adoptRecords(rows, [...new Set([...held, ...rows.keys()])], true);
+					void this.readMarks();
 					this.noticed = seq;
 				}
 				if (this.behind !== since) continue;
@@ -2124,6 +2133,53 @@ export class HistoryStore {
 		};
 		this.liveSent = sent;
 		return sent.done;
+	}
+
+	/**
+	 * The shots to match, by id: one for each coffee and profile that has one.
+	 * Never in the rows, which say only that they're pinned. Empty off stage 2.
+	 */
+	get matchMarks(): ReadonlySet<string> {
+		return this.marks;
+	}
+
+	private async readMarks(): Promise<void> {
+		const ask = ++this.marksAsked;
+		const db = this.sqlite;
+		const ids = db ? await db.marks().catch(() => null) : [];
+		// A newer ask answers for this one. A failed one leaves them until the next.
+		if (ids && ask === this.marksAsked) this.marks = new Set(ids);
+	}
+
+	/**
+	 * What a person does to a shot's mark or pin that only the core may do, in
+	 * line with this tab's row writes and never while a restore runs in any
+	 * tab. Throws with nothing changed.
+	 */
+	private queueMark(edit: RunEdit, wanted: () => boolean = () => true): Promise<void> {
+		const done = this.writeChain.then(async () => {
+			if (!wanted()) return;
+			const db = this.sqlite;
+			if (!db || this.mode !== 'idb' || this.deletesPaused > 0) throw new Error('The history can’t be changed now');
+			// The store takes nothing until a recipe's change is in, and may be long.
+			if (recipeChangesWaiting()) throw new Error('A recipe’s change goes first');
+			const locks = this.opts.locks === undefined ? defaultLocks() : this.opts.locks;
+			const ids = await apartFromRestores(locks ?? undefined)(() => db.editRun(edit));
+			if (!ids) throw new Error('A restore is running');
+			// The change is in: a row that can't be read now comes with its notice.
+			await this.refreshRows(ids).catch(() => {});
+		});
+		this.writeChain = done.catch(() => {});
+		return done;
+	}
+
+	/**
+	 * "Use this" on a shot, and its way back. Through `markShot` (`match.ts`),
+	 * which sends the live bags first and says when it failed.
+	 */
+	async markToMatch(id: string, on: boolean): Promise<void> {
+		await this.whenReady();
+		await this.queueMark({ kind: 'markToMatch', shotId: id, on });
 	}
 
 	/** An ordered recipe capture was committed by the authority, not by
@@ -2194,6 +2250,8 @@ export class HistoryStore {
 				continue;
 			}
 			const { shot, summary } = shotOfRow(rec);
+			// Being unpinned here: an edit made now must not pin it again.
+			if (this.unpinning.has(s.id)) delete shot.pinned;
 			if (heavy) {
 				const row: StoredShot = { ...shot, profile: s.profile, record: { ...shot.record, samples: s.record.samples } };
 				if (s.brewSeries) row.brewSeries = s.brewSeries;
@@ -2430,7 +2488,7 @@ export class HistoryStore {
 				summary: this.summaries.get(id),
 				...(details && this.fills.has(id) ? { fill: true } : {}),
 				...(this.pulled.has(id) && !this.stored.has(id) ? { pulled: true } : {}),
-				...(this.restored.has(id) ? { restore: this.restored.get(id) } : {})
+				...(this.restored.has(id) ? { restore: true } : {})
 			});
 		}
 		for (const w of writes) {
@@ -2586,7 +2644,7 @@ export class HistoryStore {
 			shot: w.shot,
 			details: false,
 			summary: w.summary ?? summarize(lightOf(w.shot)),
-			...(w.restore ? { restore: w.restore } : {})
+			...(w.restore ? { restore: true } : {})
 		}));
 		let rowsStored = false;
 		try {
@@ -3634,11 +3692,10 @@ export class HistoryStore {
 	async restoreRows(
 		plan: RestoreRowsPlan,
 		writeSeries: (rows: readonly StoredShot[]) => Promise<void> = (rows) =>
-			putManySeries(rows.map((s) => ({ id: s.id, samples: s.record.samples }))),
-		replace = false
+			putManySeries(rows.map((s) => ({ id: s.id, samples: s.record.samples })))
 	): Promise<{ stored: boolean; curvesFailed: number }> {
 		await this.whenReady();
-		if (this.mode === 'idb') return this.restoreRowsToStore(plan, replace);
+		if (this.mode === 'idb') return this.restoreRowsToStore(plan);
 		// No store to write to.
 		if (this.mode !== 'legacy') return { stored: false, curvesFailed: 0 };
 		const first = this.planOver(plan).series.filter((s) => s.record.samples.length > 0);
@@ -3683,10 +3740,9 @@ export class HistoryStore {
 		};
 	}
 
-	private async restoreRowsToStore(plan: RestoreRowsPlan, replace: boolean): Promise<{ stored: boolean; curvesFailed: number }> {
+	private async restoreRowsToStore(plan: RestoreRowsPlan): Promise<{ stored: boolean; curvesFailed: number }> {
 		const db = this.db!;
 		await this.flushed();
-		const run: RestoreRun = { beginSeq: await db.writeSeq(), replace };
 		// 1. The rows with curves, in batches straight to the store.
 		const first = this.planOver(plan).series;
 		const done = new Map<string, DetailsRecord>();
@@ -3694,7 +3750,7 @@ export class HistoryStore {
 			const part = first.slice(i, i + 25);
 			try {
 				const r = await db.putShots(
-					part.map((shot) => ({ shot, details: true, ...(shot.debitNow ? {} : { restore: run }) })),
+					part.map((shot) => ({ shot, details: true, ...(shot.debitNow ? {} : { restore: true }) })),
 					summarize
 				);
 				this.lastSeq = Math.max(this.lastSeq, r.seq);
@@ -3730,15 +3786,13 @@ export class HistoryStore {
 			return withDetails(s, d);
 		});
 		const held = new Map(this.shots.map((s) => [s.id, s]));
-		for (const s of rows) if (held.get(s.id) !== s && !s.debitNow) this.restored.set(s.id, run);
+		for (const s of rows) if (held.get(s.id) !== s && !s.debitNow) this.restored.add(s.id);
 		this.shots = [...rows, ...kept].sort(byDateThenId);
 		this.settleView();
 		this.scheduleFlush();
 		// 3. The one explicit delete: rows not in the backup, as the plan names them.
 		const removed = this.removeRows(gone);
 		await this.flushed();
-		// The store settled the shots to match: a row here may have lost its mark.
-		await this.refreshRows(this.shots.filter((s) => s.matchMark).map((s) => s.id)).catch(() => {});
 		const stored = this.dirtyRowIds().length === 0 && (await removed);
 		return { stored, curvesFailed: 0 };
 	}
@@ -4015,14 +4069,40 @@ export class HistoryStore {
 	/**
 	 * Pin or unpin a shot (#311). A pinned shot's capture ignores the capture
 	 * limit and it is exempt from cleanup; unpinning makes its capture eligible
-	 * at the next prune. Persists.
+	 * at the next prune. Persists. Unpinning takes the mark to match with it.
+	 * False when it couldn't be unpinned: it stays pinned (`pinShot` says so).
 	 */
-	setPinned(id: string, pinned: boolean): void {
-		// The shot to match: only the store takes its pin off, with the mark.
-		if (!pinned && this.sqlite && this.byId().get(id)?.matchMark) {
-			this.editRun({ kind: 'unpin', shotId: id }).catch((e: unknown) => (this.lastError = errorText(e)));
-			return;
+	setPinned(id: string, pinned: boolean): Promise<boolean> {
+		const inStore = this.sqlite !== null && this.mode === 'idb' && this.stored.has(id);
+		this.unpinning.delete(id);
+		if (pinned || !inStore) {
+			this.editPin(id, pinned);
+			return Promise.resolve(true);
 		}
+		// As `queueMark`, which refuses then: an ordinary pin can wait as an edit.
+		if (recipeChangesWaiting()) {
+			if (this.marks.has(id)) return Promise.resolve(false);
+			this.editPin(id, false);
+			return Promise.resolve(true);
+		}
+		// The store may hold a mark this tab hasn't heard of, and keeps a marked
+		// shot's pin whatever row is written: only `unpin` takes it off.
+		this.unpinning.add(id);
+		this.editPin(id, false);
+		return this.queueMark({ kind: 'unpin', shotId: id }, () => this.unpinning.has(id)).then(
+			() => {
+				this.unpinning.delete(id);
+				return true;
+			},
+			() => {
+				// Pinned again since: that's what it is.
+				if (this.unpinning.delete(id)) this.editPin(id, true);
+				return false;
+			}
+		);
+	}
+
+	private editPin(id: string, pinned: boolean): void {
 		this.edit(id, (row) => {
 			if ((row.pinned === true) === pinned) return null;
 			const { pinned: _was, ...rest } = row;
@@ -4851,7 +4931,6 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 			? obj.visualizerUpdatedAt
 			: null;
 	const pinned = obj.pinned === true;
-	const matchMark = obj.pinned === true && obj.matchMark === true;
 	const machine = coerceShotMachine(obj.machine);
 	const visualizerId = typeof obj.visualizerId === 'string' ? obj.visualizerId : null;
 	const deletedAt = typeof obj.deletedAt === 'number' ? obj.deletedAt : null;
@@ -4975,7 +5054,6 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 		...(decentId ? { decentId } : {}),
 		...(visualizerUpdatedAt != null ? { visualizerUpdatedAt } : {}),
 		...(pinned ? { pinned } : {}),
-		...(matchMark ? { matchMark } : {}),
 		...(machine ? { machine } : {}),
 		deletedAt,
 		...(brewMethod != null ? { brewMethod } : {}),

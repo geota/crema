@@ -26,7 +26,7 @@ pub const POINTS: &[&str] = &[
     "delete.row",
     "delete.commit",
     "delete.committed",
-    "mark.cleared",
+    "mark.set",
     "mark.commit",
     "mark.committed",
     "set_live.commit",

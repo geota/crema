@@ -8514,6 +8514,13 @@ data class MaintenanceState (
 	val burrs: List<BurrWear>? = null
 )
 
+/// The shots-to-match line (`kind` removed): the ids of the backup's marked
+/// shots. A build from before marks skips it without a word.
+@Serializable
+data class MatchMarksLine (
+	val ids: List<String>
+)
+
 /// A step's weight target. Shared with recipe steps.
 @Serializable
 data class Target (

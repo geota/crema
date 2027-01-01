@@ -340,7 +340,7 @@ fn restore_merges_then_removes_only_what_existed_before_it() {
     let backup_ids: BTreeSet<String> = set(&["both", "b1", "b2", "b3"]);
     let begin = store.restore_begin().expect("begins");
     for (i, batch) in backup.chunks(2).enumerate() {
-        store.restore_batch(&rows_in(batch), None).expect("writes");
+        store.restore_batch(&rows_in(batch)).expect("writes");
         if i == 0 {
             // A shot captured during the restore, and an owner change.
             store
@@ -393,10 +393,10 @@ fn a_restore_cut_short_at_any_batch_leaves_the_union_and_a_rerun_finishes() {
         for (i, batch) in backup.chunks(3).enumerate() {
             if i == cut {
                 store.faults().fail_at("upsert.commit", 0);
-                assert!(store.restore_batch(&rows_in(batch), None).is_err());
+                assert!(store.restore_batch(&rows_in(batch)).is_err());
                 break;
             }
-            store.restore_batch(&rows_in(batch), None).expect("writes");
+            store.restore_batch(&rows_in(batch)).expect("writes");
         }
         drop(store);
         let mut store = reopen(&path);
@@ -413,7 +413,7 @@ fn a_restore_cut_short_at_any_batch_leaves_the_union_and_a_rerun_finishes() {
         let begin2 = store.restore_begin().expect("begins");
         assert!(begin2 >= begin);
         for batch in backup.chunks(3) {
-            store.restore_batch(&rows_in(batch), None).expect("writes");
+            store.restore_batch(&rows_in(batch)).expect("writes");
         }
         let backup_ids: BTreeSet<String> = (0..9).map(|i| format!("b{i}")).collect();
         let wipe: Vec<String> = store
@@ -731,7 +731,7 @@ fn a_held_row_written_again_is_no_longer_held() {
         };
         let begin = store.restore_begin().expect("begins");
         let w = store
-            .restore_batch(&rows_in(&[back.clone(), row("y", 2, json!({}))]), None)
+            .restore_batch(&rows_in(&[back.clone(), row("y", 2, json!({}))]))
             .expect("writes");
         assert!(
             w.change.upserted.contains(&"x".to_owned()),
@@ -851,14 +851,11 @@ fn a_restore_row_is_never_a_pulled_duplicate() {
         .expect("writes");
     let begin = store.restore_begin().expect("begins");
     let w = store
-        .restore_batch(
-            &[RowIn {
-                row_json: row("backup", 1, json!({ "visualizerId": "v1" })),
-                heavy: None,
-                pulled: true,
-            }],
-            None,
-        )
+        .restore_batch(&[RowIn {
+            row_json: row("backup", 1, json!({ "visualizerId": "v1" })),
+            heavy: None,
+            pulled: true,
+        }])
         .expect("writes");
     assert!(w.duplicates.is_empty());
     assert_eq!(w.change.upserted, ["backup"]);

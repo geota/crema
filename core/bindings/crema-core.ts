@@ -8259,6 +8259,14 @@ export interface MaintenanceState {
 	burrs?: BurrWear[];
 }
 
+/**
+ * The shots-to-match line (`kind` removed): the ids of the backup's marked
+ * shots. A build from before marks skips it without a word.
+ */
+export interface MatchMarksLine {
+	ids: string[];
+}
+
 /** A step's weight target. Shared with recipe steps. */
 export interface Target {
 	mode: TargetMode;

@@ -54,8 +54,7 @@ export const p3Source: HistorySource = {
 	restoreShots: ({ plan, backup, replace, writeSeries }) =>
 		getHistoryStore().restoreRows(
 			(rows) => ({ ...nextShots(rows, backup, plan, replace), remove: plan.remove }),
-			writeSeries,
-			replace
+			writeSeries
 		),
 	async readyWithin() {
 		const history = getHistoryStore();

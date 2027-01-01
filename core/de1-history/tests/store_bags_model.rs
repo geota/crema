@@ -561,7 +561,7 @@ impl Model {
             self.saw("merge");
         }
         let before = self.store().bags().unwrap();
-        self.store().restore_batch(&put, None).unwrap();
+        self.store().restore_batch(&put).unwrap();
         assert_eq!(self.store().bags().unwrap(), before);
         for r in &saved {
             let id = r["id"].as_str().unwrap().to_owned();
@@ -591,7 +591,7 @@ impl Model {
             v["bagDebit"] = json!(taken);
         }
         self.store()
-            .restore_batch(&[RowIn::new(v.to_string())], None)
+            .restore_batch(&[RowIn::new(v.to_string())])
             .unwrap();
         self.library.0 = None;
         let theirs = self.library.1.clone();

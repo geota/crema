@@ -4,7 +4,6 @@ import coffee.crema.core.BrewSeries
 import coffee.crema.core.HistoryChangeSet
 import coffee.crema.core.HistoryLive
 import coffee.crema.core.HistoryRole
-import coffee.crema.core.HistoryRestoreRun
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.HistoryWritten
 import kotlinx.coroutines.channels.BufferOverflow
@@ -40,6 +39,8 @@ internal class HistoryAuthority(
     private val tables: HistoryTables,
     /** `shot-series/`: a row this file holds still in the flat shape has its curve there. */
     private val series: SeriesFiles,
+    /** Takes the shots to match, each time they are read ([readMarks]). */
+    private val onMarks: (Set<String>) -> Unit = {},
 ) {
     private var sent = 0L
     private val noticeFlow = MutableSharedFlow<IndexNotice>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -49,6 +50,22 @@ internal class HistoryAuthority(
 
     fun send(change: HistoryChangeSet?) {
         synchronized(noticeFlow) { noticeFlow.tryEmit(IndexNotice(++sent, change)) }
+        if (change == null || change.kinds.marks) marksStale = true
+        readMarks()
+    }
+
+    /** The shots to match are to be read: a read that fails is tried again at the next write. */
+    @Volatile private var marksStale = true
+
+    /** The shots to match (`Store::match_marks`) to [onMarks], if a write may have changed them since the last read. */
+    fun readMarks() {
+        if (!marksStale) return
+        runCatching {
+            source.lock.withLock {
+                marksStale = false
+                onMarks(db.now { it.matchMarks() }.toHashSet())
+            }
+        }.onFailure { marksStale = true }
     }
 
     /** Every row, by `rid`, light, as `shots.db` gave them; a row that won't decode is named in [unreadable]. */
@@ -104,10 +121,9 @@ internal class HistoryAuthority(
      * new one whose Visualizer id another row holds isn't stored (N8), and
      * its id comes back. A row that takes from its bag ([DebitNow]) does so
      * in the same transaction (X70); what the store recorded for it is in the
-     * rows that come back. All of [writes] are whole, or none is; [run] is
-     * the restore whole ones belong to, for the shots to match.
+     * rows that come back. All of [writes] are whole, or none is.
      */
-    fun write(writes: List<Write>, pulled: Set<String> = emptySet(), run: HistoryRestoreRun? = null): Written = source.lock.withLock {
+    fun write(writes: List<Write>, pulled: Set<String> = emptySet()): Written = source.lock.withLock {
         val ids = writes.map { it.shot.id }
         val here = db.now { it.get(ids) }.associate { it.id to parseRow(it.rowJson) }
         val flat = here.filterValues { !isNativeRow(it) }.keys.toList()
@@ -133,28 +149,29 @@ internal class HistoryAuthority(
             val raw = if (take == null) row.raw else JsonObject(parseRow(row.raw) + (DebitNow.FIELD to take.toJson())).toString()
             HistoryRowIn(rowJson = raw, heavy = null, pulled = id in pulled)
         }
-        val written = db.now { if (writes.any { w -> w.whole }) it.restoreBatch(ins, run) else it.upsert(ins) }
+        val written = db.now { if (writes.any { w -> w.whole }) it.restoreBatch(ins) else it.upsert(ins) }
         // Only the store writes a row's `bagDebit`: where it isn't the one sent, it says so.
         val debits = written.bags.debits.associate { it.shotId to it.bagDebit }
         val dups = written.duplicates.mapTo(HashSet()) { it.id }
         afterUpsert(db, ids)
-        // Read back: the row as stored now. The core may relink its run and settles the match mark and its pin, so those may move.
+        // Read back: the row as stored now. The core may relink its run or keep a marked shot's pin, so those may move.
         val back = db.now { it.get(ids.filterNot { it in dups }) }.associate { it.id to it.rowJson }
         val rows = LinkedHashMap<String, DbRow>()
         for ((id, target) in targets) {
             if (id in dups) continue
             val raw = checkNotNull(back[id]) { "Shot $id didn't land" }
             val asked = if (id in debits) target.copy(bagDebitG = debits[id]) else target
-            coreRowMismatch(tables, raw, asked, ignoreCoreOwned = true)?.let { error("Shot $id landed differently: $it") }
+            coreRowMismatch(tables, raw, asked, ignoreRun = true)?.let { error("Shot $id landed differently: $it") }
             rows[id] = tables.decodeRow(raw)
         }
         send(written.change)
         Written(written, rows, profileless)
     }
 
-    /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read.
-     *  The change names the shots that lost a match mark as two coffees became one; the caller [send]s it. */
-    fun setLive(live: HistoryLive): HistoryChangeSet = source.lock.withLock { db.now { it.setLive(live) } }
+    /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read. */
+    fun setLive(live: HistoryLive) {
+        send(source.lock.withLock { db.now { it.setLive(live) } })
+    }
 
     /** Remove [ids] (rule 1), through the source: rows, then their series (S6). On IO, under the store's lock. */
     fun deleteNow(ids: List<String>) {

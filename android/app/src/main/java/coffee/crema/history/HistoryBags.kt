@@ -145,9 +145,6 @@ internal class JournalChange(val id: String) {
     /** The row replaces the stored one whole, its `bagDebit` too (a restore's). */
     var whole = false
         private set
-    /** The restore the whole row belongs to; null when its line doesn't say (an older build's). */
-    var restore: JournalRestore? = null
-        private set
     val lines = mutableListOf<JournalEntry>()
 
     val takes: Boolean get() = debit != null || put?.debitNow != null
@@ -161,12 +158,10 @@ internal class JournalChange(val id: String) {
             put = null
             fillProfile = null
             whole = false
-            restore = null
             delete = true
         }
         val next = e.row ?: return
         val had = put
-        restore = e.restore ?: restore
         whole = e.whole || whole && next.debitNow == null
         fillProfile = e.fillProfile ?: fillProfile
         put = if (had == null) next else next.copy(

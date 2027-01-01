@@ -1212,7 +1212,7 @@ fn merge_restore(s: &mut Store, b: &Backup) -> de1_domain::backup_plan::RestoreP
         .map(|r| RowIn::new(r.row_json.clone()))
         .collect();
     if !add.is_empty() {
-        s.restore_batch(&add, None).unwrap();
+        s.restore_batch(&add).unwrap();
     }
     if !b.runs.is_empty() {
         s.merge_runs(&b.runs).unwrap();

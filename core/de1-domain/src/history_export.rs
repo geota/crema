@@ -989,25 +989,6 @@ mod tests {
     }
 
     #[test]
-    fn no_upload_carries_the_shot_to_match() {
-        let plain = fixture();
-        let mut marked = plain.clone();
-        marked.pinned = true;
-        marked.match_mark = true;
-        for export in [export_v2_json_shot, export_v2_json_shot_full] {
-            assert_eq!(export(&marked).unwrap(), export(&plain).unwrap());
-        }
-        let decent = |shot: &StoredShot| {
-            crate::decent_shot_record::decent_shot_record(
-                shot,
-                &crate::ShotMachine::default(),
-                "1.0",
-            )
-        };
-        assert_eq!(decent(&marked), decent(&plain));
-    }
-
-    #[test]
     fn exports_a_v2_document_with_the_expected_top_level_shape() {
         let shot = fixture();
         let json = export_v2_json_shot(&shot).unwrap();

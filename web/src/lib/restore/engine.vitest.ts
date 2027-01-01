@@ -20,7 +20,8 @@ import {
 	resetTabSafetyForTest,
 	restoringInThisTab
 } from './tab-safety';
-import { getHistorySource } from '#lib/history-source/source.js';
+import { getHistorySource, setHistorySource, type HistorySource } from '#lib/history-source/source.js';
+import { keepHistoryLive } from '#lib/history/live.svelte.js';
 import { decodeRows, planNow, prepareBackup, runRestore, type RestoreDeps } from './engine';
 import {
 	OLDER_PICK,
@@ -235,6 +236,31 @@ describe('a restore, a shot and another restore', () => {
 		const second = await runRestore(prepared, 'merge', {}, deps(undefined));
 		expect(second.kind).toBe('busy');
 		expect((await first).kind).toBe('done');
+	});
+});
+
+describe('the shots to match', () => {
+	it('go to history.db with its live bags in first, and without them no shot is written', async () => {
+		const made = await backupOf(['b1'], ['s1']);
+		const line = '{"kind":"matchMarks","ids":["s1"]}';
+		const prepared = prepareBackup(`${new TextDecoder().decode(made.jsonl)}\n${line}\n`, 'test backup');
+		const own = getHistorySource();
+		const restoreShots = vi.fn<HistorySource['restoreShots']>(async () => ({ stored: true, curvesFailed: 0 }));
+		setHistorySource({ ...own, seriesFailed: false, restoreCapacity: null, kind: 'sqlite', restoreShots, localShots: async () => [] });
+		let takes = false;
+		const store = { loaded: false, health: 'loading' as const, setLive: async () => takes };
+		const stop = keepHistoryLive({ store, live: () => ({ beans: [], methods: [] }) });
+		try {
+			const run = () => runRestore(prepared, RestoreMode.Merge, {}, deps(undefined));
+			expect((await run()).kind).not.toBe('done');
+			expect(restoreShots).not.toHaveBeenCalled();
+			takes = true;
+			await run();
+			expect(restoreShots.mock.calls[0][0]).toMatchObject({ marks: ['s1'], replace: false });
+		} finally {
+			stop();
+			setHistorySource(own);
+		}
 	});
 });
 

@@ -150,6 +150,9 @@ internal class SqliteHistorySource private constructor(
             override fun exportBags(): List<coffee.crema.beans.BagWeightSet>? =
                 if (!portable) null else db.now { it.portableExportBags(token) }?.map { it.toSet() }
 
+            override fun exportMarks(): List<String> =
+                if (!portable) emptyList() else db.now { it.portableExportMarks(token) }
+
             override fun next(n: Int): List<WalkRow> =
                 db.now { it.exportNext(token, n.toUInt()) }.map { row ->
                     val native = runCatching { isNativeRow(row.rowJson) }.getOrDefault(false)
@@ -304,8 +307,7 @@ internal class SqliteHistorySource private constructor(
                         val shot = whole[row.id]?.let { w -> row.joined(w) } ?: row.light()
                         HistoryRowIn(coreRow(tables, stored?.takeIf { isNativeRow(it) }, keepingStored(shot, before)).raw, null)
                     }
-                    // No run: a shot to match here stays over the backup's.
-                    db.now { it.restoreBatch(batch, null) }
+                    db.now { it.restoreBatch(batch) }
                 }
                 true
             } catch (e: SimulatedCrash) {

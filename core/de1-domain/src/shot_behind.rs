@@ -2,8 +2,8 @@
 //! profile, drawn faint behind the live lines.
 //!
 //! Two shots can be there, and the setting [`GraphBehind`] says which: the
-//! **shot to match**, which the person marked by hand
-//! ([`crate::StoredShot::match_mark`]; a rating never picks one), and the
+//! **shot to match**, which the person marked by hand (a rating never picks
+//! one), and the
 //! **last shot**. The history store finds both for a [`ShotPair`]
 //! (`de1_history::store::Store::shots_behind`), and the core keeps the ones a
 //! running shot started with (`de1_app::CremaCore::graph_behind`).

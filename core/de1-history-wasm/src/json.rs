@@ -4,8 +4,8 @@
 
 use de1_history::store::{
     AbsentStep, Applied, BagMoves, Duplicate, ExportWalk, FileInfo, FlipInit, FtsCheck, FtsStatus,
-    Health, Heavy, IndexWrite, JournalMode, Maintained, PortableExportWalk, Recovery, RestoreRun,
-    RidId, Role, RowIn, SetBags, StoreError, Write, Written,
+    Health, Heavy, IndexWrite, JournalMode, Maintained, PortableExportWalk, Recovery, RidId, Role,
+    RowIn, SetBags, StoreError, Write, Written,
 };
 use de1_history::{ChangeSet, Live};
 use serde::{Deserialize, Serialize};
@@ -106,9 +106,6 @@ pub enum WriteJson {
     Restore {
         /// The rows.
         rows: Vec<RowJson>,
-        /// The restore they belong to, for the shots to match.
-        #[serde(default)]
-        run: Option<RestoreRun>,
     },
     /// `addDebit` (X70): a shot with no row used coffee.
     #[serde(rename_all = "camelCase")]
@@ -157,6 +154,13 @@ pub enum WriteJson {
         /// The shot.
         shot_id: String,
     },
+    /// `restoreMarks`: the last step of a restore's shots.
+    RestoreMarks {
+        /// The backup's marked shots whose rows landed.
+        ids: Vec<String>,
+        /// Replace, not Merge.
+        replace: bool,
+    },
     /// `delete`.
     Delete {
         /// The ids.
@@ -179,7 +183,7 @@ impl From<WriteJson> for Write {
     fn from(w: WriteJson) -> Write {
         match w {
             WriteJson::Upsert { rows } => Write::Upsert(rows_in(rows)),
-            WriteJson::Restore { rows, run } => Write::Restore(rows_in(rows), run),
+            WriteJson::Restore { rows } => Write::Restore(rows_in(rows)),
             WriteJson::AddDebit {
                 shot_id,
                 bean_id,
@@ -197,6 +201,7 @@ impl From<WriteJson> for Write {
             }
             WriteJson::MarkToMatch { shot_id, on } => Write::MarkToMatch { shot_id, on },
             WriteJson::Unpin { shot_id } => Write::Unpin { shot_id },
+            WriteJson::RestoreMarks { ids, replace } => Write::RestoreMarks { ids, replace },
             WriteJson::Delete { ids } => Write::Delete(ids),
             WriteJson::SetLive { live } => Write::SetLive(live),
             WriteJson::P3Migration { text } => Write::P3Migration(text),

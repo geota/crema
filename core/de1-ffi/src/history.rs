@@ -41,8 +41,8 @@ use de1_history::store::{
     self, Applied, BagMoves, CoffeeFacet, Destination, Duplicate, ExportWalk, Facets, FileInfo,
     FlipInit, FtsCheck, FtsStatus, Health, Heavy, HeavyOut, HistoryBags, IndexState, IndexWrite,
     JournalMode, LateImported, LateRows, LibraryBags, Maintained, OpenOptions, Page,
-    PortableExportWalk, Recovery, RestoreRun, RidId, RidRow, Role, RowIn, RowOut, SetBags, Store,
-    StoreError, SyncPage, SyncRow, WaitingDebit, Write, Written,
+    PortableExportWalk, Recovery, RidId, RidRow, Role, RowIn, RowOut, SetBags, Store, StoreError,
+    SyncPage, SyncRow, WaitingDebit, Write, Written,
 };
 use de1_history::{
     Anchor, BeanScope, ChangeKinds, ChangeSet, Cursor, Dir, Live, LiveBean, LiveMethod, Sort,
@@ -626,15 +626,6 @@ impl TryFrom<HistoryAnchor> for Anchor {
     }
 }
 
-/// The restore a batch belongs to (`RestoreRun`).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct HistoryRestoreRun {
-    /// What `restore_begin` gave.
-    pub begin_seq: u64,
-    /// Replace, not Merge.
-    pub replace: bool,
-}
-
 /// A row: its id and its `row_json`, as stored.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HistoryRow {
@@ -966,6 +957,8 @@ pub struct HistoryChangeKinds {
     pub stats: bool,
     pub text: bool,
     pub display: bool,
+    /// The shots to match may have changed (`match_marks`).
+    pub marks: bool,
 }
 
 impl From<ChangeKinds> for HistoryChangeKinds {
@@ -977,6 +970,7 @@ impl From<ChangeKinds> for HistoryChangeKinds {
             stats: k.stats,
             text: k.text,
             display: k.display,
+            marks: k.marks,
         }
     }
 }
@@ -990,6 +984,7 @@ impl From<HistoryChangeKinds> for ChangeKinds {
             stats: k.stats,
             text: k.text,
             display: k.display,
+            marks: k.marks,
         }
     }
 }
@@ -2033,6 +2028,14 @@ impl HistoryDb {
         self.with(Store::portable_export_begin).map(Into::into)
     }
 
+    /// The shots to match at the walk's cut, by id.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn portable_export_marks(&self, token: u64) -> HResult<Vec<String>> {
+        self.with(|s| s.portable_export_marks(token))
+    }
+
     /// The bags' weights at the portable cut; `None` while the library is
     /// still their authority (X70).
     ///
@@ -2110,27 +2113,50 @@ impl HistoryDb {
         self.with(|s| s.restore_begin())
     }
 
-    /// Upserts a restore batch, incoming rows winning. `run` is the restore
-    /// it belongs to, for the shots to match: a Merge keeps this file's, a
-    /// Replace takes the backup's. Without it this file's stay.
+    /// Upserts a restore batch, incoming rows winning.
     ///
     /// # Errors
     /// A store error class.
-    pub fn restore_batch(
-        &self,
-        rows: Vec<HistoryRowIn>,
-        run: Option<HistoryRestoreRun>,
-    ) -> HResult<HistoryWritten> {
+    pub fn restore_batch(&self, rows: Vec<HistoryRowIn>) -> HResult<HistoryWritten> {
         let rows = rows_in(rows);
-        let run = run.map(|r| RestoreRun {
-            begin_seq: r.begin_seq,
-            replace: r.replace,
-        });
-        self.with(|s| s.restore_batch(&rows, run)).map(Into::into)
+        self.with(|s| s.restore_batch(&rows)).map(Into::into)
     }
 
-    /// "Use this" on a shot, and its way back (`on: false`). The change names
-    /// every row it wrote: the shot, and the one that lost the mark.
+    /// A restore's marks, once its rows and the live bags are in. See
+    /// `Store::restore_marks`.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn restore_marks(&self, ids: Vec<String>, replace: bool) -> HResult<HistoryWritten> {
+        self.with(|s| s.restore_marks(&ids, replace))
+            .map(Into::into)
+    }
+
+    /// The shots to match: read again after a change with `kinds.marks`.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn match_marks(&self) -> HResult<Vec<String>> {
+        self.with(Store::match_marks)
+    }
+
+    /// The marks of this file, for a copy made row by row.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn marked_ids(&self) -> HResult<Vec<String>> {
+        self.with(Store::marked_ids)
+    }
+
+    /// Adds another file's `marked_ids`.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn copy_marks(&self, ids: Vec<String>) -> HResult<HistoryWritten> {
+        self.with(|s| s.copy_marks(&ids)).map(Into::into)
+    }
+
+    /// "Use this" on a shot, and its way back (`on: false`).
     ///
     /// # Errors
     /// A store error class; a shot that can't be drawn is refused.

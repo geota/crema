@@ -285,9 +285,14 @@ internal fun backupBundleJsonl(
     val envelope = JsonObject(backupEnvelope(snap, json) + ("shots" to JsonArray(shots)))
     json.decodeFromString(
         BuiltBackup.serializer(),
-        export(withBackupRuns(envelope, walk.exportRuns()), createdAtMs, appVersion, deviceLabel),
+        export(withBackupRuns(withMatchMarks(envelope, walk.exportMarks()), walk.exportRuns()), createdAtMs, appVersion, deviceLabel),
     )
 }
+
+/** The shots to match at the walk's cut: the core writes the ids whose shots it wrote. */
+private fun withMatchMarks(envelope: JsonObject, ids: List<String>): JsonObject =
+    if (ids.isEmpty()) envelope
+    else JsonObject(envelope + ("matchMarks" to buildJsonObject { put("ids", JsonArray(ids.map { JsonPrimitive(it) })) }))
 
 /** Attach raw runs read from the same open shot walk, never a live run-table read. */
 internal fun withBackupRuns(envelope: JsonObject, runs: List<String>): String =
@@ -454,6 +459,8 @@ data class ParsedBackup(
     val flowCalibration: JsonObject? = null,
     /** The deleted-shots ledger's entries (#944), as the core read them, or null. */
     val deletedShots: List<coffee.crema.core.DeletedShot>? = null,
+    /** The backup's shots to match, by id; none in an older backup. */
+    val matchMarks: List<String> = emptyList(),
     /** Run records keep even their original JSON bytes. */
     val runs: List<String> = emptyList(),
     /**
@@ -540,6 +547,7 @@ private fun parseImportPlan(plan: JsonObject, json: Json, nowMs: Long): ParsedBa
         recipeMeta = obj("recipeMeta"),
         customMethods = typed("customMethods", coffee.crema.core.CustomBrewMethod.serializer()),
         flowCalibration = obj("flowCalibration"),
+        matchMarks = (obj("matchMarks")?.get("ids") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.content },
         // The core checked every entry: a line with one that isn't is never here.
         deletedShots = obj("deletedShots")?.get("entries")?.let { entries ->
             runCatching { json.decodeFromJsonElement(ListSerializer(coffee.crema.core.DeletedShot.serializer()), entries) }.getOrNull()

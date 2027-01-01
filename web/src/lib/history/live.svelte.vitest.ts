@@ -43,18 +43,21 @@ describe('the live libraries', () => {
 
 	it('are there before a restore goes on', async () => {
 		let landed = false;
+		let fails = false;
 		const store = {
 			loaded: false,
 			health: 'loading' as HistoryHealth,
 			setLive: async () => {
 				await Promise.resolve();
-				return (landed = true);
+				return (landed = !fails);
 			}
 		};
 		stop = keepHistoryLive({ store, live: () => named('Example') });
-		await historyLiveSent();
+		expect(await historyLiveSent()).toBe(true);
 		expect(landed).toBe(true);
+		fails = true;
+		expect(await historyLiveSent()).toBe(false);
 		stop();
-		await historyLiveSent();
+		expect(await historyLiveSent()).toBe(true);
 	});
 });

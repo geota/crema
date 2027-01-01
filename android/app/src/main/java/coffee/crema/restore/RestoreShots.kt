@@ -29,6 +29,7 @@ internal suspend fun restoreShots(
     replace: Boolean,
     gone: Collection<String> = emptyList(),
     afterSeries: suspend () -> Unit = {},
+    marks: suspend () -> Boolean = { true },
     beforeRemove: suspend () -> Unit = {},
 ): Int? {
     fun next(local: List<ShotRow>) = nextShots(local, records.parsed.shots, plan.shots, replace, gone, to::hasCurve, to::rowFor)
@@ -48,6 +49,8 @@ internal suspend fun restoreShots(
     // A curve the recompute found anew: its file now, before done.
     val written = first.series.mapTo(HashSet()) { it.id }
     failed += to.writeSeries(second.series.filterNot { it.id in written })
+    // Every row is in: the shots to match ([marks]), before any goes.
+    if (!marks()) return null
     beforeRemove()
     // Then remove: the rows the plan names, and only those, if still not listed.
     val listed = second.next.mapTo(HashSet()) { it.id }

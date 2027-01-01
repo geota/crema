@@ -4250,8 +4250,8 @@ pub fn backup_run_line(row_json: &str) -> Result<String, String> {
 ///
 /// Returns the error string when the envelope is malformed.
 #[wasm_bindgen(js_name = backupTail)]
-pub fn backup_tail(envelope_json: &str) -> Result<String, String> {
-    de1_domain::backup_tail_jsonl(envelope_json)
+pub fn backup_tail(envelope_json: &str, match_marks: Vec<String>) -> Result<String, String> {
+    de1_domain::backup_tail_jsonl(envelope_json, match_marks)
 }
 
 /// One backup line, read strictly, as a `ParsedBackupLine` JSON. See

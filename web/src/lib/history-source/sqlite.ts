@@ -42,7 +42,7 @@ import {
 	type RowRecord
 } from '#lib/history/history-db.js';
 import type { StoredShot } from '#lib/history/model.js';
-import type { Applied, BagOf, ChangeSet, OnceName, RestoreRun, Write } from '#lib/history-db/protocol.js';
+import type { Applied, BagOf, ChangeSet, OnceName, Write } from '#lib/history-db/protocol.js';
 import type { StoreHealth } from '#lib/utils/storage.js';
 import type { LocalShot } from '#lib/restore/shots.js';
 import type { DetailsStore } from './details';
@@ -288,6 +288,7 @@ export class SqliteSource implements HistorySource {
 			total: w.count,
 			bags: () => this.#db.once<BagOf[] | null>('portableExportBags', w.token),
 			runs: () => this.#exportRuns(w),
+			marks: () => this.#db.once<string[]>('portableExportMarks', w.token),
 			pass: () => {
 				const n = passes++;
 				if (n > 1) throw new Error('A backup reads its shots twice, no more.');
@@ -408,7 +409,7 @@ export class SqliteSource implements HistorySource {
 		}
 	}
 
-	async #restore({ plan, backup, backupIds, replace }: RestoreShotsInput): Promise<void> {
+	async #restore({ plan, backup, backupIds, replace, marks = [] }: RestoreShotsInput): Promise<void> {
 		// 1. Where the restore begins: rows created after this are never wiped.
 		const begin = await this.#db.read<number>('restoreBegin');
 		const theirs = new Map<string, StoredShot>();
@@ -433,10 +434,17 @@ export class SqliteSource implements HistorySource {
 			// A bean already here never paid for a shot from elsewhere.
 			whole.push(zero.has(id) && addedSet.has(id) ? { ...b, bagDebit: 0 } : b);
 		}
-		for (const part of chunks(whole, this.#batch)) await this.#putWhole(part, { beginSeq: begin, replace });
+		for (const part of chunks(whole, this.#batch)) await this.#putWhole(part);
 		for (const part of chunks(fill, this.#batch)) await this.#fill(part, here, theirs);
 
-		// 3. Remove: the rows held when the restore began that the plan names
+		// 3. The shots to match, over every row of the backup that is here, one
+		// it didn't write too. A backup with no shots leaves the history alone.
+		if (backupIds.size > 0) {
+			const ids = marks.filter((id) => backupIds.has(id));
+			landed(await this.#db.write({ kind: 'restoreMarks', ids, replace }));
+		}
+
+		// 4. Remove: the rows held when the restore began that the plan names
 		// and the backup doesn't hold. Listed now, not from what was written.
 		if (plan.remove.length === 0) return;
 		const named = new Set(plan.remove);
@@ -470,13 +478,13 @@ export class SqliteSource implements HistorySource {
 	}
 
 	/** Whole shots: details first (never thinning what's stored), then their rows. */
-	async #putWhole(shots: readonly StoredShot[], run: RestoreRun): Promise<void> {
+	async #putWhole(shots: readonly StoredShot[]): Promise<void> {
 		const kept = await this.#details.put(shots.map(detailsOf), 'keep');
 		const rows = shots.map((s) => {
 			const d = kept.get(s.id);
 			return { rowJson: JSON.stringify(rowOf(s, this.#summarize(withDetails(s, d)))) };
 		});
-		landed(await this.#db.write({ kind: 'restore', rows, run }));
+		landed(await this.#db.write({ kind: 'restore', rows }));
 	}
 
 	/**

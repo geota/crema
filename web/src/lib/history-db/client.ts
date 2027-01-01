@@ -191,6 +191,8 @@ interface Pending {
 /** What a given-up seq is written as: an upsert of nothing, which `apply` consumes. */
 const SKIP: Write = { kind: 'upsert', rows: [] };
 
+const isLive = (p: Pending): boolean => p.req.op === 'write' && p.req.write.kind === 'setLive';
+
 const noop = () => {};
 
 /** A request sent once, to the owner it names, and never resent: a walk call, a recovery (W5c). */
@@ -275,9 +277,9 @@ export class HistoryDbClient {
 		return () => this.#bagsListeners.delete(f);
 	}
 
-	/** Whether a write waits for its answer. */
+	/** Whether a write that may take from a bag waits for its answer. */
 	get writing(): boolean {
-		return this.#outbox.some((p) => !p.skip);
+		return this.#outbox.some((p) => !p.skip && !isLive(p));
 	}
 
 	/** The queued writes again, and the journal's shots, now: what refused them is over. */
@@ -613,6 +615,9 @@ export class HistoryDbClient {
 					p.origin.lastError ??= r.error;
 					this.#settleOrigin(p, null);
 				}
+				// The live libraries are sent again when needed: the saves behind
+				// them don't wait, except for what holds those up too.
+				if (isLive(p) && r.error.code !== 'recipeBusy') this.#giveUp(p);
 				return;
 			}
 			this.#settle(p);

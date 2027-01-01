@@ -86,7 +86,6 @@ interface ShotMeta {
     val decentId: String?
     val visualizerUpdatedAt: Long?
     val pinned: Boolean
-    val matchMark: Boolean
     val replay: Boolean
     val mirrorCopy: Boolean
     /** What a connected grinder reported for the shot (core
@@ -166,7 +165,6 @@ data class ShotRow(
     override val decentId: String? = null,
     override val visualizerUpdatedAt: Long? = null,
     override val pinned: Boolean = false,
-    override val matchMark: Boolean = false,
     override val replay: Boolean = false,
     override val mirrorCopy: Boolean = false,
     override val grinderObserved: kotlinx.serialization.json.JsonObject? = null,
@@ -198,9 +196,7 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
     stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, stepFacts = stepFacts, estimatedYieldG = estimatedYieldG,
     flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots, privacy = privacy, visualizerId = visualizerId,
-    decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned,
-    // No mark without its pin: a build from before marks can unpin a shot and leave the flag.
-    matchMark = matchMark && pinned, replay = replay, mirrorCopy = mirrorCopy,
+    decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
     brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG, brewTempC = brewTempC,
@@ -225,7 +221,7 @@ fun ShotRow.withHeavy(
     stopOnWeight = stopOnWeight, autoTare = autoTare, stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, stepFacts = stepFacts,
     estimatedYieldG = estimatedYieldG, flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots,
     privacy = privacy, visualizerId = visualizerId, decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt,
-    pinned = pinned, matchMark = matchMark, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
+    pinned = pinned, replay = replay, mirrorCopy = mirrorCopy, grinderObserved = grinderObserved, grindRpm = grindRpm,
     machineSerial = machineSerial, machineFirmware = machineFirmware, machineModel = machineModel,
     brewMethod = brewMethod, brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG,
     brewTempC = brewTempC, tds = tds, extractionYield = extractionYield, run = run, runOnly = runOnly, doseSource = doseSource, doseWeighed = doseWeighed,

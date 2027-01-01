@@ -14,11 +14,13 @@
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTestWasm } from '#lib/testing/test-init.js';
+import { FakeLocks } from '#lib/testing/fake-locks.js';
+import { RESTORE_LOCK } from '#lib/restore/tab-safety.js';
 import { realSamples, realShot } from '#lib/testing/real-shots.js';
 import { summarize } from '#lib/history/summary.js';
 import { freshStorage, writeOldCopy } from '#lib/history/idb-test-kit.js';
 import { HistoryDb, META, ROWS, shotOfRow, type RowRecord } from '#lib/history/history-db.js';
-import { HistoryStore, type Stage2, type Waiting } from '#lib/history/store.svelte.js';
+import { HistoryStore, type HistoryStoreOptions, type Stage2, type Waiting } from '#lib/history/store.svelte.js';
 import { HistoryDbTooNew, SqliteRows, STAGE_UNKNOWN, unavailableClient } from '#lib/history/sqlite-rows.js';
 import { PENDING_KEY_PREFIX } from './names.js';
 import { PENDING_KEY, addPending } from '#lib/history/pending.js';
@@ -187,52 +189,90 @@ async function reboot(old: Tab): Promise<Tab> {
 }
 
 describe.runIf(historyWasmBuilt)('the shot to match', () => {
-	it.each([
-		['a Merge keeps this device\u2019s', false],
-		['a Replace takes the backup\u2019s', true]
-	])('stays through an edit from an older copy, and %s', async (_, replace) => {
-		const own = (n: number, extra: Partial<StoredShot> = {}): StoredShot => ({ ...shots(1, n)[0], profileId: 'p1', ...extra });
-		const mine = own(1);
-		const { t } = await flipped(1, [mine]);
-		const store = await storeOn(t);
+	const own = (n: number, extra: Partial<StoredShot> = {}): StoredShot => ({ ...shots(1, n)[0], profileId: 'p1', ...extra });
+	const bag = (id: string, name: string) => ({ beanId: id, name, roasterName: null, roastedOn: null, tags: [] }) as unknown as StoredShot['bean'];
+	const live = (...names: [string, string][]) => ({ beans: names.map(([beanId, name]) => ({ beanId, name, roaster: null, tags: [] })), methods: [] });
+
+	async function marked(seed: StoredShot[] = [own(1)], opts: HistoryStoreOptions = {}) {
+		const { t } = await flipped(1, seed);
+		const store = new HistoryStore({ waiting: waitingPlaces(), stage2: async () => stage2Of(t), ...opts });
 		await store.whenReady();
-		expect(await t.client.write({ kind: 'markToMatch', shotId: mine.id, on: true })).toMatchObject({ outcome: 'done' });
-		const marked = async () => [...(await dbRows(t))].filter(([, r]) => (r as Partial<StoredShot>).matchMark).map(([id]) => id);
-		// An edit from a copy of before the mark: another tab's, with no pin.
-		const old = JSON.stringify({ ...(await dbRows(t)).get(mine.id), matchMark: undefined, pinned: undefined, nextPlan: 'finer' });
+		for (const s of seed) await store.markToMatch(s.id, true);
+		const inStore = () => t.client.read<string[]>('matchMarks');
+		const row = async (id: string) => (await dbRows(t)).get(id) as unknown as StoredShot;
+		return { t, store, inStore, row };
+	}
+
+	it('stays pinned and marked through an edit from a copy of before', async () => {
+		const mine = own(1);
+		const { t, store, inStore, row } = await marked([mine]);
+		await vi.waitFor(() => expect([...store.matchMarks]).toEqual([mine.id]));
+		expect(store.get(mine.id)?.pinned).toBe(true);
+		const old = JSON.stringify({ ...(await row(mine.id)), pinned: undefined, nextPlan: 'finer' });
 		expect(await t.client.write({ kind: 'upsert', rows: [{ rowJson: old }] })).toMatchObject({ outcome: 'done' });
-		expect(await marked()).toEqual([mine.id]);
-		await vi.waitFor(() => expect(store.get(mine.id)).toMatchObject({ matchMark: true, pinned: true, nextPlan: 'finer' }));
+		await vi.waitFor(() => expect(store.get(mine.id)).toMatchObject({ pinned: true, nextPlan: 'finer' }));
+		expect(await inStore()).toEqual([mine.id]);
 		const pair = { profileId: 'p1', beanId: mine.bean?.beanId ?? undefined, beanName: mine.bean?.name, roasterName: mine.bean?.roasterName ?? undefined };
 		expect(await t.client.read('shotsBehind', pair)).toMatchObject({ marked: { id: mine.id }, last: { id: mine.id } });
 
-		const theirs = own(2, { pinned: true, matchMark: true, bean: mine.bean });
-		const r = await store.restoreRows((rows) => ({ next: [theirs, ...rows], series: [theirs], remove: [] }), undefined, replace);
-		expect(r.stored).toBe(true);
-		expect(await marked()).toEqual([replace ? theirs.id : mine.id]);
-
-		// Unpin takes the mark with it, here and in the store.
-		const last = replace ? theirs.id : mine.id;
-		store.setPinned(last, false);
-		await vi.waitFor(() => expect(store.get(last)?.pinned).toBeUndefined());
-		expect(await marked()).toEqual([]);
-		expect((await dbRows(t)).get(last)).not.toHaveProperty('pinned');
+		await store.markToMatch(mine.id, false);
+		await vi.waitFor(() => expect(store.matchMarks.size).toBe(0));
+		expect((await row(mine.id)).pinned).toBe(true);
 	});
 
-	it('goes by the bag as it is named now, and two coffees made one keep one mark', async () => {
-		const bag = (id: string, name: string) => ({ beanId: id, name, roasterName: null, roastedOn: null, tags: [] }) as unknown as StoredShot['bean'];
-		const a = { ...shots(1, 1)[0], profileId: 'p1', bean: bag('bag-a', 'Example') };
-		const b = { ...shots(1, 2)[0], profileId: 'p1', bean: bag('bag-b', 'Other') };
-		const { t } = await flipped(1, [a, b]);
-		const store = await storeOn(t);
-		await store.whenReady();
-		const live = (...names: [string, string][]) => ({ beans: names.map(([beanId, name]) => ({ beanId, name, roaster: null, tags: [] })), methods: [] });
-		const marked = () => [a.id, b.id].filter((id) => store.get(id)?.matchMark);
-		const behind = (name: string) => t.client.read('shotsBehind', { profileId: 'p1', beanId: 'bag-new', beanName: name });
+	it.each([-1, 0, 1, 3, 20])('is unpinned for good, a note saved %i ms after too', async (ms) => {
+		const mine = own(1);
+		const { store, inStore, row } = await marked([mine]);
+		const done = store.setPinned(mine.id, false);
+		expect(store.get(mine.id)?.pinned).toBeUndefined();
+		if (ms >= 0) await new Promise((r) => setTimeout(r, ms));
+		store.setNotes(mine.id, 'Example note');
+		expect(await done).toBe(true);
+		await store.flushed();
+		expect(await inStore()).toEqual([]);
+		expect(await row(mine.id)).toMatchObject({ metadata: { notes: 'Example note' } });
+		expect(await row(mine.id)).not.toHaveProperty('pinned');
+		await new Promise((r) => setTimeout(r, 30));
+		expect(store.get(mine.id)?.pinned).toBeUndefined();
+		expect(store.matchMarks.size).toBe(0);
+	});
 
+	it('pinned again at once stays pinned', async () => {
+		const mine = own(1);
+		const { store, row } = await marked([mine]);
+		store.setNotes(mine.id, 'Example note');
+		const off = store.setPinned(mine.id, false);
+		void store.setPinned(mine.id, true);
+		await off;
+		await store.flushed();
+		expect((await row(mine.id)).pinned).toBe(true);
+		expect(store.get(mine.id)?.pinned).toBe(true);
+	});
+
+	it('changes for nobody while a restore runs in any tab', async () => {
+		const mine = own(1);
+		const locks = new FakeLocks();
+		const { store, inStore, row } = await marked([mine], { locks });
+		let release!: () => void;
+		const restore = locks.request(RESTORE_LOCK, { mode: 'exclusive' }, () => new Promise<void>((r) => (release = r)));
+		expect(await store.setPinned(mine.id, false)).toBe(false);
+		await expect(store.markToMatch(mine.id, false)).rejects.toThrow();
+		await store.flushed();
+		expect(store.get(mine.id)?.pinned).toBe(true);
+		expect(await inStore()).toEqual([mine.id]);
+		expect((await row(mine.id)).pinned).toBe(true);
+		release();
+		await restore;
+		expect(await store.setPinned(mine.id, false)).toBe(true);
+		expect(await inStore()).toEqual([]);
+	});
+
+	it('goes by the bag as it is named now, and of two coffees made one the newest', async () => {
+		const a = own(1, { bean: bag('bag-a', 'Example') });
+		const b = own(2, { bean: bag('bag-b', 'Other') });
+		const { t, store } = await marked([a, b]);
+		const behind = (name: string) => t.client.read('shotsBehind', { profileId: 'p1', beanId: 'bag-new', beanName: name });
 		expect(await store.setLive(live(['bag-a', 'Renamed'], ['bag-b', 'Other']))).toBe(true);
-		for (const s of [a, b]) await store.editRun({ kind: 'markToMatch', shotId: s.id, on: true });
-		expect(marked()).toEqual([a.id, b.id]);
 		expect(await behind('Renamed')).toMatchObject({ marked: { id: a.id } });
 		expect(await behind('Example')).toEqual({});
 
@@ -240,9 +280,27 @@ describe.runIf(historyWasmBuilt)('the shot to match', () => {
 		await store.setLive(live(['bag-a', 'Renamed'], ['bag-b', 'Other']));
 		expect(await t.client.read('writeSeq'), 'sent once').toBe(seq);
 		const newest = a.completedAt > b.completedAt ? a.id : b.id;
+		await vi.waitFor(() => expect(store.matchMarks.size).toBe(2));
 		expect(await store.setLive(live(['bag-a', 'Other'], ['bag-b', 'Other']))).toBe(true);
-		await vi.waitFor(() => expect(marked()).toEqual([newest]));
+		await vi.waitFor(() => expect([...store.matchMarks]).toEqual([newest]));
 	});
+
+	it('the live bags on their way are no shot that waits, and ones that fail hold no save', async () => {
+		const mine = own(1);
+		const { t, store, row } = await marked([mine]);
+		const sent = store.setLive(live(['bag-a', 'Example']));
+		expect(t.client.writing).toBe(false);
+		expect(store.takesWaiting).toBe(false);
+		expect(await sent).toBe(true);
+
+		const bad = store.setLive({ beans: 5 } as never);
+		store.setNotes(mine.id, 'Example note');
+		const from = Date.now();
+		expect(await bad).toBe(false);
+		await store.flushed();
+		expect((await row(mine.id)).metadata.notes).toBe('Example note');
+		expect(Date.now() - from).toBeLessThan(5000);
+	}, 60_000);
 });
 
 describe.runIf(historyWasmBuilt)('the store on stage 2', () => {

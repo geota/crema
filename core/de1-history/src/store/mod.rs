@@ -56,7 +56,6 @@ pub use faults::Faults;
 pub use fts::{FtsCheck, FtsStatus, Maintained};
 pub use index::{ABSENT_BATCH_ROWS, AbsentError, AbsentStep, IndexState, IndexWrite};
 pub use late::{HeavyOut, LateImport, LateImported, LateRows};
-pub use mark::RestoreRun;
 pub use read::{CoffeeFacet, Destination, Facets, Page, RidRow, RowOut, SyncPage, SyncRow};
 pub use write::{Applied, Duplicate, Heavy, RowIn, Write, Written};
 
@@ -339,8 +338,6 @@ pub(crate) struct TxState {
     walking: bool,
     /// What this write may do to the bags, and what it did.
     pub(crate) bags: bags::Bags,
-    /// The restore whose rows are being written.
-    pub(crate) restoring: Option<mark::RestoreRun>,
 }
 
 impl TxState {
@@ -618,7 +615,6 @@ impl Store {
                     dirty: false,
                     walking: self.walks.any(),
                     bags: bags::Bags::new(self.info.role, self.bags_ready),
-                    restoring: None,
                 };
                 let mut run = || -> std::result::Result<T, Fail> {
                     let tx =

@@ -248,7 +248,6 @@ export class SqliteRows {
 		const rows: { rowJson: string; pulled?: boolean }[] = [];
 		// A restore's: they replace the stored row whole, its `bagDebit` too (X70).
 		const whole: { rowJson: string }[] = [];
-		const run = shots.find((w) => w.restore)?.restore;
 		for (const w of shots) {
 			if (this.#inlineRows.has(w.shot.id)) {
 				const stored = inlineDetails.get(w.shot.id);
@@ -277,7 +276,7 @@ export class SqliteRows {
 			if (w.restore) whole.push({ rowJson });
 			else rows.push({ rowJson, ...(w.pulled ? { pulled: true } : {}) });
 		}
-		const restored = whole.length ? this.#check(await this.#c.write({ kind: 'restore', rows: whole, run })) : null;
+		const restored = whole.length ? this.#check(await this.#c.write({ kind: 'restore', rows: whole })) : null;
 		if (rows.length === 0) return { seq: restored ?? (await this.writeSeq()), written, duplicates: [], emptied: [] };
 		if (this.stale(shots.map((w) => w.shot.id))) throw new Error('The shot history’s Worker changed before the write.');
 		const a = await this.#c.write({ kind: 'upsert', rows });
@@ -305,7 +304,12 @@ export class SqliteRows {
 		return seq ?? (await this.writeSeq());
 	}
 
-	/** Takes a shot out of its run, or puts it back; the ids of the rows that changed, deleted ones too. */
+	/** The shots to match, by id. */
+	marks(): Promise<string[]> {
+		return this.#read<string[]>('matchMarks');
+	}
+
+	/** Takes a shot out of its run, or puts it back, or its mark or pin; the ids of the rows that changed, deleted ones too. */
 	async editRun(edit: RunEdit): Promise<string[]> {
 		const a = await this.#c.write(edit);
 		this.#check(a);

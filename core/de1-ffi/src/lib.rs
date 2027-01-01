@@ -4554,8 +4554,8 @@ pub fn backup_run_line(row_json: String) -> Result<String, CremaError> {
 ///
 /// Returns the error when the envelope is malformed.
 #[uniffi::export]
-pub fn backup_tail(envelope_json: String) -> Result<String, CremaError> {
-    de1_domain::backup_tail_jsonl(&envelope_json).map_err(crema_err)
+pub fn backup_tail(envelope_json: String, match_marks: Vec<String>) -> Result<String, CremaError> {
+    de1_domain::backup_tail_jsonl(&envelope_json, match_marks).map_err(crema_err)
 }
 
 /// One backup line, read strictly, as a `ParsedBackupLine` JSON. See

@@ -7,7 +7,6 @@ import coffee.crema.beans.BagWeightSet
 import coffee.crema.core.HistoryDbException
 import coffee.crema.core.HistoryHeavy
 import coffee.crema.core.HistoryLateImport
-import coffee.crema.core.HistoryRestoreRun
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.ShotSummary
 import coffee.crema.persist.SafeFile
@@ -130,8 +129,6 @@ internal data class JournalEntry(
     val fillProfile: JsonObject? = null,
     /** [put] replaces the stored row whole ([HistoryAuthority.Write.whole]). */
     val whole: Boolean = false,
-    /** The restore a [whole] row belongs to, for the shots to match. Absent in an older build's line: this file's marks stay. */
-    val restore: JournalRestore? = null,
     val debit: BagDebitLine? = null,
     /** [put]'s, which its own JSON never carries. */
     val debitNow: DebitNow? = null,
@@ -140,12 +137,6 @@ internal data class JournalEntry(
 
     /** [put] as it was journaled. */
     val row: StoredShot? get() = put?.let { if (debitNow == null) it else it.copy(debitNow = debitNow) }
-}
-
-/** A [HistoryRestoreRun], as the journal keeps it. */
-@Serializable
-internal data class JournalRestore(val beginSeq: Long, val replace: Boolean) {
-    val run get() = HistoryRestoreRun(beginSeq.toULong(), replace)
 }
 
 /** What a load gave: the rows in view, newest first, and how many are hidden past the cap (none from P6a). */
@@ -326,10 +317,7 @@ class HistoryStore(
     private val dirtySummary: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Rows a restore wrote, which replace the stored ones whole ([HistoryAuthority.Write.whole]). */
-    private val restored = ConcurrentHashMap<String, Restored>()
-
-    /** The restore a row is part of, when it is known. */
-    private data class Restored(val run: JournalRestore?)
+    private val restored: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Rows a delete has taken out of the store, or is about to. */
     private val deleting: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -1493,7 +1481,7 @@ class HistoryStore(
         HistoryAuthority.hold(stage2.db(generation), db)
         STAGE2_IN_PROCESS = stage2.marker.absolutePath
         val source = SqliteHistorySource.open(db, json, details)
-        val a = HistoryAuthority(generation, db, source, tables, series)
+        val a = HistoryAuthority(generation, db, source, tables, series) { marksFlow.value = it }
         tooNew = runCatching { !db.now { it.health() }.writable }.getOrDefault(false)
         auth = a
         mode = Mode.AUTH
@@ -1505,6 +1493,7 @@ class HistoryStore(
         reconcileBags(a)
         runCatching { lastLate = late.run(a, force = forceLate) }.onFailure { persistLine("late rows: ${it.message}") }
         runCatching { mergePendingAuth(a) }.onFailure { persistLine("pending journal: ${it.message}") }
+        a.readMarks()
     }
 
     /**
@@ -1534,7 +1523,7 @@ class HistoryStore(
                 c.put?.let { row ->
                     // The curve, in the line or in its series file, goes into the row now (#1262).
                     val samples = row.samples.ifEmpty { (series.peek(row.id) as? SeriesRead.Found)?.samples.orEmpty() }
-                    bagsMoved(a.write(listOf(HistoryAuthority.Write(row.copy(samples = samples), fillProfile = c.fillProfile, whole = c.whole)), run = c.restore?.run).written)
+                    bagsMoved(a.write(listOf(HistoryAuthority.Write(row.copy(samples = samples), fillProfile = c.fillProfile, whole = c.whole))).written)
                 }
                 wrote += c.id
             } catch (x: SimulatedCrash) {
@@ -1826,6 +1815,7 @@ class HistoryStore(
         bagsReady = false
         val a = auth ?: return
         auth = null
+        marksFlow.value = emptySet()
         a.close()
     }
 
@@ -2029,15 +2019,15 @@ class HistoryStore(
         refreshReads()
     }
 
-    /** The core moved a row's run link, mark or pin from [old]'s to [now]'s: an edit of it still in [latest]
-     *  takes the link, the mark and, unless the edit is of the pin, the pin. A marked shot is pinned either way. */
+    /** The core moved a row's run link or pin from [old]'s to [now]'s: an edit of it still in [latest]
+     *  takes them, a pin it changes itself aside, and nothing else. */
     private fun relinkPending(old: ShotRow, now: ShotRow) {
         val pending = latest[now.id] ?: return
-        val linked = if (pending.run != old.run) pending else {
-            pending.copy(run = now.run, recipeName = if (pending.recipeName == old.recipeName) now.recipeName else pending.recipeName)
+        val pinned = if (pending.pinned == old.pinned) now.pinned else pending.pinned
+        val next = if (pending.run != old.run) pending.copy(pinned = pinned) else {
+            pending.copy(run = now.run, recipeName = if (pending.recipeName == old.recipeName) now.recipeName else pending.recipeName, pinned = pinned)
         }
-        val pinned = now.matchMark || if (pending.pinned == old.pinned) now.pinned else pending.pinned
-        latest.replace(now.id, pending, linked.copy(matchMark = now.matchMark, pinned = pinned))
+        latest.replace(now.id, pending, next)
     }
 
     /** Entries the core still holds, not yet in the inbox: set by the recipe
@@ -2077,7 +2067,7 @@ class HistoryStore(
 
     /** [ids] are a restore's: the next write of each replaces the stored row whole, what it took from its bag too. On history.db only. */
     internal fun restoring(ids: Collection<String>) {
-        if (mode == Mode.AUTH) Restored(restoreRun).let { r -> ids.forEach { restored[it] = r } }
+        if (mode == Mode.AUTH) restored += ids
     }
 
     /** Whether [after] changes [before] only in a recipe shot's annotations and sync ids (#1034): its recorded facts stay as the capture wrote them. */
@@ -2147,13 +2137,26 @@ class HistoryStore(
     /** The Undo of [takeOutOfRun], against the shot and the run as they are now. */
     suspend fun putBackInRun(runId: String, id: String) = editRun(id) { it.reattachToRun(runId, id, now()) }
 
-    /** "Use this" on shot [id], and its way back ([on] false): the core moves
-     * the mark and pins the shot. It throws with nothing changed for a shot
-     * that can't be drawn. */
+    /** "Use this" on shot [id], and its way back ([on] false). The core marks
+     * and pins it together, and throws with nothing changed for a shot that
+     * can't be drawn. */
     suspend fun markToMatch(id: String, on: Boolean) = editRun(id) { it.markToMatch(id, on) }
 
     /** The pin off shot [id], and its mark: a row saved with no pin keeps a marked shot's. */
     suspend fun unpin(id: String) = editRun(id) { it.unpin(id) }
+
+    private val marksFlow = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The shots to match, by id, one for each coffee and profile that has one. None on `shots.db`. */
+    val matchMarks: StateFlow<Set<String>> = marksFlow.asStateFlow()
+
+    /** A restore's marks, after its rows and the live libraries: [ids], the
+     * backup's ([coffee.crema.core.HistoryDb.restoreMarks]). Throws when they can't be written. */
+    suspend fun restoreMarks(ids: List<String>, replace: Boolean) = lockedOnIo {
+        val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No shot history to mark in" }
+        check(!recipeBacklog()) { "Recipe capture is pending" }
+        landCoreEdit(a) { it.restoreMarks(ids, replace) }
+    }
 
     /** Test seam: the core changed the row, and memory doesn't have it yet. */
     @androidx.annotation.VisibleForTesting
@@ -2164,6 +2167,10 @@ class HistoryStore(
         val a = checkNotNull(auth?.takeIf { mode == Mode.AUTH }) { "No recipe history here" }
         check(!recipeBacklog()) { "Recipe capture is pending" }
         landPending(id)
+        landCoreEdit(a, write)
+    }
+
+    private suspend fun landCoreEdit(a: HistoryAuthority, write: (coffee.crema.core.HistoryDb) -> coffee.crema.core.HistoryWritten) {
         val change = a.source.lock.withThreadLock { a.db.now(write) }.change
         checkpointed { a.db.now { it.checkpoint() } }
         beforeRunChangeLandsForTest?.invoke()
@@ -2174,9 +2181,9 @@ class HistoryStore(
     }
 
     /** A run edit, a run merge or a shot write can take a row's link away or
-     * give it back, and add or remove a run's own row, in the core; and the
-     * match mark is the core's too, with the pin it sets. Mirror only those
-     * fields in memory; keep pending unrelated edits
+     * give it back, and add or remove a run's own row, in the core, which
+     * also keeps a shot to match's pin. Mirror only the two ownership fields
+     * and the pin in memory; keep pending unrelated edits
      * and staged details. Do not decode opaque rows or turn a committed write
      * into a failed one because a cache refresh failed. */
     private fun landRunChange(a: HistoryAuthority, ids: List<String>, gone: List<String>) {
@@ -2203,10 +2210,9 @@ class HistoryStore(
                 val raw = runCatching { json.parseToJsonElement(actual.rowJson).jsonObject }.getOrNull() ?: continue
                 val run = raw["run"]?.takeIf { it != JsonNull }
                 val pinned = (raw["pinned"] as? JsonPrimitive)?.booleanOrNull == true
-                val mark = pinned && (raw["matchMark"] as? JsonPrimitive)?.booleanOrNull == true
-                if (old.run == run && old.matchMark == mark && old.pinned == pinned) continue
+                if (old.run == run && old.pinned == pinned) continue
                 val name = if (old.run == run) old.recipeName else (raw["recipeName"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                val next = old.copy(run = run, recipeName = name, matchMark = mark, pinned = pinned)
+                val next = old.copy(run = run, recipeName = name, pinned = pinned)
                 stored[actual.id] = next
                 relinkPending(old, next)
                 seen[actual.id] = next
@@ -2216,14 +2222,9 @@ class HistoryStore(
         }
     }
 
-    /** The restore running, for its rows' marks ([restoreBegin]). */
-    @Volatile private var restoreRun: JournalRestore? = null
-
-    /** A restore begins (M3): `history.db`'s `write_seq` now, or null on `shots.db`. A [replace] takes the backup's shots to match over the ones here. */
-    suspend fun restoreBegin(replace: Boolean = false): ULong? = withContext(Dispatchers.IO) {
-        val seq = auth?.takeIf { mode == Mode.AUTH }?.let { a -> runCatching { a.db.now { it.restoreBegin() } }.getOrNull() }
-        restoreRun = seq?.let { JournalRestore(it.toLong(), replace) }
-        seq
+    /** A restore begins (M3): `history.db`'s `write_seq` now, or null on `shots.db`. */
+    suspend fun restoreBegin(): ULong? = withContext(Dispatchers.IO) {
+        auth?.takeIf { mode == Mode.AUTH }?.let { a -> runCatching { a.db.now { it.restoreBegin() } }.getOrNull() }
     }
 
     /** What a lost `history.db` can be rebuilt from: the rows snapshot, and the old copy (`shots.db`). */
@@ -2317,6 +2318,8 @@ class HistoryStore(
                 after = page.last().rid
                 if (page.size < 500) break
             }
+            val marked = b.now { it.markedIds() }
+            if (marked.isNotEmpty()) target.now { it.copyMarks(marked) }
         } finally {
             runCatching { b.now { it.closeAll() } }
         }
@@ -2680,7 +2683,7 @@ class HistoryStore(
             val put = c.put ?: continue
             val id = put.id
             val line = keepingStored(put, null, c.fillProfile?.takeIf { id !in profiled })
-            if (c.whole) restored[id] = Restored(c.restore)
+            if (c.whole) restored += id
             journaled = journaled + id
             if (latest.containsKey(id)) continue
             val held = stored[id]
@@ -3327,18 +3330,16 @@ class HistoryStore(
             val a = checkNotNull(auth) { "the shot history's database is closed" }
             // Each row in the core's shape, whole (#1262): a restore's own backup row is the base it patches.
             // A restore's rows replace the stored ones whole, in a write of their own.
-            val parts = writes.groupBy { restored[it.row.id] }
-            if (parts.size > 1) {
-                for (part in parts.values) writeRows(part, profiles, curveless)
+            val (whole, own) = writes.partition { it.row.id in restored }
+            if (whole.isNotEmpty() && own.isNotEmpty()) {
+                writeRows(whole, profiles, curveless)
+                writeRows(own, profiles, curveless)
                 return
             }
-            val restore = parts.keys.singleOrNull()
-            val whole = if (restore != null) writes else emptyList()
             if (writes.any { it.shot.debitNow != null }) beforeTakes(a)
             val landed = a.write(
                 writes.map { HistoryAuthority.Write(it.shot, base = coreBases[it.row.id], fillProfile = profiles[it.row.id], whole = whole.isNotEmpty()) },
                 pulled = writes.mapNotNullTo(HashSet()) { w -> w.row.id.takeIf { it in pulled } },
-                run = restore?.run?.run,
             )
             for (w in whole) restored.remove(w.row.id)
             val written = landed.written
@@ -3365,11 +3366,9 @@ class HistoryStore(
                 profiles.keys,
                 landed.rows.mapValues { it.value.shot.bagDebitG },
             )
-            // Nor is the match mark the app's: a row may land without the one it came with, take another's, or
-            // keep the mark and the pin it was written without.
-            val marked = written.change.upserted.filter { id -> id !in landed.rows && id !in dups } +
-                writes.filter { w -> landed.rows[w.row.id]?.shot?.let { (it.matchMark && it.pinned) != w.row.matchMark || it.pinned != w.row.pinned } == true }.map { it.row.id }
-            landRunChange(a, (linked + marked).distinct(), written.change.deleted)
+            // And it keeps the pin of a shot to match that a row was written without.
+            val pinKept = writes.filter { w -> landed.rows[w.row.id]?.shot?.let { it.pinned != w.row.pinned } == true }.map { it.row.id }
+            landRunChange(a, (linked + pinKept).distinct(), written.change.deleted)
         } else {
             val shotsDb = db().writableDatabase
             tables.write(shotsDb) {
@@ -3515,7 +3514,7 @@ class HistoryStore(
      */
     private fun journalRow(row: StoredShot): Boolean {
         val curveOnDisk = row.samples.isEmpty() || series.write(row.id, row.samples).also { if (it) onDisk += row.id }
-        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row, whole = restored.containsKey(row.id), restore = restored[row.id]?.run, debitNow = row.debitNow)).also {
+        return appendJournal(JournalEntry(put = if (curveOnDisk) row.copy(samples = emptyList()) else row, whole = row.id in restored, debitNow = row.debitNow)).also {
             if (it) journaled = journaled + row.id
             onlyInMemory = if (it) onlyInMemory - row.id else onlyInMemory + row.id
         }
@@ -3774,20 +3773,21 @@ class HistoryStore(
      * Puts the live bean and method libraries into the index (SPEC §5, §6):
      * derived data the coffee scope, the effective tags and a custom method's
      * label read. Under the lock, as every index call. Rows, seqs and
-     * `pending` are left alone.
+     * `pending` are left alone. Whether they went in.
      */
-    suspend fun setIndexLive(live: coffee.crema.core.HistoryLive) = withShots { shots ->
-        val a = auth?.takeIf { mode == Mode.AUTH }
-        if (a != null) {
-            runCatching { a.setLive(live) }.onFailure { persistLine("live libraries: ${it.message}") }.onSuccess { change ->
-                liveSet = true
-                landRunChange(a, change.upserted, change.deleted)
-                a.send(change)
+    suspend fun setIndexLive(live: coffee.crema.core.HistoryLive): Boolean {
+        var took = false
+        withShots { shots ->
+            val a = auth?.takeIf { mode == Mode.AUTH }
+            took = if (a != null) {
+                runCatching { a.setLive(live) }.onFailure { persistLine("live libraries: ${it.message}") }.isSuccess
+            } else {
+                shots != null && index.setLive(live)
             }
-        } else if (shots != null && index.setLive(live)) {
-            liveSet = true
+            if (took) liveSet = true
+            refreshReads()
         }
-        refreshReads()
+        return took
     }
 
     /** An index row's `row_json` as the screens show it, as [sqlLoad] reads `shots.db`'s; null when it won't read. */
@@ -3999,7 +3999,7 @@ class HistoryStore(
         journaled = emptySet()
         onlyInMemory = emptySet()
         behindRecipe.clear()
-        restored.clear(); restoreRun = null
+        restored.clear()
         owed.clear(); owedOnDisk.clear()
         synchronized(bagsToTell) { bagsToTell.clear() }
         lostChoices = null

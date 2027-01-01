@@ -154,7 +154,6 @@ describe('HistoryStore reload', () => {
 			decentId: 'dec-1',
 			visualizerUpdatedAt: 1_700_000_000,
 			pinned: true,
-			matchMark: true,
 			replay: true,
 			mirrorCopy: true,
 			// The connected grinder's (#488 phase 2), kept whole: a newer

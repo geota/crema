@@ -43,7 +43,7 @@ use de1_history::capture::{
     RecipeCaptureJournalItem, RecipeEntryEffectsInput, RecipeEntryGroundAck,
 };
 use de1_history::store::{
-    Destination, LibraryBags, OpenOptions, RestoreRun, Role, ShotPair, Store, StoreError,
+    Destination, LibraryBags, OpenOptions, Role, ShotPair, Store, StoreError,
 };
 use de1_history::{Anchor, HistoryQuery, Live};
 use js_sys::Promise;
@@ -846,6 +846,12 @@ impl HistoryDb {
         self.slot(|s| s.portable_export_begin().map(PortableWalkJson::from))
     }
 
+    /// `portableExportMarks(token)` → the shots to match at that cut, by id.
+    #[wasm_bindgen(js_name = portableExportMarks)]
+    pub fn portable_export_marks(&self, walk: &str) -> Result<String, JsValue> {
+        self.sync(|s| s.portable_export_marks(token(walk)?))
+    }
+
     /// `portableExportBags(token)` → the bags' weights at that cut, or null
     /// while the library is still their authority (X70).
     #[wasm_bindgen(js_name = portableExportBags)]
@@ -997,18 +1003,20 @@ impl HistoryDb {
         self.sync(|s| s.restore_begin())
     }
 
-    /// `restore_batch(rows, {beginSeq, replace}?)` → `WrittenJson`.
+    /// `restore_batch(rows)` → `WrittenJson`.
     #[wasm_bindgen(js_name = restoreBatch)]
-    pub fn restore_batch(&self, rows: &str, run: Option<String>) -> Promise {
+    pub fn restore_batch(&self, rows: &str) -> Promise {
         let rows = match parse::<Vec<RowJson>>(rows) {
             Ok(r) => rows_in(r),
             Err(e) => return Promise::reject(&e),
         };
-        let run = match run.map(|r| parse::<RestoreRun>(&r)).transpose() {
-            Ok(r) => r,
-            Err(e) => return Promise::reject(&e),
-        };
-        self.slot(move |s| s.restore_batch(&rows, run).map(WrittenJson::from))
+        self.slot(move |s| s.restore_batch(&rows).map(WrittenJson::from))
+    }
+
+    /// `match_marks()` → the shots to match, by id.
+    #[wasm_bindgen(js_name = matchMarks)]
+    pub fn match_marks(&self) -> Result<String, JsValue> {
+        self.sync(Store::match_marks)
     }
 
     /// `mark_to_match({shotId, on})` → `WrittenJson`: "Use this" on a shot,

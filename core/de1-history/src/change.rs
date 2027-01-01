@@ -26,10 +26,13 @@ pub struct ChangeKinds {
     pub text: bool,
     /// Something a row shows moved: its `row_json`.
     pub display: bool,
+    /// The shots to match may have changed: read them again
+    /// ([`match_marks`](crate::store::Store::match_marks)).
+    pub marks: bool,
 }
 
 impl ChangeKinds {
-    /// Everything: a row added or removed.
+    /// Everything of the lists: a row added or removed.
     pub const ALL: ChangeKinds = ChangeKinds {
         set: true,
         order: 0x3f,
@@ -37,6 +40,7 @@ impl ChangeKinds {
         stats: true,
         text: true,
         display: true,
+        marks: false,
     };
 
     /// What changed from `old` to `new` for one row. `None` is "no row", or a
@@ -82,6 +86,7 @@ impl ChangeKinds {
                         || a.st_rating != b.st_rating,
                     text: a.search_text != b.search_text,
                     display: row_json_changed,
+                    marks: false,
                 }
             }
         }
@@ -97,6 +102,7 @@ impl ChangeKinds {
             stats: self.stats || other.stats,
             text: self.text || other.text,
             display: self.display || other.display,
+            marks: self.marks || other.marks,
         }
     }
 

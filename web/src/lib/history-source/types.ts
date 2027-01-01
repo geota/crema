@@ -18,6 +18,8 @@ export interface ExportShots {
 	bags?(): Promise<BagOf[] | null>;
 	/** Raw portable run records at this same cut; absent on the legacy source. */
 	runs?(): Promise<string[]>;
+	/** The shots to match at this same cut, by id; absent on the legacy source. */
+	marks?(): Promise<string[]>;
 	/**
 	 * The shots, whole, in the backup's order. Called twice; both passes yield
 	 * the same ids in the same order, or the second throws {@link ShotsMoved}.
@@ -45,6 +47,8 @@ export interface RestoreShotsInput {
 	backupIds: ReadonlySet<string>;
 	/** Replace (`wipe`), not Merge. */
 	replace: boolean;
+	/** The backup's shots to match, by id; the legacy source has none. */
+	marks?: readonly string[];
 	/** Test seam: the P3 legacy backend's series writes. */
 	writeSeries?: (rows: readonly StoredShot[]) => Promise<void>;
 }

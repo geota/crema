@@ -1750,13 +1750,13 @@ class LibraryController internal constructor(
     val historyIndexFallback: String? get() = historyStore.fallbackReason
 
     /** The live bean and method libraries into the index (#310 A2): derived data its coffee, tag and method answers read. */
-    suspend fun mirrorHistoryLive(live: coffee.crema.core.HistoryLive) = historyStore.setIndexLive(live)
+    suspend fun mirrorHistoryLive(live: coffee.crema.core.HistoryLive): Boolean = historyStore.setIndexLive(live)
 
     /** [mirrorHistoryLive] of the libraries in [ui]. Not before the bean library is read: a history told of no
-     *  bags goes by the names its shots were pulled under, and two coffees of one old name would share a mark. */
-    suspend fun mirrorHistoryLive(ui: MainUiState) {
-        if (!uiStore.libraryRead) return
-        mirrorHistoryLive(coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods))
+     *  bags goes by the names its shots were pulled under. Whether the history has them. */
+    suspend fun mirrorHistoryLive(ui: MainUiState): Boolean {
+        if (!uiStore.libraryRead) return false
+        return mirrorHistoryLive(coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods))
     }
 
     suspend fun compareHistoryIndex(): coffee.crema.history.IndexComparison? = historyStore.compareIndex()
@@ -3619,13 +3619,19 @@ class LibraryController internal constructor(
          */
         private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, gone: List<String>): Int? {
             // The bags restored above say which shots are one coffee.
-            mirrorHistoryLive(uiState())
+            val told = mirrorHistoryLive(uiState())
             // Step 0 (M3): a row written after this is never in the wipe.
-            restoreSeq = historyStore.restoreBegin(replace)
+            restoreSeq = historyStore.restoreBegin()
+            // On history.db both are needed: without them the restore stops here, before it writes a shot.
+            if (historyStore.onHistoryDb && (!told || restoreSeq == null)) {
+                appendLog("Restore: the history isn't ready (bags $told, begun ${restoreSeq != null}); no shot was written")
+                return null
+            }
             val to = RestoringShots(records, plan)
             return coffee.crema.restore.restoreShots(
                 to, plan, records, replace, gone,
                 afterSeries = { afterRestoreSeries?.invoke() },
+                marks = { restoreMarks(plan, records, replace, to.refused) },
                 beforeRemove = { beforeRestoreRemove?.invoke() },
             ).also {
                 val n = to.refused.size
@@ -3633,6 +3639,24 @@ class LibraryController internal constructor(
                     appendLog("The history refused $n of the backup's shots: ${to.refused.take(5).joinToString()}")
                     notify(if (n == 1) "1 shot in the backup couldn't be restored" else "$n shots in the backup couldn't be restored")
                 }
+            }
+        }
+
+        /** The shots to match, once every row is in. A Replace from a backup with no shots leaves them as they are. False stops the restore. */
+        private suspend fun restoreMarks(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, refused: Set<String>): Boolean {
+            if (!historyStore.onHistoryDb) return true
+            // Neither a shot the history refused nor one the plan removes is the backup's.
+            val ids = records.parsed.matchMarks - refused - plan.shots.remove.toSet()
+            val carriesShots = with(plan.shots) { overwrite.isNotEmpty() || add.isNotEmpty() || revive.isNotEmpty() }
+            if (if (replace) !carriesShots else ids.isEmpty()) return true
+            return try {
+                historyStore.restoreMarks(ids, replace)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appendLog("Restore: the shots to match weren't written: ${e.message}")
+                false
             }
         }
 
@@ -6263,24 +6287,40 @@ class LibraryController internal constructor(
      * so nothing goes to Visualizer.
      */
     fun setShotPinned(id: String, pinned: Boolean) {
-        // The shot to match: only the store takes its pin off, with the mark.
-        if (!pinned && historyStore.row(id)?.matchMark == true) {
-            scope.launch {
-                try {
-                    check(!restoreRunning()) { "A restore is running" }
-                    historyStore.unpin(id)
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    appendLog("Unpin failed: ${e.message}")
-                    notify("Couldn't unpin the shot. Try again.")
-                }
-            }
+        // On history.db only the store takes a pin off, and the mark of the shot to match with it.
+        if (!pinned && historyStore.onHistoryDb) {
+            changeMark("Couldn't unpin the shot. Try again.") { historyStore.unpin(id) }
             return
         }
         if (editRecipeRow(id, { it.copy(pinned = pinned) })) return
         historyStore.update(id) { it.copy(pinned = pinned) }
         saveHistory()
+    }
+
+    /** The shots to match, by id. */
+    val matchMarks: kotlinx.coroutines.flow.StateFlow<Set<String>> get() = historyStore.matchMarks
+
+    /** "Use this" on a shot, and its way back ([on] false): the one to match for its coffee and profile, and pinned. */
+    fun markToMatch(id: String, on: Boolean) = changeMark("Couldn't change the shot to match. Try again.") {
+        // Which shots are one coffee is the live bags' to say.
+        check(mirrorHistoryLive(uiState())) { "The bags aren't in the history" }
+        check(!restoreRunning()) { "A restore is running" }
+        historyStore.markToMatch(id, on)
+    }
+
+    /** [change] to a mark or a pin, not while a restore runs; [failed] is said when it doesn't land. */
+    private fun changeMark(failed: String, change: suspend () -> Unit) {
+        scope.launch {
+            try {
+                check(!restoreRunning()) { "A restore is running" }
+                change()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                appendLog("$failed ${e.message}")
+                notify(failed)
+            }
+        }
     }
 
     /**

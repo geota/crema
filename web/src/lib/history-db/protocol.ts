@@ -100,6 +100,8 @@ export const READS = [
 	'lastGrindsForBag',
 	// The shots that can be behind the graph for a `ShotPair` (`BehindShots`).
 	'shotsBehind',
+	// The shots to match, by id: again after a change with `kinds.marks`.
+	'matchMarks',
 	'unsent',
 	'syncRows',
 	'syncProjection',
@@ -140,7 +142,7 @@ export type ReadName = (typeof READS)[number];
 export const ONCE = ['exportBegin', 'portableExportBegin', 'portableExportRunsAfter', 'exportNext', 'exportRewind', 'exportEnd', 'releaseHolds', 'deleteHeld',
 	'recipeCaptureAuthority', 'recipeCaptureCheckpoint', 'recipeCapturePlain',
 	'recipeEntryWrite', 'recipeEntryEffects', 'recipeEntryAckGround', 'recipeUnownedRow',
-	'recipeEntryTake', 'recipeUnownedDebit', 'reconcileBags', 'confirmBags', 'setBags', 'portableExportBags'] as const;
+	'recipeEntryTake', 'recipeUnownedDebit', 'reconcileBags', 'confirmBags', 'setBags', 'portableExportBags', 'portableExportMarks'] as const;
 export type OnceName = (typeof ONCE)[number];
 
 /**
@@ -150,7 +152,7 @@ export type OnceName = (typeof ONCE)[number];
 export type RunEdit =
 	| { kind: 'detachFromRun'; shotId: string }
 	| { kind: 'reattachToRun'; runId: string; shotId: string }
-	/** "Use this" on a shot, and its way back: the core moves the mark and pins the shot. */
+	/** "Use this" on a shot, and its way back: the core marks and pins it, or takes only the mark. */
 	| { kind: 'markToMatch'; shotId: string; on: boolean }
 	/** The pin off a shot, and its mark: a row written with no pin keeps a marked shot's. */
 	| { kind: 'unpin'; shotId: string };
@@ -170,12 +172,6 @@ export interface BagMoves { bags: BagOf[]; emptied: string[]; debits: { shotId: 
 /** What a shot with no row took: an aborted pull, or one deleted before its row was written. */
 export interface BagDebit { shotId: string; beanId: string | null; doseG: number | null }
 
-/**
- * The restore a batch belongs to, for the shots to match: a Merge keeps this
- * file's marks, a Replace takes the backup's over those it held at `beginSeq`.
- */
-export interface RestoreRun { beginSeq: number; replace: boolean }
-
 /** A client's write (C4's `WriteJson`), applied through `apply` in its tab's seq order. */
 export type Write =
 	| { kind: 'upsert'; rows: { rowJson: string; pulled?: boolean }[] }
@@ -183,7 +179,9 @@ export type Write =
 	| { kind: 'delete'; ids: string[] }
 	| RunEdit
 	/** Rows that replace what is there whole, `bagDebit` too, and leave the bags alone (X70). */
-	| { kind: 'restore'; rows: { rowJson: string }[]; run?: RestoreRun }
+	| { kind: 'restore'; rows: { rowJson: string }[] }
+	/** A restore's shots to match, once its rows and the live bags are in: Merge keeps those here, Replace takes only these. */
+	| { kind: 'restoreMarks'; ids: string[]; replace: boolean }
 	/** A shot with no row used coffee (X70). Once per shot. */
 	| ({ kind: 'addDebit' } & BagDebit)
 	| { kind: 'setLive'; live: unknown }

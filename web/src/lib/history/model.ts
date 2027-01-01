@@ -426,12 +426,6 @@ export interface StoredShot {
 	 */
 	pinned?: boolean;
 	/**
-	 * The shot to match for its coffee and profile. Core
-	 * `StoredShot::match_mark`. The history store owns it: only a
-	 * `markToMatch` write sets it, and a row written here never changes it.
-	 */
-	matchMark?: boolean;
-	/**
 	 * The DE1 this shot was pulled on, stamped at record time (#84). The
 	 * Decent upload needs the serial (the server checks it belongs to the
 	 * account); a shot recorded before this field falls back to the

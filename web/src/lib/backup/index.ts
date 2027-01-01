@@ -278,7 +278,7 @@ function rowStrings(rows: readonly unknown[]): (string | null)[] {
 export async function buildBackupJsonl(cremaVersion = __APP_VERSION__): Promise<BuiltBackup | null> {
 	const parts = await backupParts();
 	if (!parts) return null;
-	const { envelope, customProfiles, beans, roasters } = parts;
+	const { envelope, marks, customProfiles, beans, roasters } = parts;
 	// Whole, in memory, as this string always was: one pass of the source's.
 	let shots: StoredShot[];
 	try {
@@ -290,7 +290,7 @@ export async function buildBackupJsonl(cremaVersion = __APP_VERSION__): Promise<
 	}
 	const built = JSON.parse(
 		exportBackupBundle(
-			JSON.stringify({ ...envelope, shots: rowStrings(shots) }),
+			JSON.stringify({ ...envelope, matchMarks: { ids: marks }, shots: rowStrings(shots) }),
 			Date.now(),
 			cremaVersion,
 			WEB_DEVICE_LABEL
@@ -327,6 +327,8 @@ interface BackupParts {
 	envelope: Record<string, unknown>;
 	/** The source's shots for this backup: the caller closes them. */
 	shots: ExportShots;
+	/** The shots to match at the same cut, by id: only one with a shot line is written. */
+	marks: readonly string[];
 	customProfiles: readonly unknown[];
 	beans: readonly Bean[];
 	roasters: readonly Roaster[];
@@ -603,7 +605,7 @@ async function backupPartsAround(
 		deletedShots: { entries: deletedShots() }
 	};
 	// A snapshot: a shot saved during a long walk is in the next backup.
-	return { envelope, shots, customProfiles, beans: [...beans], roasters: [...roasters] };
+	return { envelope, shots, marks: (await shots.marks?.()) ?? [], customProfiles, beans: [...beans], roasters: [...roasters] };
 }
 
 /** A backup built as a file, and what's in it. */
@@ -625,7 +627,7 @@ export async function buildBackupFile(
 ): Promise<BuiltBackupFile | null> {
 	const parts = await backupParts();
 	if (!parts) return null;
-	const { envelope, shots, customProfiles, beans, roasters } = parts;
+	const { envelope, shots, marks, customProfiles, beans, roasters } = parts;
 	const imageStore = getBeanImageStore();
 	const withPhotos = beans.filter((b) => b.imageRef);
 	// The shots written without a curve, as they go by: no list of every shot is kept.
@@ -637,6 +639,7 @@ export async function buildBackupFile(
 			{
 				envelope: JSON.stringify(envelope),
 				shots,
+				marks,
 				createdAt: Date.now(),
 				appVersion: cremaVersion,
 				deviceLabel: WEB_DEVICE_LABEL,

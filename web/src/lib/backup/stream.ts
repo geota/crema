@@ -250,6 +250,8 @@ export interface BackupWalkInput {
 	 * passes over the same shots (`#lib/history-source`, #310 R1w).
 	 */
 	shots: readonly unknown[] | ShotPasses;
+	/** The shots to match, by id. */
+	marks?: readonly string[];
 	/** Bean photos, by bean id, read one at a time. */
 	photos?: () => AsyncIterable<[beanId: string, bytes: Uint8Array]>;
 	createdAt: number;
@@ -456,6 +458,8 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 
 		// Pass 2: the lines, in order.
 		const degraded: string[] = [];
+		const marks = new Set(input.marks);
+		const marked: string[] = [];
 		let shotsWritten = 0;
 		let at = 0;
 		for await (const row of shots.pass()) {
@@ -467,7 +471,9 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 				// Readable a moment ago: the snapshot's rows don't change.
 				throw new Error('A shot changed while it was being backed up. Try again.');
 			}
-			if (out.withoutProfile) degraded.push(shotId(row) ?? '');
+			const id = shotId(row);
+			if (id !== null && marks.has(id)) marked.push(id);
+			if (out.withoutProfile) degraded.push(id ?? '');
 			opts.onShot?.(row);
 			await push(out.line, false, true);
 			shotsWritten += 1;
@@ -479,7 +485,7 @@ export async function streamBackup(input: BackupWalkInput, opts: BackupWalkOptio
 		}
 		// The header counts `written` lines: exactly that many went out.
 		if (shotsWritten !== written) throw new Error('A shot changed while it was being backed up. Try again.');
-		await push(backupTail(input.envelope), true);
+		await push(backupTail(input.envelope, marked), true);
 		opts.onProgress?.({ shotsWritten, shotsTotal: written });
 
 		for await (const [beanId, bytes] of input.photos?.() ?? []) {

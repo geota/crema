@@ -382,13 +382,13 @@ fn a_restore_replaces_rows_whole_and_leaves_the_bags() {
     let mut v = new(SHOT, B, 20.0);
     v["bagDebit"] = json!(3.0);
     let rows = vec![RowIn::new(v.to_string())];
-    s.restore_batch(&rows, None).unwrap();
+    s.restore_batch(&rows).unwrap();
     assert_eq!(debit(&mut s, SHOT), Some(3.0));
     assert!(stored(&mut s, SHOT).unwrap().get("debitNow").is_none());
     v["bagDebit"] = Value::Null;
     let rows = vec![RowIn::new(v.to_string())];
     assert!(matches!(
-        s.apply("tab", 1, 0, &Write::Restore(rows, None)),
+        s.apply("tab", 1, 0, &Write::Restore(rows)),
         Ok(Applied::Done(_))
     ));
     assert_eq!(debit(&mut s, SHOT), None);

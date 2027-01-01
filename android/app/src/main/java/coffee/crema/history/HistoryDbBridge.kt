@@ -23,7 +23,6 @@ import coffee.crema.core.HistoryRidId
 import coffee.crema.core.HistoryRidRow
 import coffee.crema.core.HistoryRole
 import coffee.crema.core.HistoryRow
-import coffee.crema.core.HistoryRestoreRun
 import coffee.crema.core.HistoryRowIn
 import coffee.crema.core.HistorySort
 import coffee.crema.core.HistorySortKey
@@ -187,7 +186,7 @@ class HistoryDbBridge private constructor(
 
     suspend fun restoreBegin(): ULong = call { it.restoreBegin() }
 
-    suspend fun restoreBatch(rows: List<HistoryRowIn>, run: HistoryRestoreRun? = null): HistoryWritten = call { it.restoreBatch(rows, run) }
+    suspend fun restoreBatch(rows: List<HistoryRowIn>): HistoryWritten = call { it.restoreBatch(rows) }
 
     suspend fun idsCreatedBefore(beginSeq: ULong, afterRid: Long, limit: UInt): List<HistoryRidId> =
         call { it.idsCreatedBefore(beginSeq, afterRid, limit) }

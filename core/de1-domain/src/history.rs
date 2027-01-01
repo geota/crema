@@ -599,13 +599,6 @@ pub struct StoredShot {
     /// an old backup reads as not pinned.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
-    /// The shot to match: the person's pick to draw behind the graph for its
-    /// coffee and profile. At most one shot of a coffee and profile has it,
-    /// and only a pinned one; the history store keeps both rules
-    /// (`de1_history::store::Store::mark_to_match`). It moves with backups,
-    /// and no upload carries it. Omitted when false.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub match_mark: bool,
     /// The DE1 this shot was pulled on, stamped by the shell at record
     /// time (#84) — the provenance the Decent upload sends. `None` for
     /// shots recorded before the field existed (the shell then falls back
@@ -779,7 +772,6 @@ impl StoredShot {
             decent_id: None,
             visualizer_updated_at: None,
             pinned: false,
-            match_mark: false,
             machine: None,
             brew_method: None,
             brew_method_label: None,
@@ -1259,18 +1251,6 @@ mod tests {
         let json = serde_json::to_string(&shot).unwrap();
         assert!(json.contains(r#""pinned":true"#));
         assert!(serde_json::from_str::<StoredShot>(&json).unwrap().pinned);
-    }
-
-    #[test]
-    fn a_match_mark_round_trips_and_an_old_row_has_none() {
-        let mut shot = StoredShot::new(1, sample_record());
-        let old = serde_json::to_string(&shot).unwrap();
-        assert!(!old.contains("matchMark"), "existing bytes don't change");
-        assert!(!StoredShot::from_json(&old).unwrap().match_mark);
-        shot.match_mark = true;
-        let json = serde_json::to_string(&shot).unwrap();
-        assert!(json.contains(r#""matchMark":true"#));
-        assert_eq!(StoredShot::from_json(&json), Ok(shot));
     }
 
     #[test]

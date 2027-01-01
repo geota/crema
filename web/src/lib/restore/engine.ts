@@ -45,7 +45,7 @@ import { getProfileStore } from '#lib/profiles/index.js';
 import type { CremaProfile } from '#lib/profiles/model.js';
 import { getRecipeStore, type RecipeRow } from '#lib/brew/recipes.svelte.js';
 import { getCustomMethodStore, isCustomMethodId } from '#lib/brew/custom-methods.svelte.js';
-import type { BrewRecipe, CustomBrewMethod, DeletedShot } from '#lib/core/crema-core.js';
+import type { BrewRecipe, CustomBrewMethod, DeletedShot, MatchMarksLine } from '#lib/core/crema-core.js';
 import { getSettingsStore, settingsToCommon } from '#lib/settings/index.js';
 import { getMaintenanceStore } from '#lib/maintenance/index.js';
 import {
@@ -501,6 +501,8 @@ export interface BackupRecords {
 	flowCalibration: Record<string, unknown> | null;
 	/** The deleted-shots ledger's entries (#944). */
 	deletedShots: DeletedShot[] | null;
+	/** The shots to match, by id. */
+	marks: string[];
 }
 
 /** A record the core's importer gives for a line: `BackupRecord`, tagged by `line`. */
@@ -542,7 +544,8 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 		maintenance: null,
 		visualizerPrefs: null,
 		flowCalibration: null,
-		deletedShots: null
+		deletedShots: null,
+		marks: []
 	};
 	const obj = (v: unknown) => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
 	/** A row the stores keep as the core typed it: an object with an id. */
@@ -604,6 +607,8 @@ export async function readRecords(prepared: PreparedBackup, shots?: ReadonlySet<
 					else if (r.kind === 'visualizerPrefs') out.visualizerPrefs = obj(r.value);
 					else if (r.kind === 'flowCalibration') out.flowCalibration = obj(r.value);
 					else if (r.kind === 'deletedShots') out.deletedShots = deletedShotsLine(r.value);
+					// The core read the line's ids.
+					else if (r.kind === 'matchMarks') out.marks = (r.value as MatchMarksLine).ids;
 					break;
 				default: {
 					const never: never = r;
@@ -1072,12 +1077,13 @@ async function applyPlan(
 				await history.mergeRuns(records.runs);
 			}
 			// The bags restored above say which shots are one coffee.
-			await historyLiveSent();
+			if (history.kind === 'sqlite' && !(await historyLiveSent())) return false;
 			const r = await history.restoreShots({
 				plan: plan.shots,
 				backup: records.shots,
 				backupIds: backupShotIds(prepared),
 				replace,
+				marks: records.marks,
 				writeSeries: deps.writeSeries
 			});
 			curvesFailed = r.curvesFailed;

@@ -24,7 +24,7 @@ use serde_json::Value;
 use super::bags::{self, BagMoves, SetBags};
 use super::error::{Fail, Result, StoreError};
 use super::faults::Faults;
-use super::mark::{self, RestoreRun};
+use super::mark;
 use super::{Role, Store, TxState, change_set};
 use crate::change::{ChangeKinds, ChangeSet};
 use crate::derive::{DERIVE_V, Derived, derive_live, derive_row, derive_value, row_id};
@@ -60,7 +60,7 @@ pub enum Write {
     Upsert(Vec<RowIn>),
     /// [`Store::restore_batch`]: rows that replace what is here whole, and
     /// leave the bags alone.
-    Restore(Vec<RowIn>, Option<RestoreRun>),
+    Restore(Vec<RowIn>),
     /// [`Store::add_debit`].
     AddDebit {
         /// The shot.
@@ -97,6 +97,13 @@ pub enum Write {
     Unpin {
         /// The shot.
         shot_id: String,
+    },
+    /// [`Store::restore_marks`].
+    RestoreMarks {
+        /// The backup's marked shots whose rows landed.
+        ids: Vec<String>,
+        /// Replace, not Merge.
+        replace: bool,
     },
     /// An indivisible local recipe capture, close and session checkpoint.
     RecipeCapture(Box<super::RecipeCaptureCommit>),
@@ -416,7 +423,7 @@ pub(super) fn upsert_with_active(
                 continue;
             }
         }
-        edited |= mark::settle_row(
+        edited |= mark::guard_row(
             tx,
             st,
             &mut out,
@@ -538,7 +545,6 @@ pub(crate) fn restore_in(
     st: &mut TxState,
     faults: &Faults,
     rows: &[RowIn],
-    run: Option<RestoreRun>,
 ) -> std::result::Result<Outcome, Fail> {
     let rows: Vec<RowIn> = rows
         .iter()
@@ -547,10 +553,7 @@ pub(crate) fn restore_in(
             ..r.clone()
         })
         .collect();
-    st.restoring = run;
-    let out = upsert_whole_in(tx, st, faults, &rows);
-    st.restoring = None;
-    out
+    upsert_whole_in(tx, st, faults, &rows)
 }
 
 /// The delete body: each named row's children, then the row (M10).
@@ -566,6 +569,7 @@ pub(crate) fn delete_in(
 ) -> std::result::Result<Outcome, Fail> {
     super::recipe_capture::guard_active_delete(tx, ids)?;
     let mut out = Outcome::default();
+    mark::guard_delete(tx, st, &mut out, ids)?;
     let own_debits = bags::owns_debits(tx, st)?;
     for id in ids {
         let found: Option<(i64, String, bool)> = tx
@@ -637,8 +641,7 @@ pub(crate) fn set_live_in(
     tx: &Transaction<'_>,
     st: &mut TxState,
     live: &Live,
-) -> std::result::Result<Outcome, Fail> {
-    let mut out = Outcome::default();
+) -> std::result::Result<ChangeKinds, Fail> {
     let hash = live_hash(live);
     let stored: Option<String> = tx
         .query_row("SELECT value FROM meta WHERE key = 'live_hash'", [], |r| {
@@ -646,7 +649,7 @@ pub(crate) fn set_live_in(
         })
         .optional()?;
     if stored.as_deref() == Some(hash.as_str()) {
-        return Ok(out);
+        return Ok(ChangeKinds::default());
     }
     st.next();
     let rows = derive_live(live);
@@ -674,13 +677,13 @@ pub(crate) fn set_live_in(
     )?;
     // The mirror moves coffee scopes, effective tags and label searches: what
     // a filtered or searching list shows, never the unfiltered set.
-    out.kinds = ChangeKinds {
+    Ok(ChangeKinds {
         facet: true,
         text: true,
+        // Which coffee a marked shot is.
+        marks: !mark::ids(tx)?.is_empty(),
         ..ChangeKinds::default()
-    };
-    mark::settle_pairs(tx, st, &mut out)?;
-    Ok(out)
+    })
 }
 
 /// A write's body, for [`Store::apply`] and the plain calls.
@@ -694,7 +697,7 @@ fn write_in(
 ) -> std::result::Result<Outcome, Fail> {
     match write {
         Write::Upsert(rows) => upsert_in(tx, st, faults, rows),
-        Write::Restore(rows, run) => restore_in(tx, st, faults, rows, *run),
+        Write::Restore(rows) => restore_in(tx, st, faults, rows),
         Write::AddDebit {
             shot_id,
             bean_id,
@@ -718,7 +721,10 @@ fn write_in(
             super::recipe_capture::capture_in(tx, st, faults, c, Some(rpc), false)
         }
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
-        Write::SetLive(live) => set_live_in(tx, st, live),
+        Write::SetLive(live) => Ok(Outcome {
+            kinds: set_live_in(tx, st, live)?,
+            ..Outcome::default()
+        }),
         Write::MarkToMatch { shot_id, on } => {
             let change = if *on {
                 mark::Change::Mark
@@ -728,6 +734,7 @@ fn write_in(
             mark::mark_in(tx, st, faults, shot_id, change)
         }
         Write::Unpin { shot_id } => mark::mark_in(tx, st, faults, shot_id, mark::Change::Unpin),
+        Write::RestoreMarks { ids, replace } => mark::restore_in(tx, st, faults, ids, *replace),
         Write::P3Migration(text) => {
             let role: Option<String> = tx
                 .prepare_cached("SELECT value FROM meta WHERE key = 'role'")?
@@ -810,10 +817,10 @@ impl Store {
     /// # Errors
     /// A SQLite error class, with the transaction rolled back.
     pub fn set_live(&mut self, live: &Live) -> Result<ChangeSet> {
-        let (out, st) = self.write("set_live.commit", "set_live.committed", |tx, st, _| {
+        let (kinds, st) = self.write("set_live.commit", "set_live.committed", |tx, st, _| {
             set_live_in(tx, st, live)
         })?;
-        Ok(out.written(&st).change)
+        Ok(change_set(&st, Vec::new(), Vec::new(), kinds))
     }
 
     /// Applies tab `tab`'s write number `seq` in order (SPEC §8, M11): a seq
@@ -830,7 +837,7 @@ impl Store {
     pub fn apply(&mut self, tab: &str, seq: u64, at_ms: i64, write: &Write) -> Result<Applied> {
         let seq_i =
             i64::try_from(seq).map_err(|_| StoreError::Refused("seq out of range".into()))?;
-        if let Write::Upsert(rows) | Write::Restore(rows, _) = write {
+        if let Write::Upsert(rows) | Write::Restore(rows) = write {
             self.note_written(rows);
         }
         let walking = self.walks.any();

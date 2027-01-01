@@ -100,6 +100,16 @@ pub enum Singleton {
     FlowCalibration,
     /// The deleted-shots ledger (#944, X28): `{entries:[DeletedShot]}`.
     DeletedShots,
+    /// The shots to match: `{ids:[shot id]}`.
+    MatchMarks,
+}
+
+/// The shots-to-match line (`kind` removed): the ids of the backup's marked
+/// shots. A build from before marks skips it without a word.
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MatchMarksLine {
+    pub ids: Vec<String>,
 }
 
 /// The deleted-shots line (#944, `kind` removed): the ledger's entries, as
@@ -212,7 +222,7 @@ pub enum ParsedBackupLine {
     },
     /// A settings-like line by its kind (`settings`, `profileMeta`,
     /// `recipeMeta`, `maintenance`, `visualizerPrefs`, `flowCalibration`,
-    /// `deletedShots`),
+    /// `deletedShots`, `matchMarks`),
     /// verbatim.
     Singleton {
         kind: &'static str,
@@ -242,6 +252,7 @@ impl Singleton {
             Self::VisualizerPrefs => "visualizerPrefs",
             Self::FlowCalibration => "flowCalibration",
             Self::DeletedShots => "deletedShots",
+            Self::MatchMarks => "matchMarks",
         }
     }
 }
@@ -317,6 +328,7 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         "visualizerPrefs" => Some(Singleton::VisualizerPrefs),
         "flowCalibration" => Some(Singleton::FlowCalibration),
         "deletedShots" => Some(Singleton::DeletedShots),
+        "matchMarks" => Some(Singleton::MatchMarks),
         _ => None,
     };
     if let Some(singleton) = singleton {
@@ -337,6 +349,11 @@ pub fn parse_backup_line(line: &[u8]) -> Result<BackupLine, LineError> {
         // the device's ledger is kept whole.
         if singleton == Singleton::DeletedShots
             && serde_json::from_value::<DeletedShotsLine>(value.clone()).is_err()
+        {
+            return Err(LineError::BadRow);
+        }
+        if singleton == Singleton::MatchMarks
+            && serde_json::from_value::<MatchMarksLine>(value.clone()).is_err()
         {
             return Err(LineError::BadRow);
         }
@@ -767,6 +784,7 @@ enum SingletonKey {
     VisualizerPrefs,
     FlowCalibration,
     DeletedShots,
+    MatchMarks,
 }
 
 impl SingletonKey {
@@ -779,6 +797,7 @@ impl SingletonKey {
             Singleton::VisualizerPrefs => Self::VisualizerPrefs,
             Singleton::FlowCalibration => Self::FlowCalibration,
             Singleton::DeletedShots => Self::DeletedShots,
+            Singleton::MatchMarks => Self::MatchMarks,
         }
     }
 }
@@ -969,6 +988,8 @@ impl BackupScan {
             Singleton::VisualizerPrefs => m.has_visualizer_prefs = true,
             Singleton::FlowCalibration => m.has_flow_calibration = true,
             Singleton::DeletedShots => m.has_deleted_shots = true,
+            // They go with the shots, which the plan counts.
+            Singleton::MatchMarks => {}
         }
     }
 
@@ -1193,6 +1214,7 @@ pub fn import_backup_bytes(bytes: &[u8]) -> BackupImportPlan {
                     Singleton::VisualizerPrefs => &mut plan.visualizer_prefs,
                     Singleton::FlowCalibration => &mut plan.flow_calibration,
                     Singleton::DeletedShots => &mut plan.deleted_shots,
+                    Singleton::MatchMarks => &mut plan.match_marks,
                 };
                 *slot = Some(value);
             }

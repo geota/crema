@@ -209,11 +209,6 @@ data class StoredShot(
      *  capture past the limit, and it is exempt from any cleanup. Core
      *  `StoredShot::pinned`; kept by backups, moves between the apps. */
     override val pinned: Boolean = false,
-    /** The shot to match for its coffee and profile. Core
-     *  `StoredShot::match_mark`; kept by backups. The history store owns it:
-     *  only the core's `markToMatch` sets it, and a row written here never
-     *  changes it. */
-    override val matchMark: Boolean = false,
     /** A replay of a capture, not a live pull (owner decision, #488 batch 6):
      *  kept in History with a replay mark, never uploaded or debited. Core
      *  `StoredShot::replay`; kept by backups, omitted when false. */
