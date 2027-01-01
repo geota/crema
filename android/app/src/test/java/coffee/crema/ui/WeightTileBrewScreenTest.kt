@@ -115,6 +115,8 @@ class WeightTileBrewScreenTest {
 
     /** The brew scale reads [g], and the run hears it more than once. */
     private fun reads(g: Double) = repeat(3) {
+        // The app's clock goes with the scale's: a reading from behind it is refused as late.
+        VmHarness.advance(1_500)
         scale.hold(g)
         VmHarness.settleRecipeFeed(vm)
         settle()
@@ -260,6 +262,20 @@ class WeightTileBrewScreenTest {
 
     @Test @Config(qualifiers = PHONE) fun `on the phone a hand recipe has the tile before Start and after Done`() = theHandTile(phone = true)
 
+    /** [check] with [state] on the page. Where the core's own view of the run landed over it meanwhile, once more. */
+    private fun under(why: String, state: (MainUiState) -> MainUiState, check: () -> Unit) {
+        repeat(5) {
+            VmHarness.settleRecipeFeed(vm)
+            settle()
+            val put = state(ui).recipeRun.view
+            patch { state(it).copy(userMessages = emptyList()) }
+            compose.waitForIdle()
+            val failed = runCatching(check).exceptionOrNull()
+            if (ui.recipeRun.view == put) return failed?.let { throw it } ?: Unit
+        }
+        error("the core's view kept landing: $why")
+    }
+
     /** Every state of a live run: no tap, hold or "Tare now" tares the brew scale, and each tap says why. */
     private fun liveRun(phone: Boolean) {
         brew(phone)
@@ -277,12 +293,7 @@ class WeightTileBrewScreenTest {
             "Tare ignored — hot water is pouring" to { s -> view { it.copy(current = "s_shot0001") }(s).copy(machineStateName = MachineState.HotWater) },
             "Tare ignored — a shot is running" to { s -> view { it.copy(current = "s_shot0001") }(s).copy(machineStateName = MachineState.Espresso) },
         )
-        for ((why, state) in states) {
-            // The core's own view of the run lands first, never over this one.
-            VmHarness.settleRecipeFeed(vm)
-            settle()
-            patch { state(it).copy(userMessages = emptyList()) }
-            compose.waitForIdle()
+        for ((why, state) in states) under(why, state) {
             // The phone's page of a running shot has no tile to tap.
             val drawn = !(phone && ui.machineStateName == MachineState.Espresso)
             assertEquals(drawn, compose.onAllNodesWithTag("weight-tile").fetchSemanticsNodes().isNotEmpty(), why)
@@ -295,14 +306,13 @@ class WeightTileBrewScreenTest {
             // A picker left open from before Start taps the same rule.
             vm.tapWeight(ScaleRole.Cup)
             settle()
-            assertEquals(emptyList(), tares(), why)
         }
         // On the dose scale: the run's own weight, refused the same way.
-        patch { view { it.copy(weighsOn = DeviceRole.DoseScale) }(it).copy(machineStateName = MachineState.Idle, userMessages = emptyList()) }
-        compose.waitForIdle()
-        assertTrue(says("Dose"))
-        tap()
-        assertTrue(vm.ui.value.userMessages.any { it.startsWith(SHIFT) })
+        under("the dose scale", { s -> view { it.copy(weighsOn = DeviceRole.DoseScale) }(s).copy(machineStateName = MachineState.Idle) }) {
+            assertTrue(says("Dose"))
+            tap()
+            assertTrue(vm.ui.value.userMessages.any { it.startsWith(SHIFT) })
+        }
         assertEquals(emptyList(), tares())
     }
 
