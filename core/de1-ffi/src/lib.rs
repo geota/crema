@@ -1409,6 +1409,16 @@ pub fn weight_chip_json(input_json: String) -> Result<String, CremaError> {
     de1_domain::weight_chip_json(&input_json).map_err(crema_err)
 }
 
+/// What a tap on Brew's weight tile does, for a profile and a recipe: see
+/// [`de1_domain::weight_tile_tap`]. Sends nothing.
+///
+/// # Errors
+/// On malformed input.
+#[uniffi::export]
+pub fn weight_tile_tap_json(input_json: String) -> Result<String, CremaError> {
+    de1_domain::weight_tile_tap_json(&input_json).map_err(crema_err)
+}
+
 /// The one-scale dose offer replayed over JSON (#665, the conformance
 /// suite): see [`de1_domain::cup_dose_offer_json`].
 ///

@@ -435,7 +435,7 @@ class RemoteVesselsTest {
             page = coffee.crema.core.RecipePage.Manual, weighsOn = DeviceRole.DoseScale, steps = emptyList(),
             clock = coffee.crema.core.RunClock(0, 0, true), holds = coffee.crema.core.RunHolds(de1Awake = true, saver = true, screen = true, keepAlive = true, flashBlocked = true, reloadWaits = false),
         )
-        compose.setContent { CremaTheme { coffee.crema.ui.brewlog.HubRunBody(vm, vm.ui.collectAsState().value, run, wide = false) } }
+        compose.setContent { CremaTheme { coffee.crema.ui.brewlog.HubRunBody(vm, vm.ui.collectAsState().value, run, wide = false, WeightTileActions({}, { _, _ -> }, {}, {})) } }
         compose.waitForIdle()
         compose.onNode(hasTestTag("recipe-run-dose")).assertExists()
         compose.onNodeWithText("18.3").assertExists()

@@ -205,6 +205,8 @@ internal fun VesselSheets(
     onTare: (ScaleRole) -> Unit,
     onEdit: () -> Unit,
     onClose: () -> Unit,
+    /** "Tare now" can be tapped for this scale. */
+    canTare: (ScaleRole) -> Boolean = ui::scaleUp,
 ) {
     val role = sheet?.role ?: return
     when (sheet.kind) {
@@ -214,7 +216,7 @@ internal fun VesselSheets(
                     ui = ui,
                     role = role,
                     activeId = ui.vesselId(live, role),
-                    canTare = ui.scaleUp(role),
+                    canTare = canTare(role),
                     onPick = { vm.pickContainer(role, it); onClose() },
                     onTare = { onTare(role); onClose() },
                     // The hub's containers are edited there.

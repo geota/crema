@@ -294,11 +294,14 @@ class RecipeSteamPageTest {
     fun `the weight tile is the scale the jug is on`() {
         brew(phone = false, STEAM, SERVE)
         val jug = ui.containers.single().id
-        assertTrue(!there("recipe-run-dose"))
+        fun onDose() = compose.onAllNodes(hasText("Dose", ignoreCase = true) and hasAnyAncestor(hasTestTag("weight-tile")), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        assertTrue(!onDose())
+        // The step's milk is its target, in the row's own tile.
+        compose.onNode(hasText("target 130.0 g") and hasAnyAncestor(hasTestTag("weight-tile")), useUnmergedTree = true).assertExists()
         patch { it.copy(scales = it.scales.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY))) }
-        assertTrue(there("recipe-run-dose"), "the only scale")
+        assertTrue(onDose(), "the only scale")
         patch { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
-        assertTrue(!there("recipe-run-dose"), "no jug on either: the channel cards have the brew scale")
+        assertTrue(!onDose(), "no jug on either")
         val dose = LiveTelemetry().withVessel(ScaleRole.Dose, VesselView(jug, VesselSource.Recognised))
         assertTrue(ui.milkOnDose(dose, cup = null))
         val both = dose.withVessel(ScaleRole.Cup, VesselView(jug, VesselSource.Recognised))

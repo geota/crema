@@ -14738,6 +14738,70 @@ data class WeightChipView (
 	val shows: WeightChipShows
 )
 
+/// Where Brew is with a recipe.
+@Serializable
+enum class WeightTileRecipe(val string: String) {
+	/// A profile is picked.
+	@SerialName("profile")
+	Profile("profile"),
+	/// A recipe, before Start or after Done.
+	@SerialName("before")
+	Before("before"),
+	/// A recipe's run, running or paused.
+	@SerialName("live")
+	Live("live"),
+}
+
+/// What [`weight_tile_tap`] reads. On a remote, the hub's.
+@Serializable
+data class WeightTileInput (
+	/// The scale the tile shows.
+	val scale: ScaleRole,
+	/// That scale is connected.
+	val connected: Boolean,
+	/// The DE1 pulls a shot.
+	val shot: Boolean,
+	/// The DE1 pours hot water.
+	val hotWater: Boolean,
+	val recipe: WeightTileRecipe,
+	/// The scale the live run weighs on.
+	val weighsOn: DeviceRole,
+	/// The flow asked for that the DE1 hasn't begun.
+	val starting: MachineSession? = null,
+	/// The hot water after the shot counts down.
+	val waterCounting: Boolean,
+	/// The live run is on a step made by hand.
+	val handStep: Boolean
+)
+
+/// What a tap on the weight tile does.
+@Serializable
+enum class WeightTileAct(val string: String) {
+	/// Tares the scale the tile shows, with today's command.
+	@SerialName("Tare")
+	Tare("Tare"),
+	/// Sends nothing and says that a shot is running.
+	@SerialName("Shot")
+	Shot("Shot"),
+	/// Sends nothing and says that hot water is pouring.
+	@SerialName("HotWater")
+	HotWater("HotWater"),
+	/// Sends nothing and says [`WeightTileTap::message`].
+	@SerialName("Recipe")
+	Recipe("Recipe"),
+	/// Not a button.
+	@SerialName("Nothing")
+	Nothing("Nothing"),
+}
+
+/// [`weight_tile_tap`]'s answer. Crosses the FFI as JSON.
+@Serializable
+data class WeightTileTap (
+	val act: WeightTileAct,
+	/// Why not, for [`WeightTileAct::Recipe`].
+	val message: String? = null
+)
+
 /// What a button or a tap does. Wake and Sleep happen in place; the others
 /// open Crema.
 @Serializable

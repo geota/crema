@@ -1,0 +1,263 @@
+{
+ "fn": "weight_tile_tap",
+ "cases": [
+  {
+   "name": "profile: the brew scale is tared",
+   "input": {
+    "scale": "cup",
+    "connected": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "profile: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a scale that isn't connected takes no tap",
+   "input": {
+    "scale": "dose"
+   },
+   "expected": {
+    "act": "Nothing"
+   }
+  },
+  {
+   "name": "profile, a shot: the brew scale says why not",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "shot": true
+   },
+   "expected": {
+    "act": "Shot"
+   }
+  },
+  {
+   "name": "profile, hot water: the tare goes to the core, which refuses it",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "hotWater": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a recipe before Start: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "before"
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a recipe before Start that weighs on the dose scale: tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "before",
+    "weighsOn": "doseScale"
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a recipe before Start or after Done: the brew scale takes no tap (Q2)",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "before"
+   },
+   "expected": {
+    "act": "Nothing"
+   }
+  },
+  {
+   "name": "a recipe's shot asked for, not begun: the brew scale says why not",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "before",
+    "starting": "shot"
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare now · the shot is about to start"
+   }
+  },
+  {
+   "name": "a recipe's shot asked for, not begun: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "before",
+    "starting": "shot"
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a hand step that weighs on the brew scale",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "live",
+    "handStep": true
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare mid-brew · the targets would shift"
+   }
+  },
+  {
+   "name": "a hand step that weighs on the dose scale",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "live",
+    "handStep": true,
+    "weighsOn": "doseScale"
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare mid-brew · the targets would shift"
+   }
+  },
+  {
+   "name": "a hand step that weighs on the brew scale: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "live",
+    "handStep": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a recipe's shot: the brew scale says why not",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "live",
+    "shot": true
+   },
+   "expected": {
+    "act": "Shot"
+   }
+  },
+  {
+   "name": "a recipe's shot: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "live",
+    "shot": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "the countdown to the water after the shot",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "live",
+    "waterCounting": true
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare now · the water is about to start"
+   }
+  },
+  {
+   "name": "the countdown to the water after the shot: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "live",
+    "waterCounting": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "water asked for, not begun",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "live",
+    "starting": "water"
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare now · the water is about to start"
+   }
+  },
+  {
+   "name": "a recipe's hot water pours",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "live",
+    "hotWater": true
+   },
+   "expected": {
+    "act": "HotWater"
+   }
+  },
+  {
+   "name": "a recipe's hot water pours: the dose scale is tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "live",
+    "hotWater": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a Steam step, the jug on the brew scale",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "live"
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare now · the recipe uses this scale"
+   }
+  },
+  {
+   "name": "a Steam step, the jug on the dose scale: tared",
+   "input": {
+    "scale": "dose",
+    "connected": true,
+    "recipe": "live"
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  }
+ ]
+}

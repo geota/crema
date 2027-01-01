@@ -668,8 +668,8 @@ impl CremaCore {
     /// Brew's one weight tile with two scales at `now_ms` (#666; display
     /// only): the dose scale before a shot, the cup scale during it, the
     /// cup's result after it until the cup comes off or 30 s pass
-    /// ([`de1_domain::WeightChip`]). `recipe_run`: a recipe run is active
-    /// (its runner shows its own tiles). `relayed`: on a remote, the hub's
+    /// ([`de1_domain::WeightChip`]). `recipe_run`: a recipe run is live
+    /// (running or paused). `relayed`: on a remote, the hub's
     /// relayed dose follow status, which says whether there is a dose scale;
     /// `None` reads this core's own.
     #[must_use]

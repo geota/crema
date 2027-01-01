@@ -22,6 +22,7 @@ import coffee.crema.core.MmrReg
 import coffee.crema.core.MmrRegister
 import coffee.crema.core.Bean
 import coffee.crema.core.ScaleRole
+import coffee.crema.core.WeightTileAct
 import coffee.crema.drive.DriveAuthorizers
 import coffee.crema.drive.DriveStore
 import coffee.crema.drive.DriveSync
@@ -7096,9 +7097,17 @@ class MainViewModel @JvmOverloads constructor(
     /** Tare the dose scale (#667): this device's core, or the hub's from a remote. */
     fun tareDoseScale() = machine.execute(MachineCommand.TareDoseScale)
 
-    /** A tap on Brew's weight (#670): [tareScale], but while espresso runs nothing is sent and
-     *  the message says why. The core refuses only once the shot has started. */
-    fun tapToTare() = if (ui.value.machineStateName == coffee.crema.core.MachineState.Espresso) sayTareRefused() else tareScale()
+    /** A tap on Brew's weight, or its picker's "Tare now", in a profile and a recipe: what the
+     *  core's one rule says now (`weight_tile_tap`). */
+    fun tapWeight(role: ScaleRole) {
+        val tap = weightTileTap(ui.value.weightTileInput(role))
+        when (tap.act) {
+            WeightTileAct.Tare -> if (role == ScaleRole.Dose) tareDoseScale() else tareScale()
+            WeightTileAct.Shot, WeightTileAct.HotWater -> scaleController.sayTareRefused(hotWater = tap.act == WeightTileAct.HotWater)
+            WeightTileAct.Recipe -> tap.message?.let(::notifyUser)
+            WeightTileAct.Nothing -> Unit
+        }
+    }
 
     /** Say why a tap on the weight sent no tare: a shot, or hot water. */
     fun sayTareRefused() = scaleController.sayTareRefused(hotWater = ui.value.machineStateName == coffee.crema.core.MachineState.HotWater)
@@ -7138,7 +7147,7 @@ class MainViewModel @JvmOverloads constructor(
         val shows = runCatching {
             json.decodeFromString(
                 coffee.crema.core.WeightChipView.serializer(),
-                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), false, relayed),
+                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), ui.runIsLive, relayed),
             ).shows
         }.getOrNull() ?: return
         if (_live.value.weightChip != shows) _live.update { it.copy(weightChip = shows) }

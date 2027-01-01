@@ -254,7 +254,10 @@ class VesselScreensTest {
         for (status in DoseFollowStatus.entries) {
             val captured = status == DoseFollowStatus.Captured
             edit(vm) {
-                it.copy(doseFollow = DoseFollowView(status = status, doseG = 17.5f.takeIf { captured }, liveG = 18f))
+                it.copy(
+                    doseFollow = DoseFollowView(status = status, doseG = 17.5f.takeIf { captured }, liveG = 18f),
+                    scales = it.scales.copy(doseScale = it.doseScale.copy(link = ScaleBleManager.State.READY)),
+                )
             }
             compose.waitForIdle()
             assertTrue(compose.onAllNodes(hasText(if (captured) "17.5" else "18.0", substring = true) and hasClickAction()).fetchSemanticsNodes().isNotEmpty(), "$status")

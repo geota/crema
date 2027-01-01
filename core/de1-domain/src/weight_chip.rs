@@ -2,9 +2,10 @@
 //! "one dynamic chip"): which scale it follows now. Display only: nothing
 //! here reaches the stop, the yield or the shot record.
 //!
-//! - **One scale** (no dose scale, or none connected yet this launch), or a
-//!   recipe run (its runner shows its own tiles): today's tile on the cup
-//!   scale, [`WeightChipShows::Scale`].
+//! - **One scale** (no dose scale, or none connected yet this launch): today's
+//!   tile on the cup scale, [`WeightChipShows::Scale`]. The same for a live
+//!   recipe run between shots: the tile is then the run's own, on the scale
+//!   it weighs on.
 //! - **Shot running**, from its start to its completion:
 //!   [`WeightChipShows::Cup`] ("↻ now the cup").
 //! - **After the shot**: [`WeightChipShows::CupAfterShot`] until the cup
@@ -19,11 +20,19 @@
 //! [`WeightChip`] is sans-IO: the core feeds it its own shot start, shot
 //! completion and cup-scale readings, and a shell passes what only it knows
 //! (a recipe run; on a remote, the hub's relayed dose follow) at the query.
+//!
+//! [`weight_tile_tap`] is what a tap on that tile does, in profile and recipe
+//! mode alike (`planning/specs/shared-brew-tiles.md`): the shells ask it for
+//! every tap on a Brew weight, so neither mode can lose or gain one by itself.
+//! It sends nothing.
 
 use serde::{Deserialize, Serialize};
 use typeshare::typeshare;
 
+use crate::container::DeviceRole;
 use crate::dose_steady::AT_ZERO_G;
+use crate::recipe_rules::MachineSession;
+use crate::scale_buttons::ScaleRole;
 
 /// How long the tile stays on the cup after a shot when the cup stays on, ms.
 pub const WEIGHT_CHIP_AFTER_SHOT_MS: u64 = 30_000;
@@ -33,7 +42,7 @@ pub const WEIGHT_CHIP_AFTER_SHOT_MS: u64 = 30_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WeightChipShows {
     /// Today's tile on the cup scale: one scale, the dose scale not
-    /// connected yet this launch, or a recipe run.
+    /// connected yet this launch, or a live recipe run between shots.
     Scale,
     /// The dose scale: the dose follow (weighing, weighed, used…).
     Dose,
@@ -75,7 +84,7 @@ pub enum DosePresence {
 pub struct WeightChipContext {
     /// Whether there is a dose scale.
     pub dose: DosePresence,
-    /// A recipe run is active: its runner shows its own tiles.
+    /// A recipe run is live (running or paused).
     pub recipe_run: bool,
 }
 
@@ -119,11 +128,14 @@ impl WeightChip {
     /// What the tile shows at `now_ms`.
     #[must_use]
     pub fn shows(&self, now_ms: u64, ctx: WeightChipContext) -> WeightChipShows {
-        if ctx.dose == DosePresence::None || ctx.recipe_run {
+        if ctx.dose == DosePresence::None {
             return WeightChipShows::Scale;
         }
         if self.running {
             return WeightChipShows::Cup;
+        }
+        if ctx.recipe_run {
+            return WeightChipShows::Scale;
         }
         if self
             .ended_at_ms
@@ -187,6 +199,138 @@ pub fn weight_chip_json(input_json: &str) -> Result<String, String> {
     .map_err(|e| e.to_string())
 }
 
+/// Where Brew is with a recipe.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightTileRecipe {
+    /// A profile is picked.
+    #[default]
+    Profile,
+    /// A recipe, before Start or after Done.
+    Before,
+    /// A recipe's run, running or paused.
+    Live,
+}
+
+/// What [`weight_tile_tap`] reads. On a remote, the hub's.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WeightTileInput {
+    /// The scale the tile shows.
+    pub scale: ScaleRole,
+    /// That scale is connected.
+    pub connected: bool,
+    /// The DE1 pulls a shot.
+    pub shot: bool,
+    /// The DE1 pours hot water.
+    pub hot_water: bool,
+    pub recipe: WeightTileRecipe,
+    /// The scale the live run weighs on.
+    pub weighs_on: DeviceRole,
+    /// The flow asked for that the DE1 hasn't begun.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starting: Option<MachineSession>,
+    /// The hot water after the shot counts down.
+    pub water_counting: bool,
+    /// The live run is on a step made by hand.
+    pub hand_step: bool,
+}
+
+/// What a tap on the weight tile does.
+#[typeshare]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WeightTileAct {
+    /// Tares the scale the tile shows, with today's command.
+    Tare,
+    /// Sends nothing and says that a shot is running.
+    Shot,
+    /// Sends nothing and says that hot water is pouring.
+    HotWater,
+    /// Sends nothing and says [`WeightTileTap::message`].
+    Recipe,
+    /// Not a button.
+    Nothing,
+}
+
+/// [`weight_tile_tap`]'s answer. Crosses the FFI as JSON.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeightTileTap {
+    pub act: WeightTileAct,
+    /// Why not, for [`WeightTileAct::Recipe`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// As a scale's own button says it (`ButtonRefusal::TareInRecipe`).
+pub const TARGETS_WOULD_SHIFT: &str = "Can’t tare mid-brew · the targets would shift";
+
+/// What a tap on Brew's weight tile does: one rule for a profile and a
+/// recipe.
+///
+/// - **The dose scale** is tared whatever the DE1 does, except under a live
+///   run that weighs on it.
+/// - **The brew scale** is never tared in a live recipe, nor while a recipe's
+///   shot or water is about to start: it would shift the targets or call off
+///   the water.
+#[must_use]
+pub fn weight_tile_tap(i: &WeightTileInput) -> WeightTileTap {
+    let act = |act| WeightTileTap { act, message: None };
+    let refused = |why: &str| WeightTileTap {
+        act: WeightTileAct::Recipe,
+        message: Some(why.to_owned()),
+    };
+    let live = i.recipe == WeightTileRecipe::Live;
+    if !i.connected {
+        return act(WeightTileAct::Nothing);
+    }
+    if i.scale == ScaleRole::Dose {
+        return if live && i.weighs_on == DeviceRole::DoseScale {
+            refused(TARGETS_WOULD_SHIFT)
+        } else {
+            act(WeightTileAct::Tare)
+        };
+    }
+    if i.shot {
+        return act(WeightTileAct::Shot);
+    }
+    if i.recipe == WeightTileRecipe::Profile {
+        // The core itself refuses it while hot water pours.
+        return act(WeightTileAct::Tare);
+    }
+    if live && i.hot_water {
+        return act(WeightTileAct::HotWater);
+    }
+    if i.water_counting || i.starting == Some(MachineSession::Water) {
+        return refused("Can’t tare now · the water is about to start");
+    }
+    if i.starting == Some(MachineSession::Shot) {
+        return refused("Can’t tare now · the shot is about to start");
+    }
+    if live {
+        return refused(if i.hand_step {
+            TARGETS_WOULD_SHIFT
+        } else {
+            "Can’t tare now · the recipe uses this scale"
+        });
+    }
+    // Before Start and after Done: the owner's question Q2 of the spec.
+    act(WeightTileAct::Nothing)
+}
+
+/// [`weight_tile_tap`] over JSON: a [`WeightTileInput`] in, a
+/// [`WeightTileTap`] out.
+///
+/// # Errors
+/// On malformed input.
+pub fn weight_tile_tap_json(input_json: &str) -> Result<String, String> {
+    let input: WeightTileInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&weight_tile_tap(&input)).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +376,57 @@ mod tests {
         let mut c = after_shot(0);
         c.cup_reading(f32::NAN);
         assert_eq!(c.shows(1, DOSE), WeightChipShows::CupAfterShot);
+    }
+
+    /// Every input: the brew scale is tared for a profile alone, and the dose
+    /// scale unless the live run weighs on it.
+    #[test]
+    fn no_recipe_tares_the_brew_scale() {
+        use WeightTileRecipe::{Before, Live, Profile};
+        let bools = [false, true];
+        let starts = [
+            None,
+            Some(MachineSession::Shot),
+            Some(MachineSession::Steam),
+            Some(MachineSession::Water),
+        ];
+        for scale in [ScaleRole::Cup, ScaleRole::Dose] {
+            for recipe in [Profile, Before, Live] {
+                for weighs_on in [DeviceRole::CupScale, DeviceRole::DoseScale] {
+                    for starting in starts {
+                        for bits in 0..32_u8 {
+                            let bit = |n: u8| bools[usize::from(bits >> n & 1)];
+                            let i = WeightTileInput {
+                                scale,
+                                connected: bit(0),
+                                shot: bit(1),
+                                hot_water: bit(2),
+                                water_counting: bit(3),
+                                hand_step: bit(4),
+                                recipe,
+                                weighs_on,
+                                starting,
+                            };
+                            let tap = weight_tile_tap(&i);
+                            let may = match scale {
+                                ScaleRole::Cup => recipe == Profile && !i.shot,
+                                ScaleRole::Dose => {
+                                    recipe != Live || weighs_on != DeviceRole::DoseScale
+                                }
+                            };
+                            assert_eq!(tap.act == WeightTileAct::Tare, may && i.connected, "{i:?}");
+                            assert_eq!(
+                                tap.message.is_some(),
+                                tap.act == WeightTileAct::Recipe,
+                                "{i:?}"
+                            );
+                            if recipe == Live && i.connected {
+                                assert_ne!(tap.act, WeightTileAct::Nothing, "{i:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
