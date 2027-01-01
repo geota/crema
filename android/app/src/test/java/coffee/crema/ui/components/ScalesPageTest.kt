@@ -54,6 +54,14 @@ class ScalesPageTest {
         VmHarness.end(store)
     }
 
+    /**
+     * A VM for a test that edits a setting: past the startup load, which would
+     * put the stored one back over it. The edit then shows in `vm.ui`, the
+     * screens' copy, once Main has run: at once only when no other thread
+     * wrote the state just before.
+     */
+    private fun loaded() = VmHarness.build(store).also(VmHarness::awaitStartupLoaded)
+
     private val brewReady = MainUiState(
         scales = ScalesUi(
             rememberedScaleAddress = "AA:BB:CC:DD:4F:21",
@@ -154,8 +162,7 @@ class ScalesPageTest {
     /** #1526: beside "Fill Brew's dose", so not on the brew scale or a remote. */
     @Test
     fun `Tare a dosing cup is the dose scale's, off by default`() {
-        val vm = VmHarness.build(store)
-        VmHarness.idle()
+        val vm = loaded()
         var role by mutableStateOf(ScaleRowRole.DOSE)
         var proxyRole by mutableStateOf("off")
         compose.setContent {
@@ -171,6 +178,7 @@ class ScalesPageTest {
         assertEquals(1, rows())
         assertFalse(vm.ui.value.doseScale.tareCup)
         vm.setDoseScaleTareCup(true)
+        VmHarness.idle() // to the screens' copy
         assertTrue(vm.ui.value.doseScale.tareCup)
         role = ScaleRowRole.BREW
         compose.waitForIdle()
@@ -270,8 +278,7 @@ class ScalesPageTest {
 
     @Test
     fun `Avoid Auto when dosing is off by default and only for a scale it can switch`() {
-        val vm = VmHarness.build(store)
-        VmHarness.idle()
+        val vm = loaded()
         assertFalse(vm.ui.value.doseScale.avoidAuto)
         var caps by mutableStateOf(doseCaps)
         compose.setContent {
@@ -284,6 +291,7 @@ class ScalesPageTest {
         }
         compose.onNodeWithText("Avoid Auto when dosing").assertExists()
         vm.setDoseScaleAvoidAuto(true)
+        VmHarness.idle() // to the screens' copy
         assertTrue(vm.ui.value.doseScale.avoidAuto)
         caps = doseCaps.copy(avoid_auto = null)
         compose.waitForIdle()
