@@ -1,1 +1,0 @@
-- Brew no longer shows the espresso cup’s “This cup” changes while a hand brew, or another recipe with no shot, is picked. They are back when you pick a profile or a recipe with a shot. Web.

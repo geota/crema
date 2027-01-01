@@ -1,0 +1,8 @@
+• Recipes: espresso, milk drinks and hand brews, step by step on Brew, with popular coffee drinks built in.
+• Dose scale: a second scale for your beans, and saved cups and jugs.
+• Steam time set from your milk's weight.
+• Home-screen widget, screensaver and notifications.
+• Home Assistant over MQTT.
+• An earlier shot drawn behind the live graph.
+• New options for Bookoo scales.
+• Fixes: steadier reconnecting, and many more.

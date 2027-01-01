@@ -1,1 +1,0 @@
-- On the web, a recipe's big button stops the machine while its shot, hot water, steam or flush runs.

@@ -1,1 +1,0 @@
-- A recipe shot still waiting to be saved when the history is lost is kept in the recovered history, as an ordinary shot. Web.

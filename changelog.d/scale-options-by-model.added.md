@@ -1,3 +1,0 @@
-- The dose scale has Beep and Power off when the scale takes them (Decent Scale, Eureka Precisa, Solo Barista). On the web it also shows its battery, and you choose what its buttons do, as on Android.
-- Android: Power off for the brew scale, and the display unit (g or oz) shown for a Decent Scale. You change it in Settings, Display.
-- The Atomheart Eclair's own timer shows on Devices › Scale, with start, stop and reset.

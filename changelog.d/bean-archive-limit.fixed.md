@@ -1,1 +1,0 @@
-- **Bean archives** — web refuses archives with more than 20,000 directory entries, matching Android.

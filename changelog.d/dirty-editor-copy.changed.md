@@ -1,1 +1,0 @@
-- Unsaved-change confirmations use the same wording throughout the web and Android editors.

@@ -1,1 +1,0 @@
-- After you tap Wake, the button says "Waking…" until the DE1 is awake.

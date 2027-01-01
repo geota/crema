@@ -1,1 +1,0 @@
-- A history you recovered stays the one Crema opens, even when the browser couldn't save which one that is. Web.

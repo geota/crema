@@ -1,3 +1,0 @@
-- Web: Display unit shows only for a scale Crema can switch to ounces, the Decent Scale. For a Skale, Eureka, Solo, Difluid or Hiroia, picking oz changed nothing on the scale.
-- Web: Auto-sleep on a Bookoo is a number of minutes, as on Android. Its switch could not turn auto-sleep off.
-- A Decent Scale used as the dose scale shows its buttons after the first press.

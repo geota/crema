@@ -1,1 +1,0 @@
-- **Quick Controls open for a recipe that steams** — while an armed recipe has a Steam step to come, Quick Controls are back beside "Edit recipe" (on a phone, in the top bar), so its milk or steam time can be set for this cup and saved. Web.
