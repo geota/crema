@@ -61,15 +61,17 @@ class WeightTileBrewScreenTest {
 
     @After fun tearDown() = VmHarness.end(store)
 
-    /** Brew with both scales up, on the picked profile. */
-    private fun brew(phone: Boolean) {
+    /** Brew with both scales up, or the brew scale alone, on the picked profile. */
+    private fun brew(phone: Boolean, dose: Boolean = true) {
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
         feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
-        scale = VesselScale(vm)
-        assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
-        scale.link(ScaleRole.Dose, ScaleBleManager.State.READY)
+        scale = VesselScale(vm, SystemClock.elapsedRealtime().toULong())
+        if (dose) {
+            assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
+            scale.link(ScaleRole.Dose, ScaleBleManager.State.READY)
+        }
         VmHarness.idle()
         patch { it.copy(bleState = De1BleManager.State.READY) }
         VmHarness.onMain("the chip") { vm.refreshWeightChip() }
@@ -108,6 +110,13 @@ class WeightTileBrewScreenTest {
         VmHarness.advance(1_100)
         compose.onNodeWithTag("recipe-main").performClick()
         VmHarness.idleUntil("running") { ui.recipeRun.live }
+        settle()
+    }
+
+    /** The brew scale reads [g], and the run hears it more than once. */
+    private fun reads(g: Double) = repeat(3) {
+        scale.hold(g)
+        VmHarness.settleRecipeFeed(vm)
         settle()
     }
 
@@ -195,6 +204,62 @@ class WeightTileBrewScreenTest {
 
     @Test @Config(qualifiers = PHONE) fun `on the phone a recipe's brew scale tile tares it before Start and after Done`() = theBrewTile(phone = true)
 
+    /** A recipe made only by hand: the tile before Start and after Done, and none with no scale. */
+    private fun theHandTile(phone: Boolean) {
+        val tag = if (phone) "weight-tile" else "recipe-run-weight"
+        fun at() = compose.onNodeWithTag(tag).fetchSemanticsNode().boundsInRoot
+        fun tares(at: String) {
+            compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+            settle()
+            assertEquals(listOf(ScaleRole.Cup), tares(), at)
+        }
+        brew(phone, dose = false)
+        pick(HAND, POUR)
+        tares("before Start")
+        val ready = at()
+        start()
+        if (!phone) assertEquals(ready, at(), "nothing jumps when the run starts")
+        for (step in listOf("s_hand0001", "s_pour0001")) {
+            VmHarness.idleUntil(step) { ui.recipeRun.view?.current == step }
+            if (step == "s_pour0001") scale.hold(200.0)
+            vm.recipeAct(RunActionKind.Skip)
+            settle()
+        }
+        VmHarness.idleUntil("done") { ui.recipeRun.finishedOf("recipe:example-drink") != null && !ui.recipeRun.live }
+        settle()
+        tares("after Done")
+        scale.link(ScaleRole.Cup, ScaleBleManager.State.DISCONNECTED)
+        settle()
+        compose.onNodeWithTag(tag).assertDoesNotExist()
+    }
+
+    /** The last cup still on the scale: the note asks for a tare, and the tile under it sends one. */
+    private fun theNotesTare(phone: Boolean) {
+        val tag = if (phone) "weight-tile" else "recipe-run-weight"
+        brew(phone, dose = false)
+        pick(POUR)
+        start()
+        reads(200.0)
+        vm.recipeAct(RunActionKind.Skip)
+        VmHarness.idleUntil("done") { ui.recipeRun.finishedOf("recipe:example-drink") != null && !ui.recipeRun.live }
+        settle()
+        vm.dismissRecipeDone()
+        settle()
+        compose.onNodeWithText("Lift the cup or tare to start on the pour").assertExists()
+        tares()
+        compose.onNodeWithTag(tag).performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+        assertEquals(listOf(ScaleRole.Cup), tares())
+    }
+
+    @Test fun `on the tablet the tile sends the tare a hand recipe's note asks for`() = theNotesTare(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone the tile sends the tare a hand recipe's note asks for`() = theNotesTare(phone = true)
+
+    @Test fun `on the tablet a hand recipe has the tile before Start and after Done`() = theHandTile(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone a hand recipe has the tile before Start and after Done`() = theHandTile(phone = true)
+
     /** Every state of a live run: no tap, hold or "Tare now" tares the brew scale, and each tap says why. */
     private fun liveRun(phone: Boolean) {
         brew(phone)
@@ -270,6 +335,7 @@ class WeightTileBrewScreenTest {
     private companion object {
         const val PHONE = "w411dp-h1200dp"
         const val HAND = """{"id":"s_hand0001","kind":"instruction","label":"Warm the cup","body":"Warm the cup"}"""
+        const val POUR = """{"id":"s_pour0001","kind":"pour","target":{"mode":"total","g":250}}"""
         const val STEAM = """{"id":"s_steam001","kind":"steam","milkG":130,"texture":"silky"}"""
         const val ADD = """{"id":"s_add00001","kind":"add","label":"Add water","target":{"mode":"add","g":50,"on":"cupScale"}}"""
         const val SHIFT = "Can’t tare mid-brew · the targets would shift"

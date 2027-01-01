@@ -259,28 +259,32 @@ internal fun RecipeRunnerBody(
     val gap = Arrangement.spacedBy(if (wide) 8.dp else 10.dp)
     val shot = ui.recipeCurve()
     val needsDe1 = remember(recipe.id, ui.brewLibrary) { vm.recipeNeedsDe1(recipe.id) }
+    // The run that just finished, in place of the runner: the next
+    // cup (armed under it by the core) waits for Start.
+    val finished = if (run.live) null else run.finishedOf(recipe.id)
+    val onDose = remember(recipe.id, ui.brewLibrary) { vm.recipeWeighsOn(recipe.id) } == DeviceRole.DoseScale
+    val scaleUp = ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp
+    // By hand, the tablet has the weight where the run does, before it and after. Not twice: the ready card has the dose scale's with its Tare.
+    val handTile = wide && !needsDe1 && scaleUp && (run.live || finished != null || !(onDose && ui.doseScale.connected))
     // Only the phone's tiles say it, and only for a recipe the DE1 has a part in.
     val brewTemp = if (wide || !needsDe1) null else (rememberRecipeShotPreview(vm, ui, recipe)?.cup ?: run.shotCup)?.brewTemp?.value
     val machine: @Composable () -> Unit = {
         if (wide) {
-            if (needsDe1) channels() else if (run.live) RunWeightTile(vm, ui, weightActions, Modifier.fillMaxWidth())
-        } else if (needsDe1 || ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp) LiveReadouts(vm.live) {
+            if (needsDe1) channels() else if (handTile) RunWeightTile(vm, ui, weightActions, Modifier.fillMaxWidth())
+        } else if (needsDe1 || scaleUp) LiveReadouts(vm.live) {
             coffee.crema.ui.phone.MachineTiles(ui, it, ui.bleState == De1BleManager.State.READY, weightActions, machine = needsDe1, brewTemp = brewTemp)
         }
     }
     if (!run.live) {
         val lead: @Composable () -> Unit = {
             RunningFlowCard(vm, ui)
-            // The run that just finished, in place of the runner: the next
-            // cup (armed under it by the core) waits for Start.
-            val finished = run.finishedOf(recipe.id)
             if (finished != null) {
                 RunDoneCard(vm, ui, finished, onNav)
                 if (shot && !wide) ThisShotCard(vm, ui, emptyList())
             } else RecipeReady(vm, ui, recipe, onNav, onSettings)
             RecipeStatusLines(ui)
         }
-        if (wide && needsDe1) WidePage(modifier.testTag("recipe-runner"), lead) {
+        if (wide && (needsDe1 || handTile)) WidePage(modifier.testTag("recipe-runner"), lead) {
             machine()
             if (shot) ThisShotCard(vm, ui, emptyList(), Modifier.weight(1f), fill = true)
         } else Column(modifier.testTag("recipe-runner").verticalScroll(rememberScrollState()).widthIn(max = 640.dp), verticalArrangement = gap) {

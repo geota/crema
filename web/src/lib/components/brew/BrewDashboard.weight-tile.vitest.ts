@@ -118,6 +118,7 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 		for (const isPhone of layouts) {
 			on(isPhone);
 			expect(squash(q('[data-testid="recipe-ready-dose"]')[0])).toBe('Dose scale 18.3 g Tare');
+			expect(tile(), 'not its weight twice').toBeUndefined();
 		}
 		// A recipe with no shot has no yield to show.
 		getRecipeStore().putDoc(STEAM);
