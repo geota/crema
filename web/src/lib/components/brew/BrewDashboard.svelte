@@ -1253,7 +1253,7 @@
 	/** The graph has a shot on it, running or done: what it started with stays behind it. */
 	const shotOnGraph = $derived(ui.shotInProgress || ui.shotTelemetry.length > 0);
 	const behindShot = $derived.by(() => {
-		if (graphBehind === 'off') return null;
+		if (graphBehind === 'off' || (shotOnGraph && app?.replayOnGraph)) return null;
 		// A start changes the core's answer, the last shot still on the graph or not.
 		void shotRuns;
 		return app?.behind.drawn(graphBehind, shotOnGraph) ?? null;

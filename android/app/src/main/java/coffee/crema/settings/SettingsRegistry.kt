@@ -400,7 +400,7 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's active bag's name and its saved grind for the hub's grinder
     // (#488 S8): what a remote's unsaved-grind marker and Save compare with.
     // Library data on the hub, never adopted.
-    "activeBagName", "activeBagGrind",
+    "activeBagName", "activeBagRoaster", "activeBagGrind",
     // The hub's resolved hot-water target: a readout of A5 and A22–A25, not a setting.
     "hotWaterTarget",
     // The hub's time to ready (#671): a readout of its warm-up, never adopted.

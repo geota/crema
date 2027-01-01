@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -2779,8 +2780,13 @@ class MainViewModel @JvmOverloads constructor(
         }
         viewModelScope.launch {
             library.historyIndexReads.collectLatest { reads ->
-                behind.refresh()
-                reads?.notices?.collect { behind.refresh() }
+                if (reads == null) return@collectLatest behind.changed(null)
+                var last = 0L
+                reads.notices.onSubscription { behind.changed(null) }.collect {
+                    // A gap: a notice was missed.
+                    behind.changed(it.change.takeIf { _ -> last == 0L || it.n == last + 1 })
+                    last = it.n
+                }
             }
         }
         // Devices → Grinder "Apply bag and recipe settings to the grinder" goes to the

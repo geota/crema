@@ -12,7 +12,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +47,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -188,7 +191,8 @@ fun CanvasShotChart(
         label = "shotChartXMax",
     )
 
-    val behindLines = remember(behind, enabledChannels, tel) { behindLines(behind, enabledChannels, tel) }
+    val behindPaths = remember(behind, enabledChannels, tel) { behindLines(behind, enabledChannels, tel).map(::BehindPath) }
+    val behindAlpha = remember { coffee.crema.core.behindAlpha() }
 
     Canvas(modifier) {
         val xMax = if (live) animatedXMax.value else targetXMax
@@ -213,16 +217,9 @@ fun CanvasShotChart(
 
         // The earlier shot first, under the grid and every line. The y scale is
         // the live data's: what is over its top is cut off.
-        if (behindLines.isNotEmpty()) clipRect(plotL, plotT, plotR, plotB) {
-            behindLines.forEach { line ->
-                val path = Path()
-                var pen = false
-                line.points.forEach { (tSec, v) ->
-                    if (v != null) { if (pen) path.lineTo(xPx(tSec), yPx(v)) else path.moveTo(xPx(tSec), yPx(v)) }
-                    pen = v != null
-                }
-                drawPath(path, line.color, alpha = coffee.crema.core.behindAlpha(), style = Stroke(8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-            }
+        if (behindPaths.isNotEmpty()) clipRect(plotL, plotT, plotR, plotB) {
+            val stroke = Stroke(8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            behindPaths.forEach { drawPath(it.at(plotL, plotB, plotW / xMax, plotH / yMax), it.color, alpha = behindAlpha, style = stroke) }
         }
 
         // Horizontal gridlines + left (raw) / right (×10) axis labels, step 2.
@@ -383,6 +380,34 @@ internal fun smoothedPressure(
 /** One line of the shot behind, in seconds and the shared scale; a null breaks it. */
 internal class BehindLine(val channel: String, val color: Color, val points: List<Pair<Float, Float?>>)
 
+/** [line] as a path, kept: only another scale or plot moves it. */
+private class BehindPath(line: BehindLine) {
+    val color = line.color
+
+    /** In seconds and scale units. */
+    private val unit = Path().apply {
+        var pen = false
+        line.points.forEach { (tSec, v) ->
+            if (v != null) { if (pen) lineTo(tSec, v) else moveTo(tSec, v) }
+            pen = v != null
+        }
+    }
+    private val drawn = Path()
+    private var scale: List<Float>? = null
+
+    /** From the plot's bottom left corner, at [perSec] and [perUnit] px. */
+    fun at(left: Float, bottom: Float, perSec: Float, perUnit: Float): Path {
+        val now = listOf(left, bottom, perSec, perUnit)
+        if (now != scale) {
+            scale = now
+            drawn.reset()
+            drawn.addPath(unit)
+            drawn.transform(Matrix().apply { translate(left, bottom); scale(perSec, -perUnit) })
+        }
+        return drawn
+    }
+}
+
 internal fun behindLines(behind: BehindShot?, enabled: Set<String>, tel: coffee.crema.ui.theme.CremaTelemetryColors): List<BehindLine> {
     val points = behind?.points?.takeIf { it.isNotEmpty() } ?: return emptyList()
     fun line(channel: String, color: Color, of: (BehindPoint) -> Float?) =
@@ -421,6 +446,8 @@ class ExpandedChart(val scrubbable: Boolean, val content: @Composable (Modifier)
 fun EnlargeableChart(
     modifier: Modifier = Modifier,
     scrubbable: Boolean = false,
+    /** Over the chart once it is enlarged: what the card says above it. */
+    enlargedHead: (@Composable () -> Unit)? = null,
     chart: @Composable (Modifier) -> Unit,
 ) {
     val expand = LocalChartExpander.current
@@ -442,7 +469,7 @@ fun EnlargeableChart(
             showHint = false
         }
     }
-    Box(modifier.clickable { expand(ExpandedChart(scrubbable, chart)) }) {
+    Box(modifier.clickable { expand(ExpandedChart(scrubbable) { m -> if (enlargedHead == null) chart(m) else Column(m) { enlargedHead(); chart(Modifier.weight(1f).fillMaxWidth()) } }) }) {
         chart(Modifier.fillMaxSize())
         if (hintAlpha > 0f) {
             Surface(

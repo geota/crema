@@ -64,6 +64,7 @@ private fun MainUiState.withSnapshot(cfg: ConfigSnapshot, m: MirroredSettings): 
         steamMilk = SteamMilkUi(view = cfg.steamMilk?.view?.let { v -> v.copy(step = v.step?.let { m.steamStep?.over(it) ?: it }) }, appliedAtWallMs = cfg.steamMilk?.appliedAtWallMs, hubJug = cfg.steamMilk?.jug),
         activeBeanId = cfg.activeBeanId,
         mirroredBag = mirroredBagOf(cfg),
+        mirroredBagRoaster = cfg.activeBagRoaster,
         activeGrinderId = cfg.activeGrinderId,
         mirroredGrinder = cfg.activeGrinderId?.takeIf { it.isNotEmpty() }?.let { id ->
             coffee.crema.core.Grinder(

@@ -5286,6 +5286,14 @@ impl CremaBridge {
             .set_shots_behind_json(pair_json, shots_json)
     }
 
+    /// The history changed, its `ChangeSet` JSON (none, or one that doesn't
+    /// parse: anything may have): the next shot's ones it may have made wrong
+    /// go at once. `true` when one went. See `CremaCore::shots_behind_changed`.
+    pub fn shots_behind_changed(&self, change_json: Option<String>) -> bool {
+        let change = change_json.and_then(|c| serde_json::from_str(&c).ok());
+        self.state().core.shots_behind_changed(change.as_ref())
+    }
+
     /// The shot to draw behind the graph, a `BehindShot` JSON or `null`:
     /// `setting` is `CommonSettings.graphBehind` (`off` when unset), and
     /// `shot_shown` says the graph still shows the last shot, not the ready

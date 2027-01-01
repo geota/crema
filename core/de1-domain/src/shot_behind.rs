@@ -146,8 +146,10 @@ pub struct BehindLabelInput {
     /// Now, Unix epoch ms.
     #[typeshare(serialized_as = "I64")]
     pub now_ms: i64,
-    /// The device's offset from UTC, minutes.
+    /// The device's offset from UTC now, minutes.
     pub tz_offset_min: i32,
+    /// Its offset when the shot completed: another one across a clock change.
+    pub shot_tz_offset_min: i32,
     /// The weight unit as the settings store it: `"oz"`, else grams.
     pub weight_unit: String,
 }
@@ -170,9 +172,11 @@ impl BehindShot {
     #[must_use]
     pub fn label(&self, input: &BehindLabelInput) -> BehindLabel {
         const DAY_MS: i64 = 86_400_000;
-        let day = |ms: i64| (ms + i64::from(input.tz_offset_min) * 60_000).div_euclid(DAY_MS);
+        let day =
+            |ms: i64, offset_min: i32| (ms + i64::from(offset_min) * 60_000).div_euclid(DAY_MS);
         let ago = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
-        let when = match day(input.now_ms) - day(self.completed_at) {
+        let today = day(input.now_ms, input.tz_offset_min);
+        let when = match today - day(self.completed_at, input.shot_tz_offset_min) {
             ..=0 => "today".to_owned(),
             1 => "yesterday".to_owned(),
             n @ 2..14 => ago(n, "day"),
@@ -453,6 +457,7 @@ mod tests {
             s.label(&BehindLabelInput {
                 now_ms: now,
                 tz_offset_min: tz,
+                shot_tz_offset_min: tz,
                 weight_unit: unit.into(),
             })
         };
@@ -481,6 +486,34 @@ mod tests {
             assert_eq!(short, format!("{want} · 38 s"), "{days}");
         }
         assert!(behind_label_json("{}", "{}").is_err());
+    }
+
+    #[test]
+    fn the_shots_day_is_by_its_own_offset_across_a_clock_change() {
+        let when = |completed_at: i64, shot_tz: i32, now_ms: i64, tz: i32| {
+            let shot = BehindShot {
+                id: "a".into(),
+                completed_at,
+                yield_g: None,
+                duration_ms: 30_000,
+                points: Vec::new(),
+            };
+            let input = BehindLabelInput {
+                now_ms,
+                tz_offset_min: tz,
+                shot_tz_offset_min: shot_tz,
+                weight_unit: "g".into(),
+            };
+            shot.label(&input).short
+        };
+        // Berlin, spring: Saturday 27 March 2027, 23:30 at UTC+1, and Sunday 09:00 at UTC+2.
+        let (shot, now) = (1_806_186_600_000, 1_806_217_200_000);
+        assert_eq!(when(shot, 60, now, 120), "Yesterday \u{b7} 30 s");
+        assert_eq!(when(shot, 120, now, 120), "Today \u{b7} 30 s", "by now's");
+        // Autumn: Sunday 31 October 2027, 00:30 at UTC+2, and 20:00 at UTC+1.
+        let (shot, now) = (1_824_935_400_000, 1_825_009_200_000);
+        assert_eq!(when(shot, 120, now, 60), "Today \u{b7} 30 s");
+        assert_eq!(when(shot, 60, now, 60), "Yesterday \u{b7} 30 s", "by now's");
     }
 
     #[test]

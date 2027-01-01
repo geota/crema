@@ -11,10 +11,11 @@ import { behindCurve } from '#lib/wasm/de1_wasm.js';
 import type { CremaCore } from '#lib/core/index.js';
 import { GraphBehind, type BehindPoint, type BehindShot, type ShotPair } from '#lib/core/crema-core.js';
 import { historyLiveSent } from './live.svelte';
+import type { ChangeSet } from '#lib/history-db/protocol.js';
 import { getHistoryStore, type HistoryStore } from './store.svelte';
 
 export interface BehindFeedDeps {
-	core: Pick<CremaCore, 'nextShotPair' | 'setShotsBehind' | 'graphBehind'>;
+	core: Pick<CremaCore, 'nextShotPair' | 'setShotsBehind' | 'shotsBehindChanged' | 'graphBehind'>;
 	/** A shot runs, or a replay has the core: nothing is read then. */
 	busy: () => boolean;
 	store?: () => Pick<HistoryStore, 'shotsBehind' | 'loadShot'>;
@@ -50,7 +51,21 @@ export class BehindFeed {
 		void this.refresh();
 	}
 
-	/** Reads the pair's shots again: after a save, a mark, a delete, a bag change or a restore. */
+	/**
+	 * The history changed; `null`: anything may have. The core lets go of the
+	 * next shot's ones the change may have made wrong, also while a shot runs,
+	 * and they are read again.
+	 */
+	changed(change: ChangeSet | null): void {
+		try {
+			if (this.#d.core.shotsBehindChanged(change)) this.#told++;
+		} catch {
+			// A core that stopped draws nothing.
+		}
+		void this.refresh();
+	}
+
+	/** Reads the pair's shots again. An answer still on its way is dropped. */
 	refresh(): Promise<void> {
 		this.#again = true;
 		this.#reading ??= this.#read().finally(() => (this.#reading = null));
@@ -99,6 +114,8 @@ export class BehindFeed {
 					if (shot.points.length > 0) curves.set(shot.id, shot.points);
 				}
 				this.#curves = curves;
+				// Asked for before the last change, or a replay or a shot began: not the next shot's.
+				if (this.#again || this.#d.busy()) continue;
 				this.#d.core.setShotsBehind(pair, shots);
 				this.#told++;
 			} catch (e) {

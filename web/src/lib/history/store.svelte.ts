@@ -159,7 +159,7 @@ import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
 import { apartFromRestores } from '#lib/history-source/guards.js';
 import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pendingGone, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
-import type { BagDebit, Live, RunEdit } from '#lib/history-db/protocol.js';
+import type { BagDebit, ChangeSet, Live, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import {
 	markerSaysDone,
@@ -221,6 +221,8 @@ const FAILED_RETRY_MS = 30_000;
 export const READY_TIMEOUT_MS = 30_000;
 /** After this, the skeleton says the history is still loading. */
 export const SLOW_LOAD_MS = 5_000;
+/** The history can be asked again, and no row moved. */
+const NO_CHANGE: ChangeSet = { seq: 0, upserted: [], deleted: [], kinds: {} };
 /** Where the store says which rows it wrote: the stage-1 index's Worker listens (`index-sync.ts`). */
 export const HISTORY_CHANNEL = 'crema-history';
 /** Held while a tab migrates, so two tabs don't copy at once. */
@@ -643,8 +645,8 @@ export class HistoryStore {
 	/** The shots to match ({@link matchMarks}). */
 	private marks = $state.raw<ReadonlySet<string>>(new Set());
 	private marksAsked = 0;
-	/** Moves when the shots behind the graph may have ({@link shotsBehind}). */
-	behindMoved = $state(0);
+	/** The shots behind the graph ({@link shotsBehind}) may have changed by this; `null`: by anything. */
+	onBehindMoved: (change: ChangeSet | null) => void = () => {};
 	/** Shots whose {@link setPinned} off hasn't reached the store: its row still says pinned. */
 	private readonly unpinning = new Set<string>();
 	/** A shot's row, as it was stored, left these bags empty (X70). */
@@ -1039,7 +1041,7 @@ export class HistoryStore {
 		this.slowFlag = false;
 		this.resolveReady();
 		void this.readMarks();
-		this.behindMoved++;
+		this.onBehindMoved(null);
 		// Fixed at the first load after the setting arrived, before anything new
 		// is recorded: rows already here mean today's limit stays (#311).
 		const existing = this.shots.length > 0;
@@ -1985,7 +1987,7 @@ export class HistoryStore {
 			if (!this.behind) this.noticed = Math.max(this.noticed, c.seq);
 			for (const id of [...c.upserted, ...c.deleted]) this.heard.add(id);
 			if (c.kinds.marks) void this.readMarks();
-			this.behindMoved++;
+			this.onBehindMoved(c);
 			if (this.loadedFlag && this.mode === 'idb' && this.deletesPaused === 0) this.applyHeard();
 		});
 		const offBusy = s2.client.onRecipeBusy(() => {
@@ -2102,7 +2104,7 @@ export class HistoryStore {
 					this.keepEdits();
 					this.adoptRecords(rows, [...new Set([...held, ...rows.keys()])], true);
 					void this.readMarks();
-					this.behindMoved++;
+					this.onBehindMoved(null);
 					this.noticed = seq;
 				}
 				if (this.behind !== since) continue;
@@ -2134,7 +2136,7 @@ export class HistoryStore {
 			key,
 			done: db.setLive(live).then(
 				() => {
-					this.behindMoved++;
+					this.onBehindMoved(NO_CHANGE);
 					return true;
 				},
 				() => {

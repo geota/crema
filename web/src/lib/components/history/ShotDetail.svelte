@@ -52,6 +52,7 @@
 		toLocalInput,
 		methodOf,
 	} from '#lib/history/index.js';
+	import { shotCoffee } from '#lib/history/search.js';
 	import { LatestShotLoader } from '#lib/history/shot-loader.js';
 	import { methodLabel } from '#lib/brew/methods.js';
 	import MethodMark from '#lib/components/brewlog/MethodMark.svelte';
@@ -144,6 +145,7 @@
 		onPinnedChange = null,
 		inUse = false,
 		onUseChange = null,
+		liveCoffee = () => null,
 		phoneMenuOpen = $bindable(false),
 		loadShot = (id: string) => getHistoryStore().loadShot(id)
 	}: {
@@ -242,6 +244,8 @@
 		 * done or has said why not. `null` = this history keeps none.
 		 */
 		onUseChange?: ((id: string, on: boolean) => Promise<unknown>) | null;
+		/** A library bag's name and roaster now: what the shot to match is for. */
+		liveCoffee?: (beanId: string) => { name: string; roaster: string | null } | null;
 		/**
 		 * Told whether the detail holds unsaved edits, with the id it was
 		 * mounted for, so the page asks "Discard unsaved changes?" before
@@ -387,7 +391,8 @@
 	}
 	/** What it is used for: "For Example Roaster · Sample Lot, Adaptive v2". */
 	const useFor = $derived.by(() => {
-		const coffee = [saved.bean?.roasterName?.trim(), saved.bean?.name.trim()].filter(Boolean).join(' · ');
+		const c = shotCoffee(saved, liveCoffee);
+		const coffee = [c?.roaster, c?.name].filter(Boolean).join(' · ');
 		return `For ${[coffee, saved.profileName?.trim()].filter(Boolean).join(', ')}`;
 	});
 
@@ -1250,6 +1255,7 @@
 			<button
 				type="button"
 				class={['st-btn', inUse ? 'st-btn-primary' : 'use-off']}
+				aria-label={inUse ? 'Stop using this as the shot to match' : 'Use this as the shot to match'}
 				aria-pressed={inUse}
 				aria-disabled={useBusy}
 				onclick={() => void changeUse()}

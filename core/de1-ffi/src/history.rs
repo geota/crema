@@ -1009,6 +1009,17 @@ impl From<ChangeSet> for HistoryChangeSet {
     }
 }
 
+impl From<HistoryChangeSet> for ChangeSet {
+    fn from(c: HistoryChangeSet) -> ChangeSet {
+        ChangeSet {
+            seq: c.seq,
+            upserted: c.upserted,
+            deleted: c.deleted,
+            kinds: c.kinds.into(),
+        }
+    }
+}
+
 /// A pulled row that wasn't written: `existing_id` holds its Visualizer id.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HistoryDuplicate {

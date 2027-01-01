@@ -1291,11 +1291,12 @@ export class CremaApp {
 				this.core.setShotSelections(selections);
 				untrack(() => this.behind.check());
 			});
-			// The shots behind the graph, again once the history has other ones,
-			// and never while a shot runs: it keeps the ones it started with.
+			// The shots behind the graph, again once the history has other ones
+			// (`onBehindMoved`) and once a shot is over: it keeps the ones it
+			// started with.
+			getHistoryStore().onBehindMoved = (change) => this.behind.changed(change);
 			const shotRuns = $derived(this.state.current.shotInProgress);
 			$effect(() => {
-				void getHistoryStore().behindMoved;
 				if (!shotRuns) untrack(() => void this.behind.refresh());
 			});
 			// The connected grinder's record link (spec grinder-ble §5.1): follow
@@ -2227,6 +2228,7 @@ export class CremaApp {
 				machineInEspresso();
 			}
 			if (event.type === 'ShotStarted') {
+				this.replayOnGraph = replayed;
 				const run = this.localRecipeView;
 				this.shotRecipeRun = runArmedOrLive(run) ? (run?.runId ?? null) : null;
 				// Until its completion is committed, a reload would lose it.
@@ -3861,6 +3863,8 @@ export class CremaApp {
 
 	/** A capture replay owns the core's shot selections (from start to its end). */
 	#replaying = false;
+	/** The shot on Brew's graph is a replay's: no earlier one is behind it. */
+	replayOnGraph = $state(false);
 
 	/** Settings › Brew defaults, as the core's `BrewDefaults`: the level under a profile. */
 	private brewDefaults(): BrewDefaults {
@@ -5386,7 +5390,8 @@ export class CremaApp {
 			// changed during the replay.
 			this.#replaying = false;
 			this.core.setShotSelections(this.shotSelections());
-			this.behind.check();
+			// It missed what changed meanwhile.
+			this.behind.changed(null);
 			this.core.setBrewRecipe(this.brewPicks.recipeId, getBeanStore().activeGrinder?.presetId ?? null);
 		}
 	}

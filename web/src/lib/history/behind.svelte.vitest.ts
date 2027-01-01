@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { GraphBehind, type BehindShot, type BehindShots } from '#lib/core/crema-core.js';
+import type { ChangeSet } from '#lib/history-db/protocol.js';
 import { initTestWasm } from '#lib/testing/test-init.js';
 import { realSamples } from '#lib/testing/real-shots.js';
 import { BehindFeed } from './behind.svelte';
@@ -8,7 +9,7 @@ const shot = (id: string, points: BehindShot['points'] = []) => ({ id, completed
 
 function setup() {
 	const at = { pair: '{"profileId":"p1"}' as string | null, busy: false, live: true, shots: { marked: shot('a'), last: shot('a') } as BehindShots };
-	const core = { nextShotPair: vi.fn(() => at.pair), setShotsBehind: vi.fn(), graphBehind: vi.fn(() => shot('a')) };
+	const core = { nextShotPair: vi.fn(() => at.pair), setShotsBehind: vi.fn(), shotsBehindChanged: vi.fn((_c: ChangeSet | null) => true), graphBehind: vi.fn(() => shot('a')) };
 	const store = { shotsBehind: vi.fn(async () => structuredClone(at.shots)), loadShot: vi.fn(async () => ({ record: { samples: realSamples(20, 1) } }) as never) };
 	const feed = new BehindFeed({ core, busy: () => at.busy, store: () => store, liveSent: async () => at.live });
 	return { at, core, store, feed };
@@ -66,4 +67,32 @@ it('draws nothing when it can’t be read, and nothing at all for Nothing', asyn
 		throw new Error('reset');
 	});
 	expect(feed.drawn(GraphBehind.Last, true)).toBeNull();
+});
+
+it('lets the core drop what a change made wrong at once, and drops an answer asked for before it', async () => {
+	const { at, core, store, feed } = setup();
+	const answers: ((s: BehindShots) => void)[] = [];
+	store.shotsBehind.mockImplementation(() => new Promise((r) => answers.push(r)));
+	const points = [{ tMs: 0, pressure: 1, flow: 1 }] as BehindShot['points'];
+	const done = feed.refresh();
+	await vi.waitFor(() => expect(answers).toHaveLength(1));
+	const mark = { seq: 2, upserted: ['b'], deleted: [], kinds: { marks: true, facet: true } };
+	feed.changed(mark);
+	expect(core.shotsBehindChanged).toHaveBeenCalledWith(mark);
+	answers[0]({ marked: shot('a', points) });
+	await vi.waitFor(() => expect(answers).toHaveLength(2));
+	expect(core.setShotsBehind).not.toHaveBeenCalled();
+	answers[1]({ marked: shot('b', points) });
+	await done;
+	expect(core.setShotsBehind.mock.calls.map((c) => c[1].marked.id)).toEqual(['b']);
+
+	// While a shot runs the core still hears of it; a read a shot or a replay overtook says nothing.
+	const late = feed.refresh();
+	await vi.waitFor(() => expect(answers).toHaveLength(3));
+	at.busy = true;
+	feed.changed(null);
+	expect(core.shotsBehindChanged).toHaveBeenLastCalledWith(null);
+	answers[2]({ marked: shot('b', points) });
+	await late;
+	expect(core.setShotsBehind).toHaveBeenCalledTimes(1);
 });

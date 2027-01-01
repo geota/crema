@@ -6748,14 +6748,16 @@ internal fun shotBagMove(
  * the shot records that copy. On a remote the bag is the hub's, as its
  * snapshot names it ([grindBag], REVIEW-FINAL-2 N5): a remote's mirror copy
  * of the hub's shot names the hub's bag, never this device's own copy of it
- * (missing, or with an old name), so it has the hub's id and name only.
+ * (missing, or with an old name), so it has the hub's id, name and roaster only.
  */
 internal fun shotSelections(s: MainUiState): ShotSelections {
     val bean = s.grindBag()
     val grinder = s.activeGrinder()
     val profile = s.activeProfile()
     return ShotSelections(
-        bean = bean?.let { b -> shotBeanSnapshot(b, b.roasterId?.let { rid -> s.roasters.firstOrNull { it.id == rid }?.name }) },
+        bean = bean?.let { b ->
+            shotBeanSnapshot(b, if (s.mirror != null) s.mirroredBagRoaster else b.roasterId?.let { rid -> s.roasters.firstOrNull { it.id == rid }?.name })
+        },
         profileId = profile?.id,
         profileName = profile?.name,
         grinderId = grinder?.id,

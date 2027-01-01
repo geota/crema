@@ -3,6 +3,7 @@ package coffee.crema.ui
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
@@ -210,11 +211,11 @@ class BehindGraphVmTest {
         compose.waitUntil(10_000) { VmHarness.idle(); "Couldn't change the shot to match. Try again." in vm.ui.value.userMessages }
         history.recipeHeadPending = { false }
         assertNull(vm.ui.value.graphBehind)
-        button("Use this").performClick()
+        button("Use this").assert(androidx.compose.ui.test.hasContentDescription("Use this as the shot to match")).performClick()
         compose.waitUntil(10_000) { VmHarness.idle(); "mine" in vm.matchMarks.value && compose.onAllNodes(hasText("In use")).fetchSemanticsNodes().size == 1 }
         assertEquals(GraphBehind.Marked, vm.ui.value.graphBehind)
-        button("In use").assertIsSelected()
-        compose.onNode(hasText("For Example Roaster", substring = true) and hasAnyAncestor(hasTestTag("shot-to-match"))).assertExists()
+        button("In use").assertIsSelected().assert(androidx.compose.ui.test.hasContentDescription("Stop using this as the shot to match"))
+        compose.onNode(hasText("For Sample Lot, Example profile") and hasAnyAncestor(hasTestTag("shot-to-match"))).assertExists()
         button("In use").performClick()
         compose.waitUntil(10_000) { VmHarness.idle(); vm.matchMarks.value.isEmpty() && compose.onAllNodes(hasText("Use this")).fetchSemanticsNodes().size == 1 }
         assertEquals(GraphBehind.Marked, vm.ui.value.graphBehind)

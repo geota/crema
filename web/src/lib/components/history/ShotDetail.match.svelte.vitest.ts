@@ -44,6 +44,7 @@ it.each([false, true])('offers it, and takes one tap at a time (phone: %s)', asy
 	expect(row()!.textContent).toContain('Shown behind the graph next time you brew this coffee with this profile');
 	expect(button().textContent?.trim()).toBe('Use this');
 	expect(button().getAttribute('aria-pressed')).toBe('false');
+	expect(button().getAttribute('aria-label')).toBe('Use this as the shot to match');
 	button().click();
 	button().click();
 	expect(onUseChange).toHaveBeenCalledTimes(1);
@@ -65,6 +66,14 @@ it.each([false, true])('a marked shot says what it is for, and a tap undoes it (
 	expect(button().getAttribute('aria-pressed')).toBe('true');
 	button().click();
 	expect(onUseChange).toHaveBeenCalledWith(shot.id, false);
+});
+
+it('names the coffee as the library has it now', async () => {
+	phoneLayout.current = false;
+	show(saved(), { onUseChange: vi.fn(), inUse: true, liveCoffee: () => ({ name: 'Renamed Lot', roaster: 'Other Roaster' }) });
+	await vi.waitFor(() => expect(row()).not.toBeNull());
+	expect(row()!.textContent).toContain('For Other Roaster · Renamed Lot, Adaptive v2');
+	expect(button().getAttribute('aria-label')).toBe('Stop using this as the shot to match');
 });
 
 it('is not there for a shot the core can’t match, or a history that keeps no marks', async () => {

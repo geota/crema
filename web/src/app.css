@@ -45,6 +45,15 @@
 	--ptop-h: 64px;
 	--ptab-h: 64px;
 }
+/* Android's tonal button, at every width. */
+:root {
+	--ph-tonal: #f3e3cc;
+	--ph-on-tonal: #5a4326;
+}
+[data-theme='dark'] {
+	--ph-tonal: #43301f;
+	--ph-on-tonal: #f2d2b0;
+}
 /* Phone width: no rail (the top bar and tab bar replace it), and the 16 px
    edge inset of the Android phone UI (CremaEdge). `--ptop-clear` and
    `--ptab-clear` are what the fixed bars cover; they only exist down here, so
@@ -58,8 +67,6 @@
 		--ptab-clear: calc(var(--ptab-h) + env(safe-area-inset-bottom, 0px));
 		/* Android's Material roles the phone components use and the web tokens
 		   have no name for. */
-		--ph-tonal: #f3e3cc;
-		--ph-on-tonal: #5a4326;
 		--ph-fab: #ffddbe;
 		--ph-on-fab: #5a3210;
 		--ph-lowest: #ffffff;
@@ -68,8 +75,6 @@
 		--ph-outline-variant: rgba(31, 24, 18, 0.12);
 	}
 	[data-theme='dark'] {
-		--ph-tonal: #43301f;
-		--ph-on-tonal: #f2d2b0;
 		--ph-fab: var(--copper-700);
 		--ph-on-fab: #ffddbe;
 		--ph-lowest: #120d09;

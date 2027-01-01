@@ -1392,8 +1392,10 @@ export interface BehindLabel {
 export interface BehindLabelInput {
 	/** Now, Unix epoch ms. */
 	nowMs: number;
-	/** The device's offset from UTC, minutes. */
+	/** The device's offset from UTC now, minutes. */
 	tzOffsetMin: number;
+	/** Its offset when the shot completed: another one across a clock change. */
+	shotTzOffsetMin: number;
 	/** The weight unit as the settings store it: `"oz"`, else grams. */
 	weightUnit: string;
 }

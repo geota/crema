@@ -9,6 +9,8 @@
 
 use de1_domain::{BehindShot, BehindShots, GraphBehind, ShotPair, profile_id_of_shot};
 
+use de1_history::change::ChangeSet;
+
 use crate::CremaCore;
 
 /// The shots looked up, and the ones the last shot started with.
@@ -36,6 +38,37 @@ impl CremaCore {
     /// one's.
     pub fn set_shots_behind(&mut self, pair: ShotPair, shots: BehindShots) {
         self.user_session.behind.next = Some((pair, shots));
+    }
+
+    /// The history changed: the next shot's ones the change may have made
+    /// wrong go at once, so a shot that starts before they are looked up again
+    /// has nothing behind it. `None`: anything may have changed. A running or
+    /// shown shot keeps its own. Look them up again after it, and drop an
+    /// answer asked for before it. `true` when one went.
+    ///
+    /// A note, a rating or another shot's save takes none away.
+    pub fn shots_behind_changed(&mut self, change: Option<&ChangeSet>) -> bool {
+        let Some((_, shots)) = &mut self.user_session.behind.next else {
+            return false;
+        };
+        let was = (shots.marked.is_some(), shots.last.is_some());
+        if let Some(c) = change {
+            let moved = c.kinds.set || c.kinds.facet;
+            let no_rows = c.upserted.is_empty() && c.deleted.is_empty();
+            // The live bags: which shots are the same coffee.
+            let bags = no_rows && c.kinds.facet;
+            // An edit of a marked shot says marks too: only one that moved a
+            // pin, a coffee or a row can have moved the mark.
+            let marks = c.kinds.marks && (moved || no_rows);
+            let gone = |s: &BehindShot| {
+                bags || c.deleted.contains(&s.id) || (moved && c.upserted.contains(&s.id))
+            };
+            shots.marked.take_if(|s| marks || gone(s));
+            shots.last.take_if(|s| gone(s));
+        } else {
+            *shots = BehindShots::default();
+        }
+        was != (shots.marked.is_some(), shots.last.is_some())
     }
 
     /// [`Self::set_shots_behind`] over JSON.

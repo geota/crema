@@ -107,6 +107,10 @@ test('each choice, before, during and after a shot, and for another coffee or pr
 		expect(app.state.current.shotInProgress).toBe(false);
 		expect(label()).toContain('32.0 g');
 
+		// A replay's shot on the graph has none behind it.
+		app.replayOnGraph = true;
+		expect(label()).toBeNull();
+
 		// The next one starts with the newest, the last shot still on the graph.
 		expect(app.state.current.shotTelemetry.length).toBeGreaterThan(0);
 		await start();

@@ -1299,8 +1299,10 @@ data class BehindLabel (
 data class BehindLabelInput (
 	/// Now, Unix epoch ms.
 	val nowMs: Long,
-	/// The device's offset from UTC, minutes.
+	/// The device's offset from UTC now, minutes.
 	val tzOffsetMin: Int,
+	/// Its offset when the shot completed: another one across a clock change.
+	val shotTzOffsetMin: Int,
 	/// The weight unit as the settings store it: `"oz"`, else grams.
 	val weightUnit: String
 )

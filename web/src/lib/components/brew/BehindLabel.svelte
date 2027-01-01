@@ -33,6 +33,7 @@
 		const input: BehindLabelInput = {
 			nowMs,
 			tzOffsetMin: -new Date(nowMs).getTimezoneOffset(),
+			shotTzOffsetMin: -new Date(shot.completedAt).getTimezoneOffset(),
 			weightUnit: settings.current.weightUnit
 		};
 		return JSON.parse(behindLabel(JSON.stringify({ ...shot, points: [] }), JSON.stringify(input))) as BehindLabel;

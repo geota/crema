@@ -359,6 +359,8 @@ data class MainUiState(
      *  its id, name and the hub's saved grind for the hub's grinder, from
      *  the snapshot. Projected from [mirror]; null on a hub or a device on its own. */
     val mirroredBag: coffee.crema.core.Bean? = null,
+    /** Its roaster's name: the hub's roasters aren't here. */
+    val mirroredBagRoaster: String? = null,
     /** Devices' open tab: "scale" or "grinder" (#488, the web's `?tab=grinder`). In memory only. */
     val devicesTab: String = "scale",
     /** A debit just emptied a bag: the prompt after the shot (#302). */

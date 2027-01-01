@@ -5792,6 +5792,14 @@ impl CremaBridge {
             .map_err(crema_err)
     }
 
+    /// The history changed (`None`: anything may have): the next shot's ones it
+    /// may have made wrong go at once. `true` when one went. See
+    /// `CremaCore::shots_behind_changed`.
+    pub fn shots_behind_changed(&self, change: Option<history::HistoryChangeSet>) -> bool {
+        self.core()
+            .shots_behind_changed(change.map(Into::into).as_ref())
+    }
+
     /// The shot to draw behind the graph, a `BehindShot` JSON or `null`:
     /// `setting` is `CommonSettings.graphBehind` (`off` when unset), and
     /// `shot_shown` says the graph still shows the last shot, not the ready

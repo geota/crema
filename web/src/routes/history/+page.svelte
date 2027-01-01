@@ -2382,6 +2382,7 @@
 						onPinnedChange={(id, pinned) => void pinShot(id, pinned)}
 						inUse={store.matchMarks.has(selected.id)}
 						onUseChange={store.keepsMarks ? markShot : null}
+						{liveCoffee}
 						bind:phoneMenuOpen={shotMenuOpen}
 						onSaveEdits={saveEdits}
 						{baristaSuggestions}

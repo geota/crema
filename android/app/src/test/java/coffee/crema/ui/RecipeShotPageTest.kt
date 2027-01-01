@@ -37,6 +37,7 @@ import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
 import coffee.crema.ui.screens.BrewScreen
 import coffee.crema.ui.theme.CremaTheme
+import androidx.compose.ui.platform.testTag
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -75,7 +76,7 @@ class RecipeShotPageTest {
     private fun hand(id: String, label: String) = """{"id":"$id","kind":"instruction","label":"$label","body":"$label"}"""
 
     /** Brew on a linked DE1 without group head controls, with a recipe of [steps] picked. */
-    private fun brew(phone: Boolean, steps: (shot: (String, Int) -> String) -> List<String>) {
+    private fun brew(phone: Boolean, enlarged: androidx.compose.runtime.MutableState<coffee.crema.ui.screens.ExpandedChart?>? = null, steps: (shot: (String, Int) -> String) -> List<String>) {
         vm = VmHarness.build(store)
         VmHarness.awaitStartupLoaded(vm)
         VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
@@ -92,7 +93,14 @@ class RecipeShotPageTest {
         VmHarness.idle()
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore)
             .update { it.copy(bleState = De1BleManager.State.READY) }
-        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        compose.setContent {
+            CremaTheme {
+                androidx.compose.runtime.CompositionLocalProvider(coffee.crema.ui.screens.LocalChartExpander provides { enlarged?.value = it }) {
+                    if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {})
+                }
+                enlarged?.value?.let { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.testTag("enlarged")) { it.content(androidx.compose.ui.Modifier) } }
+            }
+        }
         compose.waitForIdle()
     }
 
@@ -520,7 +528,7 @@ class RecipeShotPageTest {
 
     @Test
     fun `a tap goes through while the store is busy, and is written after`() {
-        brew(phone = false, steps)
+        brew(phone = false, steps = steps)
         arm()
         tapBig()
         VmHarness.idleUntil("running") { run.live && !run.busy }
@@ -565,7 +573,7 @@ class RecipeShotPageTest {
     @Test
     fun `a tap on a step the machine has since left is refused, and the next step stays`() {
         for (kind in listOf(RunActionKind.Next, RunActionKind.Skip, RunActionKind.Pause, RunActionKind.End)) {
-            if (kind == RunActionKind.Next) brew(phone = false, steps)
+            if (kind == RunActionKind.Next) brew(phone = false, steps = steps)
             arm()
             tapBig()
             VmHarness.idleUntil("running") { run.live && !run.busy && run.view?.current == "s_one00001" }
@@ -668,4 +676,35 @@ class RecipeShotPageTest {
         de1(2, 0)
         stepPage("after it", curve = false)
     }
+
+    /** The shot the espresso was pulled over stays behind it once the recipe has moved on, and in its enlarged graph. */
+    private fun keepsTheShotBehind(phone: Boolean) {
+        val enlarged = androidx.compose.runtime.mutableStateOf<coffee.crema.ui.screens.ExpandedChart?>(null)
+        brew(phone, enlarged) { shot -> listOf(shot("s_shot0001", 31), hand("s_serve001", "Serve")) }
+        val profile = ui.profiles.first { it.id != ui.activeProfileId }
+        val earlier = stepsShot("earlier").copy(completedAtMs = System.currentTimeMillis() - 7_200_000, profileId = profile.id, bean = null)
+        assertTrue(kotlinx.coroutines.runBlocking { VmHarness.library(vm).historyStoreForTest.save(listOf(earlier)) })
+        vm.setGraphBehind(coffee.crema.core.GraphBehind.Last)
+        arm()
+        VmHarness.idleUntil("the earlier shot") { vm.behindShot.value?.id == "earlier" }
+        start()
+        pour()
+        assertEquals("earlier", vm.behindShot.value?.id)
+        de1(2, 0)
+        stepPage("after the shot", curve = true)
+        VmHarness.idleUntil("the shot is saved") { VmHarness.rows(vm).size == 2 }
+        compose.waitForIdle()
+        assertEquals("earlier", vm.behindShot.value?.id, "not the one just made")
+        val label = { at: String -> compose.onAllNodes(hasTestTag("behind-label") and hasAnyAncestor(hasTestTag(at))).fetchSemanticsNodes().size }
+        assertEquals(1, label("recipe-curve"))
+        compose.onNodeWithTag("recipe-curve").run { if (phone) performScrollTo() }
+        compose.onNodeWithTag("recipe-curve-plot").performClick()
+        compose.waitForIdle()
+        assertNotNull(enlarged.value)
+        assertEquals(1, label("enlarged"))
+    }
+
+    @Test fun `the earlier shot stays behind a recipe's espresso after it`() = keepsTheShotBehind(phone = false)
+
+    @Test @Config(qualifiers = "w411dp-h891dp") fun `the earlier shot stays behind a recipe's espresso after it, on a phone`() = keepsTheShotBehind(phone = true)
 }

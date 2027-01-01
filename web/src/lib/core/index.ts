@@ -21,6 +21,7 @@
  * Mirrors the role of the Android shell's `CremaBridge` Kotlin binding.
  */
 
+import type { ChangeSet } from '#lib/history-db/protocol.js';
 import type {
 	CoreOutput,
 	GrinderApplyTarget,
@@ -1140,6 +1141,8 @@ export interface CremaCore {
 	nextShotPair(): string | null;
 	/** The shots the history has for that pair; `pair` as {@link nextShotPair} gave it. */
 	setShotsBehind(pair: string, shots: BehindShots): void;
+	/** The history changed (`null`: anything may have): the next shot's ones it may have made wrong go at once. Whether one went. */
+	shotsBehindChanged(change: ChangeSet | null): boolean;
 	/** The shot to draw behind the graph. `shotShown`: the graph shows a shot, not the ready state. */
 	graphBehind(setting: GraphBehind, shotShown: boolean): BehindShot | null;
 	/**
@@ -2213,6 +2216,9 @@ async function createCore(): Promise<CremaCore> {
 		},
 		setShotsBehind(pair, shots) {
 			bridge.set_shots_behind(pair, JSON.stringify(shots));
+		},
+		shotsBehindChanged(change) {
+			return bridge.shots_behind_changed(change && JSON.stringify(change));
 		},
 		graphBehind(setting, shotShown) {
 			return JSON.parse(bridge.graph_behind(setting, shotShown)) as BehindShot | null;

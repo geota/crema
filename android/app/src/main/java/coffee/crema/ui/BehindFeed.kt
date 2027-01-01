@@ -5,6 +5,7 @@ import coffee.crema.core.BehindShot
 import coffee.crema.core.BehindShots
 import coffee.crema.core.CremaBridge
 import coffee.crema.core.GraphBehind
+import coffee.crema.core.HistoryChangeSet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.json.Json
+import java.util.concurrent.atomic.AtomicLong
 
 /** What [BehindFeed] reads from the shot history. */
 interface BehindReads {
@@ -47,6 +49,8 @@ class BehindFeed(
     private val log: (String) -> Unit,
 ) {
     private val asks = Channel<Unit>(Channel.CONFLATED)
+    /** Counts the asks. */
+    private val asked = AtomicLong()
     private val toldFlow = MutableStateFlow(0L)
 
     /** Moves when the core's answer may have. */
@@ -72,8 +76,19 @@ class BehindFeed(
         refresh()
     }
 
-    /** Reads the pair's shots again: after a save, a mark, a delete, a bag change or a restore. */
+    /**
+     * The history changed; null: anything may have. The core lets go of the
+     * next shot's ones the change may have made wrong, also while a shot runs,
+     * and they are read again.
+     */
+    fun changed(change: HistoryChangeSet?) {
+        if (runCatching { bridge.shotsBehindChanged(change) }.getOrDefault(false)) toldFlow.update { it + 1 }
+        refresh()
+    }
+
+    /** Reads the pair's shots again. An answer still on its way is dropped. */
     fun refresh() {
+        asked.incrementAndGet()
         asks.trySend(Unit)
     }
 
@@ -87,10 +102,11 @@ class BehindFeed(
 
     private suspend fun read() {
         if (busy()) return
-        val asked = next().also { pair = it } ?: return
+        val ask = asked.get()
+        val wanted = next().also { pair = it } ?: return
         try {
             if (!reads.liveIn()) return
-            val found = json.decodeFromString(BehindShots.serializer(), reads.shots(asked) ?: return)
+            val found = json.decodeFromString(BehindShots.serializer(), reads.shots(wanted) ?: return)
             val kept = HashMap<String, List<BehindPoint>>()
             suspend fun whole(shot: BehindShot?): BehindShot? {
                 val points = shot?.points?.ifEmpty { kept[shot.id] ?: curves[shot.id] ?: curve(shot.id) } ?: return null
@@ -99,7 +115,9 @@ class BehindFeed(
             }
             val shots = found.copy(marked = whole(found.marked), last = whole(found.last))
             curves = kept
-            bridge.setShotsBehind(asked, json.encodeToString(BehindShots.serializer(), shots))
+            // Asked for before the last change, or a shot began: not the next shot's.
+            if (ask != asked.get() || busy()) return
+            bridge.setShotsBehind(wanted, json.encodeToString(BehindShots.serializer(), shots))
             toldFlow.update { it + 1 }
         } catch (e: CancellationException) {
             throw e

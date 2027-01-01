@@ -42,7 +42,8 @@ import coffee.crema.core.BehindShot
 import coffee.crema.core.GraphBehind
 import coffee.crema.history.ShotRow as HistoryRow
 import coffee.crema.history.StoredShot
-import coffee.crema.history.beanLabel
+import coffee.crema.history.liveCoffeeLookup
+import coffee.crema.history.shotCoffee
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
 import kotlinx.coroutines.delay
@@ -52,7 +53,8 @@ import java.util.TimeZone
 
 /** The core's words for [shot] at [nowMs]; null when it can't say. */
 internal fun behindWords(shot: BehindShot, weightUnit: String, nowMs: Long): BehindLabel? = runCatching {
-    val input = BehindLabelInput(nowMs, TimeZone.getDefault().getOffset(nowMs) / 60_000, weightUnit)
+    fun offsetMin(atMs: Long) = TimeZone.getDefault().getOffset(atMs) / 60_000
+    val input = BehindLabelInput(nowMs, offsetMin(nowMs), offsetMin(shot.completedAt), weightUnit)
     Json.decodeFromString(
         BehindLabel.serializer(),
         coffee.crema.core.behindLabel(
@@ -169,6 +171,10 @@ fun ShotToMatchRow(vm: MainViewModel, shot: HistoryRow, full: StoredShot?, modif
     val on = shot.id in marks
     val usable = coffee.crema.ui.rememberOffMain(full) { full?.let(vm::canMatch) } == true
     if (!on && !usable) return
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val coffee = remember(shot, ui.beans, ui.roasters) {
+        shotCoffee(shot, liveCoffeeLookup(ui.beans, ui.roasters))?.let { listOfNotNull(it.roaster, it.name).joinToString(" · ") }
+    }
     val scope = rememberCoroutineScope()
     var busy by remember(shot.id) { mutableStateOf(false) }
     Column(modifier.fillMaxWidth().testTag("shot-to-match"), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -177,7 +183,7 @@ fun ShotToMatchRow(vm: MainViewModel, shot: HistoryRow, full: StoredShot?, modif
             Column(Modifier.weight(1f)) {
                 Text("Shot to match", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                 Text(
-                    if (on) "For ${listOfNotNull(shot.beanLabel, shot.profileName).filter { it.isNotBlank() }.joinToString(", ")}"
+                    if (on) "For ${listOfNotNull(coffee, shot.profileName).filter { it.isNotBlank() }.joinToString(", ")}"
                     else "Shown behind the graph next time you brew this coffee with this profile",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -193,7 +199,10 @@ fun ShotToMatchRow(vm: MainViewModel, shot: HistoryRow, full: StoredShot?, modif
                         }
                     }
                 },
-                modifier = Modifier.semantics { selected = on },
+                modifier = Modifier.semantics {
+                    selected = on
+                    contentDescription = if (on) "Stop using this as the shot to match" else "Use this as the shot to match"
+                },
                 variant = if (on) CremaButtonVariant.Filled else CremaButtonVariant.Tonal,
                 icon = if (on) "check" else null,
                 label = if (on) "In use" else "Use this",
