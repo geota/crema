@@ -247,6 +247,13 @@ internal class MachineConfigController(
             .onFailure { appendLog("Set the scale's shot timer failed: ${it.message}") }
     }
 
+    /** "Turn the scale off when the DE1 sleeps" to the core, on an edit;
+     *  [pushCoreInputs] carries it with the shared settings. */
+    fun pushScaleOffOnSleep(role: coffee.crema.core.ScaleRole, on: Boolean) {
+        runCatching { bridge.setScaleOffOnSleep(role.string, on) }
+            .onFailure { appendLog("Set scale off with the DE1 failed: ${it.message}") }
+    }
+
     /** "Steam from milk weight" and "Learn from my stops" (#848) to the core. A
      *  remote's own core sets no steam time and learns nothing: the hub does.
      *  Runs with [pushCoreInputs] and on every edit. */

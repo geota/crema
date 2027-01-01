@@ -71,6 +71,10 @@ pub struct ScaleUuids {
     /// Every other scale (incl. Pyxis) takes the shells' default write.
     #[cfg_attr(feature = "serde", serde(default))]
     pub command_write_no_response: bool,
+    /// The scale's battery, for the models that serve it in the standard
+    /// battery service. `None` for every other scale: it gets no such read.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub battery_read: Option<ScaleBatteryRead>,
     /// Whether to exchange the MTU after connecting, before subscribing. True
     /// for every Acaia: one can accept the link and stay silent until then
     /// (Acaia protocol §2.3). Best effort, whatever size results. Android
@@ -78,6 +82,33 @@ pub struct ScaleUuids {
     #[cfg_attr(feature = "serde", serde(default))]
     pub mtu_request: bool,
 }
+
+/// A battery level the shell reads from its own characteristic (the Skale II
+/// and the Eureka Precisa, as decaid) and forwards as `Source::ScaleBattery`.
+///
+/// Best effort: the shell reads once the weight stream runs, only when the
+/// scale has the service, with a time limit, and never makes the connect or
+/// the weight wait for it. No answer means no battery is shown.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ScaleBatteryRead {
+    /// GATT service UUID.
+    pub service: &'static str,
+    /// Characteristic to read.
+    pub characteristic: &'static str,
+    /// How long after a read that was answered to read again, in
+    /// milliseconds. `None`: once a link.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub refresh_ms: Option<u32>,
+}
+
+/// The Bluetooth SIG battery service and its level characteristic (one byte,
+/// percent).
+const BATTERY_SERVICE_UUID: &str = "0000180f-0000-1000-8000-00805f9b34fb";
+const BATTERY_LEVEL_UUID: &str = "00002a19-0000-1000-8000-00805f9b34fb";
+/// decaid `skale2_scale.dart` `_batteryRefreshInterval`.
+const SKALE_BATTERY_REFRESH_MS: u32 = 30 * 60 * 1000;
 
 /// The **pre-connect** BLE scan filter set, shared across shells: the union of
 /// every supported scale's advertised-name prefixes and GATT service UUIDs.
@@ -96,7 +127,8 @@ pub struct ScaleUuids {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ScaleScanUuids {
     /// Distinct GATT service UUIDs across all supported scales (deduplicated —
-    /// several scales share `0000fff0`). For a Web Bluetooth `optionalServices`.
+    /// several scales share `0000fff0`), the battery service some are read
+    /// from included. For a Web Bluetooth `optionalServices`.
     pub service_uuids: Vec<&'static str>,
     /// Every advertised-name prefix [`Scale::identify`] matches a scale by.
     pub name_prefixes: Vec<&'static str>,
@@ -849,9 +881,12 @@ impl Scale {
         for entry in SCALE_SCAN {
             name_prefixes.extend_from_slice(entry.prefixes);
             if let Some(scale) = Self::from_label(entry.label) {
-                let service = scale.uuids().service;
-                if !service_uuids.contains(&service) {
-                    service_uuids.push(service);
+                let uuids = scale.uuids();
+                let battery = uuids.battery_read.map(|read| read.service);
+                for service in std::iter::once(uuids.service).chain(battery) {
+                    if !service_uuids.contains(&service) {
+                        service_uuids.push(service);
+                    }
                 }
             }
         }
@@ -964,6 +999,31 @@ impl Scale {
         format!("{}{model} {version}", self.label())
     }
 
+    /// The scale's battery characteristic, for the two models decaid reads it
+    /// from: the Skale II, again every 30 minutes, and the Eureka Precisa, once
+    /// a link (`skale2_scale.dart`, `eureka_scale.dart` `_readBattery`).
+    fn battery_read(&self) -> Option<ScaleBatteryRead> {
+        let refresh_ms = match &self.inner {
+            Inner::Skale => Some(SKALE_BATTERY_REFRESH_MS),
+            Inner::EurekaPrecisa => None,
+            _ => return None,
+        };
+        Some(ScaleBatteryRead {
+            service: BATTERY_SERVICE_UUID,
+            characteristic: BATTERY_LEVEL_UUID,
+            refresh_ms,
+        })
+    }
+
+    /// Take a value read from [`ScaleUuids::battery_read`]: one byte, percent
+    /// (decaid's Skale check). It rides the later weight readings, like the
+    /// Eclair's. Anything else, or a scale without the read, changes nothing.
+    pub fn absorb_battery_read(&mut self, data: &[u8]) {
+        if let (Some(_), &[percent @ 0..=100]) = (self.battery_read(), data) {
+            self.last_battery_percent = Some(percent);
+        }
+    }
+
     /// The BLE service and characteristic UUIDs for this scale.
     pub fn uuids(&self) -> ScaleUuids {
         // Only the Bookoo's command characteristic (`ff12`) ALSO notifies — it
@@ -1073,6 +1133,7 @@ impl Scale {
             command_notify_optional,
             button_notify,
             command_write_no_response,
+            battery_read: self.battery_read(),
             mtu_request: matches!(&self.inner, Inner::AcaiaGen1(_) | Inner::AcaiaPyxis(_)),
         }
     }
@@ -1802,8 +1863,8 @@ impl Scale {
 
     /// Inspect a frame that [`parse_reading`] couldn't decode and update
     /// any device-specific state it carries — snapping the Decent Scale's
-    /// firmware version from a `0x0A` LCD-ack frame, and a Bookoo Ultra's
-    /// `03 0D` automatic-mode event.
+    /// firmware version and battery from a `0x0A` LCD-ack frame, and a Bookoo
+    /// Ultra's `03 0D` automatic-mode event.
     /// Returns silently for every scale that has nothing to absorb (most
     /// of them); the shell calls this once on every non-weight
     /// notification without having to name the device.
@@ -1819,6 +1880,12 @@ impl Scale {
             && let Some(response) = decent_scale::parse_command_response(data)
         {
             state.absorb_command_response(response);
+            // The battery rides the later weight readings. Over 100 the scale
+            // is on USB power and says no charge: decaid and Decenza read
+            // 0xFF as charging and show 100, de1app shows 100 for anything
+            // over it. Crema shows no percentage then.
+            let decent_scale::CommandResponse::LcdAck { battery_raw, .. } = response;
+            self.last_battery_percent = Some(battery_raw).filter(|&raw| raw <= 100);
         }
         // An Ultra's `03 0D` automatic-mode event: the doc doesn't say which
         // characteristic carries it, so the weight channel is read too.
@@ -3688,5 +3755,26 @@ mod button_tests {
                 .unwrap()
                 .is_button_frame(&[0x03, 0xAA, 1, 1, 0, 0, 0])
         );
+    }
+
+    #[test]
+    fn only_the_skale_and_the_eureka_precisa_get_a_battery_read() {
+        for entry in SCALE_SCAN {
+            let read = Scale::from_label(entry.label).unwrap().uuids().battery_read;
+            let refresh = match entry.label {
+                "Skale II" => Some(1_800_000),
+                "Eureka Precisa" => None,
+                other => {
+                    assert_eq!(read, None, "{other}");
+                    continue;
+                }
+            };
+            let read = read.expect("a battery read");
+            assert!(read.service.starts_with("0000180f-"));
+            assert!(read.characteristic.starts_with("00002a19-"));
+            assert_eq!(read.refresh_ms, refresh, "{}", entry.label);
+            // Web Bluetooth only reaches services asked for up front.
+            assert!(Scale::scan_uuids().service_uuids.contains(&read.service));
+        }
     }
 }

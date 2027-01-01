@@ -18,6 +18,10 @@ data class ScalesUi(
     /** The mode a shot switches each kind of scale to (persisted, shared):
      *  see [coffee.crema.settings.AppPrefs.scaleTimerModes]. */
     val scaleTimerModes: List<coffee.crema.core.ScaleTimerMode> = emptyList(),
+    /** "Turn the scale off when the DE1 sleeps" (persisted, shared), for the
+     *  brew scale and for the dose scale. */
+    val scaleOffOnSleep: Boolean = false,
+    val doseScaleOffOnSleep: Boolean = false,
     /** "Show what a press did" (persisted, shared); null = never set, read as on. */
     val showButtonFeedback: Boolean? = null,
     /** Scale models whose first unmapped press already offered "Set up"

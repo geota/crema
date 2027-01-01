@@ -550,7 +550,11 @@ impl CremaCore {
     /// failures in a row with no reading are [`Event::DoseScaleLinkDead`].
     pub fn on_dose_scale_write_result(&mut self, ok: bool) -> CoreOutput {
         let mut out = CoreOutput::default();
-        if self.dose_scale.codec.is_some() && self.dose_scale.watch.write_result(ok) {
+        // One turned off with the DE1 takes no more writes.
+        if self.dose_scale.codec.is_some()
+            && self.dose_scale.turned_off.is_none()
+            && self.dose_scale.watch.write_result(ok)
+        {
             out.events.push(Event::DoseScaleLinkDead {
                 reason: ScaleLinkDeadReason::WritesFailing,
             });
@@ -593,20 +597,6 @@ impl CremaCore {
                 de1_protocol::MachineState::Sleep | de1_protocol::MachineState::GoingToSleep
             )
         })
-    }
-
-    /// The DE1 went to sleep: the dose scale powers off too with
-    /// "Turn the scale off when the DE1 sleeps".
-    pub(crate) fn dose_scale_sleep(&self, out: &mut CoreOutput) {
-        if self.auto_off_scale_on_sleep
-            && let Some(writes) = self
-                .dose_scale
-                .codec
-                .as_ref()
-                .and_then(Scale::power_off_command)
-        {
-            push_dose_writes(out, writes.into_iter().map(<[u8]>::to_vec));
-        }
     }
 
     // ── Follow settings ─────────────────────────────────────────────────
@@ -890,11 +880,10 @@ impl CremaCore {
             return;
         };
         self.dose_scale.watch.reading(now);
+        self.dose_scale.heard(now);
         self.dose_scale.last_reading_g = Some(reading.weight_g);
         self.dose_trail_reading(reading.weight_g, &mut out.events);
-        if reading.battery_percent.is_some() {
-            self.dose_scale.battery_percent = reading.battery_percent;
-        }
+        self.dose_scale.battery_percent = reading.battery_percent;
         self.dose_follow.quiet = false;
         self.push_dose_connect_queries(out);
         self.avoid_auto_step(out);

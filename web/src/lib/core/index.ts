@@ -332,7 +332,9 @@ export type NotificationSource =
 	| 'DoseScaleButton'
 	| 'De1BengleSample'
 	| 'ThermometerNotify'
-	| 'ThermometerBattery';
+	| 'ThermometerBattery'
+	| 'ScaleBattery'
+	| 'DoseScaleBattery';
 
 /**
  * The async core facade. One instance owns one `CremaBridge`; obtain it from
@@ -1174,17 +1176,11 @@ export interface CremaCore {
 	 */
 	toggleScaleUnit(): Promise<CoreOutput>;
 	/**
-	 * Toggle whether the connected scale should be powered off on machine
-	 * Sleep entry. Off by default. Capability-gated by the scale's
-	 * `power_off_command` — applies to any scale with a host-driven
-	 * power-off (Decent / Eureka / Solo today).
+	 * "Turn the scale off when the DE1 sleeps" for `role`'s scale
+	 * (`CommonSettings.scaleOffOnSleep` / `doseScaleOffOnSleep`). Call on an
+	 * edit; `applyCommonSettings` carries it otherwise.
 	 */
-	setAutoOffScaleOnSleep(enabled: boolean): Promise<void>;
-	/**
-	 * Whether the connected scale is configured to power off on machine
-	 * Sleep entry.
-	 */
-	autoOffScaleOnSleep(): Promise<boolean>;
+	setScaleOffOnSleep(role: ScaleRole, enabled: boolean): Promise<void>;
 	/**
 	 * Build a `CoreOutput` whose command sets the scale beeper volume. This and
 	 * the setters below with a `role` set that scale's: the cup scale's unless
@@ -1625,6 +1621,10 @@ async function createCore(): Promise<CremaCore> {
 				return wasm.NotificationSource.ThermometerNotify;
 			case 'ThermometerBattery':
 				return wasm.NotificationSource.ThermometerBattery;
+			case 'ScaleBattery':
+				return wasm.NotificationSource.ScaleBattery;
+			case 'DoseScaleBattery':
+				return wasm.NotificationSource.DoseScaleBattery;
 		}
 	};
 
@@ -2219,11 +2219,8 @@ async function createCore(): Promise<CremaCore> {
 		async toggleScaleUnit() {
 			return parseOutput(bridge.toggle_scale_unit());
 		},
-		async setAutoOffScaleOnSleep(enabled: boolean) {
-			bridge.set_auto_off_scale_on_sleep(enabled);
-		},
-		async autoOffScaleOnSleep() {
-			return bridge.auto_off_scale_on_sleep();
+		async setScaleOffOnSleep(role, enabled) {
+			bridge.set_scale_off_on_sleep(role, enabled);
 		},
 		async setScaleVolume(level, role = ScaleRole.Cup) {
 			return parseOutput(bridge.set_scale_volume_for(role, level));

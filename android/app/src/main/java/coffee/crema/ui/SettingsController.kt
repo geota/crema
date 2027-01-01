@@ -112,6 +112,8 @@ internal class SettingsController(
             scales = it.scales.copy(
                 scaleButtons = p.scaleButtons,
                 scaleTimerModes = p.scaleTimerModes,
+                scaleOffOnSleep = p.scaleOffOnSleep,
+                doseScaleOffOnSleep = p.doseScaleOffOnSleep,
                 showButtonFeedback = p.showButtonFeedback,
                 scaleButtonsNudged = p.scaleButtonsNudged,
             ),
@@ -203,6 +205,8 @@ internal class SettingsController(
             scales = it.scales.copy(
                 scaleButtons = p.scaleButtons,
                 scaleTimerModes = p.scaleTimerModes,
+                scaleOffOnSleep = p.scaleOffOnSleep,
+                doseScaleOffOnSleep = p.doseScaleOffOnSleep,
                 showButtonFeedback = p.showButtonFeedback,
             ),
             webhooks = WebhookSettingsUi(p.webhookEnabled, p.webhookUrl, p.webhookEvents),
@@ -379,6 +383,8 @@ internal class SettingsController(
         grinderApplySettings = uiState().grinderApplySettings,
         scaleButtons = uiState().scaleButtons,
         scaleTimerModes = uiState().scaleTimerModes,
+        scaleOffOnSleep = uiState().scaleOffOnSleep,
+        doseScaleOffOnSleep = uiState().doseScaleOffOnSleep,
         showButtonFeedback = uiState().showButtonFeedback,
         smoothPressure = uiState().smoothPressure,
         webhookEnabled = uiState().webhooks.enabled,

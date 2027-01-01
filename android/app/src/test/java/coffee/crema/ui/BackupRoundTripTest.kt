@@ -136,6 +136,18 @@ class BackupRoundTripTest {
     }
 
     @Test
+    fun `turning each scale off with the DE1 rides the shared settings, unset while off`() {
+        for ((cup, dose) in listOf(true to false, false to true)) {
+            val prefs = AppPrefs(scaleOffOnSleep = cup, doseScaleOffOnSleep = dose)
+            val back = AppPrefs().withCommonSettings(prefs.toCommonSettings())
+            assertEquals(cup to dose, back.scaleOffOnSleep to back.doseScaleOffOnSleep)
+            val off = prefs.withCommonSettings(AppPrefs().toCommonSettings())
+            assertEquals(false to false, off.scaleOffOnSleep to off.doseScaleOffOnSleep)
+        }
+        assertEquals(null to null, AppPrefs().toCommonSettings().let { it.scaleOffOnSleep to it.doseScaleOffOnSleep })
+    }
+
+    @Test
     fun `the scales' shot-timer modes ride the shared settings, unset while none is picked`() {
         val modes = listOf(coffee.crema.core.ScaleTimerMode("Bookoo Mini", 1u), coffee.crema.core.ScaleTimerMode("Bookoo Ultra", 2u))
         val common = AppPrefs(scaleTimerModes = modes).toCommonSettings()

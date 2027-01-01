@@ -1341,7 +1341,8 @@ export function applyEvent(snapshot: UiSnapshot, event: Event): UiSnapshot {
 				scaleTimer: r.device_timer ?? null,
 				scaleVolume: r.device_volume ?? snapshot.scaleVolume,
 				scaleStandby: r.device_standby ?? snapshot.scaleStandby,
-				scaleBattery: r.device_battery ?? snapshot.scaleBattery,
+				// The core keeps it between reports; null is a scale on USB power.
+				scaleBattery: r.device_battery ?? null,
 				scaleFlowSmoothing: r.device_flow_smoothing ?? snapshot.scaleFlowSmoothing,
 				scaleAutoStop: r.device_auto_stop ?? snapshot.scaleAutoStop
 			};

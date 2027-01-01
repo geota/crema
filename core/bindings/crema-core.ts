@@ -2969,6 +2969,13 @@ export interface CommonSettings {
 	 */
 	scaleTimerModes?: ScaleTimerMode[];
 	/**
+	 * "Turn the scale off when the DE1 sleeps", for the brew scale. `None` =
+	 * never set, read as off.
+	 */
+	scaleOffOnSleep?: boolean;
+	/** The same for the dose scale. `None` = never set, read as off. */
+	doseScaleOffOnSleep?: boolean;
+	/**
 	 * "Show what a press did": the pill a scale-button press drops from
 	 * the top. `None` = never set, read as on. The activity log and the
 	 * chart mark stay either way.
@@ -12185,6 +12192,26 @@ export interface SaverWeatherLine {
 }
 
 /**
+ * A battery level the shell reads from its own characteristic (the Skale II
+ * and the Eureka Precisa, as decaid) and forwards as `Source::ScaleBattery`.
+ * 
+ * Best effort: the shell reads once the weight stream runs, only when the
+ * scale has the service, with a time limit, and never makes the connect or
+ * the weight wait for it. No answer means no battery is shown.
+ */
+export interface ScaleBatteryRead {
+	/** GATT service UUID. */
+	service: string;
+	/** Characteristic to read. */
+	characteristic: string;
+	/**
+	 * How long after a read that was answered to read again, in
+	 * milliseconds. `None`: once a link.
+	 */
+	refresh_ms?: number;
+}
+
+/**
  * A setting of the scale's own that only some firmware has: the words for
  * its row, and its options. The shell draws it as one row.
  */
@@ -12481,6 +12508,11 @@ export interface ScaleUuids {
 	 * Every other scale (incl. Pyxis) takes the shells' default write.
 	 */
 	command_write_no_response: boolean;
+	/**
+	 * The scale's battery, for the models that serve it in the standard
+	 * battery service. `None` for every other scale: it gets no such read.
+	 */
+	battery_read?: ScaleBatteryRead;
 	/**
 	 * Whether to exchange the MTU after connecting, before subscribing. True
 	 * for every Acaia: one can accept the link and stay silent until then

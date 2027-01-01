@@ -67,6 +67,13 @@ const STEAM_ONE_FLOW: (&str, &str) = (
     "Calibrated at {flow} ml/s only. At other flows, Crema keeps the time you set.",
 );
 
+/// The row on a scale Crema can turn off, for either role (X109). The scale
+/// stays off when the DE1 wakes: nothing can turn it on over Bluetooth.
+const SCALE_OFF_ON_SLEEP: (&str, &str) = (
+    "Turn the scale off when the DE1 sleeps",
+    "Turn it on again at the scale, and Crema reconnects to it.",
+);
+
 /// The copy for `setting`, or `None` for a setting whose words the shells
 /// still own.
 #[must_use]
@@ -77,6 +84,7 @@ pub fn setting_copy(setting: &str) -> Option<SettingCopy> {
         "steamNotCalibrated" => STEAM_NOT_CALIBRATED,
         "steamCalibrationMilk" => STEAM_CALIBRATION_MILK,
         "steamOneFlow" => STEAM_ONE_FLOW,
+        "scaleOffOnSleep" => SCALE_OFF_ON_SLEEP,
         _ => return None,
     };
     Some(SettingCopy {
