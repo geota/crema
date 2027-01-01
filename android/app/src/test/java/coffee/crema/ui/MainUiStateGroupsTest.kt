@@ -103,6 +103,7 @@ class MainUiStateGroupsTest {
         val defaults = mapOf(
             "rememberedScaleAddress" to null, "rememberedScaleName" to null,
             "scaleButtons" to emptyList<ButtonMapEntry>(), "scaleTimerModes" to emptyList<ScaleTimerMode>(), "showButtonFeedback" to null,
+            "scaleOffOnSleep" to false, "doseScaleOffOnSleep" to false,
             "scaleButtonsNudged" to emptyList<String>(), "scaleEchoed" to emptySet<Setting>(),
             "scaleVolume" to DEFAULT_SCALE_VOLUME, "scaleStandbyMinutes" to DEFAULT_SCALE_STANDBY_MINUTES,
             "cupScale" to CupScaleUi(), "doseScale" to DoseScaleUi(),
@@ -114,6 +115,7 @@ class MainUiStateGroupsTest {
             "rememberedScaleAddress" to "AA:BB:CC:DD:EE:01", "rememberedScaleName" to "Example scale",
             "scaleButtons" to listOf(ButtonMapEntry(model = "Example", button = 1u, long = false, context = ButtonContext.Any, action = ButtonAction.Tare)),
             "scaleTimerModes" to listOf(ScaleTimerMode("Example", 1u)),
+            "scaleOffOnSleep" to true, "doseScaleOffOnSleep" to true,
             "showButtonFeedback" to false,
             "scaleButtonsNudged" to listOf("Example"), "scaleEchoed" to setOf(Setting.SCALE_VOLUME),
             "scaleVolume" to DEFAULT_SCALE_VOLUME + 1, "scaleStandbyMinutes" to DEFAULT_SCALE_STANDBY_MINUTES + 2,

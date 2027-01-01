@@ -39,12 +39,12 @@ class ScaleSlotTest {
     @Test
     fun `each slot feeds its own notification sources`() {
         assertEquals(
-            listOf(NotificationSource.DOSE_SCALE_WEIGHT, NotificationSource.DOSE_SCALE_COMMAND, NotificationSource.DOSE_SCALE_BUTTON),
-            ScaleSlot.DOSE.let { listOf(it.weightSource, it.commandSource, it.buttonSource) },
+            listOf(NotificationSource.DOSE_SCALE_WEIGHT, NotificationSource.DOSE_SCALE_COMMAND, NotificationSource.DOSE_SCALE_BUTTON, NotificationSource.DOSE_SCALE_BATTERY),
+            ScaleSlot.DOSE.let { listOf(it.weightSource, it.commandSource, it.buttonSource, it.batterySource) },
         )
         assertEquals(
-            listOf(NotificationSource.SCALE_WEIGHT, NotificationSource.SCALE_COMMAND, NotificationSource.SCALE_BUTTON),
-            ScaleSlot.CUP.let { listOf(it.weightSource, it.commandSource, it.buttonSource) },
+            listOf(NotificationSource.SCALE_WEIGHT, NotificationSource.SCALE_COMMAND, NotificationSource.SCALE_BUTTON, NotificationSource.SCALE_BATTERY),
+            ScaleSlot.CUP.let { listOf(it.weightSource, it.commandSource, it.buttonSource, it.batterySource) },
         )
     }
 }

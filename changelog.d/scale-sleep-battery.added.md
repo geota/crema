@@ -1,0 +1,2 @@
+- Each scale Crema can turn off has a new setting, "Turn the scale off when the DE1 sleeps". It is off by default, and separate for the brew scale and the dose scale. Turn the scale on again and Crema reconnects to it.
+- The battery of a Decent Scale, a Skale II and an Atomax Eureka Precisa shows like the other scales'. On the web, a scale you allowed before this version may need choosing again in the browser first.

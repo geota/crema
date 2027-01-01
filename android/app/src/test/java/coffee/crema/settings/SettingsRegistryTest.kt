@@ -74,9 +74,10 @@ class SettingsRegistryTest {
         // 129: the mode a shot switches a scale to for its timer (B, #1513).
         // 130: "Tare a dosing cup" (C, #1526).
         // 131: "Avoid Auto when dosing" (C).
-        assertEquals(131, Setting.entries.size)
+        // 133: turning each scale off with the DE1 (B, X109).
+        assertEquals(133, Setting.entries.size)
         assertEquals(29, Setting.entries.count { it.group == SettingGroup.A_MACHINE })
-        assertEquals(22, Setting.entries.count { it.group == SettingGroup.B_SESSION })
+        assertEquals(24, Setting.entries.count { it.group == SettingGroup.B_SESSION })
         assertEquals(80, Setting.entries.count { it.group == SettingGroup.C_PERSONAL })
         for (s in Setting.entries) {
             if (s.group == SettingGroup.C_PERSONAL) {

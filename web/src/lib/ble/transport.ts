@@ -1091,14 +1091,15 @@ export class BleDevice implements De1Transport {
 	 * The resolve-then-read runs as one queued GATT step, so it cannot collide
 	 * with a notification subscribe, a write, or a reconnect.
 	 */
-	readCharacteristic(serviceUuid: string, characteristicUuid: string): Promise<Uint8Array> {
+	/** With `optional`, a read that is never answered is given up sooner and leaves the link alone. */
+	readCharacteristic(serviceUuid: string, characteristicUuid: string, optional = false): Promise<Uint8Array> {
 		return this.onLink('read', async (link) => {
 			const characteristic =
 				link.characteristics.get(characteristicUuid.toLowerCase()) ??
 				(await this.resolveCharacteristic(link, serviceUuid, characteristicUuid));
 			const view = await characteristic.readValue();
 			return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
-		});
+		}, { optional });
 	}
 
 	/**

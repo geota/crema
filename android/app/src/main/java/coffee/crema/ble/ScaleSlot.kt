@@ -15,11 +15,12 @@ enum class ScaleSlot(
     val weightSource: NotificationSource,
     val commandSource: NotificationSource,
     val buttonSource: NotificationSource,
+    val batterySource: NotificationSource,
     /** Its place in the radio's queue ([LinkScheduler]). */
     val linkRole: LinkRole,
 ) {
-    CUP("Scale", NotificationSource.SCALE_WEIGHT, NotificationSource.SCALE_COMMAND, NotificationSource.SCALE_BUTTON, LinkRole.CUP_SCALE),
-    DOSE("Dose scale", NotificationSource.DOSE_SCALE_WEIGHT, NotificationSource.DOSE_SCALE_COMMAND, NotificationSource.DOSE_SCALE_BUTTON, LinkRole.DOSE_SCALE),
+    CUP("Scale", NotificationSource.SCALE_WEIGHT, NotificationSource.SCALE_COMMAND, NotificationSource.SCALE_BUTTON, NotificationSource.SCALE_BATTERY, LinkRole.CUP_SCALE),
+    DOSE("Dose scale", NotificationSource.DOSE_SCALE_WEIGHT, NotificationSource.DOSE_SCALE_COMMAND, NotificationSource.DOSE_SCALE_BUTTON, NotificationSource.DOSE_SCALE_BATTERY, LinkRole.DOSE_SCALE),
     ;
 
     /** Identify the scale with the core into this slot: its label, or null. */

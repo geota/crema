@@ -112,6 +112,11 @@ pub enum Source {
     /// Its battery characteristic, read or notified
     /// (`de1_thermometer::ThermometerUuids::battery`, MEATER).
     ThermometerBattery,
+    /// The connected scale's battery level, as the shell read it
+    /// (`ScaleUuids::battery_read`; the Skale II and the Eureka Precisa).
+    ScaleBattery,
+    /// The dose scale's (as [`ScaleBattery`](Self::ScaleBattery)).
+    DoseScaleBattery,
 }
 
 impl Source {

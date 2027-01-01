@@ -7021,6 +7021,20 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** "Turn the scale off when the DE1 sleeps", for the brew scale. */
+    fun setScaleOffOnSleep(on: Boolean) = editOwnSetting(Setting.SCALE_OFF_ON_SLEEP) {
+        _ui.update { it.copy(scales = it.scales.copy(scaleOffOnSleep = on)) }
+        machineConfig.pushScaleOffOnSleep(ScaleRole.Cup, on)
+        persistPrefs()
+    }
+
+    /** The same for the dose scale. */
+    fun setDoseScaleOffOnSleep(on: Boolean) = editOwnSetting(Setting.DOSE_SCALE_OFF_ON_SLEEP) {
+        _ui.update { it.copy(scales = it.scales.copy(doseScaleOffOnSleep = on)) }
+        machineConfig.pushScaleOffOnSleep(ScaleRole.Dose, on)
+        persistPrefs()
+    }
+
     /** Have the connected scale offer one of its `offered_modes` or not. */
     fun setScaleModeOffered(id: Int, offered: Boolean, role: ScaleRole = ScaleRole.Cup) = scaleController.setScaleModeOffered(id, offered, role)
 
@@ -7361,6 +7375,8 @@ internal fun MainUiState.commonSettings(): CommonSettings = AppPrefs(
     grinderApplySettings = grinderApplySettings,
     scaleButtons = scaleButtons,
     scaleTimerModes = scaleTimerModes,
+    scaleOffOnSleep = scaleOffOnSleep,
+    doseScaleOffOnSleep = doseScaleOffOnSleep,
     showButtonFeedback = showButtonFeedback,
     smoothPressure = smoothPressure,
     idleSleepMin = idleSleepMin,

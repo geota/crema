@@ -4,7 +4,7 @@
 use de1_scale::decent_hds::{SOFT_SLEEP_ENTER, SOFT_SLEEP_EXIT, VOLTAGE_PROBE};
 use de1_scale::decent_scale::{LCD_DISABLE, LCD_ENABLE_GRAMS, POWER_OFF};
 
-use crate::{Command, CoreOutput, CremaCore, Event, Source};
+use crate::{Command, CoreOutput, CremaCore, Event, ScaleRole, Source};
 
 /// A 7-byte `0x0A` status reply with the BCD firmware major in byte 5.
 fn status(major_bcd: u8) -> [u8; 7] {
@@ -55,9 +55,8 @@ fn firmware_3_hds_negotiates_and_wakes_once() {
 }
 
 #[test]
-fn de1_sleep_soft_sleeps_an_hds_instead_of_lcd_off_or_power_off() {
+fn de1_sleep_soft_sleeps_an_hds_instead_of_lcd_off() {
     let mut core = negotiated(0x03, true);
-    core.set_auto_off_scale_on_sleep(true);
     let out = core.on_notification(Source::De1State, &[0, 0], 1_000);
     let writes = scale_writes(&out);
     assert_eq!(writes, vec![SOFT_SLEEP_ENTER.to_vec()]);
@@ -76,10 +75,23 @@ fn de1_sleep_soft_sleeps_an_hds_instead_of_lcd_off_or_power_off() {
     assert!(!core.scale_heartbeat().unwrap().commands.is_empty());
 }
 
+/// "Turn the scale off when the DE1 sleeps" turns off every scale that can
+/// be: a SoftSleep keeps the battery draining.
+#[test]
+fn the_opt_in_turns_a_firmware_3_hds_off_instead_of_soft_sleep() {
+    let mut core = negotiated(0x03, true);
+    core.set_scale_off_on_sleep(ScaleRole::Cup, true);
+    let out = core.on_notification(Source::De1State, &[0, 0], 1_000);
+    assert_eq!(
+        scale_writes(&out),
+        vec![LCD_DISABLE.to_vec(), POWER_OFF.to_vec()]
+    );
+}
+
 #[test]
 fn pre_3_hds_keeps_lcd_off_and_the_opt_in_power_off() {
     let mut core = negotiated(0x02, true);
-    core.set_auto_off_scale_on_sleep(true);
+    core.set_scale_off_on_sleep(ScaleRole::Cup, true);
     let out = core.on_notification(Source::De1State, &[0, 0], 1_000);
     assert_eq!(
         scale_writes(&out),

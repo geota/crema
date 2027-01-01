@@ -1114,6 +1114,19 @@ describe('BleDevice: an operation ends with the link it was asked for on', () =>
 		}
 	);
 
+	it('an optional read that is never answered is given up, and the link stays', async () => {
+		const t = watchingSetup();
+		t.script.ok = true;
+		await t.ble.connectGatt();
+		Object.assign(t.characteristic, { readValue: vi.fn(() => new Promise<DataView>(() => undefined)) });
+		const read = outcome(t.ble.readCharacteristic('a000', 'a00d', true));
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(await read).toBeInstanceOf(GattTimeoutError);
+		expect(t.ble.connectionState).toBe('connected');
+		await t.ble.write('a000', 'a00d', new Uint8Array([1]));
+		t.ble.disconnect();
+	});
+
 	it("a read that answers after its link ended isn't reported", async () => {
 		const t = watchingSetup();
 		t.script.ok = true;

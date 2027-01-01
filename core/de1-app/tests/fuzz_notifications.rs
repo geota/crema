@@ -28,7 +28,7 @@ const SCALES: [&str; 19] = [
     "Pyxis",
 ];
 
-const SOURCES: [Source; 16] = [
+const SOURCES: [Source; 18] = [
     Source::De1State,
     Source::De1ShotSample,
     Source::ScaleWeight,
@@ -45,6 +45,8 @@ const SOURCES: [Source; 16] = [
     Source::DoseScaleWeight,
     Source::DoseScaleCommand,
     Source::DoseScaleButton,
+    Source::ScaleBattery,
+    Source::DoseScaleBattery,
 ];
 
 /// xorshift64: enough to walk the input space, and it needs no dependency.

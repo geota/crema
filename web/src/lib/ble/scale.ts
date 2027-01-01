@@ -33,6 +33,7 @@ import { handledOnce } from './handled-once';
 import type { BleConnectionState } from './connection-state';
 import type { WriteOutcomes } from './lost-command';
 import {
+	GattTimeoutError,
 	LinkEndedError,
 	BleDevice,
 	isChooserCancelled,
@@ -135,6 +136,7 @@ interface ScaleSlot {
 	readonly weight: NotificationSource;
 	readonly command: NotificationSource;
 	readonly button: NotificationSource;
+	readonly battery: NotificationSource;
 	connect(core: CremaCore, name: string, services: readonly string[]): Promise<string | undefined>;
 	uuids(core: CremaCore): Promise<ScaleUuids | undefined>;
 	/** The connect's settings query; the dose scale has none (no config UI). */
@@ -154,6 +156,7 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		weight: 'ScaleWeight',
 		command: 'ScaleCommand',
 		button: 'ScaleButton',
+		battery: 'ScaleBattery',
 		connect: (core, name, services) => core.connectScale(name, services),
 		uuids: (core) => core.scaleUuids(),
 		query: (core) => core.queryScaleSettings(),
@@ -167,6 +170,7 @@ const SLOTS: Record<ScaleRole, ScaleSlot> = {
 		weight: 'DoseScaleWeight',
 		command: 'DoseScaleCommand',
 		button: 'DoseScaleButton',
+		battery: 'DoseScaleBattery',
 		connect: (core, name, services) => core.connectDoseScale(name, services),
 		uuids: (core) => core.doseScaleUuids(),
 		query: async () => null,
@@ -384,9 +388,46 @@ export class ScaleManager {
 		return d === null ? null : { id: d.id, name: d.device.name ?? null };
 	}
 
+	/** The battery read (`ScaleUuids.battery_read`) waits for this link's next weight. */
+	private batteryDue = false;
+	private batteryTimer: ReturnType<typeof setTimeout> | null = null;
+	/** Scales (browser ids) that left a battery read unanswered: not asked again until a reload. */
+	readonly #batterySilent = new Set<string>();
+
+	/**
+	 * Read the battery of a scale that serves it apart from its weight, now
+	 * that the weight streams. Best effort and never awaited: a scale without
+	 * the service, a refusal or no answer just shows no battery. One that
+	 * doesn't answer, or whose link goes meanwhile, isn't asked again, so the
+	 * read can't be what keeps dropping it.
+	 */
+	private async readBattery(device: BleDevice): Promise<void> {
+		const read = this.uuids?.battery_read;
+		if (read == null || this.#batterySilent.has(device.id)) return;
+		const services = await device.discoveredServiceUuids().catch((): readonly string[] => []);
+		if (!services.includes(read.service.toLowerCase()) || !this.writable(device)) return;
+		let data: Uint8Array;
+		try {
+			data = await device.readCharacteristic(read.service, read.characteristic, true);
+		} catch (error) {
+			if (error instanceof GattTimeoutError || device.connectionState !== 'connected') this.#batterySilent.add(device.id);
+			this.callbacks.onStatus(`${this.#slot.name} battery not read: ${describeError(error)}`);
+			return;
+		}
+		if (!this.writable(device)) return;
+		if (read.refresh_ms != null) this.batteryTimer = setTimeout(() => void this.readBattery(device), read.refresh_ms);
+		await this.core
+			.onNotification(this.#slot.battery, data, performance.now())
+			.then(this.callbacks.onCoreOutput)
+			.catch(() => undefined);
+	}
+
 	/** Report a state change, tracking whether the scale is ready for writes. */
 	private setState(state: ScaleState): void {
 		this.ready = state === 'ready';
+		this.batteryDue = this.ready;
+		if (this.batteryTimer !== null) clearTimeout(this.batteryTimer);
+		this.batteryTimer = null;
 		if (!this.ready) this.cancelResync();
 		this.callbacks.onState(state);
 	}
@@ -565,6 +606,11 @@ export class ScaleManager {
 							() => (this.inputsWaiting -= 1)
 						)
 							.then(this.callbacks.onCoreOutput)
+							.then(() => {
+								if (!this.batteryDue || source !== slot.weight || !current()) return;
+								this.batteryDue = false;
+								void this.readBattery(device);
+							})
 							.catch((error: unknown) => {
 								// Logged once when the core stopped (V2 P3-2).
 								if (isCoreStopped(error)) return;
