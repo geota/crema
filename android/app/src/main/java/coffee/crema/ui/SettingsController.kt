@@ -571,6 +571,12 @@ internal class SettingsController(
         persistPrefs()
     }
 
+    /** "Behind the graph": the earlier shot behind the live graph. Shared, backed up. */
+    fun setGraphBehind(value: coffee.crema.core.GraphBehind) {
+        updateUi { it.copy(deviceSettings = it.deviceSettings.copy(graphBehind = value)) }
+        persistPrefs()
+    }
+
     /** "Smooth pressure curve" on the live chart (X8, #630). Shared, backed up. */
     fun setSmoothPressure(on: Boolean) {
         updateUi { it.copy(deviceSettings = it.deviceSettings.copy(smoothPressure = on)) }

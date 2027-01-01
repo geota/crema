@@ -1374,6 +1374,32 @@ export interface BeanSyncScope {
 	pushRoasters: boolean;
 }
 
+/** The label on the graph: which shot is behind it. */
+export interface BehindLabel {
+	/**
+	 * On a wide page, after "Behind:": "your shot from yesterday, 36.0 g in
+	 * 38 s".
+	 */
+	long: string;
+	/** On a phone: "Yesterday · 36.0 g · 38 s". */
+	short: string;
+}
+
+/**
+ * [`BehindShot::label`]'s input over JSON: what the words depend on besides
+ * the shot.
+ */
+export interface BehindLabelInput {
+	/** Now, Unix epoch ms. */
+	nowMs: number;
+	/** The device's offset from UTC now, minutes. */
+	tzOffsetMin: number;
+	/** Its offset when the shot completed: another one across a clock change. */
+	shotTzOffsetMin: number;
+	/** The weight unit as the settings store it: `"oz"`, else grams. */
+	weightUnit: string;
+}
+
 /** One point of the curve behind the graph. */
 export interface BehindPoint {
 	/** Time since the shot started, ms. */

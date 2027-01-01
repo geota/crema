@@ -25,11 +25,13 @@
 	import RunRowTitle from './RunRowTitle.svelte';
 	import SparkChart from './SparkChart.svelte';
 	import Icon from '#lib/icons/Icon.svelte';
+	import TargetIcon from 'phosphor-svelte/lib/TargetIcon';
 	import { relativeAgo } from '#lib/utils/relative-time.js';
 
 	let {
 		shot,
 		recipe = null,
+		toMatch = false,
 		active = false,
 		selectable = false,
 		selected = false,
@@ -44,6 +46,8 @@
 		shot: ShotRow;
 		/** What the row says about the recipe it came from; null = it came from none. */
 		recipe?: RunRowView | null;
+		/** The shot to match for its coffee and profile: a target, where a pinned shot has its pin. */
+		toMatch?: boolean;
 		/** Whether this row is the selected-detail one. */
 		active?: boolean;
 		/**
@@ -204,11 +208,13 @@
 		{/if}
 	</div>
 	<div class="hi-row-main">
-		<div class="hi-row-name" class:has-recipe={recipe}>
-			{#if recipe}<RunRowTitle {recipe} />{:else}{shotTitle(shot)}{/if}
+		<div class={['hi-row-name', { 'has-recipe': recipe, 'has-match': toMatch }]}>
+			{#if recipe}<RunRowTitle {recipe} />{:else}<span class="hi-row-title">{shotTitle(shot)}</span>{/if}
 			{#if manual}<span class="hi-row-logged">· logged</span>{/if}
 			{#if shot.replay}<span class="hi-row-logged" title="A replay of a capture: never uploaded">· replay</span>{/if}
-			{#if shot.pinned}<span class="hi-row-pin" title="Pinned"
+			{#if toMatch}<span class="hi-row-match" title="Shot to match"
+					><TargetIcon aria-label="Shot to match" /></span
+				>{:else if shot.pinned}<span class="hi-row-pin" title="Pinned"
 					><Icon cls="ph-fill ph-push-pin" aria-label="Pinned" /></span
 				>{/if}
 		</div>
@@ -437,6 +443,26 @@
 		text-overflow: ellipsis;
 	}
 	/* Quiet provenance tag on manually logged brews. */
+	/* A long name gives way to the target. */
+	.hi-row-name.has-match {
+		display: flex;
+		align-items: baseline;
+		gap: 4px;
+	}
+	.has-match .hi-row-title {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.hi-row-match {
+		flex: none;
+		font-size: 14px;
+		color: var(--fg-accent);
+	}
+	.hi-row-match :global(svg) {
+		display: inline;
+		vertical-align: -2px;
+	}
 	.hi-row-pin {
 		margin-left: 4px;
 		font-size: 12px;

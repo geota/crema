@@ -5,6 +5,7 @@
 	 * figures, with a cloud status glyph at the end.
 	 */
 	import CheckCircleIcon from 'phosphor-svelte/lib/CheckCircleIcon';
+	import TargetIcon from 'phosphor-svelte/lib/TargetIcon';
 	import PushPinIcon from 'phosphor-svelte/lib/PushPinIcon';
 	import CircleIcon from 'phosphor-svelte/lib/CircleIcon';
 	import CloudArrowUpIcon from 'phosphor-svelte/lib/CloudArrowUpIcon';
@@ -36,6 +37,7 @@
 	let {
 		shot,
 		recipe = null,
+		toMatch = false,
 		selecting = false,
 		picked = false,
 		dimmed = false,
@@ -47,6 +49,8 @@
 		shot: ShotRow;
 		/** What the row says about the recipe it came from; null = it came from none. */
 		recipe?: RunRowView | null;
+		/** The shot to match for its coffee and profile: a target, where a pinned shot has its pin. */
+		toMatch?: boolean;
 		/** Compare mode: a leading check, and a tap picks the row. */
 		selecting?: boolean;
 		picked?: boolean;
@@ -129,8 +133,10 @@
 	</span>
 	<span class="psr-main">
 		<span class="psr-top">
-			<span class={['psr-name', { 'has-recipe': recipe }]}>
-				{#if recipe}<RunRowTitle {recipe} />{:else}{shotTitle(shot)}{/if}{#if isLoggedByHand(shot)}<span class="psr-logged">{' · logged'}</span>{/if}{#if shot.replay}<span class="psr-logged" title="A replay of a capture: never uploaded">{' · replay'}</span>{/if}{#if shot.pinned}<span class="psr-pin" title="Pinned"
+			<span class={['psr-name', { 'has-recipe': recipe, 'has-match': toMatch }]}>
+				{#if recipe}<RunRowTitle {recipe} />{:else}<span class="psr-title">{shotTitle(shot)}</span>{/if}{#if isLoggedByHand(shot)}<span class="psr-logged">{' · logged'}</span>{/if}{#if shot.replay}<span class="psr-logged" title="A replay of a capture: never uploaded">{' · replay'}</span>{/if}{#if toMatch}<span class="psr-match" title="Shot to match"
+						><TargetIcon aria-label="Shot to match" /></span
+					>{:else if shot.pinned}<span class="psr-pin" title="Pinned"
 						><PushPinIcon weight="fill" aria-label="Pinned" /></span
 					>{/if}
 			</span>
@@ -247,6 +253,26 @@
 		font-weight: 500;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* A long name gives way to the target. */
+	.psr-name.has-match {
+		display: flex;
+		align-items: baseline;
+		gap: 4px;
+	}
+	.has-match .psr-title {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.psr-match {
+		flex: none;
+		font-size: 14px;
+		color: var(--fg-accent);
+	}
+	.psr-match :global(svg) {
+		display: inline;
+		vertical-align: -2px;
 	}
 	.psr-pin {
 		margin-left: 4px;

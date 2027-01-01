@@ -831,6 +831,9 @@ data class ConfigSnapshot(
      *  libraries aren't synced, so its unsaved-grind marker and Quick Save
      *  read these, not its own copy of the bag. Null = no bag / none saved. */
     val activeBagName: String? = null,
+    /** That bag's roaster: with the name, which coffee it is (the shot behind a
+     *  remote's graph). Null = none, or an older hub. */
+    val activeBagRoaster: String? = null,
     val activeBagGrind: coffee.crema.core.BagGrind? = null,
     /** The hub's active grinder (#488): its id (a pointer into the hub's own
      *  library, review F3), and its name and scale so a remote shows the hub's

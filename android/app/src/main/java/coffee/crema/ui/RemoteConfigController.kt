@@ -107,6 +107,7 @@ internal class RemoteConfigController(
                 activeBagEmpty = ui.beans.firstOrNull { it.id == ui.activeBeanId }?.let { bagStock(it) == BagStock.Empty } ?: false,
                 // What a remote's unsaved-grind marker and Save compare with (S8).
                 activeBagName = ui.activeBag()?.name,
+                activeBagRoaster = ui.activeBag()?.roasterId?.let { id -> ui.roasters.firstOrNull { it.id == id }?.name },
                 activeBagGrind = ui.savedGrindForBrew(),
                 // The hub's own active grinder (#488): a remote shows its name and scale.
                 activeGrinderId = ui.activeGrinder()?.id,

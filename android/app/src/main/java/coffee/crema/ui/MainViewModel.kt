@@ -93,6 +93,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1004,6 +1005,17 @@ class MainViewModel @JvmOverloads constructor(
         onShotGround = { grinderId, dose -> maintenance.recordShot(grinderId, dose) },
         onShotKept = { onShotKept(it) },
     )
+
+    private val behind = BehindFeed(viewModelScope, json, bridge, library.behindReads, busy = { _ui.value.shotInProgress }, log = ::appendLog)
+
+    /** The earlier shot behind the live graph, as the setting and the core say; null draws none. */
+    val behindShot: StateFlow<coffee.crema.core.BehindShot?> = combine(
+        behind.told,
+        _ui.state.map { it.graphBehind to it.shotInProgress }.distinctUntilChanged(),
+        _live.map { it.shotTelemetry.isNotEmpty() }.distinctUntilChanged(),
+    ) { _, (setting, running), shown -> behind.drawn(setting, running || shown) }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     // ── Recipes, custom methods and the Brew Log ──────────────────────────
     // (issue #10) — see [GuidedBrewController]. Its drafts are re-exposed
@@ -2754,7 +2766,28 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             ui.map { library.shotSelectionsOf(it) }
                 .distinctUntilChanged()
-                .collect { library.pushShotSelections(it) }
+                .collect {
+                    library.pushShotSelections(it)
+                    behind.check()
+                }
+        }
+        // The shot behind the graph follows the profile, the recipe and its step,
+        // and is read again when the history changes and once a shot is over.
+        session.onCupRead = behind::check
+        viewModelScope.launch { _ui.state.map { it.recipeRun.view }.distinctUntilChanged().collect { behind.check() } }
+        viewModelScope.launch {
+            _ui.state.map { it.shotInProgress }.distinctUntilChanged().collect { running -> if (!running) behind.refresh() }
+        }
+        viewModelScope.launch {
+            library.historyIndexReads.collectLatest { reads ->
+                if (reads == null) return@collectLatest behind.changed(null)
+                var last = 0L
+                reads.notices.onSubscription { behind.changed(null) }.collect {
+                    // A gap: a notice was missed.
+                    behind.changed(it.change.takeIf { _ -> last == 0L || it.n == last + 1 })
+                    last = it.n
+                }
+            }
         }
         // Devices → Grinder "Apply bag and recipe settings to the grinder" goes to the
         // core as it changes (and once at start): off, a bag pick writes
@@ -4889,6 +4922,18 @@ class MainViewModel @JvmOverloads constructor(
     /** A shot's tags (#626): saved and pushed to Visualizer as web's are. */
     fun setShotTags(id: String, tags: List<String>) = library.setShotTags(id, tags)
     fun setShotPinned(id: String, pinned: Boolean) = library.setShotPinned(id, pinned)
+
+    /** The shots to match, by id. */
+    val matchMarks: StateFlow<Set<String>> get() = library.matchMarks
+
+    /** Whether "Use this" can mark [shot], read whole. */
+    fun canMatch(shot: StoredShot): Boolean = library.canMatch(shot)
+
+    /** "Use this" on a shot ([on]), which also puts it behind the graph, and its way back. */
+    fun markToMatch(id: String, on: Boolean): kotlinx.coroutines.Job = library.markToMatch(id, on) {
+        val after = coffee.crema.core.graphBehindAfterUse((_ui.value.graphBehind ?: coffee.crema.core.GraphBehind.Off).string, on)
+        coffee.crema.core.GraphBehind.entries.firstOrNull { it.string == after }?.let(settings::setGraphBehind)
+    }
     fun setShotPerson(id: String, field: String, name: String?) = library.setShotPerson(id, field, name)
 
     /** Change or clear the grinder a stored shot names; its id follows through the core (N7). */
@@ -6168,6 +6213,7 @@ class MainViewModel @JvmOverloads constructor(
     /** "Send test": a test event to the URL now, and the result line. */
     suspend fun sendTestWebhook(): String = webhooks.sendTest(effectiveState().webhooks.url)
     fun setSmoothPressure(on: Boolean) = settings.setSmoothPressure(on)
+    fun setGraphBehind(value: coffee.crema.core.GraphBehind) = settings.setGraphBehind(value)
 
     /** The scale-button pill [seq] timed out or was dismissed. */
     fun dismissScaleButtonPill(seq: Long) = scaleController.dismissScaleButtonPill(seq)

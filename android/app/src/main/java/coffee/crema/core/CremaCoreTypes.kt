@@ -1283,6 +1283,30 @@ data class BeanSyncScope (
 	val pushRoasters: Boolean
 )
 
+/// The label on the graph: which shot is behind it.
+@Serializable
+data class BehindLabel (
+	/// On a wide page, after "Behind:": "your shot from yesterday, 36.0 g in
+	/// 38 s".
+	val long: String,
+	/// On a phone: "Yesterday · 36.0 g · 38 s".
+	val short: String
+)
+
+/// [`BehindShot::label`]'s input over JSON: what the words depend on besides
+/// the shot.
+@Serializable
+data class BehindLabelInput (
+	/// Now, Unix epoch ms.
+	val nowMs: Long,
+	/// The device's offset from UTC now, minutes.
+	val tzOffsetMin: Int,
+	/// Its offset when the shot completed: another one across a clock change.
+	val shotTzOffsetMin: Int,
+	/// The weight unit as the settings store it: `"oz"`, else grams.
+	val weightUnit: String
+)
+
 /// One point of the curve behind the graph.
 @Serializable
 data class BehindPoint (

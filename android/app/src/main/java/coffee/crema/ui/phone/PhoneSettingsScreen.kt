@@ -197,6 +197,7 @@ fun PhoneSettingsScreen(
                         "display" -> DisplaySection(
                             vm, ui.themeMode, ui.keepScreenOnBrew,
                             density, { density = it },
+                            graphBehind = ui.graphBehind,
                             screensaverAfterMin = ui.screensaverAfterMin,
                             keepScreenAwake = ui.keepScreenAwake,
                             wakeMachineWithSaver = ui.wakeMachineWithSaver,
@@ -851,6 +852,7 @@ private fun DisplaySection(
     themeMode: String,
     keepScreenOnBrew: Boolean,
     density: String, onDensity: (String) -> Unit,
+    graphBehind: coffee.crema.core.GraphBehind?,
     screensaverAfterMin: Int,
     keepScreenAwake: coffee.crema.core.KeepScreenAwake,
     wakeMachineWithSaver: Boolean,
@@ -877,6 +879,7 @@ private fun DisplaySection(
                 fillWidth = true,
             )
         }
+        coffee.crema.ui.components.GraphBehindRow(graphBehind, vm::setGraphBehind, stacked = true)
     }
     SettingsGroup("Screensaver") {
         DisplayIdleRows(screensaverAfterMin, vm::setScreensaverAfterMin, keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.BareCompact)

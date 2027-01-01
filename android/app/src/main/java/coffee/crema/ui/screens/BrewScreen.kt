@@ -1685,15 +1685,20 @@ private fun QuickControlsPill(onClick: () -> Unit) {
 
 /** The live chart of the running or last shot. */
 @Composable
-private fun ShotCurve(vm: MainViewModel, ui: coffee.crema.ui.MainUiState) = EnlargeableChart(Modifier.fillMaxSize()) { m ->
-    LiveReadouts(vm.live) { live ->
-        CanvasShotChart(
-            samples = live.shotTelemetry,
-            enabledChannels = ui.chartChannels,
-            modifier = m.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
-            buttonStopAtMs = live.buttonStopAtMs,
-            smoothPressure = ui.smoothPressure != false,
-        )
+private fun ShotCurve(vm: MainViewModel, ui: coffee.crema.ui.MainUiState) = Column(Modifier.fillMaxSize()) {
+    coffee.crema.ui.components.BehindLabel(vm, ui, wide = true, Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp))
+    EnlargeableChart(Modifier.weight(1f).fillMaxWidth()) { m ->
+        val behind by vm.behindShot.collectAsStateWithLifecycle()
+        LiveReadouts(vm.live) { live ->
+            CanvasShotChart(
+                samples = live.shotTelemetry,
+                enabledChannels = ui.chartChannels,
+                modifier = m.padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                buttonStopAtMs = live.buttonStopAtMs,
+                smoothPressure = ui.smoothPressure != false,
+                behind = behind,
+            )
+        }
     }
 }
 

@@ -15,7 +15,7 @@
 		type UploadTarget
 	} from '#lib/history/upload-targets.js';
 	import { registerUploadBatch, reportUploadOutcome } from '#lib/history/upload-toast.js';
-	import { pinShot } from '#lib/history/match.js';
+	import { markShot, pinShot } from '#lib/history/match.js';
 	import Icon from '#lib/icons/Icon.svelte';
 	import ArrowsLeftRightIcon from 'phosphor-svelte/lib/ArrowsLeftRightIcon';
 	import ChartLineIcon from 'phosphor-svelte/lib/ChartLineIcon';
@@ -2300,6 +2300,7 @@
 								<PhoneShotRow
 									shot={s}
 									{recipe}
+									toMatch={store.matchMarks.has(s.id)}
 									selecting={selectMode}
 									picked={selectedIdSet.has(s.id)}
 									dimmed={selectedIds.length >= COMPARE_MAX && !selectedIdSet.has(s.id)}
@@ -2311,6 +2312,7 @@
 								<ShotRow
 									shot={s}
 									{recipe}
+									toMatch={store.matchMarks.has(s.id)}
 									active={selected?.id === s.id}
 									selectable={selectMode}
 									selected={selectedIdSet.has(s.id)}
@@ -2378,6 +2380,9 @@
 						bind:this={shotDetail}
 						shot={selected}
 						onPinnedChange={(id, pinned) => void pinShot(id, pinned)}
+						inUse={store.matchMarks.has(selected.id)}
+						onUseChange={store.keepsMarks ? markShot : null}
+						{liveCoffee}
 						bind:phoneMenuOpen={shotMenuOpen}
 						onSaveEdits={saveEdits}
 						{baristaSuggestions}

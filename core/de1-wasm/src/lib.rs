@@ -4285,12 +4285,31 @@ pub fn behind_curve(samples_json: &str) -> Result<String, String> {
     de1_domain::behind_curve_json(samples_json)
 }
 
+/// What the label on the graph says of the shot behind it, a `BehindLabel`
+/// JSON, from its `BehindShot` and a `BehindLabelInput`. See
+/// `de1_domain::BehindShot::label`.
+///
+/// # Errors
+///
+/// Returns the parse error string when either is malformed.
+#[wasm_bindgen(js_name = behindLabel)]
+pub fn behind_label(shot_json: &str, input_json: &str) -> Result<String, String> {
+    de1_domain::behind_label_json(shot_json, input_json)
+}
+
 /// Whether "Use this" can mark the shot in this history row (its JSON) as
 /// the shot to match. See `de1_domain::can_match`.
 #[wasm_bindgen(js_name = canMatch)]
 #[must_use]
 pub fn can_match(row_json: &str) -> bool {
     de1_domain::can_match(row_json)
+}
+
+/// How faint the shot behind the graph is drawn, as an opacity.
+#[wasm_bindgen(js_name = behindAlpha)]
+#[must_use]
+pub fn behind_alpha() -> f32 {
+    de1_domain::BEHIND_ALPHA
 }
 
 /// `CommonSettings.graphBehind` after "Use this" marked a shot, or took its
@@ -5265,6 +5284,14 @@ impl CremaBridge {
         self.state()
             .core
             .set_shots_behind_json(pair_json, shots_json)
+    }
+
+    /// The history changed, its `ChangeSet` JSON (none, or one that doesn't
+    /// parse: anything may have): the next shot's ones it may have made wrong
+    /// go at once. `true` when one went. See `CremaCore::shots_behind_changed`.
+    pub fn shots_behind_changed(&self, change_json: Option<String>) -> bool {
+        let change = change_json.and_then(|c| serde_json::from_str(&c).ok());
+        self.state().core.shots_behind_changed(change.as_ref())
     }
 
     /// The shot to draw behind the graph, a `BehindShot` JSON or `null`:

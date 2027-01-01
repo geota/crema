@@ -779,6 +779,7 @@ fun SettingsScreen(
                                     uniform = true,
                                 )
                             }
+                            coffee.crema.ui.components.GraphBehindRow(ui.graphBehind, vm::setGraphBehind)
                         }
                         SetGroup("Screensaver") {
                             DisplayIdleRows(ui.screensaverAfterMin, vm::setScreensaverAfterMin, ui.keepScreenAwake, vm::setKeepScreenAwake, CremaStepperStyle.Bare)

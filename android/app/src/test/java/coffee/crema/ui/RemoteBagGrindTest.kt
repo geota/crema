@@ -119,6 +119,17 @@ class RemoteBagGrindTest {
         assertNull(noBag.quickSavePlan().grind)
     }
 
+    /** The same name from another roaster is another coffee: the shots recorded and compared on a remote say which. */
+    @Test
+    fun `a remote's shots have the roaster of the hub's bag`() {
+        val hub = hub(grind = "15", saved = null)
+        fun coffee(s: MainUiState) = shotSelections(s).bean?.let { it.name to it.roasterName }
+        assertEquals("S bag" to "Example Roaster", coffee(remote(emptyList(), hub.copy(activeBagRoaster = "Example Roaster"))))
+        assertEquals("S bag" to "Other Roaster", coffee(remote(emptyList(), hub.copy(activeBagRoaster = "Other Roaster"))))
+        // An older hub names none, and this device's copy of the bag isn't asked.
+        assertEquals("S bag" to null, coffee(remote(listOf(bag(BEAN_S, saved = null)), hub)))
+    }
+
     /** A bag pick on its way to the hub compares with nothing (not this device's copy) until the hub's snapshot names it. */
     @Test
     fun `a pending bag pick never compares with this device's copy`() {

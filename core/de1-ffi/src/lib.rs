@@ -4590,12 +4590,31 @@ pub fn behind_curve(samples_json: String) -> Result<String, CremaError> {
     de1_domain::behind_curve_json(&samples_json).map_err(crema_err)
 }
 
+/// What the label on the graph says of the shot behind it, a `BehindLabel`
+/// JSON, from its `BehindShot` and a `BehindLabelInput`. See
+/// [`de1_domain::BehindShot::label`].
+///
+/// # Errors
+///
+/// Returns the parse error when either is malformed.
+#[uniffi::export]
+pub fn behind_label(shot_json: String, input_json: String) -> Result<String, CremaError> {
+    de1_domain::behind_label_json(&shot_json, &input_json).map_err(crema_err)
+}
+
 /// Whether "Use this" can mark the shot in this history row (its JSON) as
 /// the shot to match. See [`de1_domain::can_match`].
 #[uniffi::export]
 #[must_use]
 pub fn can_match(row_json: String) -> bool {
     de1_domain::can_match(&row_json)
+}
+
+/// How faint the shot behind the graph is drawn, as an opacity.
+#[uniffi::export]
+#[must_use]
+pub fn behind_alpha() -> f32 {
+    de1_domain::BEHIND_ALPHA
 }
 
 /// `CommonSettings.graphBehind` after "Use this" marked a shot, or took its
@@ -5771,6 +5790,14 @@ impl CremaBridge {
         self.core()
             .set_shots_behind_json(&pair_json, &shots_json)
             .map_err(crema_err)
+    }
+
+    /// The history changed (`None`: anything may have): the next shot's ones it
+    /// may have made wrong go at once. `true` when one went. See
+    /// `CremaCore::shots_behind_changed`.
+    pub fn shots_behind_changed(&self, change: Option<history::HistoryChangeSet>) -> bool {
+        self.core()
+            .shots_behind_changed(change.map(Into::into).as_ref())
     }
 
     /// The shot to draw behind the graph, a `BehindShot` JSON or `null`:

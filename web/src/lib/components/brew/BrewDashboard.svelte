@@ -198,6 +198,7 @@
 	import { methodLabel } from '#lib/brew/methods.js';
 	import type { BrewRecipe } from '#lib/core/crema-core.js';
 	import LiveChart from './LiveChart.svelte';
+	import BehindLabel from './BehindLabel.svelte';
 	import ChartModal from '#lib/components/shared/ChartModal.svelte';
 	import QuickSheet from './QuickSheet.svelte';
 	import type { RecipeSheet } from './recipe-sheet.js';
@@ -1245,6 +1246,18 @@
 	const saverPhotos = $derived(getSaverPrefs().current.background === 'photos');
 	/** Show the Last-shot card once a shot has finished, until the next starts. */
 	const showLastShot = $derived(lastShot !== null && !ui.shotInProgress);
+
+	// ── The earlier shot behind the graph ───────────────────────────────
+	const graphBehind = $derived(prefs.graphBehind);
+	const shotRuns = $derived(ui.shotInProgress);
+	/** The graph has a shot on it, running or done: what it started with stays behind it. */
+	const shotOnGraph = $derived(ui.shotInProgress || ui.shotTelemetry.length > 0);
+	const behindShot = $derived.by(() => {
+		if (graphBehind === 'off' || (shotOnGraph && app?.replayOnGraph)) return null;
+		// A start changes the core's answer, the last shot still on the graph or not.
+		void shotRuns;
+		return app?.behind.drawn(graphBehind, shotOnGraph) ?? null;
+	});
 
 	// ── Dial-in card — "pick up where you left off" for the active bag ──
 	const historyStore = getHistoryStore();
@@ -3109,6 +3122,7 @@
 	<LiveChart
 		compact={phoneLayout.current}
 		series={ui.shotTelemetry}
+		behind={behindShot}
 		goalSegments={activeProfile?.segments}
 		showPressure={prefs.showPressure}
 		showResistance={prefs.showResistance}
@@ -3130,7 +3144,8 @@
 		     "ready" state); a finished shot's curve stays until the next
 		     shot starts. The same snippet renders in the enlarge modal
 		     (issue #11), so the live chart isn't re-mounted mid-shot. -->
-		{@render liveChart()}
+		{#if behindShot}<div class="crema-chart-behind"><BehindLabel shot={behindShot} /></div>{/if}
+		<div class="crema-chart-plot">{@render liveChart()}</div>
 		<button
 			type="button"
 			class="crema-chart-expand"
@@ -4076,6 +4091,7 @@
 		min-width: 0;
 	}
 	.crema-chart.is-plan {
+		display: block;
 		cursor: default;
 	}
 	.pbrew-foot {
@@ -4110,7 +4126,21 @@
 	   (drawn by LiveChart's marker plugin); no chrome on the wrapper. */
 	.crema-chart {
 		position: relative;
+		display: flex;
+		flex-direction: column;
 		cursor: crosshair;
+	}
+	.crema-chart-plot {
+		flex: 1;
+		min-height: 0;
+	}
+	/* Clear of the enlarge button. */
+	.crema-chart-behind {
+		flex: none;
+		padding: 0 32px 6px 4px;
+	}
+	.pbrew-body .crema-chart-behind {
+		padding: 0 72px 6px 8px;
 	}
 	/* Tap-to-enlarge affordance (issue #11) — corner button over the chart. */
 	.crema-chart-expand {

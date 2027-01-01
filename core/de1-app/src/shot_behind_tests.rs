@@ -184,3 +184,101 @@ fn the_json_bridge_reads_what_the_store_writes() {
     assert_eq!(drawn(&core, GraphBehind::Last, false), Some("l"));
     assert!(core.set_shots_behind_json("null", &found).is_err());
 }
+
+fn change(
+    upserted: &[&str],
+    deleted: &[&str],
+    kinds: de1_history::ChangeKinds,
+) -> de1_history::ChangeSet {
+    let ids = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect();
+    de1_history::ChangeSet {
+        seq: 1,
+        upserted: ids(upserted),
+        deleted: ids(deleted),
+        kinds,
+    }
+}
+
+#[test]
+fn a_change_takes_away_only_the_next_shots_ones_it_may_have_made_wrong() {
+    use de1_history::ChangeKinds as Kinds;
+    let all = Kinds::ALL;
+    let marks = Kinds {
+        marks: true,
+        ..Kinds::default()
+    };
+    let note = Kinds {
+        text: true,
+        display: true,
+        ..Kinds::default()
+    };
+    let facet = Kinds {
+        facet: true,
+        ..Kinds::default()
+    };
+    let both = (Some("m"), Some("l"));
+    for (what, c, want) in [
+        ("another shot saved", change(&["new"], &[], all), both),
+        ("another deleted", change(&[], &["old"], all), both),
+        ("a note on the last", change(&["l"], &[], note), both),
+        (
+            "a note on the marked one",
+            change(&["m"], &[], marks.union(note)),
+            both,
+        ),
+        ("nothing", change(&[], &[], Kinds::default()), both),
+        (
+            "the mark taken off",
+            change(&[], &[], marks),
+            (None, Some("l")),
+        ),
+        (
+            "another marked, and pinned with it",
+            change(&["new"], &[], marks.union(facet)),
+            (None, Some("l")),
+        ),
+        (
+            "the marked one deleted",
+            change(&[], &["m"], all.union(marks)),
+            (None, Some("l")),
+        ),
+        (
+            "the last deleted",
+            change(&[], &["l"], all),
+            (Some("m"), None),
+        ),
+        (
+            "the last moved to another bag",
+            change(&["l"], &[], facet),
+            (Some("m"), None),
+        ),
+        ("the bags", change(&[], &[], facet), (None, None)),
+    ] {
+        let mut core = ready();
+        look_up(&mut core, shots(Some("m"), "l"));
+        assert_eq!(core.shots_behind_changed(Some(&c)), want != both, "{what}");
+        // The ready graph, and a shot that starts before the next look-up.
+        for _ in 0..2 {
+            let now = (
+                drawn(&core, GraphBehind::Marked, false),
+                drawn(&core, GraphBehind::Last, false),
+            );
+            assert_eq!(now, want, "{what}");
+            core.on_notification(Source::De1State, &[4, 5], 100);
+        }
+    }
+}
+
+#[test]
+fn a_running_shot_keeps_its_own_when_anything_may_have_changed() {
+    let mut core = ready();
+    assert!(!core.shots_behind_changed(None));
+    look_up(&mut core, shots(Some("m"), "l"));
+    core.on_notification(Source::De1State, &[4, 5], 100);
+    assert!(core.shots_behind_changed(None));
+    assert_eq!(drawn(&core, GraphBehind::Marked, true), Some("m"));
+    core.on_notification(Source::De1State, &[2, 0], 30_000);
+    core.on_tick(40_000);
+    assert_eq!(drawn(&core, GraphBehind::Last, true), Some("l"));
+    assert_eq!(drawn(&core, GraphBehind::Last, false), None);
+}

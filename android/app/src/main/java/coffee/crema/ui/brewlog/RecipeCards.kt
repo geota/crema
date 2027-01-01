@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -415,16 +416,21 @@ internal fun ThisShotCard(vm: MainViewModel, ui: MainUiState, steps: List<StepVi
                     Text(stats.joinToString(" · "), style = MONO_SMALL, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
+            // The shot it was drawn over stays behind it, as it does on the espresso page.
+            val label: @Composable () -> Unit = { coffee.crema.ui.components.BehindLabel(vm, ui, wide = fill) }
+            label()
             Box(
                 Modifier.fillMaxWidth().then(if (fill) Modifier.weight(1f) else Modifier.height(96.dp)).clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest),
             ) {
-                EnlargeableChart(Modifier.fillMaxSize()) { m ->
+                EnlargeableChart(Modifier.fillMaxSize().testTag("recipe-curve-plot"), enlargedHead = label) { m ->
+                    val behind by vm.behindShot.collectAsStateWithLifecycle()
                     LiveReadouts(vm.live) { live ->
                         CanvasShotChart(
                             samples = live.shotTelemetry,
                             enabledChannels = ui.chartChannels,
                             live = false,
+                            behind = behind,
                             modifier = m.padding(start = 2.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
                             buttonStopAtMs = live.buttonStopAtMs,
                             smoothPressure = ui.smoothPressure != false,

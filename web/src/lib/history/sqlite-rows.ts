@@ -19,7 +19,7 @@
  *   shot (`crema.history.sqlite.pending.<id>`), drained by the owner tab. P3's
  *   `crema.history.pending` is read once as late rows, never written.
  */
-import type { ShotSummary } from '#lib/core/crema-core.js';
+import type { BehindShots, ShotPair, ShotSummary } from '#lib/core/crema-core.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import { appendPending, parseEntry, pendingKey, type JournalStorage } from '#lib/history-db/pending.js';
 import type { Applied, Live, RunEdit } from '#lib/history-db/protocol.js';
@@ -307,6 +307,11 @@ export class SqliteRows {
 	/** The shots to match, by id. */
 	marks(): Promise<string[]> {
 		return this.#read<string[]>('matchMarks');
+	}
+
+	/** The shots that can be behind the graph for `pair`. */
+	shotsBehind(pair: ShotPair): Promise<BehindShots> {
+		return this.#read<BehindShots>('shotsBehind', pair);
 	}
 
 	/** Takes a shot out of its run, or puts it back, or its mark or pin; the ids of the rows that changed, deleted ones too. */

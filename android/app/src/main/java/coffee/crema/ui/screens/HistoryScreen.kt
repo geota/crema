@@ -183,6 +183,7 @@ fun HistoryScreen(
     onConnect: (String) -> Unit,
 ) {
     val ui by vm.ui.collectAsStateWithLifecycle()
+    val matchMarks by vm.matchMarks.collectAsStateWithLifecycle()
     val flowCalUi by vm.flowCal.ui.collectAsStateWithLifecycle()
     val connected = ui.bleState == De1BleManager.State.READY
     val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
@@ -707,6 +708,7 @@ fun HistoryScreen(
                                 syncing = shot.id in ui.sharing.uploadingShotIds,
                                 pip = uploadPipFor(ui.sharing.uploadTargets[shot.id].orEmpty()),
                                 weightUnit = ui.weightUnit,
+                                toMatch = shot.id in matchMarks,
                                 selecting = sel.selecting,
                                 picked = sel.isPicked(shot.id),
                                 dimmed = sel.atCap(shot.id),
@@ -798,6 +800,7 @@ fun HistoryScreen(
                             onDownloadCapture = { exportScope.launch { vm.shotCaptureFile(selected.id)?.let { (name, text) -> launchSave(name, text) } } },
                             onDelete = { remote -> vm.deleteShot(selected.id, alsoOnVisualizer = remote); selectedId = null },
                             onPinnedChange = { p -> vm.setShotPinned(selected.id, p) },
+                            toMatchRow = { coffee.crema.ui.components.ShotToMatchRow(vm, selected, full) },
                             remoteDeleteAvailable = vm.canDeleteShotOnVisualizer(selected),
                             // One Upload row over Visualizer + Decent (a re-upload for a
                             // destination that already has the shot: Visualizer de-dupes
@@ -984,6 +987,8 @@ internal fun ShotRow(
     pip: UploadPip = UploadPip.Local,
     weightUnit: String,
     onClick: () -> Unit,
+    /** The shot to match for its coffee and profile: a target, where a pinned shot says so. */
+    toMatch: Boolean = false,
     selecting: Boolean = false,
     picked: Boolean = false,
     dimmed: Boolean = false,
@@ -1051,19 +1056,23 @@ internal fun ShotRow(
             ) {
                 val marks = (if (shot.isManualLog) " · logged" else "") +
                     // A replay of a capture is marked (#488 batch 6): it never uploads.
-                    (if (shot.replay) " · $REPLAY_MARK" else "") + if (shot.pinned) " · pinned" else ""
+                    (if (shot.replay) " · $REPLAY_MARK" else "") + if (shot.pinned && !toMatch) " · pinned" else ""
                 val nameStyle = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                if (recipe != null) {
-                    coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle)
-                } else {
-                    Text(
-                        coffee.crema.history.shotTitle(shot) + marks,
-                        style = nameStyle,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.testTag("row-name"),
-                    )
+                // A long name gives way to the target.
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (recipe != null) {
+                        coffee.crema.ui.recipes.RunRowTitle(recipe, marks, nameStyle, Modifier.weight(1f, fill = false))
+                    } else {
+                        Text(
+                            coffee.crema.history.shotTitle(shot) + marks,
+                            style = nameStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).testTag("row-name"),
+                        )
+                    }
+                    if (toMatch) coffee.crema.ui.components.ShotToMatchMark()
                 }
                 // Bean + the grind it was pulled at (issue #16) — the reporter
                 // scans the list for "what did I grind last time". No line without either.
@@ -1218,6 +1227,8 @@ private fun ShotDetail(
     onDownloadCapture: () -> Unit = {},
     /** Pin or unpin (#311); null hides the action. */
     onPinnedChange: ((Boolean) -> Unit)? = null,
+    /** "Use this" as the shot to match, under the rating. */
+    toMatchRow: @Composable () -> Unit = {},
     /** Whether the delete confirm offers "Also delete on Visualizer". */
     remoteDeleteAvailable: Boolean = false,
     /**
@@ -1754,6 +1765,7 @@ private fun ShotDetail(
             Eyebrow("Rating")
             CremaStarRating(shot.rating ?: 0, onChange = onRatingChange)
         }
+        toMatchRow()
         coffee.crema.ui.components.ShotGrindDoseRow(
             grind = {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -2150,6 +2150,11 @@ class HistoryStore(
     /** The pin off shot [id], and its mark: a row saved with no pin keeps a marked shot's. */
     suspend fun unpin(id: String) = editRun(id) { it.unpin(id) }
 
+    /** The two shots that can be behind the live graph for [pair], a `BehindShots` JSON. Null on `shots.db`. */
+    suspend fun shotsBehind(pair: String): String? = withContext(Dispatchers.IO) {
+        auth?.takeIf { mode == Mode.AUTH }?.db?.now { it.shotsBehind(pair) }
+    }
+
     private val marksFlow = MutableStateFlow<Set<String>>(emptySet())
 
     /** Every id in the marks set, those that match nothing now too. */

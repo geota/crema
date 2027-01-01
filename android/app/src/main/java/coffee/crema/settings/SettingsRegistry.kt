@@ -194,9 +194,9 @@ enum class Setting(
         "$VM.resetScaleButtons(String, ScaleRole)",
     )),
     SHOW_BUTTON_FEEDBACK(C, LOC, AP, "showButtonFeedback", NONE, null, false, listOf("$VM.setShowButtonFeedback(Boolean)")),
+    /** "Behind the graph": the earlier shot behind Brew's live graph. */
+    GRAPH_BEHIND(C, LOC, AP, "graphBehind", NONE, null, false, listOf("$VM.setGraphBehind(GraphBehind)")),
     /** "Smooth pressure curve" (X8, #630): how this device draws its chart. */
-    /** No setter yet: its row comes with the graph that draws the shot. */
-    GRAPH_BEHIND(C, LOC, AP, "graphBehind", NONE, null, false, emptyList()),
     SMOOTH_PRESSURE(C, LOC, AP, "smoothPressure", NONE, null, false, listOf("$VM.setSmoothPressure(Boolean)")),
     /** The models whose first unmapped press offered "Set up"; no setter. */
     SCALE_BUTTONS_NUDGED(C, LOC, AP, "scaleButtonsNudged", NONE, null, false, emptyList()),
@@ -400,7 +400,7 @@ val SNAPSHOT_META: Set<String> = setOf(
     // The hub's active bag's name and its saved grind for the hub's grinder
     // (#488 S8): what a remote's unsaved-grind marker and Save compare with.
     // Library data on the hub, never adopted.
-    "activeBagName", "activeBagGrind",
+    "activeBagName", "activeBagRoaster", "activeBagGrind",
     // The hub's resolved hot-water target: a readout of A5 and A22–A25, not a setting.
     "hotWaterTarget",
     // The hub's time to ready (#671): a readout of its warm-up, never adopted.

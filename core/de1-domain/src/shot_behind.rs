@@ -19,6 +19,10 @@ use typeshare::typeshare;
 use crate::shot_capture::profile_id_of_shot;
 use crate::{BeverageType, CremaProfile, ShotSelections, TimedSample};
 
+/// How faint the shot behind is drawn, as an opacity: about 1.5:1 against the
+/// card in both themes, and the live lines stay above 3:1 over it.
+pub const BEHIND_ALPHA: f32 = 0.27;
+
 /// "Behind the graph": what is drawn behind the live lines.
 #[typeshare]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -131,6 +135,88 @@ pub struct BehindShot {
     /// its samples elsewhere: the shell reads them and reduces them with
     /// [`behind_curve_json`].
     pub points: Vec<BehindPoint>,
+}
+
+/// [`BehindShot::label`]'s input over JSON: what the words depend on besides
+/// the shot.
+#[typeshare]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BehindLabelInput {
+    /// Now, Unix epoch ms.
+    #[typeshare(serialized_as = "I64")]
+    pub now_ms: i64,
+    /// The device's offset from UTC now, minutes.
+    pub tz_offset_min: i32,
+    /// Its offset when the shot completed: another one across a clock change.
+    pub shot_tz_offset_min: i32,
+    /// The weight unit as the settings store it: `"oz"`, else grams.
+    pub weight_unit: String,
+}
+
+/// The label on the graph: which shot is behind it.
+#[typeshare]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BehindLabel {
+    /// On a wide page, after "Behind:": "your shot from yesterday, 36.0 g in
+    /// 38 s".
+    pub long: String,
+    /// On a phone: "Yesterday · 36.0 g · 38 s".
+    pub short: String,
+}
+
+impl BehindShot {
+    /// What the label says of this shot. Its day is the device's, by the
+    /// calendar. With no yield it says only the time.
+    #[must_use]
+    pub fn label(&self, input: &BehindLabelInput) -> BehindLabel {
+        const DAY_MS: i64 = 86_400_000;
+        let day =
+            |ms: i64, offset_min: i32| (ms + i64::from(offset_min) * 60_000).div_euclid(DAY_MS);
+        let ago = |n: i64, unit: &str| format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" });
+        let today = day(input.now_ms, input.tz_offset_min);
+        let when = match today - day(self.completed_at, input.shot_tz_offset_min) {
+            ..=0 => "today".to_owned(),
+            1 => "yesterday".to_owned(),
+            n @ 2..14 => ago(n, "day"),
+            n @ 14..60 => ago(n / 7, "week"),
+            n @ 60..730 => ago(n / 30, "month"),
+            n => ago(n / 365, "year"),
+        };
+        let time = format!("{} s", self.duration_ms.saturating_add(500) / 1000);
+        let weight = self.yield_g.filter(|g| g.is_finite()).map(|g| {
+            if input.weight_unit == "oz" {
+                format!("{:.2} oz", crate::grams_to_oz(g))
+            } else {
+                format!("{g:.1} g")
+            }
+        });
+        let mut capital = when.clone();
+        capital[..1].make_ascii_uppercase();
+        BehindLabel {
+            long: match &weight {
+                Some(w) => format!("your shot from {when}, {w} in {time}"),
+                None => format!("your shot from {when}, {time}"),
+            },
+            short: [Some(capital), weight, Some(time)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" \u{b7} "),
+        }
+    }
+}
+
+/// [`BehindShot::label`] over JSON: a `BehindShot` and a [`BehindLabelInput`]
+/// in, a [`BehindLabel`] out.
+///
+/// # Errors
+/// When either doesn't parse.
+pub fn behind_label_json(shot_json: &str, input_json: &str) -> Result<String, String> {
+    let shot: BehindShot = serde_json::from_str(shot_json).map_err(|e| e.to_string())?;
+    let input: BehindLabelInput = serde_json::from_str(input_json).map_err(|e| e.to_string())?;
+    serde_json::to_string(&shot.label(&input)).map_err(|e| e.to_string())
 }
 
 /// The two shots that can be behind the graph, for one [`ShotPair`].
@@ -353,6 +439,81 @@ mod tests {
         assert_eq!(graph_behind_after_use("last", false), "last");
         assert_eq!(graph_behind_after_use("marked", false), "marked");
         assert_eq!(graph_behind_after_use("newer", false), "off");
+    }
+
+    #[test]
+    fn the_label_says_when_by_the_devices_calendar_and_how_it_came_out() {
+        const HOUR: i64 = 3_600_000;
+        // 1 May 2027, 00:30 UTC.
+        let now = 1_809_131_400_000;
+        let shot = |ago_h: i64, yield_g: Option<f32>| BehindShot {
+            id: "a".into(),
+            completed_at: now - ago_h * HOUR,
+            yield_g,
+            duration_ms: 37_600,
+            points: Vec::new(),
+        };
+        let label = |s: &BehindShot, tz: i32, unit: &str| {
+            s.label(&BehindLabelInput {
+                now_ms: now,
+                tz_offset_min: tz,
+                shot_tz_offset_min: tz,
+                weight_unit: unit.into(),
+            })
+        };
+        let yesterday = label(&shot(1, Some(36.04)), 0, "g");
+        assert_eq!(yesterday.long, "your shot from yesterday, 36.0 g in 38 s");
+        assert_eq!(yesterday.short, "Yesterday · 36.0 g · 38 s");
+        assert_eq!(
+            label(&shot(1, None), 120, "g").long,
+            "your shot from today, 38 s"
+        );
+        assert_eq!(
+            label(&shot(1, Some(36.0)), 120, "oz").short,
+            "Today · 1.27 oz · 38 s"
+        );
+        for (days, want) in [
+            (-1, "Today"),
+            (2, "2 days ago"),
+            (13, "13 days ago"),
+            (14, "2 weeks ago"),
+            (59, "8 weeks ago"),
+            (60, "2 months ago"),
+            (729, "24 months ago"),
+            (730, "2 years ago"),
+        ] {
+            let short = label(&shot(days * 24, None), 0, "g").short;
+            assert_eq!(short, format!("{want} · 38 s"), "{days}");
+        }
+        assert!(behind_label_json("{}", "{}").is_err());
+    }
+
+    #[test]
+    fn the_shots_day_is_by_its_own_offset_across_a_clock_change() {
+        let when = |completed_at: i64, shot_tz: i32, now_ms: i64, tz: i32| {
+            let shot = BehindShot {
+                id: "a".into(),
+                completed_at,
+                yield_g: None,
+                duration_ms: 30_000,
+                points: Vec::new(),
+            };
+            let input = BehindLabelInput {
+                now_ms,
+                tz_offset_min: tz,
+                shot_tz_offset_min: shot_tz,
+                weight_unit: "g".into(),
+            };
+            shot.label(&input).short
+        };
+        // Berlin, spring: Saturday 27 March 2027, 23:30 at UTC+1, and Sunday 09:00 at UTC+2.
+        let (shot, now) = (1_806_186_600_000, 1_806_217_200_000);
+        assert_eq!(when(shot, 60, now, 120), "Yesterday \u{b7} 30 s");
+        assert_eq!(when(shot, 120, now, 120), "Today \u{b7} 30 s", "by now's");
+        // Autumn: Sunday 31 October 2027, 00:30 at UTC+2, and 20:00 at UTC+1.
+        let (shot, now) = (1_824_935_400_000, 1_825_009_200_000);
+        assert_eq!(when(shot, 120, now, 60), "Today \u{b7} 30 s");
+        assert_eq!(when(shot, 60, now, 60), "Yesterday \u{b7} 30 s", "by now's");
     }
 
     #[test]
