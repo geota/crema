@@ -198,7 +198,9 @@ fun StoredShot.toRow(summary: ShotSummary): ShotRow = ShotRow(
     tags = tags, preinfuseTargetS = preinfuseTargetS, stopOnWeight = stopOnWeight, autoTare = autoTare,
     stopReason = stopReason, stopEstimated = stopEstimated, stopByScaleButton = stopByScaleButton, stepFacts = stepFacts, estimatedYieldG = estimatedYieldG,
     flowMultiplier = flowMultiplier, estimateModelShots = estimateModelShots, privacy = privacy, visualizerId = visualizerId,
-    decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned, matchMark = matchMark, replay = replay, mirrorCopy = mirrorCopy,
+    decentId = decentId, visualizerUpdatedAt = visualizerUpdatedAt, pinned = pinned,
+    // No mark without its pin: a build from before marks can unpin a shot and leave the flag.
+    matchMark = matchMark && pinned, replay = replay, mirrorCopy = mirrorCopy,
     grinderObserved = grinderObserved, grindRpm = grindRpm, machineSerial = machineSerial,
     machineFirmware = machineFirmware, machineModel = machineModel, brewMethod = brewMethod,
     brewMethodLabel = brewMethodLabel, recipeName = recipeName, waterG = waterG, brewTempC = brewTempC,

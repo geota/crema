@@ -418,9 +418,77 @@ class CoreRowWriterTest {
         again.loadAll()
         assertEquals(listOf("m2"), marks(again))
         assertEquals(true to true, again.row("m1")!!.pinned to again.row("m2")!!.pinned)
-        again.update("m2") { it.copy(pinned = false) }
+        // A row saved with no pin keeps the mark's, here as on disk; Unpin takes both.
+        again.update("m2") { it.copy(pinned = false, matchMark = false) }
         assertTrue(again.flush())
-        assertEquals(emptyList(), marks(again), "unpinned")
+        assertEquals(listOf("m2"), marks(again))
+        assertEquals(true, again.row("m2")!!.pinned)
+        again.unpin("m2")
+        assertEquals(emptyList(), marks(again))
+        assertEquals(false, again.row("m2")!!.pinned)
+        again.closeForTest()
+        assertTrue("pinned" !in coreJson.parseToJsonElement(truthRaw("m2")).jsonObject)
+    }
+
+    @Test fun `an edit waiting while its shot is marked takes the mark and the pin`() = runBlocking {
+        seeded()
+        val s = store()
+        s.loadAll()
+        assertTrue(s.save(listOf(matchShot("m1", 1_800_000_800_000L))))
+        // The edit is made as the mark lands: from the row before it, and not written yet.
+        s.beforeRunChangeLandsForTest = { s.update("m1") { it.copy(notes = "Example note") } }
+        s.markToMatch("m1", true)
+        s.beforeRunChangeLandsForTest = null
+        val now = assertNotNull(s.row("m1"))
+        assertEquals(Triple("Example note", true, true), Triple(now.notes, now.pinned, now.matchMark))
+        assertTrue(s.flush())
+        assertEquals(listOf("m1"), marks(s))
+        assertEquals("Example note", s.row("m1")!!.notes)
+    }
+
+    @Test fun `a Replace's mark that couldn't be saved lands after a restart, and an older journal keeps the one here`() = runBlocking {
+        for (older in listOf(false, true)) {
+            clean()
+            seeded()
+            val s = store()
+            s.loadAll()
+            assertTrue(s.save(listOf(matchShot("here", 1_800_000_900_000L), matchShot("theirs", 1_800_000_800_000L))))
+            s.markToMatch("here", true)
+            s.restoreBegin(replace = true)
+            val row = s.stage(matchShot("theirs", 1_800_000_800_000L, mark = true))
+            s.restoring(listOf("theirs"))
+            kotlin.test.assertFalse(diskFull { s.saveAll(listOf(row)) }, "journaled")
+            s.closeForTest()
+            val journal = File(sqliteDir, Stage2Files.PENDING_NAME)
+            assertTrue("\"replace\":true" in journal.readText())
+            if (older) {
+                val lines = journal.readLines().filter { it.isNotBlank() }
+                journal.writeText(lines.joinToString("") { JsonObject(coreJson.parseToJsonElement(it).jsonObject - "restore").toString() + "\n" })
+            }
+            val again = store()
+            again.loadAll()
+            assertEquals(listOf(if (older) "here" else "theirs"), marks(again), "older $older")
+            again.closeForTest()
+        }
+    }
+
+    @Test fun `two coffees made one leave one mark in memory too`() = runBlocking {
+        seeded()
+        val s = store()
+        s.loadAll()
+        fun bag(id: String, name: String) = ShotBean(beanId = id, name = name)
+        assertTrue(s.save(listOf(
+            matchShot("a", 1_800_000_800_000L).copy(bean = bag("bag-a", "Example")),
+            matchShot("b", 1_800_000_900_000L).copy(bean = bag("bag-b", "Other")),
+        )))
+        s.markToMatch("a", true)
+        s.markToMatch("b", true)
+        assertEquals(setOf("a", "b"), marks(s).toSet())
+        fun live(id: String, name: String) = coffee.crema.core.HistoryLiveBean(beanId = id, name = name, roaster = null, tags = emptyList())
+        s.setIndexLive(coffee.crema.core.HistoryLive(beans = listOf(live("bag-a", "Other"), live("bag-b", "Other")), methods = emptyList()))
+        assertEquals(listOf("b"), marks(s))
+        assertEquals(false, s.loadShot("a")!!.matchMark)
+        assertEquals(true, s.row("a")!!.pinned)
     }
 
     @Test fun `a Merge keeps the shot to match here and a Replace takes the backup's, in memory too`() = runBlocking {

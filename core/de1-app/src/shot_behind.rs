@@ -7,7 +7,7 @@
 //! keeps both as it starts, so the choice can change during it, and the last
 //! shot isn't the one just saved.
 
-use de1_domain::{BehindShot, BehindShots, GraphBehind, ShotPair};
+use de1_domain::{BehindShot, BehindShots, GraphBehind, ShotPair, profile_id_of_shot};
 
 use crate::CremaCore;
 
@@ -21,7 +21,7 @@ pub(crate) struct ShotsBehind {
 impl CremaCore {
     /// The coffee and profile of the next shot: the bag selected, and the
     /// profile the core will brew, a recipe's pending step included. `None`
-    /// when the profile has no id, and then nothing is drawn. When it
+    /// when the profile has no id or is a pour-over, and then nothing is drawn. When it
     /// changes, look its shots up and hand them in.
     #[must_use]
     pub fn next_shot_pair(&self) -> Option<ShotPair> {
@@ -29,10 +29,7 @@ impl CremaCore {
             .profile_sync
             .desired_profile()
             .map(|(profile, _)| self.next_shot_profile(profile));
-        ShotPair::of(
-            next.as_ref().map(|p| (p.id.as_str(), p.name.as_str())),
-            &self.user_session.shot_selections,
-        )
+        ShotPair::of(next.as_ref(), &self.user_session.shot_selections)
     }
 
     /// The shots the history has for `pair`. During a shot they are the next
@@ -82,15 +79,17 @@ impl CremaCore {
         };
     }
 
-    /// The machine runs another profile than the one that was next (a start
-    /// at the group head before the upload): no earlier shot is its own.
+    /// What the shot runs is known: the shots stay only if the shot is saved
+    /// under their profile. A start at the group head before the upload runs
+    /// the profile the machine had.
     pub(crate) fn check_shots_behind(&mut self) {
-        let ran = self.shot_as_run.as_ref().map(|r| r.profile.id.trim());
+        let ran = profile_id_of_shot(
+            self.shot_as_run.as_ref().map(|r| &r.profile),
+            self.active_profile_title(),
+            &self.user_session.shot_selections,
+        );
         let next = self.user_session.behind.next.as_ref();
-        if let (Some(ran), Some((pair, _))) = (ran, next)
-            && !ran.is_empty()
-            && ran != pair.profile_id
-        {
+        if ran.as_deref() != next.map(|(pair, _)| pair.profile_id.as_str()) {
             self.user_session.behind.shot = BehindShots::default();
         }
     }

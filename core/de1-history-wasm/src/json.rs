@@ -151,6 +151,12 @@ pub enum WriteJson {
         /// Mark it, or take its mark off.
         on: bool,
     },
+    /// `unpin`: the pin off a shot, and the mark with it.
+    #[serde(rename_all = "camelCase")]
+    Unpin {
+        /// The shot.
+        shot_id: String,
+    },
     /// `delete`.
     Delete {
         /// The ids.
@@ -190,6 +196,7 @@ impl From<WriteJson> for Write {
                 Write::ReattachToRun { run_id, shot_id }
             }
             WriteJson::MarkToMatch { shot_id, on } => Write::MarkToMatch { shot_id, on },
+            WriteJson::Unpin { shot_id } => Write::Unpin { shot_id },
             WriteJson::Delete { ids } => Write::Delete(ids),
             WriteJson::SetLive { live } => Write::SetLive(live),
             WriteJson::P3Migration { text } => Write::P3Migration(text),

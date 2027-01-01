@@ -3436,11 +3436,12 @@ class MainViewModel @JvmOverloads constructor(
         // only once they're in.
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             historyLoad.join()
+            library.libraryLoaded.await()
             ui.map { Triple(it.beans, it.roasters, it.customMethods) }
                 .distinctUntilChanged()
-                .collectLatest { (beans, roasters, methods) ->
+                .collectLatest {
                     kotlinx.coroutines.delay(LIVE_SETTLE_MS)
-                    library.mirrorHistoryLive(coffee.crema.history.historyLiveOf(beans, roasters, methods))
+                    library.mirrorHistoryLive(ui.value)
                 }
         }
         // The bag the editor is on, deleted elsewhere while open (PLAN follow-up 10).

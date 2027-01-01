@@ -158,7 +158,7 @@ import type { RunRecordJson } from '#lib/brew/recipe-doc.js';
 import { idbDetails, type DetailsStore } from '#lib/history-source/details.js';
 import { appendGone, appendPending, parseEntry, pendingDebit, pendingEntries, pendingGone, pendingKey, pendingTakes, removeIfUnchanged, type JournalStorage } from '#lib/history-db/pending.js';
 import { historyBags } from './history-bags.js';
-import type { BagDebit, RestoreRun, RunEdit } from '#lib/history-db/protocol.js';
+import type { BagDebit, Live, RestoreRun, RunEdit } from '#lib/history-db/protocol.js';
 import { historyStage, stagedBootActive } from '#lib/history-db/start.js';
 import {
 	markerSaysDone,
@@ -2098,6 +2098,34 @@ export class HistoryStore {
 		return false;
 	}
 
+	/** The live libraries as `history.db` last took them, or is taking them. */
+	private liveSent: { db: SqliteRows; key: string; done: Promise<boolean> } | null = null;
+
+	/**
+	 * Give `history.db` the live bags, roasters and methods (`live.svelte.ts`),
+	 * unless it has them. False when it didn't take them, or off stage 2.
+	 */
+	setLive(live: Live): Promise<boolean> {
+		const db = this.sqlite;
+		if (!db || this.mode !== 'idb') return Promise.resolve(false);
+		const key = JSON.stringify(live);
+		if (this.liveSent?.db === db && this.liveSent.key === key) return this.liveSent.done;
+		const sent = {
+			db,
+			key,
+			done: db.setLive(live).then(
+				() => true,
+				() => {
+					// Asked again with the next change, or the next open.
+					if (this.liveSent === sent) this.liveSent = null;
+					return false;
+				}
+			)
+		};
+		this.liveSent = sent;
+		return sent.done;
+	}
+
 	/** An ordered recipe capture was committed by the authority, not by
 	 * `recordCaptured`. Refresh only these rows; never upsert them again. */
 	async adoptRecipeCaptureRows(ids: readonly string[]): Promise<void> {
@@ -3990,6 +4018,11 @@ export class HistoryStore {
 	 * at the next prune. Persists.
 	 */
 	setPinned(id: string, pinned: boolean): void {
+		// The shot to match: only the store takes its pin off, with the mark.
+		if (!pinned && this.sqlite && this.byId().get(id)?.matchMark) {
+			this.editRun({ kind: 'unpin', shotId: id }).catch((e: unknown) => (this.lastError = errorText(e)));
+			return;
+		}
 		this.edit(id, (row) => {
 			if ((row.pinned === true) === pinned) return null;
 			const { pinned: _was, ...rest } = row;
@@ -4818,7 +4851,7 @@ export function coerceStoredShot(obj: Record<string, unknown>): StoredShot | nul
 			? obj.visualizerUpdatedAt
 			: null;
 	const pinned = obj.pinned === true;
-	const matchMark = obj.matchMark === true;
+	const matchMark = obj.pinned === true && obj.matchMark === true;
 	const machine = coerceShotMachine(obj.machine);
 	const visualizerId = typeof obj.visualizerId === 'string' ? obj.visualizerId : null;
 	const deletedAt = typeof obj.deletedAt === 'number' ? obj.deletedAt : null;

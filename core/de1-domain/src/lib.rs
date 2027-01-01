@@ -781,7 +781,7 @@ pub use shot_behind::{
 };
 pub use shot_capture::{
     AsRunShot, CompletedShot, DoseProvenance, LockedCapture, ShotCaptureContext, ShotSelections,
-    assemble_stored_shot, parse_shot_capture_context, parse_shot_selections,
+    assemble_stored_shot, parse_shot_capture_context, parse_shot_selections, profile_id_of_shot,
 };
 pub use shot_dose::{
     DoseProvenanceInput, DoseProvenanceLine, EditedShotDose, dose_provenance_line,

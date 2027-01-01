@@ -9,14 +9,15 @@
 //! running shot started with (`de1_app::CremaCore::graph_behind`).
 //!
 //! A shot can be drawn only when it has a curve and was pulled on a profile
-//! with an id: never a hand brew, a run with no shot, or a replay.
+//! with an id: never a pour-over, a hand brew, a run with no shot, or a replay.
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use typeshare::typeshare;
 
-use crate::{ShotSelections, TimedSample};
+use crate::shot_capture::profile_id_of_shot;
+use crate::{BeverageType, CremaProfile, ShotSelections, TimedSample};
 
 /// "Behind the graph": what is drawn behind the live lines.
 #[typeshare]
@@ -76,16 +77,15 @@ pub struct ShotPair {
 }
 
 impl ShotPair {
-    /// The pair of a shot that runs `profile` (its id and name; `None` when
-    /// the core holds no profile) with `sel` selected. `None` without a
-    /// profile id, which matches nothing.
+    /// The pair of a shot that runs `profile` (`None` when the core holds
+    /// none) with `sel` selected. `None` for a pour-over profile, and without
+    /// a profile id, which matches nothing.
     #[must_use]
-    pub fn of(profile: Option<(&str, &str)>, sel: &ShotSelections) -> Option<Self> {
-        let profile_id = match profile {
-            Some((id, _)) if !id.trim().is_empty() => Some(id.trim().to_owned()),
-            Some((_, name)) => crate::shot_capture::selected_id_for(sel, Some(name)),
-            None => crate::shot_capture::selected_id_for(sel, sel.profile_name.as_deref()),
-        }?;
+    pub fn of(profile: Option<&CremaProfile>, sel: &ShotSelections) -> Option<Self> {
+        if profile.is_some_and(|p| p.beverage_type == BeverageType::Pourover) {
+            return None;
+        }
+        let profile_id = profile_id_of_shot(profile, None, sel)?;
         let bean = sel.bean.as_ref();
         Some(Self {
             profile_id,
@@ -204,6 +204,7 @@ pub fn behind_curve_json(samples_json: &str) -> Result<String, String> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RowFacts {
+    profile: Option<Value>,
     profile_id: Option<Value>,
     deleted_at: Option<Value>,
     brew_method: Option<Value>,
@@ -222,19 +223,38 @@ struct RecordFacts {
 #[serde(rename_all = "camelCase")]
 struct SummaryFacts {
     sample_count: Option<f64>,
+    pourover: Option<bool>,
+}
+
+/// Whether a stored profile is a pour-over's.
+fn is_pourover(profile: &Value) -> bool {
+    profile
+        .get("beverage_type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| BeverageType::from_alias(t) == BeverageType::Pourover)
 }
 
 /// The profile id of a shot that can be behind the graph, from its row as a
 /// history stores it; `None` for one that can't. A row the core wrote counts
 /// its own samples, and has no summary; a light row has only its summary's
-/// count.
+/// count. A pour-over profile is never drawn: the row has its profile, or
+/// `profile_json` is it where the history keeps it apart, or the summary says
+/// so.
 #[must_use]
-pub fn usable_profile_id(row_json: &str) -> Option<String> {
+pub fn usable_profile_id(row_json: &str, profile_json: Option<&str>) -> Option<String> {
     let row: RowFacts = serde_json::from_str(row_json).ok()?;
+    let apart = || profile_json.and_then(|p| serde_json::from_str(p).ok());
+    let pourover = row
+        .profile
+        .or_else(apart)
+        .map(|p| is_pourover(&p))
+        .or(row.summary.as_ref().and_then(|s| s.pourover))
+        .unwrap_or(false);
     let yes = |v: &Option<Value>| v.as_ref().and_then(Value::as_bool) == Some(true);
     let inline = row.record.and_then(|r| r.samples).map_or(0, |s| s.len());
     let counted = row.summary.and_then(|s| s.sample_count).unwrap_or(0.0);
-    if row.deleted_at.is_some()
+    if pourover
+        || row.deleted_at.is_some()
         || row.brew_method.is_some()
         || yes(&row.run_only)
         || yes(&row.replay)
@@ -249,7 +269,7 @@ pub fn usable_profile_id(row_json: &str) -> Option<String> {
 /// Whether "Use this" can mark the shot in `row_json` as the shot to match.
 #[must_use]
 pub fn can_match(row_json: &str) -> bool {
-    usable_profile_id(row_json).is_some()
+    usable_profile_id(row_json, None).is_some()
 }
 
 #[cfg(test)]
@@ -299,7 +319,7 @@ mod tests {
             for (k, x) in patch.as_object().unwrap() {
                 v[k] = x.clone();
             }
-            usable_profile_id(&v.to_string())
+            usable_profile_id(&v.to_string(), None)
         };
         assert_eq!(row(json!({})).as_deref(), Some("p"));
         let light = json!({"record": {"samples": []}, "summary": {"sampleCount": 90}});
@@ -311,11 +331,17 @@ mod tests {
             json!({"brewMethod": "pourover"}),
             json!({"runOnly": true}),
             json!({"replay": true}),
+            json!({"profile": {"beverage_type": "pourover"}}),
+            json!({"record": {"samples": []}, "summary": {"sampleCount": 90, "pourover": true}}),
             json!({"record": {"samples": []}}),
             json!({"record": {"samples": []}, "summary": {"sampleCount": 0}}),
         ] {
             assert_eq!(row(no.clone()), None, "{no}");
         }
+        let flat = json!({"id": "a", "profileId": "p", "summary": {"sampleCount": 9}}).to_string();
+        let apart = |t: &str| json!({ "beverage_type": t }).to_string();
+        assert_eq!(usable_profile_id(&flat, Some(&apart("pourover"))), None);
+        assert!(usable_profile_id(&flat, Some(&apart("espresso"))).is_some());
         assert!(!can_match("not json"));
     }
 
@@ -342,7 +368,14 @@ mod tests {
             profile_name: Some("Turbo".into()),
             ..ShotSelections::default()
         };
-        let id = |p| ShotPair::of(p, &sel).map(|p| p.profile_id);
+        let id = |held: Option<(&str, &str)>| {
+            let held = held.map(|(id, name)| CremaProfile {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                ..crate::blank_profile(&crate::BrewDefaults::default())
+            });
+            ShotPair::of(held.as_ref(), &sel).map(|p| p.profile_id)
+        };
         assert_eq!(id(Some(("step", "Step"))).as_deref(), Some("step"));
         assert_eq!(id(None).as_deref(), Some("picked"));
         assert_eq!(id(Some(("", "Turbo"))).as_deref(), Some("picked"));

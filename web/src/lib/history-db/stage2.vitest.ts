@@ -198,10 +198,11 @@ describe.runIf(historyWasmBuilt)('the shot to match', () => {
 		await store.whenReady();
 		expect(await t.client.write({ kind: 'markToMatch', shotId: mine.id, on: true })).toMatchObject({ outcome: 'done' });
 		const marked = async () => [...(await dbRows(t))].filter(([, r]) => (r as Partial<StoredShot>).matchMark).map(([id]) => id);
-		// This tab's copy of the row is from before the mark.
-		store.setPinned(mine.id, true);
-		await store.flushed();
+		// An edit from a copy of before the mark: another tab's, with no pin.
+		const old = JSON.stringify({ ...(await dbRows(t)).get(mine.id), matchMark: undefined, pinned: undefined, nextPlan: 'finer' });
+		expect(await t.client.write({ kind: 'upsert', rows: [{ rowJson: old }] })).toMatchObject({ outcome: 'done' });
 		expect(await marked()).toEqual([mine.id]);
+		await vi.waitFor(() => expect(store.get(mine.id)).toMatchObject({ matchMark: true, pinned: true, nextPlan: 'finer' }));
 		const pair = { profileId: 'p1', beanId: mine.bean?.beanId ?? undefined, beanName: mine.bean?.name, roasterName: mine.bean?.roasterName ?? undefined };
 		expect(await t.client.read('shotsBehind', pair)).toMatchObject({ marked: { id: mine.id }, last: { id: mine.id } });
 
@@ -209,6 +210,38 @@ describe.runIf(historyWasmBuilt)('the shot to match', () => {
 		const r = await store.restoreRows((rows) => ({ next: [theirs, ...rows], series: [theirs], remove: [] }), undefined, replace);
 		expect(r.stored).toBe(true);
 		expect(await marked()).toEqual([replace ? theirs.id : mine.id]);
+
+		// Unpin takes the mark with it, here and in the store.
+		const last = replace ? theirs.id : mine.id;
+		store.setPinned(last, false);
+		await vi.waitFor(() => expect(store.get(last)?.pinned).toBeUndefined());
+		expect(await marked()).toEqual([]);
+		expect((await dbRows(t)).get(last)).not.toHaveProperty('pinned');
+	});
+
+	it('goes by the bag as it is named now, and two coffees made one keep one mark', async () => {
+		const bag = (id: string, name: string) => ({ beanId: id, name, roasterName: null, roastedOn: null, tags: [] }) as unknown as StoredShot['bean'];
+		const a = { ...shots(1, 1)[0], profileId: 'p1', bean: bag('bag-a', 'Example') };
+		const b = { ...shots(1, 2)[0], profileId: 'p1', bean: bag('bag-b', 'Other') };
+		const { t } = await flipped(1, [a, b]);
+		const store = await storeOn(t);
+		await store.whenReady();
+		const live = (...names: [string, string][]) => ({ beans: names.map(([beanId, name]) => ({ beanId, name, roaster: null, tags: [] })), methods: [] });
+		const marked = () => [a.id, b.id].filter((id) => store.get(id)?.matchMark);
+		const behind = (name: string) => t.client.read('shotsBehind', { profileId: 'p1', beanId: 'bag-new', beanName: name });
+
+		expect(await store.setLive(live(['bag-a', 'Renamed'], ['bag-b', 'Other']))).toBe(true);
+		for (const s of [a, b]) await store.editRun({ kind: 'markToMatch', shotId: s.id, on: true });
+		expect(marked()).toEqual([a.id, b.id]);
+		expect(await behind('Renamed')).toMatchObject({ marked: { id: a.id } });
+		expect(await behind('Example')).toEqual({});
+
+		const seq = await t.client.read('writeSeq');
+		await store.setLive(live(['bag-a', 'Renamed'], ['bag-b', 'Other']));
+		expect(await t.client.read('writeSeq'), 'sent once').toBe(seq);
+		const newest = a.completedAt > b.completedAt ? a.id : b.id;
+		expect(await store.setLive(live(['bag-a', 'Other'], ['bag-b', 'Other']))).toBe(true);
+		await vi.waitFor(() => expect(marked()).toEqual([newest]));
 	});
 });
 

@@ -1635,6 +1635,9 @@ class LibraryController internal constructor(
         scope.launch { persistHistory() }
     }
 
+    /** [loadLibrary] has put the bags in the UI state, or found them unreadable. */
+    internal val libraryLoaded = CompletableDeferred<Unit>()
+
     /** Load the persisted bean library into the UI snapshot at startup. */
     suspend fun loadLibrary() {
         val snapshot = library.loadSnapshot()
@@ -1652,6 +1655,7 @@ class LibraryController internal constructor(
         }
         uiStore.installLibrary(snapshot)
         library.openSaves()
+        libraryLoaded.complete(Unit)
         // Off this chain: the history may still be opening, and moving its rows.
         scope.launch { historyStore.libraryRead() }
     }
@@ -1747,6 +1751,13 @@ class LibraryController internal constructor(
 
     /** The live bean and method libraries into the index (#310 A2): derived data its coffee, tag and method answers read. */
     suspend fun mirrorHistoryLive(live: coffee.crema.core.HistoryLive) = historyStore.setIndexLive(live)
+
+    /** [mirrorHistoryLive] of the libraries in [ui]. Not before the bean library is read: a history told of no
+     *  bags goes by the names its shots were pulled under, and two coffees of one old name would share a mark. */
+    suspend fun mirrorHistoryLive(ui: MainUiState) {
+        if (!uiStore.libraryRead) return
+        mirrorHistoryLive(coffee.crema.history.historyLiveOf(ui.beans, ui.roasters, ui.customMethods))
+    }
 
     suspend fun compareHistoryIndex(): coffee.crema.history.IndexComparison? = historyStore.compareIndex()
 
@@ -3607,6 +3618,8 @@ class LibraryController internal constructor(
          * listed), which loses nothing. The view takes the newest rows.
          */
         private suspend fun applyShotsToStore(plan: coffee.crema.core.RestorePlan, records: coffee.crema.restore.RestoreRecords, replace: Boolean, gone: List<String>): Int? {
+            // The bags restored above say which shots are one coffee.
+            mirrorHistoryLive(uiState())
             // Step 0 (M3): a row written after this is never in the wipe.
             restoreSeq = historyStore.restoreBegin(replace)
             val to = RestoringShots(records, plan)
@@ -6250,6 +6263,21 @@ class LibraryController internal constructor(
      * so nothing goes to Visualizer.
      */
     fun setShotPinned(id: String, pinned: Boolean) {
+        // The shot to match: only the store takes its pin off, with the mark.
+        if (!pinned && historyStore.row(id)?.matchMark == true) {
+            scope.launch {
+                try {
+                    check(!restoreRunning()) { "A restore is running" }
+                    historyStore.unpin(id)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    appendLog("Unpin failed: ${e.message}")
+                    notify("Couldn't unpin the shot. Try again.")
+                }
+            }
+            return
+        }
         if (editRecipeRow(id, { it.copy(pinned = pinned) })) return
         historyStore.update(id) { it.copy(pinned = pinned) }
         saveHistory()

@@ -13544,6 +13544,11 @@ export interface ShotSummary {
 	peakTemp: number;
 	/** The row chart, as described in the module docs; `None` with no series. */
 	spark?: string;
+	/**
+	 * A machine shot on a pour-over profile, which is never behind the
+	 * graph. Said only when it is: a light row has no profile to ask.
+	 */
+	pourover?: boolean;
 }
 
 /** [`smooth_pressure`]'s input over JSON. */

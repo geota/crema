@@ -13772,7 +13772,10 @@ data class ShotSummary (
 	/// As [`crate::ShotRecord::peaks`].
 	val peakTemp: Float,
 	/// The row chart, as described in the module docs; `None` with no series.
-	val spark: String? = null
+	val spark: String? = null,
+	/// A machine shot on a pour-over profile, which is never behind the
+	/// graph. Said only when it is: a light row has no profile to ask.
+	val pourover: Boolean? = null
 )
 
 /// [`smooth_pressure`]'s input over JSON.

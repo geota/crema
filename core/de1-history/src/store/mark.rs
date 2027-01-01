@@ -6,23 +6,29 @@
 //! every write, because the apps write whole rows from copies that may be
 //! older than a mark:
 //!
-//! - A row that is here keeps the mark the file has for it. Only
-//!   [`Store::mark_to_match`] and a Replace change it; unpinning or deleting
-//!   the shot drops it, and no older mark comes back.
+//! - While a row here has the mark, no row written over it takes its pin or
+//!   its mark off. [`Store::unpin`] drops both, [`Store::mark_to_match`] moves
+//!   the mark, a delete ends it, and a Replace writes the backup's row. No
+//!   older mark comes back.
 //! - A row that is new here (a Merge's, a copied file's, an undone delete)
 //!   brings its mark only when its coffee and profile have none.
-//! - A Replace takes the backup's marks over the file's.
+//! - A Replace takes the backup's marks over the file's, but not over one
+//!   made here since it began.
 //! - Two marks that end up on one pair (two in a backup, two coffees renamed
 //!   into one) leave the newest shot's.
+//!
+//! A mark counts only on a pinned, listed row: a build from before marks can
+//! unpin a shot and leave the flag behind.
 //!
 //! The coffee is the effective one, as in every list: the live bag's when the
 //! bag is in the library, else the row's own.
 
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
 use de1_domain::{BehindShot, BehindShots, ShotPair, behind_curve, usable_profile_id};
 use rusqlite::{Connection, OptionalExtension, Transaction};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::error::{Fail, Result, StoreError};
@@ -52,21 +58,66 @@ type Pair = (Option<String>, String);
 struct Marked {
     id: String,
     completed_at: i64,
-    created_seq: u64,
     changed_seq: u64,
     pair: Pair,
 }
 
-fn is_marked(row: &Value) -> bool {
-    row.get(MARK).and_then(Value::as_bool) == Some(true)
+/// The marks the last restore brought, kept in the file: its batches, and
+/// what is replayed of it after a restart, settle the same in any order.
+const RESTORED: &str = "restored_marks";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RestoredMarks {
+    begin_seq: u64,
+    ids: BTreeSet<String>,
 }
 
-fn set_mark(row: &mut Value, on: bool) {
+impl RestoredMarks {
+    /// The marks `run` brought so far. `None` when a later restore began
+    /// since: then this one's rows settle as any row does.
+    fn of(conn: &Connection, run: RestoreRun) -> rusqlite::Result<Option<Self>> {
+        let kept: Self = conn
+            .prepare_cached("SELECT value FROM meta WHERE key = ?1")?
+            .query_row([RESTORED], |r| r.get::<_, String>(0))
+            .optional()?
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        Ok(match kept.begin_seq.cmp(&run.begin_seq) {
+            Ordering::Greater => None,
+            Ordering::Equal => Some(kept),
+            Ordering::Less => Some(Self {
+                begin_seq: run.begin_seq,
+                ids: BTreeSet::new(),
+            }),
+        })
+    }
+
+    fn add(mut self, tx: &Transaction<'_>, id: &str) -> std::result::Result<(), Fail> {
+        if self.ids.insert(id.to_owned()) {
+            let raw =
+                serde_json::to_string(&self).map_err(|e| StoreError::Refused(e.to_string()))?;
+            tx.prepare_cached(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) \
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )?
+            .execute((RESTORED, raw))?;
+        }
+        Ok(())
+    }
+}
+
+fn is_marked(row: &Value) -> bool {
+    let on = |key| row.get(key).and_then(Value::as_bool) == Some(true);
+    on(MARK) && on("pinned")
+}
+
+fn set_flag(row: &mut Value, key: &str, on: bool) {
     if let Some(o) = row.as_object_mut() {
         if on {
-            o.insert(MARK.to_owned(), Value::Bool(true));
+            o.insert(key.to_owned(), Value::Bool(true));
         } else {
-            o.remove(MARK);
+            o.remove(key);
         }
     }
 }
@@ -74,7 +125,7 @@ fn set_mark(row: &mut Value, on: bool) {
 /// Every marked shot. Only pinned rows are read.
 fn marked(conn: &Connection) -> rusqlite::Result<Vec<Marked>> {
     let sql = format!(
-        "SELECT s.id, s.completed_at, s.created_seq, s.changed_seq, {}, \
+        "SELECT s.id, s.completed_at, s.changed_seq, {}, \
          json_extract(s.row_json, '$.profileId') \
          FROM shot s LEFT JOIN live_bean lb ON lb.bean_id = s.bean_id \
          WHERE s.pinned = 1 AND s.deleted_at IS NULL AND s.hold_delete = 0 \
@@ -84,13 +135,12 @@ fn marked(conn: &Connection) -> rusqlite::Result<Vec<Marked>> {
     let seq = |n: i64| u64::try_from(n).unwrap_or(0);
     conn.prepare_cached(&sql)?
         .query_map([], |r| {
-            let profile: Option<String> = r.get(5)?;
+            let profile: Option<String> = r.get(4)?;
             Ok(Marked {
                 id: r.get(0)?,
                 completed_at: r.get(1)?,
-                created_seq: seq(r.get(2)?),
-                changed_seq: seq(r.get(3)?),
-                pair: (r.get(4)?, profile.unwrap_or_default().trim().to_owned()),
+                changed_seq: seq(r.get(2)?),
+                pair: (r.get(3)?, profile.unwrap_or_default().trim().to_owned()),
             })
         })?
         .collect()
@@ -113,31 +163,28 @@ fn effective_coffee(
         .unwrap_or(own))
 }
 
-/// Sets or clears the mark of the row `id`. Setting it pins the shot;
-/// clearing it leaves the pin.
-fn put_mark(
+/// Writes the mark and the pin of the row `id`.
+fn put(
     tx: &Transaction<'_>,
     st: &mut TxState,
     out: &mut Outcome,
     id: &str,
-    on: bool,
+    (mark, pin): (bool, bool),
 ) -> std::result::Result<(), Fail> {
     let raw: String = tx
         .prepare_cached("SELECT row_json FROM shot WHERE id = ?1")?
         .query_row([id], |r| r.get(0))?;
     let mut row: Value =
         serde_json::from_str(&raw).map_err(|e| StoreError::Refused(e.to_string()))?;
-    set_mark(&mut row, on);
-    if on && let Some(o) = row.as_object_mut() {
-        o.insert("pinned".to_owned(), Value::Bool(true));
-    }
+    set_flag(&mut row, MARK, mark);
+    set_flag(&mut row, "pinned", pin);
     let next = row.to_string();
     let seq =
         i64::try_from(st.next()).map_err(|_| StoreError::Refused("write_seq overflow".into()))?;
     tx.prepare_cached(
-        "UPDATE shot SET row_json = ?1, pinned = (pinned OR ?2), changed_seq = ?3 WHERE id = ?4",
+        "UPDATE shot SET row_json = ?1, pinned = ?2, changed_seq = ?3 WHERE id = ?4",
     )?
-    .execute((&next, on, seq, id))?;
+    .execute((&next, pin, seq, id))?;
     out.kinds = out.kinds.union(ChangeKinds::between(
         visible(derive_row(&raw).ok(), false).as_ref(),
         visible(derive_row(&next).ok(), false).as_ref(),
@@ -150,33 +197,39 @@ fn put_mark(
 }
 
 /// Decides the mark of `row`, about to be written over `stored` (the row here
-/// now, unless it is held), and takes it from the shots that lose it. `true` when
-/// `row` changed.
+/// now, unless it is held), with the pin that goes with it, and takes the mark
+/// from the shots that lose it. `true` when `row` changed.
 pub(super) fn settle_row(
     tx: &Transaction<'_>,
     st: &mut TxState,
     out: &mut Outcome,
     row: &mut Value,
-    derived: &Derived,
+    derived: &mut Derived,
     stored: Option<&str>,
 ) -> std::result::Result<bool, Fail> {
     // An index copies the truth file's rows as they are.
     if st.bags.index() {
         return Ok(false);
     }
-    let asked = is_marked(row);
-    if !asked && !stored.is_some_and(|raw| raw.contains(MARK)) {
+    let flagged = row.get(MARK).is_some();
+    if !flagged && !stored.is_some_and(|raw| raw.contains(MARK)) {
         return Ok(false);
     }
-    let replace = st.restoring.is_some_and(|r| r.replace);
+    let run = match st.restoring {
+        Some(run) => RestoredMarks::of(tx, run)?.map(|kept| (run, kept)),
+        None => None,
+    };
+    let replace = run.as_ref().is_some_and(|(r, _)| r.replace);
+    // What the file says of a row that stays itself.
     let here = stored
         .filter(|_| !replace)
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .filter(|v| v.get("deletedAt").is_none_or(Value::is_null))
         .map(|v| is_marked(&v));
-    let mut mark = here.unwrap_or(asked) && derived.pinned && derived.is_live();
+    let before = row.clone();
+    let mut mark = here.unwrap_or_else(|| is_marked(row)) && derived.is_live();
     if mark {
-        let id = row_id(row).unwrap_or_default();
+        let id = row_id(row).unwrap_or_default().to_owned();
         let profile = row.get("profileId").and_then(Value::as_str);
         let pair = (
             effective_coffee(tx, derived.bean_id.as_deref(), derived.coffee_key.clone())?,
@@ -187,31 +240,36 @@ pub(super) fn settle_row(
             .filter(|m| m.id != id && m.pair == pair)
             .collect();
         let beats = |other: &Marked| {
-            st.restoring.is_some_and(|r| {
-                let restored = if r.replace {
-                    other.changed_seq
+            run.as_ref().is_some_and(|(r, kept)| {
+                if kept.ids.contains(&other.id) {
+                    here.is_none()
+                        && (derived.completed_at, id.as_str())
+                            > (other.completed_at, other.id.as_str())
                 } else {
-                    other.created_seq
-                } > r.begin_seq;
-                if restored {
-                    (derived.completed_at, id) > (other.completed_at, other.id.as_str())
-                } else {
-                    r.replace
+                    r.replace && other.changed_seq <= r.begin_seq
                 }
             })
         };
         mark = !pair.1.is_empty() && others.iter().all(beats);
         if mark {
             for other in &others {
-                put_mark(tx, st, out, &other.id, false)?;
+                put(tx, st, out, &other.id, (false, true))?;
+            }
+            if here.is_none()
+                && let Some((_, kept)) = run
+            {
+                kept.add(tx, &id)?;
             }
         }
     }
-    if mark == asked {
-        return Ok(false);
+    set_flag(row, MARK, mark);
+    // No row written over a marked one takes its pin, even as the mark goes
+    // to another shot.
+    if here == Some(true) && derived.is_live() && !derived.pinned {
+        set_flag(row, "pinned", true);
+        derived.pinned = true;
     }
-    set_mark(row, mark);
-    Ok(true)
+    Ok(*row != before)
 }
 
 /// After the library changed: coffees renamed into one may leave two marks
@@ -235,19 +293,30 @@ pub(super) fn settle_pairs(
         shots.sort();
         shots.pop();
         for (_, id) in shots {
-            put_mark(tx, st, out, &id, false)?;
+            put(tx, st, out, &id, (false, true))?;
         }
     }
     Ok(())
 }
 
-/// [`Store::mark_to_match`]'s body.
+/// What a person does to a shot's mark.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Change {
+    /// "Use this".
+    Mark,
+    /// "Use this" again: the pin stays.
+    Clear,
+    /// The pin goes, and the mark with it.
+    Unpin,
+}
+
+/// The body of [`Store::mark_to_match`] and [`Store::unpin`].
 pub(super) fn mark_in(
     tx: &Transaction<'_>,
     st: &mut TxState,
     f: &Faults,
     shot_id: &str,
-    on: bool,
+    change: Change,
 ) -> std::result::Result<Outcome, Fail> {
     let refused = |why: &str| Fail::from(StoreError::Refused(why.to_owned()));
     if st.bags.index() {
@@ -255,25 +324,45 @@ pub(super) fn mark_in(
     }
     let raw = super::run::live_row(tx, shot_id)?.ok_or_else(|| refused("Shot not found"))?;
     let mut out = Outcome::default();
-    let has = serde_json::from_str::<Value>(&raw).is_ok_and(|v| is_marked(&v));
-    if on == has {
-        return Ok(out);
-    }
-    if on {
-        let profile = usable_profile_id(&raw)
-            .ok_or_else(|| refused("This shot can\u{2019}t be the one to match"))?;
-        let d = derive_row(&raw).map_err(|e| refused(&e.to_string()))?;
-        let pair = (
-            effective_coffee(tx, d.bean_id.as_deref(), d.coffee_key)?,
-            profile,
-        );
-        for other in marked(tx)?.into_iter().filter(|m| m.pair == pair) {
-            put_mark(tx, st, &mut out, &other.id, false)?;
+    let row: Value = serde_json::from_str(&raw).map_err(|e| refused(&e.to_string()))?;
+    let pinned = row.get("pinned").and_then(Value::as_bool) == Some(true);
+    match change {
+        Change::Mark if is_marked(&row) => return Ok(out),
+        Change::Mark => {
+            let heavy = heavy_profile(tx, shot_id)?;
+            let profile = usable_profile_id(&raw, heavy.as_deref())
+                .ok_or_else(|| refused("This shot can\u{2019}t be the one to match"))?;
+            let d = derive_row(&raw).map_err(|e| refused(&e.to_string()))?;
+            let pair = (
+                effective_coffee(tx, d.bean_id.as_deref(), d.coffee_key)?,
+                profile,
+            );
+            for other in marked(tx)?.into_iter().filter(|m| m.pair == pair) {
+                put(tx, st, &mut out, &other.id, (false, true))?;
+            }
+            f.hit("mark.cleared")?;
+            put(tx, st, &mut out, shot_id, (true, true))?;
         }
-        f.hit("mark.cleared")?;
+        Change::Clear if row.get(MARK).is_some() => {
+            put(tx, st, &mut out, shot_id, (false, pinned))?;
+        }
+        Change::Unpin if pinned || row.get(MARK).is_some() => {
+            put(tx, st, &mut out, shot_id, (false, false))?;
+        }
+        Change::Clear | Change::Unpin => {}
     }
-    put_mark(tx, st, &mut out, shot_id, on)?;
     Ok(out)
+}
+
+/// The profile kept beside the row of a shot this app's older shape wrote.
+fn heavy_profile(conn: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT h.profile_json FROM shot s JOIN shot_heavy h ON h.rid = s.rid WHERE s.id = ?1",
+        )?
+        .query_row([id], |r| r.get(0))
+        .optional()?
+        .flatten())
 }
 
 /// The shot in a row, to draw behind the graph. Its samples are read here
@@ -304,7 +393,9 @@ fn behind(raw: &str) -> Option<BehindShot> {
 /// The newest listed shot of `pair` that can be drawn: the walk stops there.
 fn last_of(conn: &Connection, pair: &Pair) -> rusqlite::Result<Option<BehindShot>> {
     let sql = format!(
-        "SELECT s.row_json FROM shot s LEFT JOIN live_bean lb ON lb.bean_id = s.bean_id \
+        "SELECT s.row_json, h.profile_json FROM shot s \
+         LEFT JOIN live_bean lb ON lb.bean_id = s.bean_id \
+         LEFT JOIN shot_heavy h ON h.rid = s.rid \
          WHERE s.deleted_at IS NULL AND s.hold_delete = 0 \
          AND s.is_brew_log = 0 AND s.run_only = 0 AND {} IS ?1 \
          ORDER BY s.completed_at DESC, s.id DESC",
@@ -314,7 +405,8 @@ fn last_of(conn: &Connection, pair: &Pair) -> rusqlite::Result<Option<BehindShot
     let mut rows = stmt.query([&pair.0])?;
     while let Some(row) = rows.next()? {
         let raw: String = row.get(0)?;
-        if usable_profile_id(&raw).as_deref() == Some(pair.1.as_str())
+        let heavy: Option<String> = row.get(1)?;
+        if usable_profile_id(&raw, heavy.as_deref()).as_deref() == Some(pair.1.as_str())
             && let Some(shot) = behind(&raw)
         {
             return Ok(Some(shot));
@@ -335,7 +427,26 @@ impl Store {
     /// can't be drawn ([`de1_domain::can_match`]); nothing is written.
     pub fn mark_to_match(&mut self, shot_id: &str, on: bool) -> Result<Written> {
         self.write("mark.commit", "mark.committed", |tx, st, f| {
-            mark_in(tx, st, f, shot_id, on)
+            mark_in(
+                tx,
+                st,
+                f,
+                shot_id,
+                if on { Change::Mark } else { Change::Clear },
+            )
+        })
+        .map(|(out, st)| out.written(&st))
+    }
+
+    /// Takes the pin off a shot, and the mark with it if it has one; no other
+    /// shot gets the mark. A row written with no pin doesn't do this for a
+    /// marked shot, as its writer may not know of the mark.
+    ///
+    /// # Errors
+    /// [`StoreError::Refused`] for a shot that isn't listed.
+    pub fn unpin(&mut self, shot_id: &str) -> Result<Written> {
+        self.write("mark.commit", "mark.committed", |tx, st, f| {
+            mark_in(tx, st, f, shot_id, Change::Unpin)
         })
         .map(|(out, st)| out.written(&st))
     }
@@ -357,17 +468,18 @@ impl Store {
                 return Ok(BehindShots::default());
             }
             let holder = marked(conn)?.into_iter().find(|m| m.pair == pair);
-            let raw: Option<String> = match holder {
-                Some(m) => conn
-                    .prepare_cached("SELECT row_json FROM shot WHERE id = ?1")?
-                    .query_row([&m.id], |r| r.get(0))
-                    .optional()?,
+            let holder = match holder {
+                Some(m) => {
+                    let raw: String = conn
+                        .prepare_cached("SELECT row_json FROM shot WHERE id = ?1")?
+                        .query_row([&m.id], |r| r.get(0))?;
+                    let heavy = heavy_profile(conn, &m.id)?;
+                    usable_profile_id(&raw, heavy.as_deref()).and_then(|_| behind(&raw))
+                }
                 None => None,
             };
             Ok(BehindShots {
-                marked: raw
-                    .filter(|raw| usable_profile_id(raw).is_some())
-                    .and_then(|raw| behind(&raw)),
+                marked: holder,
                 last: last_of(conn, &pair)?,
             })
         })

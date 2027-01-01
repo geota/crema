@@ -151,7 +151,9 @@ export type RunEdit =
 	| { kind: 'detachFromRun'; shotId: string }
 	| { kind: 'reattachToRun'; runId: string; shotId: string }
 	/** "Use this" on a shot, and its way back: the core moves the mark and pins the shot. */
-	| { kind: 'markToMatch'; shotId: string; on: boolean };
+	| { kind: 'markToMatch'; shotId: string; on: boolean }
+	/** The pin off a shot, and its mark: a row written with no pin keeps a marked shot's. */
+	| { kind: 'unpin'; shotId: string };
 
 /** One bag's weight (X70). */
 export interface BagOf { beanId: string; weight: { remaining: number; bagSize: number } }

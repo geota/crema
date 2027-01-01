@@ -138,7 +138,7 @@ internal class HistoryAuthority(
         val debits = written.bags.debits.associate { it.shotId to it.bagDebit }
         val dups = written.duplicates.mapTo(HashSet()) { it.id }
         afterUpsert(db, ids)
-        // Read back: the row as stored now. The core may relink its run and settles the match mark, so those may move.
+        // Read back: the row as stored now. The core may relink its run and settles the match mark and its pin, so those may move.
         val back = db.now { it.get(ids.filterNot { it in dups }) }.associate { it.id to it.rowJson }
         val rows = LinkedHashMap<String, DbRow>()
         for ((id, target) in targets) {
@@ -152,10 +152,9 @@ internal class HistoryAuthority(
         Written(written, rows, profileless)
     }
 
-    /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read. */
-    fun setLive(live: HistoryLive) {
-        send(source.lock.withLock { db.now { it.setLive(live) } })
-    }
+    /** The live libraries (SPEC §5, §6): derived data the coffee scope, effective tags and method labels read.
+     *  The change names the shots that lost a match mark as two coffees became one; the caller [send]s it. */
+    fun setLive(live: HistoryLive): HistoryChangeSet = source.lock.withLock { db.now { it.setLive(live) } }
 
     /** Remove [ids] (rule 1), through the source: rows, then their series (S6). On IO, under the store's lock. */
     fun deleteNow(ids: List<String>) {

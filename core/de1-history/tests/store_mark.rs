@@ -7,7 +7,7 @@ use common::test;
 
 use common::{create, dir, file, merge, reopen, row, rows_in};
 use de1_domain::ShotPair;
-use de1_history::store::{Applied, OpenOptions, RestoreRun, Role, Store, StoreError, Write};
+use de1_history::store::{Applied, Heavy, OpenOptions, RestoreRun, Role, Store, StoreError, Write};
 use de1_history::{Live, LiveBean};
 use serde_json::{Value, json};
 
@@ -65,6 +65,16 @@ fn marks(s: &mut Store) -> Vec<String> {
         }
     }
     out
+}
+
+/// The ids the `pinned` column has, sorted.
+fn pinned(s: &Store) -> Vec<String> {
+    let mut q = s
+        .raw()
+        .prepare("SELECT id FROM shot WHERE pinned = 1 ORDER BY id")
+        .unwrap();
+    let ids = q.query_map([], |r| r.get(0)).unwrap();
+    ids.map(Result::unwrap).collect()
 }
 
 /// The ids behind the graph for `p`: the marked one and the last one.
@@ -152,7 +162,12 @@ fn deleting_or_unpinning_the_marked_shot_leaves_none() {
         s.mark_to_match("b", true).unwrap();
         match gone {
             0 => drop(s.delete(&["b".to_owned()]).unwrap()),
-            1 => drop(s.upsert(&rows_in(&[shot("b", 2, json!({ "matchMark": true }))]))),
+            1 => {
+                let w = s.unpin("b").unwrap();
+                assert_eq!(w.change.upserted, ["b"]);
+                assert_eq!(stored(&mut s, "b").get("pinned"), None);
+                assert_eq!(pinned(&s), ["a"], "the column too");
+            }
             _ => drop(s.upsert(&rows_in(&[shot(
                 "b",
                 2,
@@ -187,6 +202,79 @@ fn an_edit_from_an_older_copy_neither_drops_nor_brings_back_a_mark() {
     .unwrap();
     assert_eq!(marks(&mut s), ["b"]);
     assert_eq!(stored(&mut s, "b")["nextPlan"], "coarser");
+}
+
+#[test]
+fn an_edit_from_before_the_mark_keeps_it_and_its_pin() {
+    let d = dir();
+    let mut s = create(&file(&d, "h.db"));
+    s.upsert(&rows_in(&[shot("a", 1, json!({}))])).unwrap();
+    s.mark_to_match("a", true).unwrap();
+    let old = || rows_in(&[shot("a", 1, json!({ "nextPlan": "finer" }))]);
+    s.upsert(&old()).unwrap();
+    assert_eq!(marks(&mut s), ["a"]);
+    assert_eq!(pinned(&s), ["a"], "the column too");
+    assert_eq!(stored(&mut s, "a")["nextPlan"], "finer");
+
+    // A restore's row with no run to go by (an older journal), and a Merge's.
+    let merge = RestoreRun {
+        begin_seq: s.restore_begin().unwrap(),
+        replace: false,
+    };
+    for run in [None, Some(merge)] {
+        s.restore_batch(&old(), run).unwrap();
+        assert_eq!(marks(&mut s), ["a"]);
+    }
+
+    // With the mark off, the pin is as any shot's.
+    s.mark_to_match("a", false).unwrap();
+    s.upsert(&old()).unwrap();
+    assert_eq!(stored(&mut s, "a").get("pinned"), None);
+}
+
+#[test]
+fn a_flag_an_older_build_left_on_an_unpinned_shot_is_no_mark() {
+    let d = dir();
+    let path = file(&d, "h.db");
+    let mut s = create(&path);
+    s.upsert(&rows_in(&[shot("a", 1, json!({}))])).unwrap();
+    let left = |s: &mut Store| {
+        s.mark_to_match("a", true).unwrap();
+        // What that build does: the pin goes, a field it doesn't know stays.
+        common::raw_conn(&path)
+            .execute_batch(
+                "UPDATE shot SET pinned = 0, row_json = json_remove(row_json, '$.pinned')",
+            )
+            .unwrap();
+        assert_eq!(stored(s, "a")["matchMark"], true);
+        assert_eq!(behind(s, &pair()).0, None);
+    };
+    left(&mut s);
+    s.mark_to_match("a", true).unwrap();
+    assert_eq!(behind(&mut s, &pair()).0, some("a"), "marked again");
+
+    left(&mut s);
+    let pin = json!({ "pinned": true, "matchMark": true });
+    s.upsert(&rows_in(&[shot("a", 1, pin)])).unwrap();
+    assert!(
+        marks(&mut s).is_empty(),
+        "a pin alone doesn't bring it back"
+    );
+    assert_eq!(pinned(&s), ["a"]);
+}
+
+#[test]
+fn a_profile_kept_beside_the_row_says_it_is_a_pour_over() {
+    let d = dir();
+    let mut s = create(&file(&d, "h.db"));
+    let mut rows = rows_in(&[shot("a", 1, json!({})), shot("f", 2, json!({}))]);
+    rows[1].heavy = Some(Heavy {
+        profile_json: Some(json!({ "beverage_type": "pourover" }).to_string()),
+        brew_series_json: None,
+    });
+    s.upsert(&rows).unwrap();
+    assert!(s.mark_to_match("f", true).is_err());
+    assert_eq!(behind(&mut s, &pair()), (None, some("a")));
 }
 
 #[test]
@@ -241,6 +329,14 @@ fn a_shot_that_cant_be_drawn_is_never_marked_or_last() {
         ("replay", json!({ "replay": true })),
         ("bare", json!({ "record": { "samples": [] } })),
         ("no-profile", json!({ "profileId": null })),
+        (
+            "filter",
+            json!({ "profile": { "beverage_type": "pourover" } }),
+        ),
+        (
+            "light-filter",
+            json!({ "record": { "samples": [] }, "summary": { "sampleCount": 90, "pourover": true } }),
+        ),
     ];
     let mut rows = vec![shot("a", 1, json!({}))];
     rows.extend(
@@ -408,6 +504,71 @@ fn two_marks_for_one_pair_in_a_backup_settle_the_same_in_any_order() {
             }
         }
     }
+}
+
+#[test]
+fn the_backups_newest_mark_wins_whatever_is_here_already() {
+    let on = json!({ "pinned": true, "matchMark": true });
+    let two = [shot("a", 1, on.clone()), shot("b", 2, on.clone())];
+    // Replace: `b` is here, marked, exactly as in the backup.
+    // Merge: `a` was deleted here, and comes back.
+    for replace in [true, false] {
+        for order in [[0, 1], [1, 0]] {
+            let d = dir();
+            let path = file(&d, "h.db");
+            let mut s = create(&path);
+            if replace {
+                s.upsert(&rows_in(&[two[1].clone()])).unwrap();
+                assert_eq!(marks(&mut s), ["b"]);
+            } else {
+                let gone = shot("a", 1, json!({ "deletedAt": 5 }));
+                s.upsert(&rows_in(&[gone])).unwrap();
+            }
+            let run = RestoreRun {
+                begin_seq: s.restore_begin().unwrap(),
+                replace,
+            };
+            for i in order {
+                s.restore_batch(&rows_in(&[two[i].clone()]), Some(run))
+                    .unwrap();
+                // What is left of a restore runs after a restart.
+                drop(s);
+                s = reopen(&path);
+            }
+            assert_eq!(marks(&mut s), ["b"], "{replace} {order:?}");
+        }
+    }
+}
+
+#[test]
+fn what_is_left_of_a_replace_never_beats_a_later_choice() {
+    let d = dir();
+    let mut s = create(&file(&d, "h.db"));
+    let on = json!({ "pinned": true, "matchMark": true });
+    s.upsert(&rows_in(&[
+        shot("old", 1, on.clone()),
+        shot("mine", 2, json!({})),
+    ]))
+    .unwrap();
+    let run = RestoreRun {
+        begin_seq: s.restore_begin().unwrap(),
+        replace: true,
+    };
+    s.mark_to_match("mine", true).unwrap();
+    let theirs = rows_in(&[shot("theirs", 9, on)]);
+    s.restore_batch(&theirs, Some(run)).unwrap();
+    assert_eq!(marks(&mut s), ["mine"]);
+
+    // Nor the marks of a restore that began later.
+    let later = RestoreRun {
+        begin_seq: s.restore_begin().unwrap(),
+        replace: true,
+    };
+    s.restore_batch(&theirs, Some(later)).unwrap();
+    assert_eq!(marks(&mut s), ["theirs"]);
+    let left = shot("old", 99, json!({ "pinned": true, "matchMark": true }));
+    s.restore_batch(&rows_in(&[left]), Some(run)).unwrap();
+    assert_eq!(marks(&mut s), ["theirs"]);
 }
 
 #[test]

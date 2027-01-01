@@ -2138,6 +2138,15 @@ impl HistoryDb {
         self.with(|s| s.mark_to_match(&shot_id, on)).map(Into::into)
     }
 
+    /// Takes the pin off a shot, and the mark with it. A row written with no
+    /// pin doesn't, for a marked shot.
+    ///
+    /// # Errors
+    /// A store error class.
+    pub fn unpin(&self, shot_id: String) -> HResult<HistoryWritten> {
+        self.with(|s| s.unpin(&shot_id)).map(Into::into)
+    }
+
     /// The shots that can be behind the graph for a `ShotPair` JSON, as a
     /// `BehindShots` JSON.
     ///

@@ -53,7 +53,8 @@ internal fun patched(base: JsonObject, from: JsonObject, to: JsonObject): JsonOb
  * Why [raw] doesn't hold [target], or null when it does: its curve, profile,
  * brew series and every other field ([HistoryRowUpgrade.diff]'s rules).
  * [ignoreCoreOwned]: what the core settles as it takes the row, aside: the
- * run link and recipe name, and the mark of the shot to match.
+ * run link and recipe name, the mark of the shot to match, and the pin that
+ * mark holds on the row.
  */
 internal fun coreRowMismatch(tables: HistoryTables, raw: String, target: StoredShot, ignoreCoreOwned: Boolean = false): String? {
     val back = runCatching { tables.decodeRow(raw).shot }.getOrElse { return "doesn't read back: ${it.message}" }
@@ -61,7 +62,8 @@ internal fun coreRowMismatch(tables: HistoryTables, raw: String, target: StoredS
     if (back.samples != target.samples.map(::wireSample)) return "its curve (${back.samples.size} samples, ${target.samples.size} written)"
     if (back.profile != target.profile) return "its profile"
     if (back.brewSeries != target.brewSeries) return "its brew series"
-    fun bare(s: StoredShot) = s.copy(samples = emptyList(), profile = null, brewSeries = null).let { if (ignoreCoreOwned) it.copy(run = null, recipeName = null, matchMark = false) else it }
+    val held = back.matchMark && back.pinned
+    fun bare(s: StoredShot) = s.copy(samples = emptyList(), profile = null, brewSeries = null).let { if (ignoreCoreOwned) it.copy(run = null, recipeName = null, matchMark = false, pinned = it.pinned || held) else it }
     return HistoryRowUpgrade.diff(bare(back), bare(target))
 }
 

@@ -93,6 +93,11 @@ pub enum Write {
         /// Mark it, or take its mark off.
         on: bool,
     },
+    /// [`Store::unpin`].
+    Unpin {
+        /// The shot.
+        shot_id: String,
+    },
     /// An indivisible local recipe capture, close and session checkpoint.
     RecipeCapture(Box<super::RecipeCaptureCommit>),
     /// [`Store::delete`].
@@ -384,7 +389,7 @@ pub(super) fn upsert_with_active(
             || relinked
             || take.stripped;
         super::recipe_capture::guard_active_row(active, &value)?;
-        let derived =
+        let mut derived =
             derive_value(&value).map_err(|e| StoreError::Refused(format!("row {i}: {e}")))?;
         faults.hit("upsert.row")?;
         if let Some(link) = value.get("run").and_then(de1_domain::RunRef::from_value)
@@ -416,7 +421,7 @@ pub(super) fn upsert_with_active(
             st,
             &mut out,
             &mut value,
-            &derived,
+            &mut derived,
             existing
                 .as_ref()
                 .filter(|e| !e.held)
@@ -714,7 +719,15 @@ fn write_in(
         }
         Write::Delete(ids) => delete_in(tx, st, faults, ids, walking),
         Write::SetLive(live) => set_live_in(tx, st, live),
-        Write::MarkToMatch { shot_id, on } => mark::mark_in(tx, st, faults, shot_id, *on),
+        Write::MarkToMatch { shot_id, on } => {
+            let change = if *on {
+                mark::Change::Mark
+            } else {
+                mark::Change::Clear
+            };
+            mark::mark_in(tx, st, faults, shot_id, change)
+        }
+        Write::Unpin { shot_id } => mark::mark_in(tx, st, faults, shot_id, mark::Change::Unpin),
         Write::P3Migration(text) => {
             let role: Option<String> = tx
                 .prepare_cached("SELECT value FROM meta WHERE key = 'role'")?

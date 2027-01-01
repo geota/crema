@@ -69,6 +69,10 @@ pub struct ShotSummary {
     pub peak_temp: f32,
     /// The row chart, as described in the module docs; `None` with no series.
     pub spark: Option<String>,
+    /// A machine shot on a pour-over profile, which is never behind the
+    /// graph. Said only when it is: a light row has no profile to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pourover: Option<bool>,
 }
 
 /// One sample of a channel set, for the spark.
@@ -93,6 +97,11 @@ pub fn shot_summary(shot: &StoredShot) -> ShotSummary {
         peak_pressure: peaks.peak_pressure,
         peak_temp: peaks.peak_temp,
         spark: spark_of(shot).map(|bytes| base64(&bytes)),
+        pourover: shot
+            .profile
+            .as_ref()
+            .is_some_and(|p| p.beverage_type == crate::BeverageType::Pourover)
+            .then_some(true),
     }
 }
 

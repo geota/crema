@@ -53,6 +53,7 @@ import {
 	readFlowCalibrationBlob,
 	type FlowCalibrationRestoreResult
 } from '#lib/state/flow-calibration-store.js';
+import { historyLiveSent } from '#lib/history/live.svelte.js';
 import { deletedShotsLine, readDeletedShots, restoreDeletedShots } from '#lib/history/deleted-shots.js';
 import { visualizerSyncPrefs } from '#lib/visualizer/sync-config.js';
 import { dequeueEntry } from '#lib/services/queue-store.js';
@@ -1070,6 +1071,8 @@ async function applyPlan(
 				if (!history.mergeRuns) return false;
 				await history.mergeRuns(records.runs);
 			}
+			// The bags restored above say which shots are one coffee.
+			await historyLiveSent();
 			const r = await history.restoreShots({
 				plan: plan.shots,
 				backup: records.shots,

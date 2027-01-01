@@ -50,6 +50,8 @@ fn bag(name: &str) -> ShotSelections {
             name: name.to_owned(),
             ..ShotBean::default()
         }),
+        profile_id: Some("p1".to_owned()),
+        profile_name: Some("p1".to_owned()),
         ..ShotSelections::default()
     }
 }
@@ -125,6 +127,45 @@ fn a_shot_of_another_coffee_or_profile_starts_with_nothing_behind() {
     core.set_shot_selections(bag("Ember"));
     core.on_notification(Source::De1State, &[4, 5], 100);
     assert_eq!(drawn(&core, GraphBehind::Last, true), None);
+}
+
+/// Brew's whole choice: profile `id`, and a bag of Halo.
+fn choose(core: &mut CremaCore, id: &str) -> crate::CoreOutput {
+    core.set_shot_selections(ShotSelections {
+        profile_id: Some(id.to_owned()),
+        profile_name: Some(id.to_owned()),
+        ..bag("Halo")
+    });
+    core.set_desired_profile(Some(&profile(id)), &CupChanges::default(), Duration::ZERO)
+}
+
+#[test]
+fn a_start_before_the_upload_has_nothing_of_the_profile_that_didnt_run() {
+    // The title the DE1 last took says what runs while the core can't.
+    for (title, want) in [
+        (Some("p1"), None),
+        (Some("p2"), Some("l")),
+        (None, Some("l")),
+    ] {
+        let mut core = ready();
+        choose(&mut core, "p2");
+        core.last_active_profile_title = title.map(str::to_owned);
+        assert!(core.profile_sync.held_profile().is_none());
+        look_up(&mut core, shots(Some("m"), "l"));
+        core.on_notification(Source::De1State, &[4, 5], 100);
+        assert_eq!(drawn(&core, GraphBehind::Last, false), want, "{title:?}");
+    }
+}
+
+#[test]
+fn a_pour_over_profile_has_no_shots() {
+    let mut core = ready();
+    let filter = CremaProfile {
+        beverage_type: de1_domain::BeverageType::Pourover,
+        ..profile("p1")
+    };
+    core.set_desired_profile(Some(&filter), &CupChanges::default(), Duration::ZERO);
+    assert_eq!(core.next_shot_pair(), None);
 }
 
 #[test]

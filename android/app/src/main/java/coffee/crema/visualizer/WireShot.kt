@@ -205,7 +205,7 @@ fun wireShotJson(shot: StoredShot, forBackup: Boolean = false): JsonObject {
         // Omitted when false, as the core does, so an unpinned row's bytes don't change.
         if (forBackup && shot.pinned) put("pinned", true)
         // Nor is the shot to match: this history's own, never uploaded.
-        if (forBackup && shot.matchMark) put("matchMark", true)
+        if (forBackup && shot.matchMark && shot.pinned) put("matchMark", true)
         // The replay mark (#488 batch 6), omitted when false as the core does.
         if (forBackup && shot.replay) put("replay", true)
         // The mirror-copy mark (#488 follow-up 51), omitted when false as the core does.

@@ -1028,6 +1028,12 @@ impl HistoryDb {
         self.slot(move |s| s.mark_to_match(&a.shot_id, a.on).map(WrittenJson::from))
     }
 
+    /// `unpin(shotId)` → `WrittenJson`: the pin off a shot, and its mark.
+    #[wasm_bindgen]
+    pub fn unpin(&self, shot_id: String) -> Promise {
+        self.slot(move |s| s.unpin(&shot_id).map(WrittenJson::from))
+    }
+
     /// `shots_behind(ShotPair)` → `BehindShots`: the shots that can be behind
     /// the graph.
     #[wasm_bindgen(js_name = shotsBehind)]

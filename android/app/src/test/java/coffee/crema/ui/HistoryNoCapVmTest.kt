@@ -242,6 +242,18 @@ class HistoryNoCapVmTest {
         assertEquals(52, VmHarness.rows(vm).size, "low space deletes nothing")
     }
 
+    // ── The shot to match ────────────────────────────────────────────────────
+
+    @Test
+    fun unpinningTheShotToMatchTakesItsMarkToo() {
+        plant(light(1, start = now, prefix = "m").map { it.copy(profileId = "p1", pinned = true, matchMark = true) })
+        val vm = vm()
+        val id = VmHarness.rows(vm).single().id
+        assertTrue(VmHarness.rows(vm).single().matchMark)
+        vm.setShotPinned(id, false)
+        VmHarness.idleUntil("the unpin") { VmHarness.rows(vm).single().let { !it.pinned && !it.matchMark } }
+    }
+
     // ── Free up space ────────────────────────────────────────────────────────
 
     @Test

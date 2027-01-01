@@ -163,7 +163,8 @@ class UiStore(initial: MainUiState) {
 
     @Volatile internal var bagHolder: BagHolder? = null
     private val holder: BagHolder? get() = bagHolder?.takeIf { it.holds }
-    private var libraryRead = false
+    internal var libraryRead = false
+        private set
 
     /** The library's id and live bags, for history.db to compare; null until it is read. */
     internal fun storedBags(): HistoryLibraryBags? = synchronized(libraryGate) {

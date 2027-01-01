@@ -22,7 +22,7 @@
 import type { ShotSummary } from '#lib/core/crema-core.js';
 import type { HistoryDbClient } from '#lib/history-db/client.js';
 import { appendPending, parseEntry, pendingKey, type JournalStorage } from '#lib/history-db/pending.js';
-import type { Applied, RunEdit } from '#lib/history-db/protocol.js';
+import type { Applied, Live, RunEdit } from '#lib/history-db/protocol.js';
 import type { DetailsStore } from '#lib/history-source/details.js';
 import {
 	HistoryDbLost,
@@ -310,6 +310,11 @@ export class SqliteRows {
 		const a = await this.#c.write(edit);
 		this.#check(a);
 		return a.outcome === 'done' ? [...a.written.change.upserted, ...a.written.change.deleted] : [edit.shotId];
+	}
+
+	/** The live libraries, in this tab's write order. */
+	async setLive(live: Live): Promise<void> {
+		this.#check(await this.#c.write({ kind: 'setLive', live }));
 	}
 
 	/** Never on stage 2: a recovery writes a new file (S9). */
