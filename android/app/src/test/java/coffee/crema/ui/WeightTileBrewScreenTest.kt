@@ -20,6 +20,7 @@ import coffee.crema.core.DeviceRole
 import coffee.crema.core.MachineSession
 import coffee.crema.core.MachineState
 import coffee.crema.core.NotificationSource
+import coffee.crema.core.RunActionKind
 import coffee.crema.core.RunPhase
 import coffee.crema.core.ScaleRole
 import coffee.crema.core.WaterFollowKind
@@ -148,7 +149,7 @@ class WeightTileBrewScreenTest {
 
     @Test @Config(qualifiers = PHONE) fun `on the phone a tap on a recipe's dose tile tares the dose scale, as a profile's does`() = theDoseTile(phone = true)
 
-    /** The brew scale alone: a profile's tile tares it; a recipe's takes no tap yet (the spec's Q2), nor does its picker. */
+    /** The brew scale alone: a recipe's tile tares it before Start and after Done, as a profile's does, and so does its picker. */
     private fun theBrewTile(phone: Boolean) {
         brew(phone)
         scale.link(ScaleRole.Dose, ScaleBleManager.State.DISCONNECTED)
@@ -157,18 +158,42 @@ class WeightTileBrewScreenTest {
         settle()
         tap()
         assertEquals(listOf(ScaleRole.Cup), tares(), "the profile page")
-        pick(shot(), HAND)
-        assertTrue(!tappable(), "before Start")
+        pick(HAND, STEAM)
+        taresTheBrewScale("before Start")
+        // Hot water pours: the tare goes to the core, which refuses it and says so.
+        feed(NotificationSource.DE1_STATE, byteArrayOf(6, 5))
+        settle()
+        patch { it.copy(userMessages = emptyList()) }
+        vm.tapWeight(ScaleRole.Cup)
+        settle()
+        assertEquals(emptyList(), tares(), "hot water")
+        assertTrue(vm.ui.value.userMessages.any { it.startsWith("Tare ignored — hot water is pouring") }, "${vm.ui.value.userMessages}")
+        feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
+        settle()
+        start()
+        for (step in listOf("s_hand0001", "s_steam001")) {
+            VmHarness.idleUntil(step) { ui.recipeRun.view?.current == step }
+            vm.recipeAct(RunActionKind.Skip)
+            settle()
+        }
+        VmHarness.idleUntil("done") { ui.recipeRun.finishedOf("recipe:example-drink") != null && !ui.recipeRun.live }
+        settle()
+        taresTheBrewScale("after Done")
+    }
+
+    private fun taresTheBrewScale(at: String) {
+        tap()
+        assertEquals(listOf(ScaleRole.Cup), tares(), at)
         tile().performSemanticsAction(SemanticsActions.OnLongClick)
         settle()
         compose.onNodeWithText("Tare now").performClick()
         settle()
-        assertEquals(emptyList(), tares(), "the recipe page's picker")
+        assertEquals(listOf(ScaleRole.Cup), tares(), "$at, the picker")
     }
 
-    @Test fun `on the tablet a recipe's brew scale tile takes no tap before Start`() = theBrewTile(phone = false)
+    @Test fun `on the tablet a recipe's brew scale tile tares it before Start and after Done`() = theBrewTile(phone = false)
 
-    @Test @Config(qualifiers = PHONE) fun `on the phone a recipe's brew scale tile takes no tap before Start`() = theBrewTile(phone = true)
+    @Test @Config(qualifiers = PHONE) fun `on the phone a recipe's brew scale tile tares it before Start and after Done`() = theBrewTile(phone = true)
 
     /** Every state of a live run: no tap, hold or "Tare now" tares the brew scale, and each tap says why. */
     private fun liveRun(phone: Boolean) {
@@ -245,6 +270,7 @@ class WeightTileBrewScreenTest {
     private companion object {
         const val PHONE = "w411dp-h1200dp"
         const val HAND = """{"id":"s_hand0001","kind":"instruction","label":"Warm the cup","body":"Warm the cup"}"""
+        const val STEAM = """{"id":"s_steam001","kind":"steam","milkG":130,"texture":"silky"}"""
         const val ADD = """{"id":"s_add00001","kind":"add","label":"Add water","target":{"mode":"add","g":50,"on":"cupScale"}}"""
         const val SHIFT = "Can’t tare mid-brew · the targets would shift"
         const val WATER = "Can’t tare now · the water is about to start"

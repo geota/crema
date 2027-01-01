@@ -317,8 +317,9 @@ pub fn weight_tile_tap(i: &WeightTileInput) -> WeightTileTap {
             "Can’t tare now · the recipe uses this scale"
         });
     }
-    // Before Start and after Done: the owner's question Q2 of the spec.
-    act(WeightTileAct::Nothing)
+    // Before Start and after Done, as in a profile: the core refuses it while
+    // hot water pours.
+    act(WeightTileAct::Tare)
 }
 
 /// [`weight_tile_tap`] over JSON: a [`WeightTileInput`] in, a
@@ -378,10 +379,11 @@ mod tests {
         assert_eq!(c.shows(1, DOSE), WeightChipShows::CupAfterShot);
     }
 
-    /// Every input: the brew scale is tared for a profile alone, and the dose
-    /// scale unless the live run weighs on it.
+    /// Every input: the brew scale is never tared in a live recipe, nor with a
+    /// recipe's shot or water about to start; the dose scale is, unless the
+    /// live run weighs on it.
     #[test]
-    fn no_recipe_tares_the_brew_scale() {
+    fn no_live_recipe_tares_the_brew_scale() {
         use WeightTileRecipe::{Before, Live, Profile};
         let bools = [false, true];
         let starts = [
@@ -409,7 +411,14 @@ mod tests {
                             };
                             let tap = weight_tile_tap(&i);
                             let may = match scale {
-                                ScaleRole::Cup => recipe == Profile && !i.shot,
+                                ScaleRole::Cup => {
+                                    let begins = i.water_counting
+                                        || matches!(
+                                            starting,
+                                            Some(MachineSession::Shot | MachineSession::Water)
+                                        );
+                                    !i.shot && (recipe == Profile || (recipe == Before && !begins))
+                                }
                                 ScaleRole::Dose => {
                                     recipe != Live || weighs_on != DeviceRole::DoseScale
                                 }
@@ -420,9 +429,7 @@ mod tests {
                                 tap.act == WeightTileAct::Recipe,
                                 "{i:?}"
                             );
-                            if recipe == Live && i.connected {
-                                assert_ne!(tap.act, WeightTileAct::Nothing, "{i:?}");
-                            }
+                            assert_eq!(tap.act == WeightTileAct::Nothing, !i.connected, "{i:?}");
                         }
                     }
                 }

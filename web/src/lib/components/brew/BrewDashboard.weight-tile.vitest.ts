@@ -19,8 +19,8 @@ import { ScaleManager } from '#lib/ble/index.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
-import { DoseFollowStatus, RunActionKind, ScaleRole, VesselSource, type DoseFollowView } from '#lib/core/crema-core.js';
-import { NO_DOSE_SCALE, NO_VESSEL } from '#lib/state/ui-state.svelte.js';
+import { DoseFollowStatus, RunActionKind, type DoseFollowView } from '#lib/core/crema-core.js';
+import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
 import { drive } from '#lib/state/local-recipe-kit.js';
 import { FLAT_WHITE, steamBrew } from './recipe-steam-kit.js';
 
@@ -45,7 +45,7 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 	vi.spyOn(ScaleManager.prototype, 'writeScale').mockImplementation(async function (this: { role: string }, data: Uint8Array) {
 		if (data[2] === 1 || data[2] === 7) wrote.push(this.role);
 	});
-	const { app, core, host, settle, label, tap, machine, beans, remount, close } = await steamBrew(bootHistoryDb);
+	const { app, core, host, settle, label, tap, machine, remount, close } = await steamBrew(bootHistoryDb);
 	const view = () => app.localRecipeView!;
 	const q = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
 	const squash = (el?: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -126,26 +126,29 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 		on(false);
 		expect(squash(tile())).not.toContain('target');
 		getBrewSelectionStore().pickRecipe(RECIPE.id);
-		// The brew scale alone, before Start: the tile takes no tap yet (Q2),
-		// nor a hold. The wide page's picker, by the container's chip, tares
-		// it, as it did; the phone's doesn't.
-		const { vessels } = app.state.current;
-		for (const isPhone of layouts) {
-			on(isPhone);
-			expect(squash(tile())).toMatch(/^(scale|cup)/i);
-			await click(face());
-			expect(tares()).toEqual([]);
-			hold();
-			await pressLong();
-			expect(tareNow()).toBeUndefined();
-			app.state.patch({ vessels: { ...vessels, [ScaleRole.Cup]: { ...NO_VESSEL, containerId: beans.containers[0].id, source: VesselSource.Recognised } } });
-			flushSync();
-			await click(tile()!.querySelector<HTMLElement>('.vchip')!);
-			expect(tareNow()!.disabled).toBe(isPhone);
-			await click(tareNow()!);
-			expect(tares()).toEqual(isPhone ? [] : ['cup']);
-			app.state.patch({ vessels });
-		}
+		/** One tare of the brew scale by a tap, one by the picker, none by the hold that opens it. */
+		const taresTheBrewScale = async (at: string) => {
+			for (const isPhone of layouts) {
+				on(isPhone);
+				expect(squash(tile()), at).toMatch(/^(scale|cup)/i);
+				tares();
+				await click(face());
+				expect(tares(), at).toEqual(['cup']);
+				await pressLong();
+				expect(tares(), `${at}, a hold`).toEqual([]);
+				await click(tareNow()!);
+				expect(tares(), `${at}, the picker`).toEqual(['cup']);
+			}
+		};
+		await taresTheBrewScale('before Start');
+		// Hot water pours: the tare goes to the core, which refuses it and says so.
+		await machine(6, 5);
+		getToasts().forEach((t) => dismissToast(t.id));
+		on(false);
+		await click(face());
+		expect(tares()).toEqual([]);
+		expect(getToasts().map((t) => t.message).join()).toContain('hot water is pouring');
+		await machine(2, 0);
 
 		// A live run: every tile, chip and hold, in each state it goes through.
 		const brewTare = vi.spyOn(app, 'tareScale');
@@ -190,6 +193,12 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 		expect(squash(tile())).toContain('target 130.0 g');
 		await tapsSay('the steam waits', 'the recipe uses this scale');
 		expect(label()).toBe('Start steam');
+		brewTare.mockRestore();
+		await drive(app.localRecipeRunnerAction({ runId: view().runId!, action: RunActionKind.Skip, stepId: 's_steam001' }));
+		await settle();
+		on(false);
+		expect(q('[data-testid="recipe-run-done"]')).toHaveLength(1);
+		await taresTheBrewScale('after Done');
 	} finally {
 		close();
 	}

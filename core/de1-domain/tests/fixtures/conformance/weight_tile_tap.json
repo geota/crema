@@ -76,14 +76,51 @@
    }
   },
   {
-   "name": "a recipe before Start or after Done: the brew scale takes no tap (Q2)",
+   "name": "a recipe before Start or after Done: the brew scale is tared",
    "input": {
     "scale": "cup",
     "connected": true,
     "recipe": "before"
    },
    "expected": {
-    "act": "Nothing"
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a recipe before Start or after Done, hot water: the tare goes to the core, which refuses it",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "before",
+    "hotWater": true
+   },
+   "expected": {
+    "act": "Tare"
+   }
+  },
+  {
+   "name": "a recipe before Start or after Done, a shot from the group head: the brew scale says why not",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "before",
+    "shot": true
+   },
+   "expected": {
+    "act": "Shot"
+   }
+  },
+  {
+   "name": "a recipe's water asked for, not begun: the brew scale says why not",
+   "input": {
+    "scale": "cup",
+    "connected": true,
+    "recipe": "before",
+    "starting": "water"
+   },
+   "expected": {
+    "act": "Recipe",
+    "message": "Can’t tare now · the water is about to start"
    }
   },
   {
