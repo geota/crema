@@ -659,9 +659,10 @@ export interface CremaCore {
 	useCupWeightAsDose(nowMs: number, wallMs: number): Promise<CoreOutput>;
 	/**
 	 * Brew's one weight tile with two scales at `nowMs` (display only): which
-	 * scale it follows. Synchronous.
+	 * scale it follows. `asksTare`: Brew says "Lift the cup or tare to start
+	 * on the pour". Synchronous.
 	 */
-	weightChip(nowMs: number, recipeRun: boolean): WeightChipView;
+	weightChip(nowMs: number, recipeRun: boolean, asksTare: boolean): WeightChipView;
 	/**
 	 * Connect a BLE milk thermometer from its discovered GATT `serviceUuids`
 	 * (#854). Resolves to its model id, or `undefined` if Crema knows none.
@@ -1890,8 +1891,8 @@ async function createCore(): Promise<CremaCore> {
 		async useCupWeightAsDose(nowMs, wallMs) {
 			return parseOutput(bridge.use_cup_weight_as_dose(nowMs, wallMs));
 		},
-		weightChip(nowMs, recipeRun) {
-			return JSON.parse(bridge.weight_chip(nowMs, recipeRun, undefined)) as WeightChipView;
+		weightChip(nowMs, recipeRun, asksTare) {
+			return JSON.parse(bridge.weight_chip(nowMs, recipeRun, asksTare, undefined)) as WeightChipView;
 		},
 		setWallClock(nowMs, wallMs) {
 			bridge.set_wall_clock(BigInt(Math.max(0, Math.round(nowMs))), BigInt(Math.max(0, Math.round(wallMs))));

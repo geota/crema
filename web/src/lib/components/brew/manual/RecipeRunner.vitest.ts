@@ -327,6 +327,7 @@ describe('RecipeRunner', () => {
 			{
 				phase: RunPhase.Armed,
 				current: 's1',
+				startsOnPour: true,
 				startNote: 'Pour to start',
 				steps: [
 					step('s1', 1, StepStatus.Pending, { label: 'Bloom', primary: 'to 45 g', kind: StepKindName.Bloom }),

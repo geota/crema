@@ -1076,7 +1076,7 @@ internal class RecipeRunController(
      */
     private fun wantsReading(view: RecipeRunView, r: Reading): Boolean = when (view.phase) {
         RunPhase.Running -> true
-        RunPhase.Armed -> weighsOn(view) == DeviceRole.CupScale && view.holds.screenUntilMs != null && (
+        RunPhase.Armed -> view.startsOnPour == true && (
             lastFedWeight.let { it == null || kotlin.math.abs(it - r.weightG) >= ARMED_MOVE_G } ||
                 (r.weightG >= POUR_THRESHOLD_G && armedOverFed < 2)
             )

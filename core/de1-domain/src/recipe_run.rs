@@ -58,7 +58,7 @@ use crate::cup_lines::weight;
 use crate::effective_profile::CupChanges;
 use crate::ids::new_run_id;
 use crate::recipe::{
-    ProfileChoice, RecipeDoc, RecipeEntry, ShotStep, SteamStep, StepGroup, StepKind,
+    ProfileChoice, RecipeDoc, RecipeEntry, ShotStep, SteamStep, StepGroup, StepKind, StepKindName,
     WaterAmountKind, WaterStep,
 };
 use crate::recipe_pick::PickRefusal;
@@ -2022,10 +2022,19 @@ impl RecipeRun {
         self.doc.steps[i].group() == StepGroup::Hand
     }
 
-    /// Whether the first pour starts the clock: never on the dose scale,
-    /// where the next cup's beans are weighed.
+    /// Whether the first pour starts the clock: only a recipe that begins
+    /// with one. Any other first step waits for Start: the machine's above
+    /// all, and one where a weight is a cup put down or another shot. Never
+    /// on the dose scale, where the next cup's beans are weighed.
     fn starts_on_pour(&self) -> bool {
-        self.arm.start_on_pour && recipe_weighs_on(&self.doc) == DeviceRole::CupScale
+        self.arm.start_on_pour
+            && recipe_weighs_on(&self.doc) == DeviceRole::CupScale
+            && (self.doc.steps.get(self.first_runnable())).is_some_and(|s| {
+                matches!(
+                    s.kind.name(),
+                    Some(StepKindName::Bloom | StepKindName::Pour)
+                )
+            })
     }
 
     fn weight_on(&self, role: DeviceRole) -> Option<f32> {
@@ -3855,12 +3864,13 @@ impl RecipeRun {
             next_wake_ms: self.next_wake_ms(),
             done: self.done.clone(),
             detach_offer: self.detach.as_ref().map(|d| d.offer.clone()),
+            starts_on_pour: self.phase == RunPhase::Armed && self.starts_on_pour(),
             start_note: if self.phase != RunPhase::Armed || !self.arm.start_on_pour {
                 None
-            } else if !self.starts_on_pour() {
+            } else if recipe_weighs_on(&self.doc) == DeviceRole::DoseScale {
                 Some("Tap Start when you pour".to_owned())
             } else {
-                self.await_low
+                (self.starts_on_pour() && self.await_low)
                     .then(|| "Lift the cup or tare to start on the pour".to_owned())
             },
             armed_by: None,

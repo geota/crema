@@ -1143,6 +1143,11 @@ pub struct RecipeRunView {
     pub done: Option<DoneCard>,
     /// "↺ Not part of this recipe" on the machine step just done (§3.9).
     pub detach_offer: Option<DetachOffer>,
+    /// Armed, and the first pour on the cup scale starts it: the shells pass
+    /// it that scale's weight. Says nothing of the screen
+    /// ([`RunHolds::screen_until_ms`]). Not set by an older hub.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starts_on_pour: bool,
     /// Why an armed start-on-pour run hasn't started on a pour (#940): the
     /// last cup is still on the cup scale, so it waits for the scale to read
     /// under the threshold. Start stays available. `None` otherwise.
@@ -1325,6 +1330,7 @@ pub fn recipe_armed_view(
         next_wake_ms: None,
         done: None,
         detach_offer: None,
+        starts_on_pour: false,
         start_note: None,
         armed_by: None,
         flow_running: false,

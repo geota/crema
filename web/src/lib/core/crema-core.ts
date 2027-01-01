@@ -10844,6 +10844,12 @@ export interface RecipeRunView {
 	/** "↺ Not part of this recipe" on the machine step just done (§3.9). */
 	detachOffer?: DetachOffer;
 	/**
+	 * Armed, and the first pour on the cup scale starts it: the shells pass
+	 * it that scale's weight. Says nothing of the screen
+	 * ([`RunHolds::screen_until_ms`]). Not set by an older hub.
+	 */
+	startsOnPour?: boolean;
+	/**
 	 * Why an armed start-on-pour run hasn't started on a pour (#940): the
 	 * last cup is still on the cup scale, so it waits for the scale to read
 	 * under the threshold. Start stays available. `None` otherwise.
@@ -14514,7 +14520,8 @@ export interface WebhookUrlVerdict {
 export enum WeightChipShows {
 	/**
 	 * Today's tile on the cup scale: one scale, the dose scale not
-	 * connected yet this launch, or a live recipe run between shots.
+	 * connected yet this launch, a live recipe run between shots, or a
+	 * recipe that asks for its tare.
 	 */
 	Scale = "Scale",
 	/** The dose scale: the dose follow (weighing, weighed, used…). */

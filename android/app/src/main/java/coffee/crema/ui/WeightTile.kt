@@ -41,6 +41,14 @@ private fun MainUiState.liveRun(): RecipeRunView? = recipeRun.view?.takeIf(::run
 /** A recipe run is running or paused, here or on this remote's hub. */
 internal val MainUiState.runIsLive: Boolean get() = liveRun() != null
 
+/** The picked recipe's ready card says "Lift the cup or tare to start on the pour": the cup scale's tare. */
+internal val MainUiState.asksTare: Boolean
+    get() {
+        val id = runnerRecipe()?.id ?: return false
+        val view = recipeRun.view?.takeIf { it.runId != null && it.recipeId == id } ?: return false
+        return view.startsOnPour == true && view.startNote != null && recipeRun.finishedOf(id) == null
+    }
+
 /** The run weighs on the dose scale (#877). */
 internal val RecipeRunView?.onDose: Boolean get() = this?.weighsOn == DeviceRole.DoseScale
 

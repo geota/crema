@@ -232,7 +232,7 @@ internal fun readyNote(run: RecipeRunUi, recipeId: String, onDose: Boolean = fal
     if (onDose) return "Tap Start when you pour"
     val view = run.view ?: return null
     if (view.runId == null || view.recipeId != recipeId || view.phase != RunPhase.Armed) return null
-    return view.startNote ?: "Pour to start, or tap Start".takeIf { view.armedBy == null }
+    return view.startNote ?: "Pour to start, or tap Start".takeIf { view.startsOnPour == true }
 }
 
 /**
@@ -264,14 +264,14 @@ internal fun RecipeRunnerBody(
     val finished = if (run.live) null else run.finishedOf(recipe.id)
     val onDose = remember(recipe.id, ui.brewLibrary) { vm.recipeWeighsOn(recipe.id) } == DeviceRole.DoseScale
     val scaleUp = ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp
-    // By hand, the tablet has the weight where the run does, before it and after. Not twice: the ready card has the dose scale's with its Tare.
-    val handTile = wide && !needsDe1 && scaleUp && (run.live || finished != null || !(onDose && ui.doseScale.connected))
+    // By hand, the weight is where the run has it, before it and after. Not twice: the ready card has the dose scale's with its Tare.
+    val handTile = !needsDe1 && scaleUp && (run.live || finished != null || !(onDose && ui.doseScale.connected))
     // Only the phone's tiles say it, and only for a recipe the DE1 has a part in.
     val brewTemp = if (wide || !needsDe1) null else (rememberRecipeShotPreview(vm, ui, recipe)?.cup ?: run.shotCup)?.brewTemp?.value
     val machine: @Composable () -> Unit = {
         if (wide) {
             if (needsDe1) channels() else if (handTile) RunWeightTile(vm, ui, weightActions, Modifier.fillMaxWidth())
-        } else if (needsDe1 || scaleUp) LiveReadouts(vm.live) {
+        } else if (needsDe1 || handTile) LiveReadouts(vm.live) {
             coffee.crema.ui.phone.MachineTiles(ui, it, ui.bleState == De1BleManager.State.READY, weightActions, machine = needsDe1, brewTemp = brewTemp)
         }
     }

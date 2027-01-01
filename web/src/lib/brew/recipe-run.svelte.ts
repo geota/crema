@@ -224,6 +224,11 @@ export function machineStartRefusal(view: RecipeRunView | null | undefined, step
 	return null;
 }
 
+/** Recipe `id`'s ready card says "Lift the cup or tare to start on the pour": the cup scale's tare. */
+export function asksTare(view: RecipeRunView | null | undefined, id: string | undefined): boolean {
+	return view?.runId != null && view.recipeId === id && view.startsOnPour === true && view.startNote != null;
+}
+
 /** Phases a run is live in: it holds the picker, the reload and the screen. */
 export function runLive(view: RecipeRunView | null | undefined): boolean {
 	return view != null && view.runId != null && [RunPhase.Running, RunPhase.Paused].includes(view.phase);

@@ -7147,7 +7147,7 @@ class MainViewModel @JvmOverloads constructor(
         val shows = runCatching {
             json.decodeFromString(
                 coffee.crema.core.WeightChipView.serializer(),
-                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), ui.runIsLive, relayed),
+                bridge.weightChip(SystemClock.elapsedRealtime().toULong(), ui.runIsLive, ui.asksTare, relayed),
             ).shows
         }.getOrNull() ?: return
         if (_live.value.weightChip != shows) _live.update { it.copy(weightChip = shows) }

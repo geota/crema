@@ -669,7 +669,8 @@ impl CremaCore {
     /// only): the dose scale before a shot, the cup scale during it, the
     /// cup's result after it until the cup comes off or 30 s pass
     /// ([`de1_domain::WeightChip`]). `recipe_run`: a recipe run is live
-    /// (running or paused). `relayed`: on a remote, the hub's
+    /// (running or paused). `asks_tare`: Brew shows "Lift the cup or tare to
+    /// start on the pour". `relayed`: on a remote, the hub's
     /// relayed dose follow status, which says whether there is a dose scale;
     /// `None` reads this core's own.
     #[must_use]
@@ -677,12 +678,14 @@ impl CremaCore {
         &self,
         now_ms: u64,
         recipe_run: bool,
+        asks_tare: bool,
         relayed: Option<DoseFollowStatus>,
     ) -> de1_domain::WeightChipView {
         let status = relayed.unwrap_or_else(|| self.dose_follow().status);
         let ctx = de1_domain::WeightChipContext {
             dose: status.presence(),
             recipe_run,
+            asks_tare,
         };
         de1_domain::WeightChipView {
             shows: self.weight_chip.shows(now_ms, ctx),

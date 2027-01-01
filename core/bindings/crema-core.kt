@@ -11207,6 +11207,10 @@ data class RecipeRunView (
 	val done: DoneCard? = null,
 	/// "↺ Not part of this recipe" on the machine step just done (§3.9).
 	val detachOffer: DetachOffer? = null,
+	/// Armed, and the first pour on the cup scale starts it: the shells pass
+	/// it that scale's weight. Says nothing of the screen
+	/// ([`RunHolds::screen_until_ms`]). Not set by an older hub.
+	val startsOnPour: Boolean? = null,
 	/// Why an armed start-on-pour run hasn't started on a pour (#940): the
 	/// last cup is still on the cup scale, so it waits for the scale to read
 	/// under the threshold. Start stays available. `None` otherwise.
@@ -14713,7 +14717,8 @@ data class WebhookUrlVerdict (
 @Serializable
 enum class WeightChipShows(val string: String) {
 	/// Today's tile on the cup scale: one scale, the dose scale not
-	/// connected yet this launch, or a live recipe run between shots.
+	/// connected yet this launch, a live recipe run between shots, or a
+	/// recipe that asks for its tare.
 	@SerialName("Scale")
 	Scale("Scale"),
 	/// The dose scale: the dose follow (weighing, weighed, used…).

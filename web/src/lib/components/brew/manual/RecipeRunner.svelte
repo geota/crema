@@ -231,11 +231,8 @@
 	/** By hand, the weight shows before Start where the run has it. Not twice: the dose row has the dose scale's with its Tare. */
 	const handTile = $derived(byHand && (connected || dose?.connected === true) && !(onDose && run.enabled && dose?.connected));
 	const hasShot = $derived(readySteps.some((s) => s.kind === StepKindName.Shot));
-	/**
-	 * Whether a pour on the cup scale starts this cup: its first step is a
-	 * pour. A Shot or another first step says nothing of pouring.
-	 */
-	const startsOnPour = $derived(view?.steps[0]?.kind === StepKindName.Bloom || view?.steps[0]?.kind === StepKindName.Pour);
+	/** Whether a pour on the cup scale starts this cup: the core's word. Any other first step says nothing of pouring. */
+	const startsOnPour = $derived(view?.startsOnPour === true);
 	const over = $derived(armedHere ? armedOver(view) : null);
 	/** What the cup needs shows in its own card only when there is something to say. */
 	const hasNotes = $derived((onDose && run.enabled) || (armedHere && startsOnPour) || !!over || next?.brewDose?.open === true || !!next?.waterFollow?.body || waterSetting !== null || run.detachable);
