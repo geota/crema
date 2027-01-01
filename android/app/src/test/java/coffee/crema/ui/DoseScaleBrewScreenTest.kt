@@ -17,6 +17,7 @@ import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.DeviceRole
 import coffee.crema.core.NotificationSource
 import coffee.crema.core.RunPhase
+import coffee.crema.core.ScaleRole
 import coffee.crema.history.Stage2Rule
 import coffee.crema.persist.SafeFile
 import coffee.crema.ui.phone.PhoneBrewScreen
@@ -33,6 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -183,6 +185,30 @@ class DoseScaleBrewScreenTest {
         settle(vm)
         brews(vm)
     }
+
+    /** A dosing cup on the dose scale: the ready card's row reads what's in it, as Brew's tile does. */
+    private fun readsTheCupsContents(phone: Boolean) {
+        val vm = session()
+        assertNull(vm.saveContainer(null, coffee.crema.core.ContainerDraft("Example dosing cup", 42.6f, shape = coffee.crema.core.ContainerShape.DoseCup)))
+        VmHarness.idleUntil("the cup") { vm.ui.value.containers.isNotEmpty() }
+        recipe(vm, "doseScale")
+        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        settle(vm)
+        link(vm, up = true)
+        val scale = VesselScale(vm, clock)
+        for (g in listOf(0.0, 42.6, 60.9)) scale.hold(g, ScaleRole.Dose)
+        VmHarness.onMain("the chip") { vm.refreshWeightChip() }
+        settle(vm)
+        inside("recipe-ready-dose", "18.3 g").assertExists()
+        if (phone) inside("weight-tile", "18.3").assertExists()
+    }
+
+    @Test
+    fun `tablet Brew's ready card reads what the dosing cup holds`() = readsTheCupsContents(phone = false)
+
+    @Test
+    @Config(qualifiers = "w411dp-h1200dp")
+    fun `phone Brew's ready card reads what the dosing cup holds`() = readsTheCupsContents(phone = true)
 
     /** Beans on the dose scale: the card's pours follow them, and Start runs those (#861). */
     private fun weighsTheBeans(vm: MainViewModel) {

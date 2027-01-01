@@ -1,0 +1,252 @@
+package coffee.crema.ui
+
+import android.app.Application
+import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.lifecycle.ViewModelStore
+import coffee.crema.ble.De1BleManager
+import coffee.crema.ble.ScaleBleManager
+import coffee.crema.core.DeviceRole
+import coffee.crema.core.MachineSession
+import coffee.crema.core.MachineState
+import coffee.crema.core.NotificationSource
+import coffee.crema.core.RunPhase
+import coffee.crema.core.ScaleRole
+import coffee.crema.core.WaterFollowKind
+import coffee.crema.core.WaterFollowView
+import coffee.crema.history.Stage2Rule
+import coffee.crema.persist.SafeFile
+import coffee.crema.ui.phone.PhoneBrewScreen
+import coffee.crema.ui.screens.BrewScreen
+import coffee.crema.ui.theme.CremaTheme
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/**
+ * Brew's weight tile is one tile for a profile and a recipe
+ * (planning/specs/shared-brew-tiles.md), on the real page of both layouts,
+ * over a real VM and the real core: what it shows, and each tare a tap sends.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35], qualifiers = "w1280dp-h800dp-land")
+class WeightTileBrewScreenTest {
+    @get:Rule val compose = createComposeRule()
+    @get:Rule val stage2 = Stage2Rule(enabled = true)
+
+    private val store = ViewModelStore()
+    private lateinit var vm: MainViewModel
+    private lateinit var scale: VesselScale
+    private val ui get() = VmHarness.ownState(vm)
+
+    @Before fun open() = SafeFile.openAllForTest()
+
+    @After fun tearDown() = VmHarness.end(store)
+
+    /** Brew with both scales up, on the picked profile. */
+    private fun brew(phone: Boolean) {
+        vm = VmHarness.build(store)
+        VmHarness.awaitStartupLoaded(vm)
+        VmHarness.idleUntil("the recipe boot") { VmHarness.library(vm).recipeRouteReadyNow }
+        feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
+        scale = VesselScale(vm)
+        assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
+        scale.link(ScaleRole.Dose, ScaleBleManager.State.READY)
+        VmHarness.idle()
+        patch { it.copy(bleState = De1BleManager.State.READY) }
+        VmHarness.onMain("the chip") { vm.refreshWeightChip() }
+        compose.setContent { CremaTheme { if (phone) PhoneBrewScreen(vm, onNav = {}, onConnect = {}) else BrewScreen(vm, onNav = {}, onConnect = {}) } }
+        settle()
+    }
+
+    private fun feed(source: NotificationSource, bytes: ByteArray) =
+        VmHarness.deliverCoreOutput(vm, VmHarness.bridge(vm).onNotification(source, bytes, SystemClock.elapsedRealtime().toULong()))
+
+    private fun patch(edit: (MainUiState) -> MainUiState) =
+        (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore).update(edit)
+
+    private fun settle() {
+        repeat(2) {
+            VmHarness.drainCoreLane(vm)
+            VmHarness.idle()
+        }
+        compose.waitForIdle()
+    }
+
+    /** Store [steps] as a recipe and pick it. */
+    private fun pick(vararg steps: String) {
+        val doc = """{"v":1,"id":"recipe:example-drink","name":"Example drink","steps":[${steps.joinToString(",")}],"createdAt":1,"updatedAt":1}"""
+        vm.pickRecipe(assertNotNull(VmHarness.guidedBrew(vm).docEdits.store(doc)))
+        settle()
+    }
+
+    private fun shot(): String {
+        val held = ui.profiles.first { it.id != ui.activeProfileId }.id
+        return """{"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"$held","name":"Example"},"doseG":17,"yieldTarget":{"mode":"grams","value":31}}"""
+    }
+
+    /** Start the recipe's first step, one by hand. */
+    private fun start() {
+        VmHarness.advance(1_100)
+        compose.onNodeWithTag("recipe-main").performClick()
+        VmHarness.idleUntil("running") { ui.recipeRun.live }
+        settle()
+    }
+
+    private fun tile() = compose.onNodeWithTag("weight-tile")
+
+    private fun says(text: String) =
+        compose.onAllNodes(hasText(text, substring = true, ignoreCase = true) and (hasTestTag("weight-tile") or hasAnyAncestor(hasTestTag("weight-tile"))), useUnmergedTree = true)
+            .fetchSemanticsNodes().isNotEmpty()
+
+    private fun tappable() = tile().fetchSemanticsNode().config.getOrNull(SemanticsActions.OnClick) != null
+
+    private fun tap() {
+        tile().performSemanticsAction(SemanticsActions.OnClick)
+        settle()
+    }
+
+    private fun tares() = scale.tares.toList().also { scale.tares.clear() }
+
+    private fun theDoseTile(phone: Boolean) {
+        brew(phone)
+        assertTrue(says("Dose"), "on the profile page")
+        tap()
+        assertEquals(listOf(ScaleRole.Dose), tares(), "the profile page")
+        // A recipe's own page before Start: the same tile.
+        pick(shot(), HAND)
+        assertEquals("recipe:example-drink", ui.runnerRecipe()?.id)
+        assertTrue(says("Dose"), "on the recipe page")
+        tap()
+        assertEquals(listOf(ScaleRole.Dose), tares(), "the recipe page")
+        // And by the picker.
+        tile().performSemanticsAction(SemanticsActions.OnLongClick)
+        settle()
+        compose.onNodeWithText("Tare now").performClick()
+        settle()
+        assertEquals(listOf(ScaleRole.Dose), tares(), "the recipe page's picker")
+    }
+
+    @Test fun `on the tablet a tap on a recipe's dose tile tares the dose scale, as a profile's does`() = theDoseTile(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone a tap on a recipe's dose tile tares the dose scale, as a profile's does`() = theDoseTile(phone = true)
+
+    /** The brew scale alone: a profile's tile tares it; a recipe's takes no tap yet (the spec's Q2), nor does its picker. */
+    private fun theBrewTile(phone: Boolean) {
+        brew(phone)
+        scale.link(ScaleRole.Dose, ScaleBleManager.State.DISCONNECTED)
+        VmHarness.applyCoreOutput(vm, VmHarness.bridge(vm).disconnectDoseScale())
+        VmHarness.onMain("the chip") { vm.refreshWeightChip() }
+        settle()
+        tap()
+        assertEquals(listOf(ScaleRole.Cup), tares(), "the profile page")
+        pick(shot(), HAND)
+        assertTrue(!tappable(), "before Start")
+        tile().performSemanticsAction(SemanticsActions.OnLongClick)
+        settle()
+        compose.onNodeWithText("Tare now").performClick()
+        settle()
+        assertEquals(emptyList(), tares(), "the recipe page's picker")
+    }
+
+    @Test fun `on the tablet a recipe's brew scale tile takes no tap before Start`() = theBrewTile(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone a recipe's brew scale tile takes no tap before Start`() = theBrewTile(phone = true)
+
+    /** Every state of a live run: no tap, hold or "Tare now" tares the brew scale, and each tap says why. */
+    private fun liveRun(phone: Boolean) {
+        brew(phone)
+        pick(HAND, shot())
+        start()
+        val hand = ui.recipeRun
+        fun view(f: (coffee.crema.core.RecipeRunView) -> coffee.crema.core.RecipeRunView) = { s: MainUiState -> s.copy(recipeRun = hand.copy(view = f(hand.view!!))) }
+        val states: List<Pair<String, (MainUiState) -> MainUiState>> = listOf(
+            SHIFT to view { it },
+            SHIFT to view { it.copy(phase = RunPhase.Paused) },
+            WATER to view { it.copy(waterFollow = WaterFollowView(WaterFollowKind.Countdown, "s_hand0001")) },
+            WATER to view { it.copy(starting = MachineSession.Water) },
+            "Can’t tare now · the shot is about to start" to view { it.copy(current = "s_shot0001", starting = MachineSession.Shot) },
+            "Can’t tare now · the recipe uses this scale" to view { it.copy(current = "s_shot0001") },
+            "Tare ignored — hot water is pouring" to { s -> view { it.copy(current = "s_shot0001") }(s).copy(machineStateName = MachineState.HotWater) },
+            "Tare ignored — a shot is running" to { s -> view { it.copy(current = "s_shot0001") }(s).copy(machineStateName = MachineState.Espresso) },
+        )
+        for ((why, state) in states) {
+            // The core's own view of the run lands first, never over this one.
+            VmHarness.settleRecipeFeed(vm)
+            settle()
+            patch { state(it).copy(userMessages = emptyList()) }
+            compose.waitForIdle()
+            // The phone's page of a running shot has no tile to tap.
+            val drawn = !(phone && ui.machineStateName == MachineState.Espresso)
+            assertEquals(drawn, compose.onAllNodesWithTag("weight-tile").fetchSemanticsNodes().isNotEmpty(), why)
+            if (drawn) {
+                assertTrue(!says("Dose"), why)
+                tap()
+                assertTrue(vm.ui.value.userMessages.any { it.startsWith(why) }, "$why: ${vm.ui.value.userMessages}")
+                assertEquals(null, tile().fetchSemanticsNode().config.getOrNull(SemanticsActions.OnLongClick), "$why: no picker")
+            }
+            // A picker left open from before Start taps the same rule.
+            vm.tapWeight(ScaleRole.Cup)
+            settle()
+            assertEquals(emptyList(), tares(), why)
+        }
+        // On the dose scale: the run's own weight, refused the same way.
+        patch { view { it.copy(weighsOn = DeviceRole.DoseScale) }(it).copy(machineStateName = MachineState.Idle, userMessages = emptyList()) }
+        compose.waitForIdle()
+        assertTrue(says("Dose"))
+        tap()
+        assertTrue(vm.ui.value.userMessages.any { it.startsWith(SHIFT) })
+        assertEquals(emptyList(), tares())
+    }
+
+    @Test fun `on the tablet a live recipe never tares the brew scale`() = liveRun(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone a live recipe never tares the brew scale`() = liveRun(phone = true)
+
+    /** The brew scale is up but quiet, after a shot the core estimated at 36 g. */
+    private fun quietScale(phone: Boolean) {
+        brew(phone)
+        pick(ADD, shot())
+        start()
+        @Suppress("UNCHECKED_CAST")
+        val live = MainViewModel::class.java.getDeclaredField("_live").apply { isAccessible = true }.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<LiveTelemetry>
+        live.value = live.value.copy(scaleWeightG = null, estimatedWeightG = 36f)
+        settle()
+        assertTrue(!says("36") && !says("est."), "the last shot's estimate")
+        assertTrue(says("\u2014"))
+        // The step adds 50 g to what is there: no total to show beside the scale's weight.
+        scale.hold(100.0)
+        settle()
+        assertTrue(says("100.0"))
+        assertTrue(!says("target") && !says("50"), "the Add step's grams")
+    }
+
+    @Test fun `on the tablet a live recipe's tile reads only the scale`() = quietScale(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone a live recipe's tile reads only the scale`() = quietScale(phone = true)
+
+    private companion object {
+        const val PHONE = "w411dp-h1200dp"
+        const val HAND = """{"id":"s_hand0001","kind":"instruction","label":"Warm the cup","body":"Warm the cup"}"""
+        const val ADD = """{"id":"s_add00001","kind":"add","label":"Add water","target":{"mode":"add","g":50,"on":"cupScale"}}"""
+        const val SHIFT = "Can’t tare mid-brew · the targets would shift"
+        const val WATER = "Can’t tare now · the water is about to start"
+    }
+}

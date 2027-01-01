@@ -429,16 +429,30 @@ class RemoteVesselsTest {
     @Test
     fun `the hub's recipe step on the dose scale reads its weight on a remote`() {
         val vm = remote()
-        fixture.push(RemoteFixture.S.copy(doseFollow = follow.copy(liveG = 18.3f), doseScale = doseScale))
         val run = RecipeRunView(
             runId = "run:example", recipeId = "recipe:example", recipeName = "Example brew", phase = coffee.crema.core.RunPhase.Running,
             page = coffee.crema.core.RecipePage.Manual, weighsOn = DeviceRole.DoseScale, steps = emptyList(),
             clock = coffee.crema.core.RunClock(0, 0, true), holds = coffee.crema.core.RunHolds(de1Awake = true, saver = true, screen = true, keepAlive = true, flashBlocked = true, reloadWaits = false),
         )
-        compose.setContent { CremaTheme { coffee.crema.ui.brewlog.HubRunBody(vm, vm.ui.collectAsState().value, run, wide = false) } }
+        fixture.push(
+            RemoteFixture.S.copy(
+                doseFollow = follow.copy(liveG = 18.3f), doseScale = doseScale,
+                recipeRun = coreJson.encodeToJsonElement(RecipeRunView.serializer(), run),
+            ),
+        )
+        compose.setContent {
+            CremaTheme {
+                val ui = vm.ui.collectAsState().value
+                coffee.crema.ui.brewlog.HubRunBody(vm, ui, run, wide = false, weightTileActions(vm, ui, coffee.crema.ui.components.VesselSheetState()))
+            }
+        }
         compose.waitForIdle()
-        compose.onNode(hasTestTag("recipe-run-dose")).assertExists()
         compose.onNodeWithText("18.3").assertExists()
+        // The hub's run weighs there: the tap says why, and asks the hub for no tare.
+        compose.onNode(hasTestTag("recipe-run-dose")).performClick()
+        VmHarness.idle()
+        assertEquals(listOf("Can’t tare mid-brew · the targets would shift"), vm.ui.value.userMessages)
+        assertEquals(emptyList(), fixture.handled.toList())
     }
 
     /** What the hub sends is its own readout's, so a remote with the same reading draws the same. */

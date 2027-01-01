@@ -67,22 +67,13 @@ import coffee.crema.core.RunClock
 import coffee.crema.core.RunPhase
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ScaleRole
-import coffee.crema.ui.milkOnDose
-import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
-import coffee.crema.ui.rememberVessel
-import coffee.crema.ui.stepMilkG
-import coffee.crema.ui.tileVessel
 import coffee.crema.ui.wakeLabel
-import coffee.crema.ui.convertWeight
-import coffee.crema.ui.fmt
-import coffee.crema.ui.screens.ChannelCard
 import coffee.crema.core.RunLead
 import coffee.crema.core.RunScaleNote
 import coffee.crema.core.RunScaleNoteKind
 import coffee.crema.core.StepClock
 import coffee.crema.core.StepDetail
-import coffee.crema.core.StepDetailSteamInner
 import coffee.crema.core.StartPolicy
 import coffee.crema.core.StepKindName
 import coffee.crema.core.StepGroup
@@ -98,6 +89,10 @@ import coffee.crema.ui.openShot
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.MainUiState
 import coffee.crema.ui.MainViewModel
+import coffee.crema.ui.WeightTileActions
+import coffee.crema.ui.onDose
+import coffee.crema.ui.rememberWeightTile
+import coffee.crema.ui.screens.WeightCard
 import coffee.crema.ui.RecipeRunUi
 import coffee.crema.ui.ShotSteps
 import coffee.crema.ui.activeStep
@@ -133,7 +128,7 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.warningColor
 import coffee.crema.ui.flowRunning
-import coffee.crema.ui.formatWeight
+import coffee.crema.ui.joined
 import coffee.crema.ui.press
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
@@ -255,7 +250,8 @@ internal fun RecipeRunnerBody(
     modifier: Modifier = Modifier,
     onNav: (String) -> Unit = {},
     onSettings: (String) -> Unit = {},
-    /** Brew's readings on a wide screen: they only show here. */
+    weightActions: WeightTileActions,
+    /** Brew's readings on a wide screen. */
     channels: @Composable () -> Unit = {},
 ) {
     val run = ui.recipeRun
@@ -265,20 +261,12 @@ internal fun RecipeRunnerBody(
     val needsDe1 = remember(recipe.id, ui.brewLibrary) { vm.recipeNeedsDe1(recipe.id) }
     // Only the phone's tiles say it, and only for a recipe the DE1 has a part in.
     val brewTemp = if (wide || !needsDe1) null else (rememberRecipeShotPreview(vm, ui, recipe)?.cup ?: run.shotCup)?.brewTemp?.value
-    val onDose = run.view.onDose
     val machine: @Composable () -> Unit = {
         if (wide) {
-            // The channel cards have the brew scale.
-            if (run.live) RunWeightTile(vm, ui, Modifier.fillMaxWidth(), doseOnly = needsDe1)
-            if (needsDe1) channels()
-        } else LiveReadouts(vm.live) {
-            // A run's own scale: the jug's on a Steam step.
-            val scale = when {
-                !run.live -> null
-                if (run.steamStep == null) onDose else ui.milkOnDose(it, rememberVessel(ui, it, ScaleRole.Cup)) -> ScaleRole.Dose
-                else -> ScaleRole.Cup
-            }
-            if (needsDe1 || ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp) coffee.crema.ui.phone.MachineTiles(ui, it, ui.bleState == De1BleManager.State.READY, machine = needsDe1, recipeScale = scale, brewTemp = brewTemp) }
+            if (needsDe1) channels() else if (run.live) RunWeightTile(vm, ui, weightActions, Modifier.fillMaxWidth())
+        } else if (needsDe1 || ui.scaleState == ScaleBleManager.State.READY || ui.doseScaleUp) LiveReadouts(vm.live) {
+            coffee.crema.ui.phone.MachineTiles(ui, it, ui.bleState == De1BleManager.State.READY, weightActions, machine = needsDe1, brewTemp = brewTemp)
+        }
     }
     if (!run.live) {
         val lead: @Composable () -> Unit = {
@@ -358,7 +346,7 @@ internal fun MainUiState.showing(run: RecipeRunView): MainUiState = copy(recipeR
  * the hub, for the run and step shown.
  */
 @Composable
-internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, wide: Boolean, modifier: Modifier = Modifier) {
+internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, wide: Boolean, weightActions: WeightTileActions, modifier: Modifier = Modifier) {
     val shown = ui.showing(run)
     val state = shown.recipeRun
     val now = rememberRunNow(state, stoppedAtMs = ui.mirror?.lostAtMs)
@@ -382,13 +370,13 @@ internal fun HubRunBody(vm: MainViewModel, ui: MainUiState, run: RecipeRunView, 
                 RunActions(vm, shown, now, remote = true)
             },
             steps = { RunStepsCard(vm, shown, it, scroll = true) },
-        ) { RunWeightTile(vm, shown, Modifier.fillMaxWidth()) }
+        ) { RunWeightTile(vm, shown, weightActions, Modifier.fillMaxWidth()) }
         else -> Column(page, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             HubRunBanner(ui)
             RunLeadCard(vm, shown, now, Modifier.fillMaxWidth(), remote = true)
             RunActions(vm, shown, now, remote = true)
             RunStepsCard(vm, shown, Modifier.fillMaxWidth(), scroll = false)
-            RunWeightTile(vm, shown, Modifier.fillMaxWidth())
+            RunWeightTile(vm, shown, weightActions, Modifier.fillMaxWidth())
         }
     }
 }
@@ -545,36 +533,13 @@ private fun HubRunButton(vm: MainViewModel, ui: MainUiState, run: RecipeRunView,
     }
 }
 
-/** The run weighs on the dose scale (#877). */
-private val RecipeRunView?.onDose: Boolean get() = this?.weighsOn == DeviceRole.DoseScale
-
-/** The weight and flow on the scale the run weighs on, against the step's target (web's WEIGHT tile). Not while the lead card has that weight itself, nor with no scale. */
+/** Brew's weight card, where a run's page has no row of readings. Not while the lead card has that weight itself, nor with no scale. */
 @Composable
-private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, modifier: Modifier, doseOnly: Boolean = false) {
-    val view = ui.recipeRun.view
-    if (view?.lead == RunLead.Weight || ui.scaleState != ScaleBleManager.State.READY && !ui.doseScaleUp) return
-    val steam = ui.recipeRun.steamStep
-    val step = ui.steamMilk.view?.step?.takeIf { it.stepId == ui.recipeRun.view?.current }
-    val target = ui.recipeRun.current?.target?.g ?: steam?.let { stepMilkG(step, it) }
+private fun RunWeightTile(vm: MainViewModel, ui: MainUiState, actions: WeightTileActions, modifier: Modifier) {
+    if (ui.recipeRun.view?.lead == RunLead.Weight || ui.scaleState != ScaleBleManager.State.READY && !ui.doseScaleUp) return
     LiveReadouts(vm.live) { live ->
-        val cup = if (steam == null) null else rememberVessel(ui, live, ScaleRole.Cup)
-        val onDose = if (steam == null) ui.recipeRun.view.onDose else ui.milkOnDose(live, cup)
-        if (doseOnly && !onDose) return@LiveReadouts
-        // On a Steam step, the milk in the jug.
-        val jug = if (steam == null) null else if (onDose) rememberVessel(ui, live, ScaleRole.Dose) else ui.tileVessel(cup)
-        // A dropped or quiet scale's last reading isn't the weight now, nor is its flow.
-        val g = if (onDose) ui.doseReadingG(live).takeIf { ui.doseScaleUp } else live.scaleWeightG.takeIf { ui.scaleState == ScaleBleManager.State.READY }
-        val flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS).takeIf { g != null }
-        val weight = convertWeight(g?.coerceAtLeast(0f), ui.weightUnit)
-        ChannelCard(
-            modifier.testTag(if (onDose) "recipe-run-dose" else "recipe-run-weight"),
-            primLabel = if (onDose) "Dose scale" else "Weight", primIcon = "scales", primColor = CremaTheme.telemetry.weight,
-            primValue = jug?.number ?: weight.value, primUnit = jug?.unit ?: weight.unit,
-            secLabel = "Flow", secColor = CremaTheme.telemetry.weight2,
-            secValue = flow?.let { fmt("%.1f", it) } ?: "—", secUnit = "g/s",
-            target = jug?.takeIf { it.muted }?.line ?: target?.let { "target ${formatWeight(it, ui.weightUnit)}" },
-            dimmed = jug?.muted == true,
-        )
+        val tile = rememberWeightTile(ui, live, yieldG = null)
+        WeightCard(ui, tile, actions, modifier.testTag(if (tile.role == ScaleRole.Dose) "recipe-run-dose" else "recipe-run-weight"))
     }
 }
 
@@ -592,14 +557,14 @@ private fun ReadyDoseScale(vm: MainViewModel, ui: MainUiState) {
             Text("Dose scale", style = MaterialTheme.typography.bodyMedium)
             LiveReadouts(vm.live) { live ->
                 Text(
-                    formatWeight(live.doseScaleWeightG?.coerceAtLeast(0f), ui.weightUnit),
+                    rememberWeightTile(ui, live, yieldG = null).dose.joined(),
                     style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontFeatureSettings = "tnum"),
                     color = CremaTheme.telemetry.weight,
                     modifier = Modifier.testTag("recipe-ready-dose-weight"),
                 )
             }
             Spacer(Modifier.weight(1f))
-            CremaButton(onClick = vm::tareDoseScale, variant = CremaButtonVariant.Outlined, label = "Tare", modifier = Modifier.testTag("recipe-ready-dose-tare"))
+            CremaButton(onClick = { vm.tapWeight(ScaleRole.Dose) }, variant = CremaButtonVariant.Outlined, label = "Tare", modifier = Modifier.testTag("recipe-ready-dose-tare"))
         } else {
             Text(
                 "The dose scale isn\u2019t connected. Connect it, or start now and tap Next yourself.",
@@ -1038,9 +1003,6 @@ private fun SmallAction(vm: MainViewModel, control: PressGuard.Control, enabled:
     label = label,
     modifier = Modifier.pressOf(vm.pressGuard, tag, control).testTag(tag),
 )
-
-/** The live run's current step, when it is a Steam step. */
-private val RecipeRunUi.steamStep: StepDetailSteamInner? get() = (current?.detail as? StepDetail.Steam)?.content?.takeIf { live }
 
 internal fun MainUiState.jugName(id: String?): String? = containers.firstOrNull { it.id == id }?.name
 

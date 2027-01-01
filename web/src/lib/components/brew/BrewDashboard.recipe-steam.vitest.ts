@@ -43,9 +43,9 @@ test('a flat white: the milk sets the steam time, Start steam starts it, Top up 
 		const { vessels, doseScale } = app.state.current;
 		const jug = { ...NO_VESSEL, containerId: beans.containers[0].id, source: VesselSource.Recognised };
 		app.state.patch({ doseScale: { ...NO_DOSE_SCALE, state: 'ready', weight: 322, net: 96 }, vessels: { ...vessels, [ScaleRole.Dose]: jug } });
-		expect(text()).toContain('DOSE SCALE');
+		expect(text()).toContain('DOSE Small jug · milk 96.0 g');
 		app.state.patch({ doseScale, vessels });
-		expect(text()).not.toContain('DOSE SCALE');
+		expect(text()).not.toContain('DOSE Small jug');
 
 		await hold(0, 1_500);
 		await hold(JUG_G, 1_500);

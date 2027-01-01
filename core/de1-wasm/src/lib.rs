@@ -1026,6 +1026,16 @@ pub fn weight_chip_json(input_json: &str) -> Result<String, String> {
     de1_domain::weight_chip_json(input_json)
 }
 
+/// What a tap on Brew's weight tile does, for a profile and a recipe. Sends
+/// nothing. See `de1_domain::weight_tile_tap`.
+///
+/// # Errors
+/// Throws on malformed input.
+#[wasm_bindgen(js_name = weightTileTapJson)]
+pub fn weight_tile_tap_json(input_json: &str) -> Result<String, String> {
+    de1_domain::weight_tile_tap_json(input_json)
+}
+
 /// The one-scale dose offer replayed over JSON (#665, the conformance
 /// suite). See `de1_domain::cup_dose_offer_json`.
 #[wasm_bindgen(js_name = cupDoseOfferJson)]

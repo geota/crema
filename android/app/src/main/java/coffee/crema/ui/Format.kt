@@ -118,7 +118,7 @@ fun formatTankLevel(mm: Float?, waterLevelUnit: String, volumeUnit: String): Mea
 
 private fun volumeLabel(unit: String): String = if (unit == "floz") "fl oz" else "ml"
 
-private fun Measurement.joined(): String = if (unit.isNotEmpty()) "$value $unit" else value
+internal fun Measurement.joined(): String = if (unit.isNotEmpty()) "$value $unit" else value
 
 /** Format a weight (canonical grams) as one string in the chosen unit, e.g. "18.0 g". */
 fun formatWeight(grams: Float?, unit: String): String = convertWeight(grams, unit).joined()

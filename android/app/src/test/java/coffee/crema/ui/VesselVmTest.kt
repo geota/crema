@@ -75,7 +75,7 @@ class VesselVmTest {
 
         hold(vm, 452.0)
         assertEquals("102.0", shown(vm)?.number)
-        vm.tapToTare()
+        vm.tapWeight(ScaleRole.Cup)
         settle(vm)
         assertEquals(listOf(ScaleRole.Cup), scale(vm).tares.toList(), "the scale's own tare, once")
         hold(vm, 0.0)
@@ -101,7 +101,7 @@ class VesselVmTest {
         )
         settle(vm)
         assertTrue(vm.ui.value.cupScaleBusy)
-        vm.tapToTare()
+        vm.tapWeight(ScaleRole.Cup)
         settle(vm)
         assertEquals(1, tareRefusals(vm))
         assertEquals(emptyList(), scale(vm).tares.toList())

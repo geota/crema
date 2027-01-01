@@ -905,8 +905,9 @@ pub use webhook::{
     webhook_url_verdict_json,
 };
 pub use weight_chip::{
-    DosePresence, WEIGHT_CHIP_AFTER_SHOT_MS, WeightChip, WeightChipContext, WeightChipShows,
-    WeightChipView, weight_chip_json,
+    DosePresence, TARGETS_WOULD_SHIFT, WEIGHT_CHIP_AFTER_SHOT_MS, WeightChip, WeightChipContext,
+    WeightChipShows, WeightChipView, WeightTileAct, WeightTileInput, WeightTileRecipe,
+    WeightTileTap, weight_chip_json, weight_tile_tap, weight_tile_tap_json,
 };
 pub use weight_gate::{WeightSpikeGate, WeightVerdict};
 pub use widget::{

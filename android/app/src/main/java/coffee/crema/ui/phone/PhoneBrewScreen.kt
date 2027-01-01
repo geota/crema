@@ -6,23 +6,21 @@ import coffee.crema.core.CoffeeButton
 import coffee.crema.ui.brewlog.StopContainer
 import coffee.crema.ui.brewlog.StopContent
 import coffee.crema.ui.onRecipeShot
-import coffee.crema.ui.rememberVessel
 import coffee.crema.ui.steamDone
 import coffee.crema.ui.steamRun
-import coffee.crema.ui.tileVessel
-import coffee.crema.ui.components.scaleUp
 import coffee.crema.ui.components.recordPressShown
 import coffee.crema.ui.components.rememberPressShown
 import coffee.crema.ui.components.rememberVesselSheet
-import coffee.crema.ui.picksVessels
 import coffee.crema.ui.components.VesselSheets
-import coffee.crema.ui.components.VesselSheet
 import coffee.crema.ui.components.VesselChip
-import coffee.crema.core.VesselReadout
-import coffee.crema.core.ScaleRole
-import androidx.compose.foundation.combinedClickable
 import coffee.crema.ui.coreJson
-import coffee.crema.ui.weightChipInput
+import coffee.crema.ui.WeightTileActions
+import coffee.crema.ui.rememberWeightTile
+import coffee.crema.ui.weightGestures
+import coffee.crema.ui.weightTileActions
+import coffee.crema.ui.weightTileInput
+import coffee.crema.ui.weightTileTap
+import coffee.crema.core.WeightTileAct
 import coffee.crema.ui.components.EmptyBagBanner
 import coffee.crema.ui.LiveReadouts
 import coffee.crema.ui.LiveTelemetry
@@ -141,8 +139,6 @@ import coffee.crema.ui.brewlog.Shows
 import coffee.crema.ui.brewlog.pressOf
 import coffee.crema.ui.brewlog.OnPage
 import coffee.crema.ui.brewlog.watchPresses
-import coffee.crema.ui.doseReadingG
-import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.effectiveBrew
 import coffee.crema.ui.finishedOf
 import coffee.crema.ui.waterRunning
@@ -191,10 +187,12 @@ fun PhoneBrewScreen(
     val vesselSheet = rememberVesselSheet(ui)
     VesselSheets(
         vm, ui, vesselSheet.shown,
-        onTare = { role -> if (role == ScaleRole.Dose) vm.tareDoseScale() else vm.tapToTare() },
+        onTare = vm::tapWeight,
+        canTare = { weightTileTap(ui.weightTileInput(it)).act != WeightTileAct.Nothing },
         onEdit = { vm.openDevicesTab("scale"); onNav("scale") },
         onClose = { vesselSheet.sheet = null },
     )
+    val weightActions = weightTileActions(vm, ui, vesselSheet)
     // Brew's mode follows the selection (brew-modes §2): a recipe is Manual.
     val manualRecipe = ui.selectedRecipe()
     // The runner brews any recipe, one with no hand-brew form too (#1066).
@@ -353,10 +351,10 @@ fun PhoneBrewScreen(
             // The espresso page has no banner of its own for a lost hub.
             if (hubRun != null && hubPage == null && ui.hubLinkDown()) coffee.crema.ui.brewlog.HubRunBanner(ui)
             if (hubPage != null) CompositionLocalProvider(LocalDoseChip provides doseChip, LocalOpenQuick provides quick::open) {
-                coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, modifier = Modifier.weight(1f))
+                coffee.crema.ui.brewlog.HubRunBody(vm, ui, hubPage, wide = false, weightActions, modifier = Modifier.weight(1f))
             } else if (runnerRecipe != null && !recipeShot) CompositionLocalProvider(LocalDoseChip provides doseChip, LocalOpenQuick provides quick::open) {
                 // The recipe runner (R12).
-                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav, onSettings = onSettings)
+                coffee.crema.ui.brewlog.RecipeRunnerBody(vm, ui, runnerRecipe, wide = false, modifier = Modifier.weight(1f), onNav = onNav, onSettings = onSettings, weightActions = weightActions)
             } else if (running || recipeShot) {
                 LiveReadouts(vm.live) { live ->
                     RunningBody(
@@ -396,10 +394,7 @@ fun PhoneBrewScreen(
                     onOpenLastShot = { id -> vm.openShotInHistory(id); onNav("history") },
                     onRate = { id, r -> vm.updateShot(id, r, vm.historyRow(id)?.notes ?: "") },
                     onStartFromShot = { id -> vm.startFromShot(id) },
-                    onTareScale = vm::tapToTare,
-                    onTareDose = vm::tareDoseScale,
-                    onChip = { role, vessel -> coffee.crema.ui.components.onVesselChip(vm, ui, role, vessel) { vesselSheet.open(VesselSheet.Kind.PICKER, role) } },
-                    onHold = if (!ui.picksVessels) null else { role -> vesselSheet.open(VesselSheet.Kind.PICKER, role) },
+                    weightActions = weightActions,
                     onConnectThrough = vm::switchToSecondary,
                     loadShot = vm::loadShot,
                     historyRow = vm::historyRow,
@@ -1321,18 +1316,12 @@ private fun RestingBody(
     live: StateFlow<LiveTelemetry>,
     active: CremaProfile?,
     connected: Boolean,
+    weightActions: WeightTileActions,
     onOpenLastShot: (String?) -> Unit,
     onRate: (String, Int) -> Unit,
     modifier: Modifier = Modifier,
     /** Prefill Brew from a stored shot — the dial-in card's button. */
     onStartFromShot: (String) -> Unit = {},
-    /** Tap-to-tare for the Scale stat tile (issue #37). */
-    onTareScale: () -> Unit = {},
-    /** Tares the dose scale while the tile shows it (#665). */
-    onTareDose: () -> Unit = {},
-    /** The weight tile's vessel chip, and its long press, the container picker (#670). */
-    onChip: (ScaleRole, VesselReadout) -> Unit = { _, _ -> },
-    onHold: ((ScaleRole) -> Unit)? = null,
     /** "Connect through <hub>" while another hub holds the machine. */
     onConnectThrough: (host: String, port: Int) -> Unit = { _, _ -> },
     /** A stored shot whole (#310 P4a): the last-shot card's curve. */
@@ -1390,7 +1379,7 @@ private fun RestingBody(
         }
 
         LiveReadouts(live) { latest ->
-            MachineTiles(ui, latest, connected, onTareScale = onTareScale, onTareDose = onTareDose, onChip = onChip, onHold = onHold)
+            MachineTiles(ui, latest, connected, weightActions)
         }
         status?.let {
             BrewStatusCard(it, onOpenMaintenance = onOpenMaintenance, onDismiss = onDismissStatus, onOpenFlowCalibration = onOpenFlowCalibration, onConnectScale = onConnectScale)
@@ -1669,36 +1658,20 @@ private fun ReadyTargets(ui: MainUiState, dose: Double, yieldOut: Double) {
 }
 
 /**
- * The machine at a glance: group, steam, tank, and the one weight tile (#665,
- * Option A): the dose scale until the shot, the cup's result after it; today's
- * Scale tile with one scale. A recipe's tiles only show ([onTareScale] and the
- * rest left out); without [machine], a recipe made by hand, only the scale's.
+ * The machine at a glance: group, steam, tank, and the one weight tile
+ * ([rememberWeightTile]). Without [machine], a recipe made by hand, only the scale's.
  */
 @Composable
 internal fun MachineTiles(
     ui: MainUiState,
     latest: LiveTelemetry,
     connected: Boolean,
+    weightActions: WeightTileActions,
     machine: Boolean = true,
-    /** A recipe's own scale, whichever Brew would show. */
-    recipeScale: ScaleRole? = null,
     /** The shot's group temperature: the Group tile is green from there. */
     brewTemp: Float? = ui.activeProfile()?.brewTemp,
-    onTareScale: (() -> Unit)? = null,
-    onTareDose: (() -> Unit)? = null,
-    onChip: ((ScaleRole, VesselReadout) -> Unit)? = null,
-    onHold: ((ScaleRole) -> Unit)? = null,
 ) {
-    val scaleConnected = ui.scaleState == ScaleBleManager.State.READY
-    val cupVessel = rememberVessel(ui, latest, ScaleRole.Cup, readOnly = recipeScale != null)
-    val doseVessel = rememberVessel(ui, latest, ScaleRole.Dose, readOnly = recipeScale != null)
-    val chip = when (recipeScale) {
-        ScaleRole.Dose -> coffee.crema.ui.WeightChip(coffee.crema.ui.ChipScale.DOSE, "Dose scale", ui.doseReadingG(latest).takeIf { ui.doseScaleUp }, null, null)
-        ScaleRole.Cup -> coffee.crema.ui.WeightChip(coffee.crema.ui.ChipScale.CUP, "Weight", latest.scaleWeightG, null, null)
-        null -> coffee.crema.ui.weightChip(
-            ui.weightChipInput(latest, yieldG = ui.resolvedCup?.yieldG?.value, noTare = doseVessel?.doseLine != null),
-        )
-    }
+    val weight = rememberWeightTile(ui, latest, yieldG = ui.resolvedCup?.yieldG?.value)
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val groupOk = connected && latest.headTemp != null &&
             brewTemp != null && latest.headTemp >= brewTemp - 2f
@@ -1714,42 +1687,18 @@ internal fun MachineTiles(
         // glyph, no space — this dense 4-up strip can't fit "148.0 °C".
         val groupM = convertTemp(latest.headTemp, ui.tempUnit)
         val steamM = convertTemp(latest.steamTemp, ui.tempUnit)
-        // After a shot, lifting the cup flips the scale crazy-negative (cup mass
-        // removed from the tared baseline). On this resting tile show the last
-        // shot's yield instead of a nonsense negative — web/tablet parity (they
-        // freeze the brew weight to the final post-shot rather than tracking live).
-        val liveScaleG = latest.scaleWeightG ?: 0f
-        val restScaleG = if (liveScaleG < 0f) (ui.lastShot?.yieldG ?: 0f) else liveScaleG
-        val scaleM = convertWeight(restScaleG, ui.weightUnit)
         if (machine) MStat("Group", "thermometer", latest.headTemp?.let { "${groupM.value}${groupM.unit}" } ?: "—", groupOk, Modifier.weight(1f).fillMaxHeight())
         if (machine) MStat("Steam", "cloud", latest.steamTemp?.let { "${steamM.value}${steamM.unit}" } ?: "—", steamOk, Modifier.weight(1f).fillMaxHeight())
         val tankM = formatTankLevel(latest.waterLevelMm, ui.waterLevelUnit, ui.volumeUnit)
         if (machine) MStat("Tank", "drop-half", if (latest.waterLevelMm != null) "${tankM.value}${tankM.unit}" else "—", tankOk, Modifier.weight(1f).fillMaxHeight())
-        if (chip.scale == coffee.crema.ui.ChipScale.DOSE) {
-            // The dose scale: tapping tares it.
-            val doseM = convertWeight(chip.valueG?.coerceAtLeast(0f) ?: 0f, ui.weightUnit)
-                .let { m -> doseVessel?.takeIf { it.progress != null }?.let { m.copy(value = it.number) } ?: m }
-            MStat(
-                chip.label, "scales", "${doseM.value}${doseM.unit}", chip.weighed,
-                Modifier.weight(1f).fillMaxHeight(),
-                onTap = onTareDose,
-                sub = chip.phoneSub,
-                onHold = onHold?.takeIf { ui.scaleUp(ScaleRole.Dose) }?.let { hold -> { hold(ScaleRole.Dose) } },
-                chip = doseVessel?.let { v -> { VesselChip(v, onChip?.takeIf { ui.picksVessels }?.let { on -> { on(ScaleRole.Dose, v) } }, small = true) } },
-            )
-        } else {
-            // Tap-to-tare (issue #37): while connected, tapping the Scale tile
-            // tares; during a shot nothing is sent, and the tap says why.
-            MStat(
-                if (chip.label == "Weight") "Scale" else chip.label, "scales",
-                if (scaleConnected) "${ui.tileVessel(cupVessel)?.number ?: scaleM.value}${scaleM.unit}" else "—", scaleConnected,
-                Modifier.weight(1f).fillMaxHeight(),
-                onTap = onTareScale.takeIf { scaleConnected },
-                sub = chip.phoneSub,
-                onHold = onHold?.takeIf { scaleConnected }?.let { hold -> { hold(ScaleRole.Cup) } },
-                chip = cupVessel?.let { v -> { VesselChip(v, onChip?.takeIf { ui.picksVessels }?.let { on -> { on(ScaleRole.Cup, v) } }, small = true) } },
-            )
-        }
+        MStat(
+            weight.phoneLabel, "scales", weight.phoneValue, weight.ok,
+            Modifier.weight(1f).fillMaxHeight().testTag("weight-tile"),
+            onTap = weightActions.tap(weight),
+            sub = weight.phoneNote,
+            onHold = weightActions.hold(ui, weight),
+            chip = weight.vessel?.let { v -> { VesselChip(v, weightActions.chip(ui, weight, v), small = true) } },
+        )
     }
 }
 
@@ -1923,17 +1872,13 @@ private fun MStat(
     onTap: (() -> Unit)? = null,
     /** A short line under the value (the weight tile's "weighing…", #665). */
     sub: String? = null,
-    /** A long press on a tappable tile (the container picker, #670). */
+    /** A long press on the tile (the container picker, #670). */
     onHold: (() -> Unit)? = null,
     /** The vessel on the scale (#670): its chip takes [sub]'s place. */
     chip: (@Composable () -> Unit)? = null,
 ) {
     val tel = CremaTheme.telemetry
-    val m = if (onTap != null) modifier.clip(RoundedCornerShape(11.dp)).combinedClickable(
-        onLongClickLabel = if (onHold != null) "Which container?" else null,
-        onLongClick = onHold,
-        onClick = onTap,
-    ) else modifier
+    val m = if (onTap == null && onHold == null) modifier else modifier.clip(RoundedCornerShape(11.dp)).weightGestures(onTap, onHold)
     Surface(shape = RoundedCornerShape(11.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = m) {
         Column(
             Modifier.padding(vertical = 8.dp),

@@ -32,12 +32,13 @@ export function cupScaleBusy(snap: VesselSnapshot): boolean {
 	return snap.machineStateName === MachineState.Espresso || snap.machineStateName === MachineState.HotWater;
 }
 
-/** The vessel on `role`'s scale, or null for the plain scale readout. */
+/** The vessel on `role`'s scale, or null for the plain scale readout. `quiet`: for a tile that neither tares nor asks. */
 export function vesselReadout(
 	role: ScaleRole,
 	snap: VesselSnapshot,
 	library: readonly Container[],
-	unit: WeightUnit
+	unit: WeightUnit,
+	quiet = false
 ): VesselReadout | null {
 	const view = snap.vessels?.[role] ?? NO_VESSEL;
 	if (view.source === null) return null;
@@ -53,7 +54,7 @@ export function vesselReadout(
 		measure: view.measure ?? undefined,
 		rawG: (dose ? snap.doseScale?.weight : snap.scaleWeight) ?? undefined,
 		netG: (dose ? snap.doseScale?.net : snap.scaleNet) ?? undefined,
-		busy: !dose && cupScaleBusy(snap),
+		busy: quiet || (!dose && cupScaleBusy(snap)),
 		unit: wireUnit(unit)
 	};
 	return JSON.parse(vesselReadoutJson(JSON.stringify(input))) as VesselReadout | null;

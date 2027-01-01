@@ -14514,7 +14514,7 @@ export interface WebhookUrlVerdict {
 export enum WeightChipShows {
 	/**
 	 * Today's tile on the cup scale: one scale, the dose scale not
-	 * connected yet this launch, or a recipe run.
+	 * connected yet this launch, or a live recipe run between shots.
 	 */
 	Scale = "Scale",
 	/** The dose scale: the dose follow (weighing, weighed, used…). */
@@ -14534,6 +14534,58 @@ export enum WeightChipShows {
 export interface WeightChipView {
 	/** Which scale it follows, and why. */
 	shows: WeightChipShows;
+}
+
+/** Where Brew is with a recipe. */
+export enum WeightTileRecipe {
+	/** A profile is picked. */
+	Profile = "profile",
+	/** A recipe, before Start or after Done. */
+	Before = "before",
+	/** A recipe's run, running or paused. */
+	Live = "live",
+}
+
+/** What [`weight_tile_tap`] reads. On a remote, the hub's. */
+export interface WeightTileInput {
+	/** The scale the tile shows. */
+	scale: ScaleRole;
+	/** That scale is connected. */
+	connected: boolean;
+	/** The DE1 pulls a shot. */
+	shot: boolean;
+	/** The DE1 pours hot water. */
+	hotWater: boolean;
+	recipe: WeightTileRecipe;
+	/** The scale the live run weighs on. */
+	weighsOn: DeviceRole;
+	/** The flow asked for that the DE1 hasn't begun. */
+	starting?: MachineSession;
+	/** The hot water after the shot counts down. */
+	waterCounting: boolean;
+	/** The live run is on a step made by hand. */
+	handStep: boolean;
+}
+
+/** What a tap on the weight tile does. */
+export enum WeightTileAct {
+	/** Tares the scale the tile shows, with today's command. */
+	Tare = "Tare",
+	/** Sends nothing and says that a shot is running. */
+	Shot = "Shot",
+	/** Sends nothing and says that hot water is pouring. */
+	HotWater = "HotWater",
+	/** Sends nothing and says [`WeightTileTap::message`]. */
+	Recipe = "Recipe",
+	/** Not a button. */
+	Nothing = "Nothing",
+}
+
+/** [`weight_tile_tap`]'s answer. Crosses the FFI as JSON. */
+export interface WeightTileTap {
+	act: WeightTileAct;
+	/** Why not, for [`WeightTileAct::Recipe`]. */
+	message?: string;
 }
 
 /**

@@ -62,10 +62,11 @@ internal class VesselScale(private val vm: MainViewModel, private var clock: ULo
     }
 
     /** [g] on the scale for 1.5 s at 10 Hz. A container never tares it. */
-    fun hold(g: Double) {
+    fun hold(g: Double, role: ScaleRole = ScaleRole.Cup) {
+        val source = if (role == ScaleRole.Dose) NotificationSource.DOSE_SCALE_WEIGHT else NotificationSource.SCALE_WEIGHT
         repeat(15) {
             clock += 100uL
-            val out = VmHarness.bridge(vm).onNotification(NotificationSource.SCALE_WEIGHT, packet(g), clock)
+            val out = VmHarness.bridge(vm).onNotification(source, packet(g), clock)
             val tares = coreJson.decodeFromString(CoreOutput.serializer(), out).commands.filterIsInstance<Command.WriteScale>()
                 .map { w -> w.content.data.map { it.toInt() } }.filter(::isTare)
             assertEquals(emptyList(), tares, "a container never tares")

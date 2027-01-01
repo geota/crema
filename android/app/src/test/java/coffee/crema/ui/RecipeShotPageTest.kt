@@ -648,8 +648,9 @@ class RecipeShotPageTest {
     }
 
     @Test
-    fun `the weight tile doesn't tare during a recipe's shot, as on its step page`() {
+    fun `the weight tile says why it doesn't tare as a recipe's shot starts`() {
         brew(phone = false) { shot -> listOf(shot("s_shot0001", 31)) }
+        val scale = VesselScale(vm)
         (MainViewModel::class.java.getDeclaredField("_ui").apply { isAccessible = true }.get(vm) as UiStore)
             .update { it.copy(scales = it.scales.copy(cupScale = it.cupScale.copy(state = ScaleBleManager.State.READY))) }
         fun tile() = compose.onAllNodes(hasText("WEIGHT", ignoreCase = true) and hasClickAction()).fetchSemanticsNodes().size
@@ -657,12 +658,18 @@ class RecipeShotPageTest {
         VmHarness.idle()
         compose.waitForIdle()
         assertEquals(1, tile(), "the espresso page's tile tares")
+        compose.onNodeWithTag("weight-tile").performClick()
+        settle()
+        assertEquals(listOf(coffee.crema.core.ScaleRole.Cup), scale.tares.toList())
         vm.pickRecipe(id)
         VmHarness.idle()
         arm()
         start()
         shotPage("starting")
-        assertEquals(0, tile())
+        compose.onNodeWithTag("weight-tile").performClick()
+        settle()
+        assertEquals(1, scale.tares.size, "no other tare")
+        assertTrue("Can’t tare now · the shot is about to start" in vm.ui.value.userMessages)
     }
 
     @Test

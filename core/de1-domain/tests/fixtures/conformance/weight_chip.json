@@ -50,7 +50,7 @@
    }
   },
   {
-   "name": "a recipe run: today's tile, its runner shows its own",
+   "name": "a recipe's shot: the cup, as a profile's",
    "input": {
     "steps": [
      {
@@ -58,6 +58,28 @@
      }
     ],
     "nowMs": 1000,
+    "context": {
+     "dose": "connected",
+     "recipeRun": true
+    }
+   },
+   "expected": {
+    "shows": "Cup"
+   }
+  },
+  {
+   "name": "a recipe run between shots: the run's own scale",
+   "input": {
+    "steps": [
+     {
+      "kind": "shotStarted"
+     },
+     {
+      "kind": "shotEnded",
+      "atMs": 1000
+     }
+    ],
+    "nowMs": 2000,
     "context": {
      "dose": "connected",
      "recipeRun": true

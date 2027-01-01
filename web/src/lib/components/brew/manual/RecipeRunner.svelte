@@ -19,7 +19,8 @@
 	 *
 	 * While its shot runs Brew shows the espresso page instead (#856, X56). The
 	 * big button stays in `BrewDashboard`, and so does the press guard the small
-	 * actions share with it. Nothing here tares, except the dose scale's button.
+	 * actions share with it. Nothing here tares, except the dose
+	 * scale's button and Brew's own weight tile.
 	 *
 	 * A recipe with one shot says its dose and yield for this cup, on the phone's
 	 * ready card or over the steps. That line and the shot's row open Quick
@@ -43,10 +44,9 @@
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { pressId, previewSteps, recipeWeighsOn, type RecipeRun, type RunFoot } from '#lib/brew/recipe-run.svelte.js';
 	import type { ShotRow } from '#lib/history/model.js';
-	import type { VesselReadout } from '#lib/scale/vessel.js';
-	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
 	import type { TelemetrySample } from '#lib/state/index.js';
-	import { milkText, secondsText } from '#lib/steam/copy.js';
+	import { secondsText } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
 	import { probeDone } from '#lib/steam/probe.js';
 	import { getMilkProbeStore } from '#lib/steam/probe.svelte.js';
@@ -55,7 +55,6 @@
 	import StaticShotChart from '#lib/components/history/StaticShotChart.svelte';
 	import SteamAfter from '#lib/components/steam/SteamAfter.svelte';
 	import ChannelReadout from '../ChannelReadout.svelte';
-	import PhoneMachineStats from '../PhoneMachineStats.svelte';
 	import BrewDose from './BrewDose.svelte';
 	import LeadCard from './LeadCard.svelte';
 	import ManualSteps from './ManualSteps.svelte';
@@ -80,6 +79,8 @@
 		shotS = null,
 		shot = null,
 		machine = null,
+		weight,
+		tiles,
 		waterSetting = null,
 		onBrewDose,
 		onEditor,
@@ -108,7 +109,7 @@
 		weightG: number | null;
 		flowGs: number | null;
 		/** The dose scale, for a recipe that weighs on it. */
-		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
+		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; /** Its weight as Brew's tile reads it. */ shown: Reading; onTare: () => void } | null;
 		/** Brew's side of a Steam step. */
 		steam?: {
 			/** The steam running now, and for how long. */
@@ -120,10 +121,6 @@
 			heater: { c: number; targetC: number } | null;
 			/** This DE1 starts steam only at its group head. */
 			groupHead: boolean;
-			/** The milk is on the dose scale, so the tile is that scale's. */
-			onDose: boolean;
-			/** The jug on that scale, as Brew's weight tile reads it. */
-			vessel: VesselReadout | null;
 			onStart: () => void;
 		} | null;
 		/** The hot water running now, for how long, and at what temperature; and whether this DE1 starts it at once right after a shot. */
@@ -132,8 +129,11 @@
 		shotS?: number | null;
 		/** The shot this run has made: its curve, and "36.2 g · 28 s · 9.1 bar". */
 		shot?: { series: readonly TelemetrySample[]; line: string } | null;
-		/** The DE1's own readings. */
-		machine?: { group: Reading & { ok: boolean }; steam: Reading & { ok: boolean }; tank: { value: string; ok: boolean }; flow: string } | null;
+		/** Wide: the DE1's own readings, and Brew's weight tile among them. */
+		machine?: { group: Reading; steam: Reading; tank: { value: string }; flow: string } | null;
+		weight?: Snippet;
+		/** The phone's tiles: the DE1's and Brew's weight. */
+		tiles?: Snippet;
 		/** "Off", with the way to change it: the hot water after the shot isn't automatic. */
 		waterSetting?: { onChange: () => void } | null;
 		/** Set this cup's dose for the recipe's hand brew (#1215); null goes back. */
@@ -171,21 +171,6 @@
 	/** The recipe weighs on the dose scale: only Start starts it, armed or not. */
 	const onDose = $derived((run.armedOrLive || !recipe ? runWeighsOn(view) : recipeWeighsOn(recipe.id)) === DeviceRole.DoseScale);
 	const runScale = $derived(onDose ? { connected: dose?.connected === true, g: dose?.weightG ?? null, flow: dose?.flowGs ?? null } : { connected, g: weightG, flow: flowGs });
-	/** The scale the tile shows: on a Steam step the one the milk is on. */
-	const tileOnDose = $derived(steamDetail && steam ? steam.onDose : onDose);
-	const tileScale = $derived(tileOnDose ? { connected: dose?.connected === true, g: dose?.weightG ?? null, flow: dose?.flowGs ?? null } : { connected, g: weightG, flow: flowGs });
-	/** The jug on it: the milk alone. */
-	const jug = $derived(steamDetail ? (steam?.vessel ?? null) : null);
-	/** With the jug off for the steam, the scale's minus says nothing. */
-	const jugOff = $derived(steamDetail !== null && parseFloat(jug?.number ?? String(tileScale.g ?? 0)) < 0);
-	const tileM = $derived(convertWeight(tileScale.connected && !jugOff ? tileScale.g : null, prefs.weightUnit));
-	const tileValue = $derived(jugOff ? '—' : (jug?.number ?? tileM.value));
-	/** The milk weighed for this step, while the jug is off for the steam: the wide tile keeps it. */
-	const weighedMilk = $derived.by(() => {
-		const g = jugOff ? (steam?.run?.milkG ?? steamStep?.milkG) : null;
-		return g == null ? null : milkText(g, prefs.weightUnit).split(' ');
-	});
-	const doseM = $derived(convertWeight(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null, prefs.weightUnit));
 	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
 	const scaleNote = $derived(run.live ? (view?.scaleNote ?? null) : null);
 	/** That scale's weight says nothing now. */
@@ -412,19 +397,6 @@
 	{/if}
 {/snippet}
 
-{#snippet tiles()}
-	{#if machine}
-		{@const m = machine}
-		<PhoneMachineStats
-			group={{ value: `${m.group.value}${m.group.unit}`, ok: m.group.ok }}
-			steam={{ value: `${m.steam.value}${m.steam.unit}`, ok: m.steam.ok }}
-			tank={m.tank}
-			scale={{ value: tileValue === '—' ? tileValue : `${tileValue}${tileM.unit}`, ok: tileScale.connected }}
-			scaleLabel={tileOnDose ? 'Dose' : 'Scale'}
-		/>
-	{/if}
-{/snippet}
-
 {#snippet readouts()}
 	{#if machine}
 		{@const m = machine}
@@ -436,19 +408,7 @@
 				<ChannelReadout icon="thermometer" label="GROUP" value={m.group.value} unit={m.group.unit} color="var(--tel-temp)" />
 				<ChannelReadout icon="cloud" label="STEAM" value={m.steam.value} unit={m.steam.unit} color="var(--tel-temp-2)" />
 			{/if}
-			<ChannelReadout
-				icon="scales"
-				label={weighedMilk ? 'MILK' : tileOnDose ? 'DOSE SCALE' : jug ? 'MILK' : 'WEIGHT'}
-				value={weighedMilk?.[0] ?? tileValue}
-				unit={weighedMilk?.[1] ?? tileM.unit}
-				color="var(--tel-weight)"
-				dimmed={jug?.muted ?? false}
-				note={jug?.muted ? jug.line : null}
-				secondaryLabel={jug || weighedMilk ? undefined : 'FLOW'}
-				secondaryValue={jug || weighedMilk ? undefined : tileScale.connected && tileScale.flow != null && Number.isFinite(tileScale.flow) ? tileScale.flow.toFixed(1) : '—'}
-				secondaryUnit="g/s"
-				secondaryColor="var(--tel-weight-2)"
-			/>
+			{@render weight?.()}
 			{#if soFar}
 				<ChannelReadout icon="timer" label="THIS DRINK" value={soFar} unit="" color="var(--fg-1)" />
 			{:else}
@@ -477,7 +437,7 @@
 			<span class={['rr-dot', { 'is-on': dose?.connected }]} aria-hidden="true"></span>
 			{#if dose?.connected}
 				<span>Dose scale</span>
-				<span class="rr-scale-g">{doseM.value} {doseM.unit}</span>
+				<span class="rr-scale-g">{dose.shown.value} {dose.shown.unit}</span>
 				<button type="button" class="rr-btn rr-scale-tare" onclick={dose.onTare}>Tare</button>
 			{:else}
 				<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>
@@ -601,7 +561,7 @@
 			{@render stepsPart()}
 		</div>
 		{#if run.live || finished}{@render shotCard()}{/if}
-		{#if run.live || finished || !byHand}{@render tiles()}{/if}
+		{#if run.live || finished || !byHand}{@render tiles?.()}{/if}
 		{#if hasShot && !run.live && !finished}{@render last?.()}{/if}
 		{@render stopped()}
 	</div>

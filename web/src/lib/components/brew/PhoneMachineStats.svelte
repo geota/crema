@@ -44,6 +44,11 @@
 		/** A long press on the scale tile: the container picker. */
 		onHold?: () => void;
 	} = $props();
+
+	// One attachment while the tile has a hold: a reading can bring a new callback
+	// mid-press, and attaching again would lose the hold and let its click tare.
+	const holds = $derived(onHold !== undefined);
+	const hold = longPress(() => onHold?.());
 </script>
 
 {#snippet tile(label: string, Icon: typeof CloudIcon, stat: Stat, note: string | null = null)}
@@ -64,14 +69,14 @@
 		<button
 			type="button"
 			class="pmstat"
-			{@attach longPress(onHold)}
+			{@attach holds && hold}
 			aria-label="Tare {scaleLabel === 'Dose' ? 'dose scale' : 'scale'}, {scale.value}"
 			onclick={onTare}
 		>
 			{@render tile(scaleLabel, ScalesIcon, scale, vessel ? null : scaleNote)}
 		</button>
 	{:else}
-		<div class="pmstat" {@attach longPress(onHold)}>{@render tile(scaleLabel, ScalesIcon, scale, vessel ? null : scaleNote)}</div>
+		<div class="pmstat" {@attach holds && hold}>{@render tile(scaleLabel, ScalesIcon, scale, vessel ? null : scaleNote)}</div>
 	{/if}
 	{#if vessel}<div class="pmstat-chip"><VesselChip {vessel} onTap={onChip} /></div>{/if}
 	</div>

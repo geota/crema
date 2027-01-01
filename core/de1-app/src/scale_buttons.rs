@@ -160,7 +160,7 @@ impl ButtonRefusal {
             Self::StepRunning => "The machine is running this step".to_owned(),
             Self::InRecipe => "Can’t start a shot during a recipe".to_owned(),
             Self::RecipePicked => "A recipe is picked · Pick a profile to start a shot".to_owned(),
-            Self::TareInRecipe => "Can’t tare mid-brew · the targets would shift".to_owned(),
+            Self::TareInRecipe => de1_domain::TARGETS_WOULD_SHIFT.to_owned(),
             Self::Busy => "Can’t sleep while the DE1 is busy".to_owned(),
             Self::NothingRunning => "Nothing is running".to_owned(),
             Self::NoTimer => "This scale has no timer".to_owned(),

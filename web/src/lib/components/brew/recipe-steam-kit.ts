@@ -65,10 +65,18 @@ export async function steamBrew(bootHistoryDb: Mock) {
 	getRecipeStore().putDoc(FLAT_WHITE);
 	getBrewSelectionStore().pickRecipe(FLAT_WHITE.id);
 	const host = document.body.appendChild(document.createElement('div'));
-	const page = mount(WithAppContext, {
-		target: host,
-		props: { app, component: BrewDashboard, props: { get ui() { return app.state.current; } } }
-	});
+	const show = () =>
+		mount(WithAppContext, {
+			target: host,
+			props: { app, component: BrewDashboard, props: { get ui() { return app.state.current; } } }
+		});
+	let page = show();
+	/** Brew again, as its layout is now. */
+	const remount = () => {
+		unmount(page);
+		page = show();
+		flushSync();
+	};
 	const settle = () => vi.advanceTimersByTimeAsync(200);
 	const text = () => {
 		flushSync();
@@ -120,5 +128,5 @@ export async function steamBrew(bootHistoryDb: Mock) {
 		host.remove();
 		app.dispose?.();
 	};
-	return { app, core, apply, tab, beans, host, steam, settle, text, big, label, tap, machine, hold, close };
+	return { app, core, apply, tab, beans, host, steam, settle, text, big, label, tap, machine, hold, remount, close };
 }
