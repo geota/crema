@@ -830,6 +830,36 @@ fn a_start_on_pour_run_after_done_waits_for_the_cup_to_come_off() {
     assert!(evs.contains(&RunEvent::Started), "{evs:?}");
 }
 
+/// "Lift the cup or tare": a tare from Brew's weight tile, with the finished
+/// brew left standing, is enough for the next pour to start the cup.
+#[test]
+fn a_start_on_pour_run_after_done_starts_on_the_pour_after_a_tare() {
+    let mut run = armed(
+        v60(),
+        RunArm {
+            start_on_pour: true,
+            ..RunArm::default()
+        },
+    );
+    act(&mut run, RunActionKind::Start, 1_000);
+    act(&mut run, RunActionKind::Skip, 2_000);
+    act(&mut run, RunActionKind::Skip, 3_000);
+    weigh(&mut run, DeviceRole::CupScale, 251.0, 3_500);
+    assert!(closed(&act(&mut run, RunActionKind::Next, 4_000)).is_some());
+    weigh(&mut run, DeviceRole::CupScale, 251.0, 5_000);
+    assert_eq!(
+        run.view(now(5_000)).start_note.as_deref(),
+        Some("Lift the cup or tare to start on the pour")
+    );
+    // The scale zeroes under the cup. That alone starts nothing.
+    assert!(weigh(&mut run, DeviceRole::CupScale, 0.0, 6_000).is_empty());
+    assert_eq!(run.view(now(6_000)).start_note, None);
+    assert_eq!(run.phase(), RunPhase::Armed);
+    weigh(&mut run, DeviceRole::CupScale, 2.5, 7_000);
+    let evs = weigh(&mut run, DeviceRole::CupScale, 4.0, 8_000);
+    assert!(evs.contains(&RunEvent::Started), "{evs:?}");
+}
+
 /// #940 F5, Q1: holds end at Done. Only an arm the person makes starts the
 /// armed screen hold; Done's automatic re-arm for the next cup holds
 /// nothing, across a snapshot and resume too.

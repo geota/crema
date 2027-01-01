@@ -2785,17 +2785,6 @@
 		} else if (act === WeightTileAct.Shot || act === WeightTileAct.HotWater) app.sayTareRefused(act === WeightTileAct.HotWater);
 		else if (message) toast.info(message);
 	}
-	/**
-	 * The wide page's picker already tares the brew scale before a recipe's
-	 * Start, where the tile takes no tap yet (shared-brew-tiles.md, Q2).
-	 */
-	const pickerTares = (role: ScaleRole): boolean =>
-		role === ScaleRole.Cup && !phoneLayout.current && scaleConnected && tapNow.recipe === WeightTileRecipe.Before && tapOn(role).act === WeightTileAct.Nothing;
-	function tareNow(role: ScaleRole): void {
-		if (!pickerTares(role)) return tapWeight(role);
-		void app?.tareScale();
-		pulseTare();
-	}
 	/** The Dose stepper's dose-scale extras (badge, line, action). */
 	const doseInfo = $derived(
 		doseStepperView({
@@ -2854,8 +2843,6 @@
 		});
 	});
 	const openPicker = $derived(tile.picks && scaleUp(tile.role) ? () => (vesselSheet = { kind: 'picker', role: tile.role }) : undefined);
-	/** A long press opens it too, but not on the brew scale before a recipe's Start: its "Tare now" there is the chip's alone until Q2 is answered. */
-	const holdPicker = $derived(tapNow.recipe === WeightTileRecipe.Before && tile.role === ScaleRole.Cup ? undefined : openPicker);
 	const onTileTap = $derived(tile.tap.act === WeightTileAct.Nothing ? undefined : () => tapWeight(tile.role));
 	const onTileChip = $derived(tile.picks ? tapVesselChip : undefined);
 	function tapVesselChip(): void {
@@ -3160,7 +3147,7 @@
 		secondaryUnit="g/s"
 		secondaryColor="var(--tel-weight-2)"
 		onclick={onTileTap}
-		onhold={holdPicker}
+		onhold={openPicker}
 		dimmed={tile.dimmed}
 		flash={tarePulse}
 		line={tile.line ? vesselLine : undefined}
@@ -3182,7 +3169,7 @@
 		scaleNote={tile.phoneNote}
 		vessel={tile.vessel}
 		onChip={onTileChip}
-		onHold={holdPicker}
+		onHold={openPicker}
 		onTare={onTileTap}
 		{tarePulse}
 	/>
@@ -3483,8 +3470,8 @@
 	app={app ?? null}
 	sheet={openVesselSheet}
 	readout={openVesselSheet?.role === ScaleRole.Dose ? doseVessel : cupVessel}
-	canTare={openVesselSheet != null && (tapOn(openVesselSheet.role).act !== WeightTileAct.Nothing || pickerTares(openVesselSheet.role))}
-	onTare={tareNow}
+	canTare={openVesselSheet != null && tapOn(openVesselSheet.role).act !== WeightTileAct.Nothing}
+	onTare={tapWeight}
 	onClose={() => (vesselSheet = null)}
 />
 
