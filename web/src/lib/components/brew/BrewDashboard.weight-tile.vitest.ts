@@ -19,8 +19,8 @@ import { ScaleManager } from '#lib/ble/index.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { getRecipeStore } from '#lib/brew/recipes.svelte.js';
 import { dismissToast, getToasts } from '#lib/components/shared/toast.svelte.js';
-import { RunActionKind } from '#lib/core/crema-core.js';
-import { NO_DOSE_SCALE } from '#lib/state/ui-state.svelte.js';
+import { DoseFollowStatus, RunActionKind, ScaleRole, VesselSource, type DoseFollowView } from '#lib/core/crema-core.js';
+import { NO_DOSE_SCALE, NO_VESSEL } from '#lib/state/ui-state.svelte.js';
 import { drive } from '#lib/state/local-recipe-kit.js';
 import { FLAT_WHITE, steamBrew } from './recipe-steam-kit.js';
 
@@ -34,7 +34,9 @@ Element.prototype.animate = vi.fn(() => {
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-const RECIPE = { ...FLAT_WHITE, id: 'recipe:hand-first', name: 'Example cup', steps: [{ id: 's_hand0001', kind: 'instruction', body: 'Warm the cup' }, ...FLAT_WHITE.steps] };
+const RECIPE = { ...FLAT_WHITE, id: 'recipe:hand-first', name: 'Example cup', steps: [{ id: 's_hand0001', kind: 'add', label: 'Add water', target: { mode: 'add', g: 50, on: 'cupScale' } }, ...FLAT_WHITE.steps] };
+const STEAM = { ...FLAT_WHITE, id: 'recipe:steam-only', name: 'Example milk', steps: FLAT_WHITE.steps.slice(1) };
+const BY_HAND = { ...FLAT_WHITE, id: 'recipe:by-hand', name: 'Example pour-over', weighOn: 'doseScale', steps: [{ id: 's_pour0001', kind: 'pour', target: { mode: 'total', g: 250 } }] };
 const SHIFT = 'Can’t tare mid-brew · the targets would shift';
 
 test('a tap on the dose tile tares the dose scale in a recipe too, and a live recipe never tares the brew scale', async () => {
@@ -43,7 +45,7 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 	vi.spyOn(ScaleManager.prototype, 'writeScale').mockImplementation(async function (this: { role: string }, data: Uint8Array) {
 		if (data[2] === 1 || data[2] === 7) wrote.push(this.role);
 	});
-	const { app, core, host, settle, label, tap, machine, remount, close } = await steamBrew(bootHistoryDb);
+	const { app, core, host, settle, label, tap, machine, beans, remount, close } = await steamBrew(bootHistoryDb);
 	const view = () => app.localRecipeView!;
 	const q = (sel: string) => [...host.querySelectorAll<HTMLElement>(sel)];
 	const squash = (el?: Element | null) => el?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
@@ -55,8 +57,23 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 		await settle();
 		flushSync();
 	};
+	const fire = (type: string) => face().dispatchEvent(new MouseEvent(type, { button: 0, bubbles: true, cancelable: true }));
 	const hold = () => {
-		face().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+		fire('contextmenu');
+		flushSync();
+	};
+	/** A finger held on the tile, with a reading on each scale every 100 ms. */
+	const pressLong = async () => {
+		fire('pointerdown');
+		for (let i = 1; i <= 7; i++) {
+			const { doseScale } = app.state.current;
+			app.state.patch({ scaleWeight: i, doseScale: { ...doseScale, weight: 18 + i } });
+			flushSync();
+			await vi.advanceTimersByTimeAsync(100);
+		}
+		fire('pointerup');
+		fire('click');
+		await settle();
 		flushSync();
 	};
 	const tareNow = () => q('.vmenu-row').find((b) => squash(b) === 'Tare now') as HTMLButtonElement | undefined;
@@ -87,20 +104,47 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 				hold();
 				await click(tareNow()!);
 				expect(tares(), 'the picker').toEqual(['dose']);
+				on(isPhone);
+				await pressLong();
+				expect(tares(), 'a hold').toEqual([]);
+				expect(tareNow(), 'a hold opens the picker').toBeDefined();
 			}
 		}
-		// The brew scale alone, before Start: the tile takes no tap yet (Q2).
-		// The wide page's picker tares it, as it did; the phone's doesn't.
+		// The ready card's dose row reads what the tile reads: net of the cup.
+		getRecipeStore().putDoc(BY_HAND);
+		getBrewSelectionStore().pickRecipe(BY_HAND.id);
+		const { doseScale } = app.state.current;
+		app.state.patch({ doseScale: { ...doseScale, weight: 60.9, net: 18.3, follow: { status: DoseFollowStatus.Waiting, liveG: 18.3 } as DoseFollowView } });
+		for (const isPhone of layouts) {
+			on(isPhone);
+			expect(squash(q('[data-testid="recipe-ready-dose"]')[0])).toBe('Dose scale 18.3 g Tare');
+		}
+		// A recipe with no shot has no yield to show.
+		getRecipeStore().putDoc(STEAM);
+		getBrewSelectionStore().pickRecipe(STEAM.id);
 		await dose(false);
+		on(false);
+		expect(squash(tile())).not.toContain('target');
+		getBrewSelectionStore().pickRecipe(RECIPE.id);
+		// The brew scale alone, before Start: the tile takes no tap yet (Q2),
+		// nor a hold. The wide page's picker, by the container's chip, tares
+		// it, as it did; the phone's doesn't.
+		const { vessels } = app.state.current;
 		for (const isPhone of layouts) {
 			on(isPhone);
 			expect(squash(tile())).toMatch(/^(scale|cup)/i);
 			await click(face());
 			expect(tares()).toEqual([]);
 			hold();
+			await pressLong();
+			expect(tareNow()).toBeUndefined();
+			app.state.patch({ vessels: { ...vessels, [ScaleRole.Cup]: { ...NO_VESSEL, containerId: beans.containers[0].id, source: VesselSource.Recognised } } });
+			flushSync();
+			await click(tile()!.querySelector<HTMLElement>('.vchip')!);
 			expect(tareNow()!.disabled).toBe(isPhone);
 			await click(tareNow()!);
 			expect(tares()).toEqual(isPhone ? [] : ['cup']);
+			app.state.patch({ vessels });
 		}
 
 		// A live run: every tile, chip and hold, in each state it goes through.
@@ -123,6 +167,8 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 		on(false);
 		await tap();
 		expect(view().current).toBe('s_hand0001');
+		// It adds 50 g to what is there: no total to show beside the scale's weight.
+		expect(squash(tile())).not.toMatch(/target|50/);
 		await tapsSay('a hand step', SHIFT);
 		await drive(app.localRecipeRunnerAction({ runId: view().runId!, action: RunActionKind.Pause, stepId: 's_hand0001' }));
 		await tapsSay('paused', SHIFT);
@@ -140,6 +186,8 @@ test('a tap on the dose tile tares the dose scale in a recipe too, and a live re
 		await tapsSay('the shot', 'a shot is running');
 		await machine(2, 0);
 		expect(view().current).toBe('s_steam001');
+		on(false);
+		expect(squash(tile())).toContain('target 130.0 g');
 		await tapsSay('the steam waits', 'the recipe uses this scale');
 		expect(label()).toBe('Start steam');
 	} finally {

@@ -14514,7 +14514,7 @@ export interface WebhookUrlVerdict {
 export enum WeightChipShows {
 	/**
 	 * Today's tile on the cup scale: one scale, the dose scale not
-	 * connected yet this launch, or a recipe run.
+	 * connected yet this launch, or a live recipe run between shots.
 	 */
 	Scale = "Scale",
 	/** The dose scale: the dose follow (weighing, weighed, used…). */

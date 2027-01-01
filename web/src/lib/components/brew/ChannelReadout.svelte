@@ -77,6 +77,11 @@
 
 	const hasSecondary = $derived(secondaryLabel != null && secondaryValue != null);
 	const tappable = $derived(onclick != null);
+
+	// One attachment while the tile has a hold: a reading can bring a new callback
+	// mid-press, and attaching again would lose the hold and let its click tare.
+	const holds = $derived(onhold !== undefined);
+	const hold = longPress(() => onhold?.());
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -90,7 +95,7 @@
 	role={tappable ? 'button' : undefined}
 	tabindex={tappable ? 0 : undefined}
 	{onclick}
-	{@attach longPress(onhold)}
+	{@attach holds && hold}
 	onkeydown={(e) => {
 		if (tappable && (e.key === 'Enter' || e.key === ' ')) {
 			e.preventDefault();

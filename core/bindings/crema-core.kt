@@ -14713,7 +14713,7 @@ data class WebhookUrlVerdict (
 @Serializable
 enum class WeightChipShows(val string: String) {
 	/// Today's tile on the cup scale: one scale, the dose scale not
-	/// connected yet this launch, or a recipe run.
+	/// connected yet this launch, or a live recipe run between shots.
 	@SerialName("Scale")
 	Scale("Scale"),
 	/// The dose scale: the dose follow (weighing, weighed, used…).

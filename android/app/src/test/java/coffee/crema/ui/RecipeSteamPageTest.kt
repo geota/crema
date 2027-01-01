@@ -33,6 +33,7 @@ import coffee.crema.core.RunActionKind
 import coffee.crema.core.ScaleRole
 import coffee.crema.core.SteamTopUp
 import coffee.crema.core.StepStatus
+import coffee.crema.core.UsualScale
 import coffee.crema.core.VesselSource
 import coffee.crema.core.WriteTarget
 import coffee.crema.history.HistoryAuthority
@@ -139,7 +140,7 @@ class RecipeSteamPageTest {
                 true
             }
         CoreLane::class.java.getDeclaredField("writeDe1").apply { isAccessible = true }.set(VmHarness.coreLane(vm), write)
-        vm.saveContainer(null, ContainerDraft("Example jug", JUG_G.toFloat(), 350f, ContainerShape.Jug, usualContents = "milk"))
+        vm.saveContainer(null, ContainerDraft("Example jug", JUG_G.toFloat(), 350f, ContainerShape.Jug, UsualScale.Any, usualContents = "milk"))
         VmHarness.idleUntil("the jug") { vm.ui.value.containers.isNotEmpty() }
         feed(NotificationSource.DE1_STATE, byteArrayOf(2, 0))
         mmr(0x000C, 1)
@@ -306,6 +307,22 @@ class RecipeSteamPageTest {
         assertTrue(ui.milkOnDose(dose, cup = null))
         val both = dose.withVessel(ScaleRole.Cup, VesselView(jug, VesselSource.Recognised))
         assertTrue(!ui.milkOnDose(both, cup = null), "the cup scale's wins")
+        // The jug really on the dose scale, 96 g of milk in it: the milk, its target, and a tap that tares that scale.
+        val scale = VesselScale(vm, now())
+        assertNotNull(VmHarness.bridge(vm).connectDoseScale("BOOKOO_SC", emptyList()))
+        scale.link(ScaleRole.Dose, ScaleBleManager.State.READY)
+        scale.hold(0.0, ScaleRole.Dose)
+        scale.hold(JUG_G, ScaleRole.Dose)
+        scale.hold(JUG_G + 96, ScaleRole.Dose)
+        settle()
+        fun tileHas(text: String) = compose.onNode(hasText(text, substring = true) and hasAnyAncestor(hasTestTag("weight-tile")), useUnmergedTree = true).assertExists(text)
+        assertTrue(onDose(), "the jug's scale")
+        tileHas("96.0")
+        tileHas("target 130.0 g")
+        scale.tares.clear()
+        compose.onNodeWithTag("weight-tile").performClick()
+        settle()
+        assertEquals(listOf(ScaleRole.Dose), scale.tares.toList())
         vm.recipeAct(RunActionKind.Skip)
         VmHarness.idleUntil("skipped") { run.view?.current == "s_serve001" }
         assertTrue(STEAM_STATE !in asked)

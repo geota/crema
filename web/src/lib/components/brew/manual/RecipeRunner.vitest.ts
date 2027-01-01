@@ -417,7 +417,7 @@ describe('RecipeRunner', () => {
 
 	describe('a recipe on the dose scale (#877)', () => {
 		const pour = step('s1', 1, StepStatus.Current, { kind: StepKindName.Pour, target: { mode: 'total', g: 150 } as never });
-		const dose = (extra = {}) => ({ connected: true, weightG: 96, flowGs: 4.2, onTare: vi.fn(), ...extra });
+		const dose = (extra = {}) => ({ connected: true, weightG: 96, flowGs: 4.2, shown: { value: '96.0', unit: 'g' }, onTare: vi.fn(), ...extra });
 		const text = (t: HTMLElement, id: string) => t.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
 		const onDose = (view: Partial<RecipeRunView> = {}, extra = {}) =>
 			fakeRun({ weighsOn: DeviceRole.DoseScale, current: 's1', lead: RunLead.Weight, steps: [pour], ...view }, extra).run;
@@ -427,10 +427,10 @@ describe('RecipeRunner', () => {
 		it("the ready card shows that scale's weight and a Tare button, armed or not", () => {
 			preview.weighsOn = DeviceRole.DoseScale;
 			const { run } = fakeRun({ steps: [] }, { view: null, live: false });
-			const d = dose({ weightG: 0 });
+			const d = dose({ weightG: 60.9, shown: { value: '18.3', unit: 'g' } });
 			const t = render(run, { recipe: RECIPE, dose: d });
 			expect(t.querySelector('[data-testid="recipe-run-ready"] .rr-note')?.textContent).toBe('Tap Start when you pour');
-			expect(text(t, 'recipe-ready-dose')).toBe('Dose scale 0.0 g Tare');
+			expect(text(t, 'recipe-ready-dose')).toBe('Dose scale 18.3 g Tare');
 			expect(d.onTare).not.toHaveBeenCalled();
 			t.querySelector<HTMLButtonElement>('[data-testid="recipe-ready-dose"] button')!.click();
 			expect(d.onTare).toHaveBeenCalledOnce();

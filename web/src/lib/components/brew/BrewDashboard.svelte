@@ -182,7 +182,7 @@
 	import type { RecipeDocJson } from '#lib/brew/recipe-doc.js';
 	import { docPickerRow, docRecipeLine, previewSteps, RecipeRun, HAND_FEET, pressId, samePress, shotProfiles, STARTS, stopsFlow, waterCountingDown, type FlowStop, type FootPress } from '#lib/brew/recipe-run.svelte.js';
 	import { describeError } from '#lib/utils/error.js';
-	import { DeviceRole, RunPhase, StartPolicy, StepGroup, StepKindName, StepStatus, WaterFollowKind, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
+	import { DeviceRole, RunPhase, StartPolicy, StepGroup, StepKindName, StepStatus, TargetMode, WaterFollowKind, type StepView, type WaterPourView } from '#lib/core/crema-core.js';
 	import RecipeEditor from '#lib/components/brewlog/RecipeEditor.svelte';
 	import {
 		brewPickLock,
@@ -2828,7 +2828,10 @@
 	const tile = $derived.by(() => {
 		const quiet = (role: ScaleRole) => vesselReadout(role, ui, beanLibrary.allContainers, prefs.weightUnit, true);
 		const steamStep = recipeRun.current?.detail?.type === 'steam';
-		const set = steam.view?.step;
+		const step = recipeRun.current;
+		const set = steam.view?.step?.stepId === step?.id ? steam.view?.step : undefined;
+		const stepTarget = step?.target;
+		const stepMilkG = step?.detail?.type === 'steam' ? (set?.setMilkG ?? step.detail.content.milkG ?? null) : null;
 		return weightTile({
 			chip,
 			unit: prefs.weightUnit,
@@ -2837,18 +2840,22 @@
 			dose: { connected: doseScale.state === 'ready', g: doseScale.weight, flow: doseScale.flow, vessel: doseVessel, quiet: quiet(ScaleRole.Dose) },
 			page: { weight: weightM, flow: weightFlowVal, pinned: pinnedSample !== null },
 			ownWeight: running || ui.shotInProgress || pinnedSample !== null,
-			target: recipePreview && !recipeShot ? convertWeight(recipePreview.cup.yieldG.value, prefs.weightUnit).value : yieldTarget.value,
+			// A recipe with no shot has no yield, whatever profile was last picked.
+			target: recipeShot || running || !manual ? yieldTarget.value : recipePreview ? convertWeight(recipePreview.cup.yieldG.value, prefs.weightUnit).value : null,
 			// Its shot has the cup's tile, as a profile's.
 			run:
 				recipeRun.live && !recipeShot && !running
 					? {
 							onDose: steamStep ? milkOnDose : runWeighsOn(recipeRun.view) === DeviceRole.DoseScale,
-							steam: steamStep ? { milkG: steamRun?.milkG ?? (set?.stepId === recipeRun.current?.id ? set?.milkG : null) ?? null } : null
+							steam: steamStep ? { milkG: steamRun?.milkG ?? set?.milkG ?? null } : null,
+							targetG: steamStep ? stepMilkG : stepTarget?.mode === TargetMode.Total ? stepTarget.g : null
 						}
 					: null
 		});
 	});
 	const openPicker = $derived(tile.picks && scaleUp(tile.role) ? () => (vesselSheet = { kind: 'picker', role: tile.role }) : undefined);
+	/** A long press opens it too, but not on the brew scale before a recipe's Start: its "Tare now" there is the chip's alone until Q2 is answered. */
+	const holdPicker = $derived(tapNow.recipe === WeightTileRecipe.Before && tile.role === ScaleRole.Cup ? undefined : openPicker);
 	const onTileTap = $derived(tile.tap.act === WeightTileAct.Nothing ? undefined : () => tapWeight(tile.role));
 	const onTileChip = $derived(tile.picks ? tapVesselChip : undefined);
 	function tapVesselChip(): void {
@@ -3017,6 +3024,7 @@
 		connected: doseScale.state === 'ready',
 		weightG: doseScale.weight,
 		flowGs: doseScale.flow,
+		shown: tile.dose,
 		onTare: () => tapWeight(ScaleRole.Dose)
 	});
 
@@ -3152,7 +3160,7 @@
 		secondaryUnit="g/s"
 		secondaryColor="var(--tel-weight-2)"
 		onclick={onTileTap}
-		onhold={openPicker}
+		onhold={holdPicker}
 		dimmed={tile.dimmed}
 		flash={tarePulse}
 		line={tile.line ? vesselLine : undefined}
@@ -3174,7 +3182,7 @@
 		scaleNote={tile.phoneNote}
 		vessel={tile.vessel}
 		onChip={onTileChip}
-		onHold={openPicker}
+		onHold={holdPicker}
 		onTare={onTileTap}
 		{tarePulse}
 	/>

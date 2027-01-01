@@ -45,13 +45,15 @@ export interface WeightTileState {
 	readonly page: { readonly weight: Reading; readonly flow: string; readonly pinned: boolean };
 	/** The shot's own weight shows, not what the cup held before it. */
 	readonly ownWeight: boolean;
-	/** The shot's yield target. */
-	readonly target: string;
+	/** The shot's yield target; null with no shot to come. */
+	readonly target: string | null;
 	/** A live run's own scale; null for a profile, before Start and in its shot. */
 	readonly run: {
 		readonly onDose: boolean;
 		/** On a Steam step: the milk weighed for it. */
 		readonly steam: { readonly milkG: number | null } | null;
+		/** What the step fills this scale to, grams: a total, or the milk asked for. Not an Add step's, which counts from where it began. */
+		readonly targetG: number | null;
 	} | null;
 }
 
@@ -82,6 +84,8 @@ export interface WeightTile {
 	readonly tap: WeightTileTap;
 	/** Its container can be picked and its contents opened: not in a live recipe. */
 	readonly picks: boolean;
+	/** The dose scale's weight as this tile reads it, for the ready card's row too. */
+	readonly dose: Reading;
 }
 
 const held = (v: VesselReadout | null): boolean => v?.muted === true && v.unit.endsWith('held');
@@ -94,7 +98,12 @@ export function weightTile(s: WeightTileState): WeightTile {
 	const tap = weightTileTap({ ...s.now, scale: role, connected: scale.connected });
 	const live = s.now.recipe === WeightTileRecipe.Live;
 	const bare = convertWeight(0, unit).unit;
-	const base = { role, tap, picks: !live, vessel: live ? scale.quiet : scale.vessel, line: null, lead: null };
+	// A step's own measure, else the dose as ever. While the tile is the cup's: net of what's on the dose scale.
+	const onDoseScale = s.dose.vessel;
+	const doseStep = !s.page.pinned && onDoseScale?.progress != null ? onDoseScale : null;
+	const plainDose = convertWeight(chip.scale === 'dose' ? chip.doseG : s.dose.g, unit);
+	const doseShown = { value: (doseStep ?? (chip.scale === 'dose' ? null : onDoseScale))?.number ?? plainDose.value, unit: plainDose.unit };
+	const base = { dose: doseShown, role, tap, picks: !live, vessel: live ? scale.quiet : scale.vessel, line: null, lead: null };
 	if (s.run) {
 		const { steam } = s.run;
 		// On a Steam step the milk in the jug. Else what the run itself weighs, container and all.
@@ -116,15 +125,15 @@ export function weightTile(s: WeightTileState): WeightTile {
 			flow: jug || milk ? null : flow,
 			note: jug?.muted ? jug.line : null,
 			phoneNote: null,
-			target: null,
+			target: s.run.targetG === null ? null : convertWeight(s.run.targetG, unit).value,
 			weighed: false,
 			dimmed: jug?.muted ?? false
 		};
 	}
 	// Words without "tap to tare", where a tap doesn't.
 	const words = tap.act === WeightTileAct.Tare && !live ? scale.vessel : (scale.quiet ?? (held(scale.vessel) ? scale.vessel : null));
-	const shown = onDose ? (!s.page.pinned && scale.vessel?.progress != null ? scale.vessel : null) : s.ownWeight ? null : scale.vessel;
-	const plain = onDose ? convertWeight(chip.doseG, unit) : s.page.weight;
+	const shown = onDose ? doseStep : s.ownWeight ? null : scale.vessel;
+	const plain = onDose ? doseShown : s.page.weight;
 	const value = shown?.number ?? plain.value;
 	return {
 		...base,
@@ -140,7 +149,7 @@ export function weightTile(s: WeightTileState): WeightTile {
 		target: s.target,
 		// The dose tile's note already says "no tare needed".
 		line: words && (!onDose || words.progress != null || words.warns || words.muted) ? words : null,
-		lead: chip.note ?? (s.now.shot ? `target ${s.target} ${s.page.weight.unit}` : null),
+		lead: chip.note ?? (s.now.shot && s.target !== null ? `target ${s.target} ${s.page.weight.unit}` : null),
 		weighed: chip.weighed,
 		dimmed: !onDose && held(shown)
 	};

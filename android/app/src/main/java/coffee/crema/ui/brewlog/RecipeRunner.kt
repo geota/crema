@@ -67,7 +67,6 @@ import coffee.crema.core.RunClock
 import coffee.crema.core.RunPhase
 import coffee.crema.ble.ScaleBleManager
 import coffee.crema.core.ScaleRole
-import coffee.crema.ui.doseReadingG
 import coffee.crema.ui.doseScaleUp
 import coffee.crema.ui.wakeLabel
 import coffee.crema.core.RunLead
@@ -129,7 +128,7 @@ import coffee.crema.ui.components.Eyebrow
 import coffee.crema.ui.components.PhIcon
 import coffee.crema.ui.components.warningColor
 import coffee.crema.ui.flowRunning
-import coffee.crema.ui.formatWeight
+import coffee.crema.ui.joined
 import coffee.crema.ui.press
 import coffee.crema.ui.theme.CremaTheme
 import coffee.crema.ui.theme.JetBrainsMono
@@ -558,7 +557,7 @@ private fun ReadyDoseScale(vm: MainViewModel, ui: MainUiState) {
             Text("Dose scale", style = MaterialTheme.typography.bodyMedium)
             LiveReadouts(vm.live) { live ->
                 Text(
-                    formatWeight(ui.doseReadingG(live)?.coerceAtLeast(0f), ui.weightUnit),
+                    rememberWeightTile(ui, live, yieldG = null).dose.joined(),
                     style = TextStyle(fontFamily = JetBrainsMono, fontSize = 16.sp, fontFeatureSettings = "tnum"),
                     color = CremaTheme.telemetry.weight,
                     modifier = Modifier.testTag("recipe-ready-dose-weight"),

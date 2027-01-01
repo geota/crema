@@ -30,12 +30,18 @@ describe('weightTile', () => {
 		const profile = tile({ chip, dose });
 		expect([profile.role, profile.label, profile.tap.act]).toEqual([ScaleRole.Dose, 'Dose', WeightTileAct.Tare]);
 		expect(tile({ chip, dose, now: now({ recipe: WeightTileRecipe.Before }) })).toEqual(profile);
+		const jugOn = { ...dose, g: 60.9, vessel: { ...jug('18.3'), progress: 0.5 } };
+		const net = tile({ chip, dose: jugOn });
+		expect([net.value, net.dose.value]).toEqual(['18.3', '18.3']);
+		// The ready card's row has it while the tile is the cup's too.
+		expect(tile({ dose: jugOn }).dose).toEqual({ value: '18.3', unit: 'g' });
 	});
 
 	it("a live run's tile is the scale it weighs on, and never the other in its place", () => {
-		const onDose = { now: { ...LIVE, weighsOn: DeviceRole.DoseScale }, run: { onDose: true, steam: null } };
+		const onDose = { now: { ...LIVE, weighsOn: DeviceRole.DoseScale }, run: { onDose: true, steam: null, targetG: 150 } };
 		const t = tile({ ...onDose, dose: { ...NONE, connected: true, g: 96, flow: 4.2 } });
 		expect([t.label, t.value, t.unit, t.flow, t.phoneValue]).toEqual(['Dose', '96.0', 'g', '4.2', '96.0g']);
+		expect([t.target, tile({ now: LIVE, run: { onDose: false, steam: null, targetG: null } }).target]).toEqual(['150.0', null]);
 		expect([t.tap.act, t.picks]).toEqual([WeightTileAct.Recipe, false]);
 		const gone = tile(onDose);
 		expect([gone.label, gone.value, gone.flow, gone.tap.act]).toEqual(['Dose', '—', '—', WeightTileAct.Nothing]);
@@ -44,9 +50,10 @@ describe('weightTile', () => {
 	it('on a Steam step it is the milk in the jug, and with the jug off the milk weighed', () => {
 		const at = (number: string, g: number, onDose = false) => {
 			const scale = { ...NONE, connected: true, g, vessel: jug(number) };
-			return tile({ now: { ...LIVE, handStep: false }, [onDose ? 'dose' : 'cup']: scale, run: { onDose, steam: { milkG: 128 } } });
+			return tile({ now: { ...LIVE, handStep: false }, [onDose ? 'dose' : 'cup']: scale, run: { onDose, steam: { milkG: 128 }, targetG: 130 } });
 		};
 		expect([at('96.0', 322).label, at('96.0', 322).value]).toEqual(['Milk', '96.0']);
+		expect(at('96.0', 322).target).toBe('130.0');
 		expect([at('96.0', 322, true).label, at('96.0', 322, true).value]).toEqual(['Dose', '96.0']);
 		const off = at('-226.0', -226);
 		expect([off.label, off.value, off.unit, off.phoneLabel, off.phoneValue]).toEqual(['Milk', '128', 'g', 'Scale', '—']);

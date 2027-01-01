@@ -188,11 +188,11 @@ class WeightTileBrewScreenTest {
             "Tare ignored — a shot is running" to { s -> view { it.copy(current = "s_shot0001") }(s).copy(machineStateName = MachineState.Espresso) },
         )
         for ((why, state) in states) {
-            // The core's own view of the run may still land over it once.
-            repeat(2) {
-                patch { state(it).copy(userMessages = emptyList()) }
-                compose.waitForIdle()
-            }
+            // The core's own view of the run lands first, never over this one.
+            VmHarness.settleRecipeFeed(vm)
+            settle()
+            patch { state(it).copy(userMessages = emptyList()) }
+            compose.waitForIdle()
             // The phone's page of a running shot has no tile to tap.
             val drawn = !(phone && ui.machineStateName == MachineState.Espresso)
             assertEquals(drawn, compose.onAllNodesWithTag("weight-tile").fetchSemanticsNodes().isNotEmpty(), why)
@@ -220,9 +220,32 @@ class WeightTileBrewScreenTest {
 
     @Test @Config(qualifiers = PHONE) fun `on the phone a live recipe never tares the brew scale`() = liveRun(phone = true)
 
+    /** The brew scale is up but quiet, after a shot the core estimated at 36 g. */
+    private fun quietScale(phone: Boolean) {
+        brew(phone)
+        pick(ADD, shot())
+        start()
+        @Suppress("UNCHECKED_CAST")
+        val live = MainViewModel::class.java.getDeclaredField("_live").apply { isAccessible = true }.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<LiveTelemetry>
+        live.value = live.value.copy(scaleWeightG = null, estimatedWeightG = 36f)
+        settle()
+        assertTrue(!says("36") && !says("est."), "the last shot's estimate")
+        assertTrue(says("\u2014"))
+        // The step adds 50 g to what is there: no total to show beside the scale's weight.
+        scale.hold(100.0)
+        settle()
+        assertTrue(says("100.0"))
+        assertTrue(!says("target") && !says("50"), "the Add step's grams")
+    }
+
+    @Test fun `on the tablet a live recipe's tile reads only the scale`() = quietScale(phone = false)
+
+    @Test @Config(qualifiers = PHONE) fun `on the phone a live recipe's tile reads only the scale`() = quietScale(phone = true)
+
     private companion object {
         const val PHONE = "w411dp-h1200dp"
         const val HAND = """{"id":"s_hand0001","kind":"instruction","label":"Warm the cup","body":"Warm the cup"}"""
+        const val ADD = """{"id":"s_add00001","kind":"add","label":"Add water","target":{"mode":"add","g":50,"on":"cupScale"}}"""
         const val SHIFT = "Can’t tare mid-brew · the targets would shift"
         const val WATER = "Can’t tare now · the water is about to start"
     }

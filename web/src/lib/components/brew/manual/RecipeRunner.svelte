@@ -44,7 +44,7 @@
 	import { runWeighsOn } from '#lib/brew/recipe-scale.js';
 	import { pressId, previewSteps, recipeWeighsOn, type RecipeRun, type RunFoot } from '#lib/brew/recipe-run.svelte.js';
 	import type { ShotRow } from '#lib/history/model.js';
-	import { convertWeight, getSettingsStore } from '#lib/settings/index.js';
+	import { getSettingsStore } from '#lib/settings/index.js';
 	import type { TelemetrySample } from '#lib/state/index.js';
 	import { secondsText } from '#lib/steam/copy.js';
 	import { jugName } from '#lib/steam/jug.js';
@@ -109,7 +109,7 @@
 		weightG: number | null;
 		flowGs: number | null;
 		/** The dose scale, for a recipe that weighs on it. */
-		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; onTare: () => void } | null;
+		dose?: { connected: boolean; weightG: number | null; flowGs: number | null; /** Its weight as Brew's tile reads it. */ shown: Reading; onTare: () => void } | null;
 		/** Brew's side of a Steam step. */
 		steam?: {
 			/** The steam running now, and for how long. */
@@ -171,7 +171,6 @@
 	/** The recipe weighs on the dose scale: only Start starts it, armed or not. */
 	const onDose = $derived((run.armedOrLive || !recipe ? runWeighsOn(view) : recipeWeighsOn(recipe.id)) === DeviceRole.DoseScale);
 	const runScale = $derived(onDose ? { connected: dose?.connected === true, g: dose?.weightG ?? null, flow: dose?.flowGs ?? null } : { connected, g: weightG, flow: flowGs });
-	const doseM = $derived(convertWeight(dose?.connected && dose.weightG != null ? Math.max(0, dose.weightG) : null, prefs.weightUnit));
 	/** The core's word on the run's scale: lost, back, or back with another zero (#877). */
 	const scaleNote = $derived(run.live ? (view?.scaleNote ?? null) : null);
 	/** That scale's weight says nothing now. */
@@ -438,7 +437,7 @@
 			<span class={['rr-dot', { 'is-on': dose?.connected }]} aria-hidden="true"></span>
 			{#if dose?.connected}
 				<span>Dose scale</span>
-				<span class="rr-scale-g">{doseM.value} {doseM.unit}</span>
+				<span class="rr-scale-g">{dose.shown.value} {dose.shown.unit}</span>
 				<button type="button" class="rr-btn rr-scale-tare" onclick={dose.onTare}>Tare</button>
 			{:else}
 				<span class="rr-scale-off">The dose scale isn’t connected. Connect it, or start now and tap Next yourself.</span>

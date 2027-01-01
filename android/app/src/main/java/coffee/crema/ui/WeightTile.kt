@@ -17,6 +17,7 @@ import coffee.crema.core.ScaleRole
 import coffee.crema.core.StepDetail
 import coffee.crema.core.StepDetailSteamInner
 import coffee.crema.core.StepGroup
+import coffee.crema.core.TargetMode
 import coffee.crema.core.VesselReadout
 import coffee.crema.core.WeightTileAct
 import coffee.crema.core.WeightTileInput
@@ -105,6 +106,8 @@ internal data class WeightTile(
     val tap: WeightTileTap,
     /** Its container can be picked and its contents opened: not in a live recipe. */
     val picks: Boolean,
+    /** The dose scale's weight as this tile reads it, for the ready card's row too. */
+    val dose: Measurement,
 ) {
     val tappable: Boolean get() = tap.act != WeightTileAct.Nothing
 }
@@ -136,11 +139,16 @@ internal fun rememberWeightTile(ui: MainUiState, live: LiveTelemetry, yieldG: Fl
     val quiet = rememberVessel(ui, live, role, readOnly = true)
     val vessel = if (onDose) dose else cup
     val words = if (tap.act == WeightTileAct.Tare && !ui.runIsLive) vessel else quiet ?: vessel?.takeIf { it.held() }
+    // A step's own measure, else the dose as ever. While the tile is the cup's: net of what's on the dose scale.
+    val doseStep = dose?.takeIf { it.progress != null }
+    val doseShown = convertWeight(
+        (if (chip.scale == ChipScale.DOSE) chip.valueG else ui.doseReadingG(live))?.coerceAtLeast(0f), ui.weightUnit,
+    ).let { m -> (doseStep ?: dose?.takeIf { chip.scale != ChipScale.DOSE })?.let { m.copy(value = it.number) } ?: m }
     val base = WeightTile(
         role = role, label = chip.label, phoneLabel = if (chip.label == "Weight") "Scale" else chip.label,
         value = "", unit = "", phoneValue = "", ok = false, flow = null,
         note = chip.sub, phoneNote = chip.phoneSub, vessel = if (ui.runIsLive) quiet else vessel, line = null, lead = chip.sub,
-        weighed = chip.weighed, dimmed = false, tap = tap, picks = !ui.runIsLive,
+        weighed = chip.weighed, dimmed = false, tap = tap, picks = !ui.runIsLive, dose = doseShown,
     )
     val up = input.connected
     if (runs) {
@@ -149,17 +157,25 @@ internal fun rememberWeightTile(ui: MainUiState, live: LiveTelemetry, yieldG: Fl
         val weight = when {
             jug != null -> Measurement(jug.number, jug.unit)
             onDose -> convertWeight(ui.doseReadingG(live)?.takeIf { up }?.coerceAtLeast(0f), ui.weightUnit)
-            else -> (if (up) live else live.copy(scaleWeightG = null)).weightReadout(ui.weightUnit)
+            // Only the scale's: a quiet one doesn't read as the last shot's estimate.
+            else -> convertWeight(live.scaleWeightG?.takeIf { up }?.coerceAtLeast(0f), ui.weightUnit)
         }
         val step = ui.steamMilk.view?.step?.takeIf { it.stepId == run?.view?.current }
-        val target = (run?.current?.target?.g ?: steam?.let { stepMilkG(step, it) } ?: targetG)?.let { "target ${formatWeight(it, ui.weightUnit)}" }
+        // An Add step's grams are what it adds, not where this scale ends: the lead card counts them.
+        val asks = run?.current?.target
+        val fillsTo = when {
+            asks != null -> asks.g.takeIf { asks.mode == TargetMode.Total }
+            steam != null -> stepMilkG(step, steam)
+            else -> targetG
+        }
+        val target = fillsTo?.let { "target ${formatWeight(it, ui.weightUnit)}" }
         // A quiet scale's last flow isn't its flow now.
         val reads = if (onDose) ui.doseReadingG(live) != null else live.scaleWeightG != null
         val held = jug?.held() == true
         return base.copy(
             label = if (onDose) "Dose" else "Weight", phoneLabel = if (onDose) "Dose" else "Scale",
             value = weight.value, unit = weight.unit,
-            phoneValue = if (up) weight.value + convertWeight(0f, ui.weightUnit).unit else "—", ok = up,
+            phoneValue = if (up && (jug != null || reads)) weight.value + convertWeight(0f, ui.weightUnit).unit else "—", ok = up,
             flow = (if (onDose) live.doseScaleFlowGPerS else live.scaleFlowGPerS)?.takeIf { up && reads }?.let { fmt("%.1f", it) } ?: "—",
             note = if (held) jug?.line else target, phoneNote = null,
             line = words?.takeIf { jug != null && !held }, lead = target,
@@ -167,13 +183,11 @@ internal fun rememberWeightTile(ui: MainUiState, live: LiveTelemetry, yieldG: Fl
         )
     }
     if (onDose) {
-        // A step's own measure, else the dose as ever; its note already says "no tare needed".
-        val step = dose?.takeIf { it.progress != null }
-        val m = convertWeight(chip.valueG?.coerceAtLeast(0f), ui.weightUnit)
+        // Its note already says "no tare needed".
         val phone = convertWeight(chip.valueG?.coerceAtLeast(0f) ?: 0f, ui.weightUnit)
         return base.copy(
-            value = step?.number ?: m.value, unit = step?.unit ?: m.unit,
-            phoneValue = (step?.number ?: phone.value) + phone.unit, ok = chip.weighed,
+            value = doseShown.value, unit = doseStep?.unit ?: doseShown.unit,
+            phoneValue = (doseStep?.number ?: phone.value) + phone.unit, ok = chip.weighed,
             line = words?.takeIf { it.progress != null || it.warns || it.muted },
         )
     }
