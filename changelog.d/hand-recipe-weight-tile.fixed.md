@@ -1,0 +1,1 @@
+- A recipe made only by hand shows the scale's weight on Brew before Start and after Done, on the Android tablet and in the web app, so you can tap it to tare. The Android phone already did.

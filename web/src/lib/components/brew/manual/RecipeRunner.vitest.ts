@@ -335,7 +335,7 @@ describe('RecipeRunner', () => {
 			},
 			{ live: false }
 		);
-		const t = render(run, { recipe: RECIPE });
+		const t = render(run, { recipe: RECIPE, connected: false });
 		const ready = t.querySelector('[data-testid="recipe-run-ready"]')!;
 		expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
 		expect(ready.querySelector('.t-eyebrow')?.textContent).toBe('AeroPress');
@@ -373,7 +373,7 @@ describe('RecipeRunner', () => {
 		preview.steps = [step('p1', 1, StepStatus.Pending, { label: 'Wet all the coffee', target: { mode: 'total', g: 200 } as never })];
 		try {
 			const { run } = fakeRun({ runId: undefined, phase: RunPhase.Armed, steps: [] }, { view: null, live: false });
-			const t = render(run, { recipe: RECIPE });
+			const t = render(run, { recipe: RECIPE, connected: false });
 			const ready = t.querySelector('[data-testid="recipe-run-ready"]')!;
 			expect(ready.querySelector('.rr-title')?.textContent).toBe('Sample brew');
 			expect(ready.querySelector('.rr-note')).toBeNull();

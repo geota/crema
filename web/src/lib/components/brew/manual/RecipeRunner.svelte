@@ -228,6 +228,8 @@
 	const readySteps = $derived<StepView[]>(next?.steps ?? (recipe ? previewSteps(recipe.id) : []));
 	/** Only hand steps: nothing of the machine to show before Start. */
 	const byHand = $derived(!readySteps.some((s) => s.group === StepGroup.Machine));
+	/** By hand, the weight shows before Start where the run has it. Not twice: the dose row has the dose scale's with its Tare. */
+	const handTile = $derived(byHand && (connected || dose?.connected === true) && !(onDose && run.enabled && dose?.connected));
 	const hasShot = $derived(readySteps.some((s) => s.kind === StepKindName.Shot));
 	/**
 	 * Whether a pour on the cup scale starts this cup: its first step is a
@@ -561,14 +563,14 @@
 			{@render stepsPart()}
 		</div>
 		{#if run.live || finished}{@render shotCard()}{/if}
-		{#if run.live || finished || !byHand}{@render tiles?.()}{/if}
+		{#if run.live || finished || !byHand || handTile}{@render tiles?.()}{/if}
 		{#if hasShot && !run.live && !finished}{@render last?.()}{/if}
 		{@render stopped()}
 	</div>
 {:else}
 	<!-- The dashboard's own frame: the cards beside the readouts and the chart, or the steps where there is no curve. -->
 	{@const curve = chart !== undefined && (run.live || finished ? true : hasShot)}
-	{@const alone = byHand && !run.live && !finished && !lead}
+	{@const alone = byHand && !run.live && !finished && !lead && !handTile}
 	<div class={['crema-dash-main', { 'rr-alone': alone }]} data-testid="recipe-runner">
 		<div class="crema-dash-timercol" data-testid={run.live || finished ? undefined : 'recipe-run-ready'}>
 			{@render top()}
