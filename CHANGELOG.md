@@ -7,6 +7,31 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.0] — 2027-01-01
+
+• Hot water can follow the shot by itself, for an Americano: DE1s started at the group head, firmware 1359+. Off by default.
+
+New since 0.13:
+• Recipes, step by step, with popular drinks built in.
+• Dose scale, saved cups and jugs.
+• Steam time from your milk's weight.
+• Widget, screensaver, notifications.
+• Home Assistant over MQTT.
+• An earlier shot behind the live graph.
+• Bookoo scale options.
+• Many fixes.
+
+### Added
+
+- **Hot water after the shot** — now in the stable app and on the web, for a DE1
+  that starts from its group head and has firmware 1359 or newer. Turn it on
+  in Settings, under Brew defaults: when a recipe goes from the shot straight
+  to hot water, Crema starts the water about 4 seconds after the shot. Off by
+  default. It needs a cup scale, auto-tare on, and a cup under both spouts. It
+  follows only a shot that Crema stopped at its weight or volume; after any
+  other, the water waits for you. A DE1 that Crema
+  can start itself still has it only in Android nightlies, for trying (#864).
+
 ## [0.14.0] — 2027-01-01
 
 • Recipes: espresso, milk drinks and hand brews, step by step on Brew, with popular coffee drinks built in.
@@ -4205,3 +4230,4 @@ shot state machine, and domain model.
 [0.12.1]: https://github.com/geota/crema/releases/tag/v0.12.1
 [0.13.0]: https://github.com/geota/crema/releases/tag/v0.13.0
 [0.14.0]: https://github.com/geota/crema/releases/tag/v0.14.0
+[0.15.0]: https://github.com/geota/crema/releases/tag/v0.15.0
