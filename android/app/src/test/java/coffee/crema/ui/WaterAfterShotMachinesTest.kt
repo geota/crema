@@ -20,7 +20,7 @@ import kotlin.test.fail
  * fact of the build, which nothing stored can change. The web's twin is
  * `water-after-shot-machines.vitest.ts`; the web has no such build.
  */
-class WaterAfterShotMachinesWaterAfterShotTest {
+class WaterAfterShotMachinesTest {
     private fun mmr(address: Int, value: Int) = ByteArray(20).also {
         it[1] = (address shr 16).toByte(); it[2] = (address shr 8).toByte(); it[3] = address.toByte()
         it[4] = value.toByte(); it[5] = (value shr 8).toByte()
