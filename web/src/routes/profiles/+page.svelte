@@ -624,31 +624,14 @@
 		key: () => `profiles|${status}|${facet ?? ''}|${sort}-${sortDir}|${showHiddenRecipes}`
 	});
 
-	/**
-	 * The library — the user's recipes plus the credited built-ins (hidden
-	 * ones only when revealed), grouped by method in label order: within a
-	 * group the core's library order (§5.1: favorites in the user's order, then
-	 * by last made, then by name). Honors the page search.
-	 */
-	const recipeGroups = $derived.by(() => {
+	/** The hand brews the page search finds: the person's, and the credited built-ins (hidden ones only when revealed). */
+	const handBrews = $derived.by(() => {
 		const query = q.trim().toLowerCase();
 		const builtins = showHiddenRecipes ? recipeStore.builtins : recipeStore.visibleBuiltins;
 		const all = [...recipeStore.all, ...builtins];
-		const list =
-			query === ''
-				? all
-				: all.filter(
-						(r) =>
-							r.name.toLowerCase().includes(query) ||
-							methodLabel(r.method).toLowerCase().includes(query) ||
-							r.method.toLowerCase().includes(query) ||
-							(r.credit ?? '').toLowerCase().includes(query)
-					);
-		const groups = new Map<string, BrewRecipe[]>();
-
-		for (const r of recipeStore.inLibraryOrder(list)) groups.set(r.method, [...groups.get(r.method) ?? [], r]);
-
-		return [...groups.entries()].sort(([a], [b]) => methodLabel(a).localeCompare(methodLabel(b))).map(([method, recipes]) => ({ method, recipes }));
+		return query === ''
+			? all
+			: all.filter((r) => [r.name, methodLabel(r.method), r.method, r.credit ?? ''].some((s) => s.toLowerCase().includes(query)));
 	});
 
 	/** Whether the page search finds a recipe only the step editor shows. */
@@ -656,10 +639,24 @@
 		const query = q.trim().toLowerCase();
 		return query === '' || [r.name, r.notes, r.credit, docRecipeLine(r)].some((s) => s?.toLowerCase().includes(query));
 	}
-	const ownDocs = $derived(recipeStore.inLibraryOrder(recipeStore.docOnlyRows.filter(docMatches)));
 	const unusableDocs = $derived(recipeStore.unusableRows.filter((r) => r.name.toLowerCase().includes(q.trim().toLowerCase())));
-	/** The built-in drinks (#1488), last: the person's own recipes stay on top. */
-	const drinks = $derived(recipeStore.inLibraryOrder(recipeStore.drinkRows.filter((r) => (showHiddenRecipes || !recipeStore.isHidden(r.id)) && docMatches(r))));
+	/** A card of the library: a hand brew, or a recipe only the step editor shows. */
+	type LibraryCard = { id: string; brew: BrewRecipe; doc?: never } | { id: string; doc: DocRecipe; brew?: never };
+	/**
+	 * The library is one list, as on Android: no heading per method, as most
+	 * have one recipe. The person's own come first, then the built-ins, each in
+	 * the core's library order (§5.1: favorites, then by last made, then by name).
+	 */
+	const libraryCards = $derived.by(() => {
+		const drinks = recipeStore.drinkRows.filter((r) => showHiddenRecipes || !recipeStore.isHidden(r.id));
+		const cards: LibraryCard[] = [
+			...handBrews.map((brew) => ({ id: brew.id, brew })),
+			...[...recipeStore.docOnlyRows, ...drinks].filter(docMatches).map((doc) => ({ id: doc.id, doc }))
+		];
+		const builtin = (c: LibraryCard): boolean => (c.doc ? c.doc.builtin === true : isBuiltinRecipe(c.id));
+		const ordered = recipeStore.inLibraryOrder(cards);
+		return { own: ordered.filter((c) => !builtin(c)), builtin: ordered.filter(builtin) };
+	});
 
 	// ── The one editor, New recipe and recipe import (R11, recipe boot) ──
 	let docEditing = $state<{ doc: RecipeDocJson; isNew: boolean } | null>(null);
@@ -1015,94 +1012,30 @@
 					</button>
 				</div>
 			{/if}
-			{#if ownDocs.length + unusableDocs.length > 0}
-				<div class="pp-recipe-group" data-testid="doc-recipes">
-					<div class="pp-recipe-group-head">Drinks and mixed recipes</div>
-					<div class="pp-recipes-grid">
-						{#each ownDocs as r (r.id)}{@render docCard(r)}{/each}
-						{#each unusableDocs as r (r.id)}
-							{@const name = r.name || 'Untitled recipe'}
-							<!-- A recipe this build can't read: never made, opened or shared. -->
-							<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
-								<div class="pp-recipe-head">
-									<RecipeIcon size={40} />
-									<div class="pp-recipe-titles"><div class="pp-recipe-name">{name}</div></div>
-								</div>
-								<div class="pp-recipe-steps">{r.why}</div>
-								{@render recipeActions(
-									r.id,
-									name,
-									false,
-									() => [{ id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, onclick: () => void removeRecipe({ id: r.id, name }) }],
-									'espresso'
-								)}
+			{#if libraryCards.own.length + unusableDocs.length + libraryCards.builtin.length > 0}
+				<div class="pp-recipes-grid" data-testid="recipe-cards">
+					{#each libraryCards.own as c (c.id)}{@render libraryCard(c)}{/each}
+					{#each unusableDocs as r (r.id)}
+						{@const name = r.name || 'Untitled recipe'}
+						<!-- A recipe this build can't read: never made, opened or shared. -->
+						<div class="pp-recipe-card" data-scroll-key={r.id} data-testid="unusable-recipe-card">
+							<div class="pp-recipe-head">
+								<RecipeIcon size={40} />
+								<div class="pp-recipe-titles"><div class="pp-recipe-name">{name}</div></div>
 							</div>
-						{/each}
-					</div>
-				</div>
-			{/if}
-			{#if recipeGroups.length > 0}
-				{#each recipeGroups as g (g.method)}
-					<div class="pp-recipe-group">
-						<div class="pp-recipe-group-head">
-							<MethodMark method={g.method} size={14} />
-							{methodLabel(g.method)}
+							<div class="pp-recipe-steps">{r.why}</div>
+							{@render recipeActions(
+								r.id,
+								name,
+								false,
+								() => [{ id: 'delete', icon: TrashIcon, label: 'Delete recipe', danger: true, onclick: () => void removeRecipe({ id: r.id, name }) }],
+								'espresso'
+							)}
 						</div>
-						<div class="pp-recipes-grid">
-							{#each g.recipes as r (r.id)}
-								{@const builtin = isBuiltinRecipe(r.id)}
-								{@const hidden = builtin && recipeStore.isHidden(r.id)}
-								{@const estimate = recipeEstimateLabel(r)}
-								<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id}>
-									<div class="pp-recipe-head">
-										<RecipeIcon method={r.method} size={40} />
-										<div class="pp-recipe-titles">
-											<div class="pp-recipe-top">
-												<span class="pp-recipe-badges">
-													{#if builtin}
-														<span
-															class="pp-recipe-builtin"
-															title="Ships with Crema — read-only; duplicate it to make your own version"
-															>BUILT-IN</span
-														>
-													{/if}
-													{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
-												</span>
-												{#if isDefaultRecipe(r)}
-													<span
-														class="pp-recipe-default"
-														title="The Scale page opens this recipe for {methodLabel(r.method)}"
-														>DEFAULT</span
-													>
-												{/if}
-											</div>
-											<div class="pp-recipe-name">{r.name}</div>
-										</div>
-										{@render star(r.id, r.name)}
-									</div>
-									<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
-									<div class="pp-recipe-meta">
-										{r.doseG} g · {r.waterG} g water{#if r.tempC != null}
-											· {Math.round(r.tempC)} °C{/if}{#if estimate} · ~{estimate}{/if}
-									</div>
-									<div class="pp-recipe-steps">{stepChain(r)}</div>
-									<RecipeNotes notes={r.notes} lines={2} />
-									{@render recipeActions(r.id, r.name, !hidden, () => recipeMenuItems(r), r.method)}
-								</div>
-							{/each}
-						</div>
-					</div>
-				{/each}
-			{/if}
-			{#if drinks.length > 0}
-				<div class="pp-recipe-group" data-testid="builtin-drinks">
-					<div class="pp-recipe-group-head">Built-in drinks</div>
-					<div class="pp-recipes-grid">
-						{#each drinks as r (r.id)}{@render docCard(r)}{/each}
-					</div>
+					{/each}
+					{#each libraryCards.builtin as c (c.id)}{@render libraryCard(c)}{/each}
 				</div>
-			{/if}
-			{#if recipeGroups.length + ownDocs.length + unusableDocs.length + drinks.length === 0}
+			{:else}
 				<div class="pp-recipes-empty">No recipes match the current search.</div>
 			{/if}
 		</div>
@@ -1225,6 +1158,52 @@
 	</div>
 {/snippet}
 
+{#snippet libraryCard(c: LibraryCard)}
+	{#if c.doc}{@render docCard(c.doc)}{:else}{@render brewCard(c.brew)}{/if}
+{/snippet}
+
+{#snippet cardTop(method: string | null | undefined, builtin: boolean, hidden: boolean, isDefault: boolean)}
+	<!-- Over the name, as on Android: the method, and what the recipe is. -->
+	{#if method || builtin || isDefault}
+		<div class="pp-recipe-top">
+			<span class="pp-recipe-method">{method ? methodLabel(method) : ''}</span>
+			<span class="pp-recipe-badges">
+				{#if isDefault && method}
+					<span class="pp-recipe-default" title="The Scale page opens this recipe for {methodLabel(method)}">DEFAULT</span>
+				{/if}
+				{#if hidden}
+					<span class="pp-recipe-builtin">HIDDEN</span>
+				{:else if builtin}
+					<span class="pp-recipe-builtin" title="Ships with Crema — read-only; duplicate it to make your own version">BUILT-IN</span>
+				{/if}
+			</span>
+		</div>
+	{/if}
+{/snippet}
+
+{#snippet brewCard(r: BrewRecipe)}
+	{@const builtin = isBuiltinRecipe(r.id)}
+	{@const hidden = builtin && recipeStore.isHidden(r.id)}
+	{@const estimate = recipeEstimateLabel(r)}
+	<div class="pp-recipe-card" class:is-hidden={hidden} data-scroll-key={r.id}>
+		<div class="pp-recipe-head">
+			<RecipeIcon method={r.method} size={40} />
+			<div class="pp-recipe-titles">
+				{@render cardTop(r.method, builtin, hidden, isDefaultRecipe(r))}
+				<div class="pp-recipe-name">{r.name}</div>
+			</div>
+			{@render star(r.id, r.name)}
+		</div>
+		<RecipeCredit credit={r.credit} sourceUrl={r.sourceUrl} />
+		<div class="pp-recipe-meta">
+			{[`${r.doseG} g`, `${r.waterG} g water`, r.tempC != null && `${Math.round(r.tempC)} °C`, estimate && `~${estimate}`].filter(Boolean).join(' · ')}
+		</div>
+		<div class="pp-recipe-steps">{stepChain(r)}</div>
+		<RecipeNotes notes={r.notes} lines={2} />
+		{@render recipeActions(r.id, r.name, !hidden, () => recipeMenuItems(r), r.method)}
+	</div>
+{/snippet}
+
 {#snippet docCard(r: DocRecipe)}
 	<!-- The same card as the others (Android #1066): the method's mark, the name, its line, Make it now. -->
 	{@const line = docRecipeLine(r)}
@@ -1234,19 +1213,7 @@
 		<div class="pp-recipe-head">
 			<RecipeIcon icon={r.icon} method={r.method} size={40} />
 			<div class="pp-recipe-titles">
-				{#if r.method}
-					<div class="pp-recipe-top"><span class="pp-recipe-method">{methodLabel(r.method)}</span></div>
-				{/if}
-				{#if r.builtin}
-					<div class="pp-recipe-top">
-						<span class="pp-recipe-badges">
-							<span class="pp-recipe-builtin" title="Ships with Crema — read-only; duplicate it to make your own version"
-								>BUILT-IN</span
-							>
-							{#if hidden}<span class="pp-recipe-builtin">HIDDEN</span>{/if}
-						</span>
-					</div>
-				{/if}
+				{@render cardTop(r.method, r.builtin === true, hidden, false)}
 				<div class="pp-recipe-name">{name}</div>
 			</div>
 			{@render star(r.id, name)}
@@ -1826,9 +1793,6 @@
 		display: flex;
 		justify-content: flex-end;
 		margin: -6px 0 6px;
-	}
-	.pp-recipe-group + .pp-recipe-group {
-		margin-top: 22px;
 	}
 	.pp-recipe-group-head {
 		display: flex;

@@ -15,6 +15,7 @@ import { initTestWasm } from '#lib/testing/test-init.js';
 import WithAppContext from '#lib/testing/WithAppContext.svelte';
 import { getBeanStore } from '#lib/bean/store.svelte.js';
 import { getProfileStore } from '#lib/profiles/index.js';
+import { methodLabel } from '#lib/brew/methods.js';
 import { getRecipeStore, RecipeStore } from '#lib/brew/recipes.svelte.js';
 import { getBrewSelectionStore } from '#lib/brew/selection.svelte.js';
 import { recipeCall } from '#lib/wasm/de1_wasm.js';
@@ -50,10 +51,10 @@ async function open(): Promise<HTMLElement> {
 	await tick();
 	return target;
 }
+const builtinDrinks = (root: HTMLElement) =>
+	[...root.querySelectorAll<HTMLElement>('[data-testid="doc-recipe-card"]')].filter((c) => c.querySelector('.pp-recipe-builtin'));
 const cardOf = (root: HTMLElement, name: string) =>
-	[...root.querySelectorAll<HTMLElement>('[data-testid="builtin-drinks"] [data-testid="doc-recipe-card"]')].find(
-		(c) => c.querySelector('.pp-recipe-name')?.textContent === name
-	);
+	builtinDrinks(root).find((c) => c.querySelector('.pp-recipe-name')?.textContent === name);
 const menuOf = (card: HTMLElement) => {
 	card.querySelector<HTMLButtonElement>('.pp-recipe-more-btn')!.click();
 	flushSync();
@@ -65,7 +66,7 @@ const shotProfile = (id: string) =>
 it('lists the 17 drinks after the person’s own, each read-only with its line', async () => {
 	getRecipeStore().putDoc({ ...RECIPE_FIXTURE, id: 'recipe:own', name: 'Americano', steps: [RECIPE_FIXTURE.steps[1]] });
 	const root = await open();
-	const cards = [...root.querySelectorAll('[data-testid="builtin-drinks"] [data-testid="doc-recipe-card"]')];
+	const cards = builtinDrinks(root);
 	expect(cards).toHaveLength(17);
 	for (const c of cards) expect(c.textContent).toContain('BUILT-IN');
 	const all = [...root.querySelectorAll('[data-testid="doc-recipe-card"] .pp-recipe-name')].map((n) => n.textContent);
@@ -79,7 +80,17 @@ it('lists the 17 drinks after the person’s own, each read-only with its line',
 	expect(cardOf(root, 'Mocha')!.textContent).toContain('Adapted from Olive magazine');
 });
 
-it('every card has the star, and a favorite leads its group (X108)', async () => {
+it('the recipes are one list: no heading per method, each hand brew names its own', async () => {
+	const root = await open();
+	expect(root.querySelectorAll('.pp-recipes-grid')).toHaveLength(1);
+	const grid = root.querySelector('[data-testid="recipe-cards"]')!;
+	expect(grid.querySelectorAll('.pp-recipe-card')).toHaveLength(root.querySelectorAll('.pp-recipe-card').length);
+	expect(grid.querySelector('.pp-recipe-group-head')).toBeNull();
+	expect([...grid.querySelectorAll('.pp-recipe-method')].map((m) => m.textContent)).toContain(methodLabel('pourover'));
+	for (const m of grid.querySelectorAll('.pp-recipe-meta')) expect(m.textContent!.trim()).toMatch(/^[\d.]+ g · [\d.]+ g water( · \d+ °C)?( · ~\S+)?$/);
+});
+
+it('every card has the star, and a favorite leads the built-ins (X108)', async () => {
 	getRecipeStore().putDoc({ ...RECIPE_FIXTURE, id: 'recipe:own', name: 'Example Own', steps: [RECIPE_FIXTURE.steps[1]] });
 	const root = await open();
 	const cards = [...root.querySelectorAll('.pp-recipe-card')];
@@ -91,7 +102,8 @@ it('every card has the star, and a favorite leads its group (X108)', async () =>
 	flushSync();
 	expect(star().getAttribute('aria-label')).toBe('Remove Americano from favorites');
 	expect(getRecipeStore().isFavorite(AMERICANO)).toBe(true);
-	expect(root.querySelector('[data-testid="builtin-drinks"] .pp-recipe-name')!.textContent).toBe('Americano');
+	// After the person's own, and before every other built-in, hand brews too.
+	expect([...root.querySelectorAll('.pp-recipe-name')].slice(0, 2).map((n) => n.textContent)).toEqual(['Example Own', 'Americano']);
 	star().click();
 	flushSync();
 	expect(getRecipeStore().isFavorite(AMERICANO)).toBe(false);

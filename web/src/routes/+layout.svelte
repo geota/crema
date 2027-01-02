@@ -573,9 +573,16 @@
 {/if}
 
 <style>
+	/* Most starts are over well before this shows: a line that only flashes by
+	   looks like a fault. */
 	.boot-wait {
 		padding: 2rem;
 		color: var(--fg-3);
+		animation: boot-wait-in 0s 600ms both;
+	}
+	@keyframes boot-wait-in {
+		from { opacity: 0; }
+		to { opacity: 1; }
 	}
 	/* The content area clears the fixed side rail (--sidebar-w wide). */
 	.shell-content {
