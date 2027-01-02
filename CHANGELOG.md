@@ -7,6 +7,18 @@ and Crema aims to follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.15.1] — 2027-01-01
+
+A small update for the web app. The recipe library is now one list, with the brewing method on each card and your own recipes first. The "Opening Crema…" message no longer flashes by on every start. Nothing changes on Android.
+
+### Changed
+
+- **Web: the recipe library is one list.** Each card names its brewing method, instead of a heading over every method. Your own recipes come first.
+
+### Fixed
+
+- **Web: "Opening Crema…" no longer flashes by on every start.** It shows only when starting takes longer than usual.
+
 ## [0.15.0] — 2027-01-01
 
 • Hot water can follow the shot by itself, for an Americano: DE1s started at the group head, firmware 1359+. Off by default.
@@ -4231,3 +4243,4 @@ shot state machine, and domain model.
 [0.13.0]: https://github.com/geota/crema/releases/tag/v0.13.0
 [0.14.0]: https://github.com/geota/crema/releases/tag/v0.14.0
 [0.15.0]: https://github.com/geota/crema/releases/tag/v0.15.0
+[0.15.1]: https://github.com/geota/crema/releases/tag/v0.15.1
