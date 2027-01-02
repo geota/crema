@@ -1,0 +1,1 @@
+- **Web: the recipe library is one list.** Each card names its brewing method, instead of a heading over every method. Your own recipes come first.
