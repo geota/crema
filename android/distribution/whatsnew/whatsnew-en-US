@@ -1,8 +1,11 @@
-• Recipes: espresso, milk drinks and hand brews, step by step on Brew, with popular coffee drinks built in.
-• Dose scale: a second scale for your beans, and saved cups and jugs.
-• Steam time set from your milk's weight.
-• Home-screen widget, screensaver and notifications.
+• Hot water can follow the shot by itself, for an Americano: DE1s started at the group head, firmware 1359+. Off by default.
+
+New since 0.13:
+• Recipes, step by step, with popular drinks built in.
+• Dose scale, saved cups and jugs.
+• Steam time from your milk's weight.
+• Widget, screensaver, notifications.
 • Home Assistant over MQTT.
-• An earlier shot drawn behind the live graph.
-• New options for Bookoo scales.
-• Fixes: steadier reconnecting, and many more.
+• An earlier shot behind the live graph.
+• Bookoo scale options.
+• Many fixes.
