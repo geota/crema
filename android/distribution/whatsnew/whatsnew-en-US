@@ -1,11 +1,1 @@
-• Hot water can follow the shot by itself, for an Americano: DE1s started at the group head, firmware 1359+. Off by default.
-
-New since 0.13:
-• Recipes, step by step, with popular drinks built in.
-• Dose scale, saved cups and jugs.
-• Steam time from your milk's weight.
-• Widget, screensaver, notifications.
-• Home Assistant over MQTT.
-• An earlier shot behind the live graph.
-• Bookoo scale options.
-• Many fixes.
+A small update for the web app. The recipe library is now one list, with the brewing method on each card and your own recipes first. The "Opening Crema…" message no longer flashes by on every start. Nothing changes on Android.

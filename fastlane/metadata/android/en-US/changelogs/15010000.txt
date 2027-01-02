@@ -1,0 +1,1 @@
+A small update for the web app. The recipe library is now one list, with the brewing method on each card and your own recipes first. The "Opening Crema…" message no longer flashes by on every start. Nothing changes on Android.
