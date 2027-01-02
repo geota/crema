@@ -55,9 +55,11 @@ pub enum FollowClass {
     GroupHead,
 }
 
-/// The classes that passed the session at the machine. A stable build offers
-/// no other.
-pub const FOLLOW_CLASSES_PASSED: &[FollowClass] = &[];
+/// The classes that every build offers, the stable ones too. A group head is
+/// one by the owner's decision (2027-01-01, #864), after real shots with the
+/// water on a DE1 with firmware 1359. The session's steps where no water may
+/// start are still to be done there.
+pub const FOLLOW_CLASSES_PASSED: &[FollowClass] = &[FollowClass::GroupHead];
 
 /// What the DE1 said of itself on this connection. `None`: not read on it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -167,6 +169,12 @@ pub fn follow_setting(facts: &MachineFacts, may_try: bool) -> WaterFollowSetting
             untested: shown && !FOLLOW_CLASSES_PASSED.contains(&class),
             ..hidden
         };
+    }
+    // One that Crema can start, whatever else is still unread.
+    if start_policy(facts.ghc_info) == StartPolicy::AppStart
+        && !follow_offered(FollowClass::AppStart, may_try)
+    {
+        return hidden;
     }
     let known = facts.model.is_some() && start_policy(facts.ghc_info) != StartPolicy::Unknown;
     let Some(build) = facts.firmware.filter(|_| known) else {
@@ -403,33 +411,66 @@ mod tests {
         }
     }
 
-    /// No class has passed yet, so only a build that may try one offers it.
+    /// A DE1 that Crema can start hasn't passed: only a build that may try it
+    /// offers it there.
     #[test]
     fn only_a_build_that_may_try_offers_a_class_that_has_not_passed() {
-        for class in [FollowClass::AppStart, FollowClass::GroupHead] {
-            assert!(!follow_offered(class, false));
+        for (class, stable) in [
+            (FollowClass::AppStart, false),
+            (FollowClass::GroupHead, true),
+        ] {
+            assert_eq!(follow_offered(class, false), stable, "{class:?}");
             assert!(follow_offered(class, true));
         }
     }
 
     /// The setting's row, for every kind of DE1 and both kinds of build. A
-    /// stable build shows none while no class has passed.
+    /// stable build shows none on a DE1 whose class hasn't passed.
     #[test]
     fn the_setting_s_row() {
         let unread = MachineFacts::default();
-        for f in [
-            facts(0, 1333, 1),
-            facts(3, 1359, 1),
-            facts(3, 1333, 1),
-            unread,
+        for (f, shown, enabled) in [
+            (facts(0, 1333, 1), false, false),
+            (facts(0, 1359, 1), false, false),
+            (facts(3, 1359, 1), true, true),
+            (facts(3, 1333, 1), true, false),
+            (facts(3, 1363, 1), true, false),
+            (facts(3, 1400, 128), false, false),
+            (unread, true, false),
+            (
+                MachineFacts {
+                    firmware: None,
+                    ..facts(0, 0, 1)
+                },
+                false,
+                false,
+            ),
+            (
+                MachineFacts {
+                    model: None,
+                    ..facts(0, 1359, 0)
+                },
+                false,
+                false,
+            ),
+            (
+                MachineFacts {
+                    firmware: None,
+                    ..facts(3, 0, 1)
+                },
+                true,
+                false,
+            ),
         ] {
-            assert!(!follow_setting(&f, false).shown, "{f:?}");
+            let row = follow_setting(&f, false);
+            assert_eq!((row.shown, row.enabled), (shown, enabled), "{f:?}");
+            assert!(!row.untested, "{f:?}");
         }
         let app = follow_setting(&facts(0, 1333, 1), true);
         assert!(app.shown && app.enabled && app.untested && !app.needs_de1);
         assert_eq!(app.note, SETTING_NOTE);
         let head = follow_setting(&facts(3, 1359, 1), true);
-        assert!(head.enabled && head.untested);
+        assert!(head.enabled && !head.untested);
         assert!(head.note.ends_with("the water needs no press."));
         for (build, has) in [
             (1333, "and has firmware 1333."),
