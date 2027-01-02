@@ -9,37 +9,37 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * No kind of DE1 has passed its test of the hot water after a shot (#864), so
- * no build but the nightly shows its row or lets it follow, whatever the
- * setting says. The nightly may try it: it tells the core so once, from a fact
- * of the build, which nothing stored can change. The web's twin is
- * `no-water-after-shot.vitest.ts`; the web has no such build.
+ * A DE1 that Crema can start hasn't passed its test of the hot water after a
+ * shot (#864), so no build but the nightly shows its row or lets it follow
+ * there, whatever the setting says. One started at its group head has it in
+ * every build. The nightly may try the rest: it tells the core so once, from a
+ * fact of the build, which nothing stored can change. The web's twin is
+ * `water-after-shot-machines.vitest.ts`; the web has no such build.
  */
-class NoBuildOffersWaterAfterShotTest {
+class WaterAfterShotMachinesWaterAfterShotTest {
     private fun mmr(address: Int, value: Int) = ByteArray(20).also {
         it[1] = (address shr 16).toByte(); it[2] = (address shr 8).toByte(); it[3] = address.toByte()
         it[4] = value.toByte(); it[5] = (value shr 8).toByte()
     }
 
     @Test
-    fun `unless a build may try it, no DE1 gets the row or the water, with the setting on`() {
+    fun `unless a build may try more, only a DE1 started at its group head gets the row and the water`() {
         val recipe = """{"doc":{"v":1,"id":"recipe:t","name":"Test","createdAt":1,"updatedAt":1,"steps":[
             {"id":"s_shot0001","kind":"shot","profile":{"type":"profile","id":"profile:latte","name":"Latte"},"doseG":18,"yieldTarget":{"mode":"grams","value":36}},
             {"id":"s_water001","kind":"water","amount":{"mode":"grams","value":109},"tempC":85}]}}"""
         // One that the app starts, and one that starts at its group head.
-        for (groupHead in listOf(0, 3)) {
+        for ((groupHead, offered) in listOf(0 to false, 3 to true)) {
             val bridge = CremaBridge()
             bridge.setWaterFollow(true)
             bridge.onNotification(NotificationSource.DE1_MMR_READ, mmr(0x80000C, 1), 0uL)
             bridge.onNotification(NotificationSource.DE1_MMR_READ, mmr(0x800010, 1359), 0uL)
             bridge.onNotification(NotificationSource.DE1_MMR_READ, mmr(0x80381C, groupHead), 0uL)
-            assertFalse(coreJson.decodeFromString(WaterFollowSetting.serializer(), bridge.waterFollowSettingJson()).shown, "$groupHead")
-            assertNull(coreJson.decodeFromString(RecipeRunView.serializer(), bridge.recipeReadyViewJson(recipe)).waterFollow, "$groupHead")
+            assertEquals(offered, coreJson.decodeFromString(WaterFollowSetting.serializer(), bridge.waterFollowSettingJson()).shown, "$groupHead")
+            assertEquals(offered, coreJson.decodeFromString(RecipeRunView.serializer(), bridge.recipeReadyViewJson(recipe)).waterFollow != null, "$groupHead")
         }
     }
 

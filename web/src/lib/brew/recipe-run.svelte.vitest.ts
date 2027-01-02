@@ -267,6 +267,10 @@ test('Stop is the flow’s: the same button while the recipe’s step changes un
 	// The water that counts down is the water that then runs.
 	const counting = on('b', { waterFollow: { kind: 'countdown', stepId: 'b' } });
 	expect(samePress(press(counting, null), press(on('b'), 'stop', 'water'))).toBe(true);
+	// A Stop pressed as the shot ends, let go in the countdown, still stops.
+	const leading = on('a', { waterFollow: { kind: 'follows', stepId: 'b' } });
+	expect(samePress(press(leading, 'stop', 'shot'), press(counting, null))).toBe(true);
+	expect(samePress(press(on('a'), 'stop', 'shot'), press(counting, null))).toBe(false);
 	// Next on one step, on another, or in another run: three buttons.
 	expect(new Set([on('a'), on('b'), on('a', { runId: 'run:2' })].map((v) => pressId(press(v, null)))).size).toBe(3);
 });

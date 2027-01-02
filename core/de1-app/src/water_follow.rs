@@ -165,6 +165,11 @@ struct Asked {
     target: Option<HotWaterTarget>,
     /// Something ended it after it was let out: a late start is stopped.
     withdrawn: bool,
+    /// What the scale reads over the shot's own weight.
+    cup: CupWatch,
+    /// The scale showed the cup gone within its time to start: water that
+    /// starts within it is stopped. Later, a new cup may stand there.
+    cup_moved: bool,
     /// From here on, water that starts is no longer taken for it.
     late: Duration,
     /// Other writes wait for it, until the user asks for a start.
@@ -379,7 +384,9 @@ impl CremaCore {
     /// Let out and withdrawn, or its step is over: the DE1 may not pour it.
     pub(crate) fn follow_is_withdrawn(&self) -> bool {
         self.follow_asked().is_some_and(|asked| {
-            asked.withdrawn || !self.water_pending_for(&asked.shot.run_id, &asked.shot.step_id)
+            asked.withdrawn
+                || (asked.cup_moved && self.follow_requested())
+                || !self.water_pending_for(&asked.shot.run_id, &asked.shot.step_id)
         })
     }
 
@@ -538,6 +545,32 @@ impl CremaCore {
     pub(crate) fn follow_cup_reading(&mut self, g: f32, at: Duration) {
         if let Some(shot) = self.water_follow.shot_mut() {
             shot.cup.reading(g, at);
+        } else if let Follow::Requested(asked) = &mut self.water_follow.state {
+            asked.cup.reading(g, at);
+            if !asked
+                .settled_g
+                .is_some_and(|settled| asked.cup.near(settled))
+            {
+                asked.cup_moved = true;
+                if !asked.withdrawn {
+                    asked.shot.why = FollowWait::CupMoved;
+                }
+            }
+        }
+    }
+
+    /// What the user reads when Crema stops water that was let out and then
+    /// ended: by them, or by the cup coming off.
+    pub(crate) fn follow_stopped_message(&self) -> &'static str {
+        if self
+            .follow_asked()
+            .is_some_and(|asked| asked.cup_moved && !asked.withdrawn)
+        {
+            "The cup moved as the hot water started, so Crema stopped it. Put it back and start \
+             it again if you want it."
+        } else {
+            "The DE1 started the hot water you had cancelled, so Crema stopped it. Start it again \
+             if you want it."
         }
     }
 
@@ -777,6 +810,8 @@ impl CremaCore {
                 settled_g: shot.settled_g,
                 target: self.hot_water_target(),
                 withdrawn: false,
+                cup: shot.cup,
+                cup_moved: false,
                 late: self.clock + FOLLOW_LATE,
                 holds: true,
             });

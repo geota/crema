@@ -74,6 +74,8 @@ struct Rig {
     told: usize,
     /// Every display read is asked at every step.
     asked: bool,
+    /// It starts at its group head.
+    head: bool,
 }
 
 fn shot() -> Value {
@@ -106,6 +108,22 @@ impl Rig {
     /// The setting on, on a DE1 that Crema can start.
     fn new() -> Self {
         Self::with(&americano(), |core| facts(core, 0, 1333, 1))
+    }
+
+    /// The setting on in a stable build, on a DE1 started at its group head.
+    fn at_the_group_head() -> Self {
+        let mut rig = Self::with(&americano(), |core| {
+            core.set_may_try_untested_water(false);
+            facts(core, 3, 1359, 1);
+        });
+        rig.head = true;
+        rig
+    }
+
+    /// A new link's DE1 says again what it is.
+    fn facts_again(&mut self) {
+        let (ghc, build) = if self.head { (3, 1359) } else { (0, 1333) };
+        facts(&mut self.core, ghc, build, 1);
     }
 
     fn with(steps: &Value, set_up: impl FnOnce(&mut CremaCore)) -> Self {
@@ -154,6 +172,7 @@ impl Rig {
             log: Vec::new(),
             told: 0,
             asked: false,
+            head: false,
         };
         rig.run(200);
         arm_local(&mut rig.core, steps.clone(), latte);
@@ -448,12 +467,12 @@ fn every_exit_is_final() {
         ("the link lost", |r| {
             let _ = r.core.de1_link_lost();
             r.state(IDLE, 0);
-            facts(&mut r.core, 0, 1333, 1);
+            r.facts_again();
         }),
         ("a reset", |r| {
             let _ = r.core.reset();
             r.state(IDLE, 0);
-            facts(&mut r.core, 0, 1333, 1);
+            r.facts_again();
         }),
         ("the setting off and on", |r| {
             r.core.set_water_follow(false);
@@ -531,31 +550,33 @@ fn every_exit_is_final() {
             r.core.firmware_lock_override = false;
         }),
     ];
-    for (what, exit) in anywhere {
-        // Between the automatic stop and Idle.
-        let mut rig = Rig::new();
-        assert_eq!(rig.pull(), [StopReason::Weight]);
-        exit(&mut rig);
-        rig.idle();
-        assert_eq!(rig.waters(), 0, "{what}, before Idle");
-    }
-    for (what, exit) in anywhere.into_iter().chain(idle_only) {
-        for after in [0, 1_500, 3_900] {
-            let mut rig = Rig::new();
-            rig.shot();
-            rig.run(after);
+    for rig_of in [Rig::new, Rig::at_the_group_head] {
+        for (what, exit) in anywhere {
+            // Between the automatic stop and Idle.
+            let mut rig = rig_of();
+            assert_eq!(rig.pull(), [StopReason::Weight]);
             exit(&mut rig);
-            assert_eq!(rig.waters(), 0, "{what}, {after} ms after Idle");
+            rig.idle();
+            assert_eq!(rig.waters(), 0, "{what}, before Idle");
         }
-        // Its write waits in the queue.
-        let mut rig = Rig::new();
-        rig.shell.sends = false;
-        rig.shot();
-        rig.run(4_200);
-        assert_eq!(rig.queue.len(), 1, "{what}");
-        exit(&mut rig);
-        rig.send();
-        assert_eq!(rig.waters(), 0, "{what}, once queued");
+        for (what, exit) in anywhere.into_iter().chain(idle_only) {
+            for after in [0, 1_500, 3_900] {
+                let mut rig = rig_of();
+                rig.shot();
+                rig.run(after);
+                exit(&mut rig);
+                assert_eq!(rig.waters(), 0, "{what}, {after} ms after Idle");
+            }
+            // Its write waits in the queue.
+            let mut rig = rig_of();
+            rig.shell.sends = false;
+            rig.shot();
+            rig.run(4_200);
+            assert_eq!(rig.queue.len(), 1, "{what}");
+            exit(&mut rig);
+            rig.send();
+            assert_eq!(rig.waters(), 0, "{what}, once queued");
+        }
     }
 }
 
@@ -1008,6 +1029,40 @@ fn a_request_that_starts_nothing() {
     rig.request(MachineState::HotWater);
     assert_eq!(rig.log.last(), Some(&hot_water), "Start by hand works");
     assert_eq!(rig.waters(), 1);
+}
+
+/// The cup comes off just as the water is let out: the last look at it was
+/// good, so only the next reading shows it. Water that starts within its time
+/// is stopped at once. Once that time is over, a press at the group head pours:
+/// another cup may stand there.
+#[test]
+fn a_cup_lifted_as_the_water_goes_out_stops_it() {
+    for (after, g, back, cut) in [
+        (100, -80.0, false, 1),
+        (100, -80.0, true, 1),
+        (100, 30.0, false, 1),
+        (100, 36.5, false, 0),
+        (6_000, -80.0, false, 0),
+    ] {
+        let mut rig = Rig::at_the_group_head();
+        rig.shot();
+        rig.run(4_000);
+        assert_eq!(rig.let_out.len(), 1);
+        rig.grams = Some(g);
+        rig.run(after);
+        if back {
+            rig.grams = Some(36.0);
+            rig.run(200);
+        }
+        rig.log.clear();
+        rig.state(HOT_WATER, 5);
+        assert_eq!(rig.cut, cut, "{after} {g} {back}");
+        assert_eq!(
+            rig.log.contains(&"Stop".to_owned()),
+            cut == 1,
+            "{after} {g} {back}"
+        );
+    }
 }
 
 /// Let out, and the DE1 starts it late, within its 5 s or after them. It stops
@@ -1826,28 +1881,46 @@ fn before_the_start_the_card_promises_only_what_will_happen() {
 }
 
 /// However the switch came to be on in a stable build (a nightly's backup,
-/// a remote's or another device's settings, an update that left it on), the
-/// core arms nothing, shows nothing and says nothing. The trial's delay does
-/// nothing there either.
+/// a remote's or another device's settings, an update that left it on), on a
+/// DE1 that Crema can start the core arms nothing, shows nothing and says
+/// nothing.
 #[test]
 fn no_setting_reaches_an_untested_class_in_a_stable_build() {
     let on = de1_domain::app_settings::CommonSettings {
         water_after_shot: Some(true),
         ..Default::default()
     };
-    for ghc in [0, 3] {
+    let mut rig = Rig::with(&americano(), |core| {
+        core.set_may_try_untested_water(false);
+        core.set_water_follow(false);
+        core.apply_common_settings(&on);
+        facts(core, 0, 1359, 1);
+    });
+    assert!(!rig.core.water_follow_setting().shown);
+    rig.shot();
+    assert_eq!(rig.waters(), 0);
+    assert!(rig.limits().iter().all(|ml| *ml == 250.0));
+    assert_eq!((rig.told, card(&rig)), (0, None));
+}
+
+/// A stable build, on a DE1 started at its group head: the water follows only
+/// with the setting on and firmware that takes it, after the usual delay. The
+/// trial's delay does nothing there.
+#[test]
+fn a_stable_build_has_it_at_a_group_head_with_the_setting_on() {
+    for (on, build, waters) in [(true, 1359, 1), (false, 1359, 0), (true, 1358, 0)] {
         let mut rig = Rig::with(&americano(), |core| {
             core.set_may_try_untested_water(false);
-            core.set_water_follow(false);
-            core.apply_common_settings(&on);
+            core.set_water_follow(on);
             core.set_water_trial_delay(Some(2));
-            facts(core, ghc, 1359, 1);
+            facts(core, 3, build, 1);
         });
-        assert!(!rig.core.water_follow_setting().shown);
-        rig.shot();
-        assert_eq!(rig.waters(), 0, "{ghc}");
-        assert!(rig.limits().iter().all(|ml| *ml == 250.0));
-        assert_eq!((rig.told, card(&rig)), (0, None), "{ghc}");
+        let idle = rig.shot();
+        rig.run(3_900);
+        assert!(rig.let_out.is_empty(), "{on} {build}");
+        rig.run(1_100);
+        assert_eq!(rig.let_out.len(), waters, "{on} {build}");
+        assert!(rig.let_out.iter().all(|at| *at == idle + 4_000));
     }
 }
 

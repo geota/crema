@@ -79,6 +79,11 @@ export function waterCountingDown(view: RecipeRunView | null | undefined): boole
 	return runLive(view) && view?.waterFollow?.kind === WaterFollowKind.Countdown;
 }
 
+/** The water comes by itself: it follows the shot that runs, or counts down. */
+function waterPromised(view: RecipeRunView | null | undefined): boolean {
+	return waterCountingDown(view) || (runLive(view) && view?.waterFollow?.kind === WaterFollowKind.Follows);
+}
+
 /** {@link runFoot} with no flow to stop. */
 function restFoot(view: RecipeRunView | null | undefined, recipeId?: string | null): RunFoot {
 	if (!view?.runId) return 'arm';
@@ -119,8 +124,9 @@ export function footPress(view: RecipeRunView | null | undefined, recipeId?: str
 		recipeId: runLive(view) ? (view?.recipeId ?? null) : (recipeId ?? view?.recipeId ?? null),
 		runId: view?.runId ?? null,
 		stepId: activeStep(view)?.id ?? null,
-		// The water that is about to run is the water that then runs.
-		flow: flowId ?? (waterCountingDown(view) ? 'water' : null)
+		// The shot that leads to its water, the countdown and the water are one
+		// flow to stop: a press that began on one of them stops the next.
+		flow: waterPromised(view) ? 'water' : flowId
 	};
 }
 

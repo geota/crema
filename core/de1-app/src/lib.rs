@@ -8668,6 +8668,7 @@ impl CremaCore {
                 // The water after a shot, started after the user ended it.
                 let withdrawn =
                     kind == de1_domain::WaterSessionKind::HotWater && self.follow_is_withdrawn();
+                let stopped_message = self.follow_stopped_message();
                 // Hot water or a flush right after a shot: the shot's settle
                 // ends first, before any tare below (Decenza `6f81941b`).
                 self.end_settle_for_water(now, out);
@@ -8716,9 +8717,7 @@ impl CremaCore {
                 if withdrawn {
                     self.user_stop(now, out);
                     out.events.push(Event::CancelledWaterStopped {
-                        message: "The DE1 started the hot water you had cancelled, so Crema \
-                                  stopped it. Start it again if you want it."
-                            .to_owned(),
+                        message: stopped_message.to_owned(),
                     });
                 }
                 if kind == de1_domain::WaterSessionKind::Flush {
